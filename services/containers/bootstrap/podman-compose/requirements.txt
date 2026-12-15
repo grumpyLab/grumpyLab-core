@@ -1,0 +1,26 @@
+# Bootstrap toolbox Python dependencies
+# Mirrors root requirements.txt + services/dns/requirements.txt + bootstrap-specific tools
+
+# From root requirements.txt (scripts + pre-commit)
+dnspython>=2.6
+natsort>=8.4
+pre-commit>=3.0
+PyYAML>=6.0
+bitwarden-sdk==2.1.0
+
+# From services/dns/requirements.txt (DNS tools)
+octodns>=1.10,<2
+octodns-cloudflare>=2.0,<3
+octodns-bind>=1.1.0,<2
+
+# Ansible: the community package bundles ansible-core and the collections used
+# by repo roles (for example community.general). It is the only Ansible install
+# in the toolbox; keep ansible-lint compatible with its ansible-core.
+ansible==15.0.0
+ansible-lint==26.11.0
+
+# Bootstrap-specific operational tools
+jmespath
+netaddr
+podman-compose
+yamllint

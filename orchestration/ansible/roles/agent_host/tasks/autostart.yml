@@ -1,0 +1,57 @@
+---
+# What starts again after a reboot without a login: the toolbox container and
+# Remote Control, as user services of the account, whose systemd instance starts
+# at boot (account.yml keeps it lingering). They are enabled, not started, so a
+# converge never opens a second Remote Control next to one in tmux.
+- name: Require the checkout for Remote Control
+  when: agent_host_autostart_remote_control | bool
+  ansible.builtin.assert:
+    that: agent_host_remote_control_dir is match('^[^/].*') and '..' not in agent_host_remote_control_dir
+    fail_msg: Set agent_host_remote_control_dir to a checkout under the account's home (or agent_host_github_checkouts).
+
+- name: Create the account's systemd folders
+  ansible.builtin.file:
+    path: "{{ agent_host_home }}/{{ item }}"
+    state: directory
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0755"
+  loop:
+    - .config
+    - .config/systemd
+    - .config/systemd/user
+    - .config/systemd/user/default.target.wants
+
+- name: Install the user services
+  ansible.builtin.template:
+    src: "{{ item.unit }}.j2"
+    dest: "{{ agent_host_home }}/.config/systemd/user/{{ item.unit }}"
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0644"
+  loop: "{{ _agent_host_autostart }}"
+  loop_control:
+    label: "{{ item.unit }}"
+
+# What `systemctl --user enable` would do; the account's systemd reads it at its next start.
+- name: Enable the ones that are on
+  ansible.builtin.file:
+    src: "{{ agent_host_home }}/.config/systemd/user/{{ item.unit }}"
+    dest: "{{ agent_host_home }}/.config/systemd/user/default.target.wants/{{ item.unit }}"
+    state: link
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    follow: false
+  loop: "{{ _agent_host_autostart }}"
+  when: item.enabled | bool
+  loop_control:
+    label: "{{ item.unit }}"
+
+- name: Disable the ones that are off
+  ansible.builtin.file:
+    path: "{{ agent_host_home }}/.config/systemd/user/default.target.wants/{{ item.unit }}"
+    state: absent
+  loop: "{{ _agent_host_autostart }}"
+  when: not (item.enabled | bool)
+  loop_control:
+    label: "{{ item.unit }}"

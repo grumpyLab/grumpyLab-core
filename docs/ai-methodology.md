@@ -1,0 +1,127 @@
+# AI Methodology
+
+**Status:** Informative guide  
+**Intended path:** `docs/ai-methodology.md`  
+**Last updated:** 2026-12-14  
+**Audience:** Operator, contributors  
+**Scope:** How grumpyLab's agents work: driven by specs, protected by guardrails, in two loops, an outer one for people and an inner one for agents; and why Design and Spec pay off and whatever breaks the inner loop is fixed first
+
+> This guide explains the reasoning. The rules are in [`ai-pdlc-specification.md`](./ai-pdlc-specification.md), and the access tiers they rely on are in [`access-specification.md`](./access-specification.md#access).
+
+## Spec driven, guardrail protected
+
+Two things allow agents to work alone:
+
+- **Specs drive the work.** The [specifications](../AGENTS.md#canonical-sources) say what is built and which rules hold. For each piece of work, the goal, the limits and the done criteria are written down before an agent starts to build, and whatever is still open is marked as open. A request that would break a specification is stopped and raised, not worked around, and approval checks the result against what was written.
+- **Guardrails protect the lab.** Every action that the work needs has an [access tier](./access-specification.md#access-tiers). A [hook](./access-specification.md#agent-access-requirements) checks an agent's commands before they run, and lets them pass, asks or refuses. On the lab's systems, agents use accounts of their own with limited rights. Only the operator applies Terraform to production and [merges](./access-specification.md#who-approves-what). Agents may propose a change to a guardrail, never make one.
+
+Specs say where the work should go; guardrails limit the damage when it goes wrong. Neither replaces the other.
+
+## Two loops
+
+grumpyLab has one operator and several AI agents. Agents can write, test, and fix code for hours without tiring; the operator cannot, and also owns every decision, credential, and live change that matters. The scarce resource is therefore not agent effort but **operator attention**.
+
+So the work runs in two loops, one inside the other:
+
+```text
+┌─ OUTER LOOP: people ── expensive, scarce ───────────────────┐
+│                                                             │
+│   Design and architecture ──► Spec ──► Bootstrap            │
+│        ▲                                  │                 │
+│        │                                  │ goal, limits,   │
+│        │                                  ▼ done criteria   │
+│        │       ┌─ INNER LOOP: agents ── fast, cheap ─┐      │
+│        │       │                                     │      │
+│        │       │   Plan ──► Build ──► Test ──┐       │      │
+│        │       │    ▲                        │ fails │      │
+│        │       │    └────── learn, retry ◄───┘       │      │
+│        │       │                                     │      │
+│        │       └──────────────────┬──────────────────┘      │
+│        │                          │ passes: result and      │
+│        │                          ▼ open questions          │
+│        └──── what we learned ◄── Approve                    │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+- **The outer loop is for people.** They design, set the architecture and the limits, and approve what comes out. Each turn costs a person's time, so it should turn only for what needs a person.
+- **The inner loop is for agents.** They plan, build, test and correct themselves at Tier 0-2, without asking anyone. It turns as often as it needs to.
+
+**The agent acts first, the person second.** The habit from working by hand is the reverse: a person works out each step, tunes the details, carries the output to the next step, and uses the agent as a faster keyboard. That puts the person inside the inner loop. Everything then moves at the speed of one person, who gets stuck in one detail while the rest waits. Here the agent works out the steps and brings back a result or a question with a recommendation, and the person is free to look across all the work.
+
+**A failed try is cheaper than a question.** An agent that fails twice and succeeds the third time has cost a little machine time. An agent that stops to ask has cost a person's attention, and waits until they have some. So the agent tries, reads the failure, and tries again.
+
+That holds only while failing is harmless:
+
+- **Inside the limits.** Failures happen in the repository, offline tests and the sandbox. A live change is never a try: it goes to the outer loop for approval.
+- **When each try teaches something.** The same failure twice for the same reason is no longer a try. It means that the design, the spec or the framework is missing something, and that is work for the outer loop.
+- **With the evidence kept.** The person no longer watches each step, so the agent records what ran, what failed and what was not tested. Approval depends on it.
+
+## What a stop costs
+
+The inner loop is only as fast as its longest wait. When an agent stops for a person, the cost is not the minute it takes to answer:
+
+- the agent sits idle, or worse, guesses;
+- the operator switches context, often hours later, and has to rebuild the agent's state of mind to answer well;
+- an unattended run (overnight, or while the operator does something else) produces nothing after the first stop.
+
+Ten small questions spread across a day cost far more than the same ten answered together in one sitting. Most of this methodology is about turning scattered stops into a short, ordered list the operator clears in one go.
+
+## Why Design and Spec are the investment
+
+Almost every stop traces back to something that could have been settled earlier: an undecided name, an unclassified command, a missing credential, a tool that asks a question. Settling these in Design and Spec is where the outer loop's time should go. It is slower at the start, and it is the best investment in the process, for three reasons.
+
+**It pays on every iteration.** A decision made before the inner loop starts is reused every time the agent builds and tests. A decision left open is paid for again at each iteration that hits it.
+
+**It pays on every later work stream.** Most of what makes the inner loop run (Make targets per tier, allow/ask/deny rules, pinned host keys and Proxmox CAs, scoped tokens, config validation with `DISCOVER`/`DECIDE`, the toolbox image, a fake API for offline tests, a sandbox to break things in) is framework, not feature. The first work stream builds it; the next ones inherit it. On `agent-sandbox-templates`, the sandbox and template pool took real effort to design and bootstrap, and in return template builds, tests, and cleanup now run unattended for every later image.
+
+**It makes the agent's output reviewable.** When the outcome, done criteria, and tier of every action are written down first, approval becomes checking results against a spec, not reconstructing intent from a diff.
+
+The return shows up as the ratio between operator time and delivered work. Early work streams spend most operator time in Design, Spec, and Bootstrap. As the framework matures, those phases shrink to the genuinely new decisions, and the inner loop runs longer between stops.
+
+## Keeping people out of the inner loop
+
+Not everything can be decided in advance. The rest goes around the inner loop instead of stopping it:
+
+- **Classify first.** Every action gets an access tier before the inner loop starts. The agent then knows, without asking, whether to do it, queue it, or leave it alone.
+- **Defer, don't guess.** An unknown live fact becomes `DISCOVER`, an open choice becomes `DECIDE`, each with an empty placeholder that tools refuse to use. The agent keeps building everything that does not depend on it.
+- **One queue.** Decisions, discovery, and approval-gated steps go into one ordered backlog with exact commands and a recommendation, so the operator answers in batches.
+- **Self-explaining failures.** Tooling collects diagnostics before tearing down a failed VM, so a failure arrives with its cause and the agent can fix it without a debugging session.
+- **Safe repetition.** Plans and check mode before applies, and idempotent re-runs, mean "fix it and run again" is always safe for both agent and operator.
+- **Secrets stay with the operator.** Agents name the key; the operator stores the value. No secret ever has to pass through a prompt.
+
+## Disruptions are framework defects
+
+Some requests and features will not fit the inner loop: a command that prompts, an action nobody classified, a tool missing from the toolbox, a failure that can only be debugged by hand, a live step with no Tier 2 scope to rehearse in. Each one is a **loop disruption**.
+
+A disruption is not a nuisance to work around; it is evidence that the framework is missing something. It gets immediate attention, ahead of the feature that exposed it, because:
+
+- a workaround fixes this run only, while a framework fix removes the stop for every later run;
+- disruptions repeat: the same gap will stop the next work stream at the same place;
+- left alone, they push work back to interactive, operator-driven delivery, which puts the person back inside the inner loop.
+
+The fix goes where the gap is: a guardrail rule, a new or split Make target, a non-interactive flag, a diagnostic, a config value, a fake-API behaviour, or the specification itself. The `agent-sandbox-templates` branch shows the pattern:
+
+| Disruption | Framework fix |
+|---|---|
+| An unattended run stalled because broad `ask` rules matched SSH and Ansible steps run outside a Make target | Tier 2 work runs only through allow-listed Make targets; proposed rules go to the backlog for the operator |
+| A failed build VM was destroyed with no clue why | Guest cloud-init, network, and failed-unit diagnostics are read through the guest agent before teardown |
+| The pool-scoped builder token got a 403 that offline tests had missed | Fixed the call order and made the fake API reject the same case |
+| Template cleanup needed the operator every time | `prune` was narrowed to retired templates inside the target's VMID block, making it Tier 2 |
+| A transient vendor 500 failed a run | Retries with backoff for network and 5xx errors only |
+| A new tool (`gpgv`) was missing from the toolbox, so its tests were skipped | Added to the toolbox image; the entry gate now checks for required tools |
+
+Over time the backlog should hold fewer surprises and more genuine decisions. That trend is the clearest sign the framework is working.
+
+## Measuring the loops
+
+[`scripts/loop-metrics.py`](../scripts/loop-metrics.py) counts both loops for a period and prints totals and medians only:
+
+- **`prs`**, from GitHub: minutes from a pull request's first commit to its opening, from opening to merging, and commits and CI runs per pull request.
+- **`sessions`**, from Claude Code's session records on the machine that holds them. It counts per stretch between two operator messages: how long it ran, its tool calls, and its build and test rounds. It also counts every stop by cause, with how long it waited: a permission prompt a person answered, a refusal by a hook or rule, a question the agent ended on, and a report the operator answered. It reads the records' type, time and status fields and tool names, and never prints a text, a command or a path.
+
+What they can't show: whether a stop was needed, whether a quick merge was a careful one, or what a stretch delivered. A wait counts the operator's time away, not the work the stop cost. Which of these numbers are worth keeping is decided against a real week of work.
+
+## Worked example: `agent-sandbox-templates`
+
+The cloud-template and nested Proxmox sandbox work was designed and specified first, then built unattended and entirely offline: API client, template lifecycle, Terraform root, and Ansible roles were written and tested against a fake Proxmox API before any live access existed. Unknowns were left as `DISCOVER`/`DECIDE` items, and everything needing approval went into a single ordered backlog with exact commands. The operator then cleared that backlog in a few sittings: decisions first, then read-only discovery, then the Tier 3 access bootstrap (check mode first, then apply, then a second check-mode run showing no changes). The agent built and tested templates at Tier 2, and each live failure came back as one diagnosed, explained commit.

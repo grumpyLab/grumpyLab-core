@@ -1,0 +1,8 @@
+---
+- name: Validate Synology NFS state from repo metadata
+  hosts: synology
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/storage/nfs-server.yaml') }}"
+  roles:
+    - synology

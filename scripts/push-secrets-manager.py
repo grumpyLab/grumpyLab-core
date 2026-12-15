@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Push cataloged local values to Bitwarden Secrets Manager.
+
+Every push asks for the write token at a hidden prompt. A stored or injected
+BWS_ACCESS_TOKEN is never used for writing: it is the read token, which
+hosts keep for unattended refresh.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+from pathlib import Path
+import sys
+from uuid import UUID
+
+from checkout_paths import require_live, tree
+from operator_env import read_env
+from secrets_manager_catalog import (
+    PROJECT_SETTINGS,
+    catalog_projects,
+    find_secrets,
+    present,
+    project_ids,
+    require_success,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WRITE_PROMPT = "Bitwarden write token (hidden; not stored): "
+
+
+def write_token() -> str:
+    """The write token, typed in for this run. Never read from the environment or .env."""
+    if not sys.stdin.isatty():
+        raise ValueError("a push asks for the write token at a hidden prompt; run it in a terminal")
+    token = getpass.getpass(WRITE_PROMPT)
+    if not present(token):
+        raise ValueError("no write token given; nothing was pushed")
+    return token
+
+
+def push(client, projects: dict[str, UUID], catalog: dict[str, str], values: dict[str, str], force: bool) -> int:
+    """Push values for the keys in catalog (key -> the only project it may be created in)."""
+    organization, found = find_secrets(client, projects)
+    org_id = str(organization)
+
+    failed = False
+    for key, home in catalog.items():
+        value = values.get(key, "")
+        if not present(value):
+            print(f"Skipped {key}: no populated value")
+            continue
+        matches = [item for _, item in found.get(key, [])]
+        holders = {project for project, _ in found.get(key, [])}
+        problem = None
+        if len(holders) > 1:
+            problem = f"{key} is in more than one project; delete the wrong copy in Bitwarden"
+        elif len(matches) > 1:
+            problem = f"ambiguous key {key}"
+        elif home in projects and holders - {home}:
+            problem = f"{key} is in the {holders.pop()} project but belongs in {home}; move it in Bitwarden first"
+        elif home not in projects and not matches:
+            problem = f"{key} belongs in the {home} project; set {PROJECT_SETTINGS[home]} to create it"
+        if problem:
+            print(f"Error: {problem}", file=sys.stderr)
+            failed = True
+            continue
+        try:
+            if not matches:
+                require_success(client.secrets().create(organization, key, value, "", [projects[home]]))
+                print(f"Created {key}")
+                continue
+            item = matches[0]
+            old = require_success(client.secrets().get(str(item.id)))
+            if old.value == value:
+                print(f"Unchanged {key}")
+            elif not force:
+                print(f"Error: collision for {key}; use --force to overwrite", file=sys.stderr)
+                failed = True
+            else:
+                require_success(client.secrets().update(
+                    org_id, str(item.id), key, value, old.note, item.project_ids
+                ))
+                print(f"Updated {key}")
+        except Exception:
+            # The SDK raises generic exceptions which may contain sensitive data.
+            print(f"Error: Secrets Manager operation failed for {key}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
+    parser.add_argument("--catalog", type=Path, default=tree() / "metadata/config/shared/secrets-manager-catalog.yaml")
+    parser.add_argument("--force", action="store_true", help="overwrite differing existing values")
+    parser.add_argument("--only", action="append", default=[], metavar="KEY")
+    args = parser.parse_args()
+    require_live()  # it writes to the lab's Secrets Manager
+    try:
+        values = read_env(args.env_file)
+        catalog = catalog_projects(args.catalog)
+        if args.only:
+            unknown = set(args.only) - set(catalog)
+            if unknown:
+                raise ValueError("Unknown catalog key(s): " + ", ".join(sorted(unknown)))
+            catalog = {key: project for key, project in catalog.items() if key in args.only}
+        for key in catalog:
+            direct = os.environ.get(key, "")
+            if present(direct):
+                values[key] = direct
+        if args.only:
+            missing = [key for key in catalog if not present(values.get(key, ""))]
+            if missing:
+                raise ValueError("Selected keys have no populated value: " + ", ".join(missing))
+        if not any(present(values.get(key, "")) for key in catalog):
+            raise ValueError("No nonempty catalog values to push")
+        projects = project_ids(values)
+        token = write_token()
+        from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
+
+        client = BitwardenClient(
+            client_settings_from_dict(
+                {
+                    "apiUrl": "https://api.bitwarden.com",
+                    "deviceType": DeviceType.SDK,
+                    "identityUrl": "https://identity.bitwarden.com",
+                    "userAgent": "grumpyLab",
+                }
+            )
+        )
+        require_success(client.auth().login_access_token(token))
+        return push(client, projects, catalog, values, args.force)
+    except (OSError, ValueError, ImportError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except Exception:
+        # Authentication and SDK failures are generic and must not expose values.
+        print("Error: Secrets Manager authentication or project lookup failed", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

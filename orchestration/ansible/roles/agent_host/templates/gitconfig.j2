@@ -1,0 +1,13 @@
+# {{ ansible_managed }} (agent_host role, tasks/credentials.yml)
+[user]
+	name = {{ agent_host_git_identity.name }}
+	email = {{ agent_host_git_identity.email }}
+	# No commit without this identity: never one made up from the account or host name.
+	useConfigOnly = true
+[credential "https://github.com"]
+	# The empty entry drops any helper set before; only this one answers.
+	helper =
+	helper = {{ agent_host_libexec_dir }}/git-credential-grumpylab
+	useHttpPath = true
+[push]
+	default = simple

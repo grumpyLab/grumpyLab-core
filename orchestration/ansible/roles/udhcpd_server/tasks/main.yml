@@ -1,0 +1,38 @@
+---
+- name: Merge udhcpd profile with base settings
+  ansible.builtin.set_fact:
+    udhcpd_effective_config: "{{ udhcpd_settings | combine(udhcpd_profiles.get(udhcpd_profile, {}), recursive=True) }}"
+  when: udhcpd_manage | bool
+
+- name: Install udhcpd package
+  ansible.builtin.package:
+    name: "{{ udhcpd_package_name }}"
+    state: present
+  when: udhcpd_manage | bool
+
+- name: Manage /etc/default/udhcpd
+  ansible.builtin.template:
+    src: udhcpd.default.j2
+    dest: /etc/default/udhcpd
+    owner: root
+    group: root
+    mode: "0644"
+  when: udhcpd_manage | bool
+  notify: Restart udhcpd
+
+- name: Manage /etc/udhcpd.conf
+  ansible.builtin.template:
+    src: udhcpd.conf.j2
+    dest: /etc/udhcpd.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: udhcpd_manage | bool
+  notify: Restart udhcpd
+
+- name: Ensure udhcpd service state
+  ansible.builtin.service:
+    name: "{{ udhcpd_service_name }}"
+    state: "{{ 'started' if udhcpd_effective_config.enabled | bool else 'stopped' }}"
+    enabled: "{{ udhcpd_effective_config.enabled | bool }}"
+  when: udhcpd_manage | bool

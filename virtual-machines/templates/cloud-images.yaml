@@ -1,0 +1,178 @@
+---
+# Cloud image catalog (schema 2): what each Proxmox cloud template is built
+# from and how. It holds no VMIDs, storage, networks, or node names; those are
+# placement decisions in metadata/config/private/proxmox-templates.yaml. Each
+# image's `vmid_slot` is only the image digit of its template VMIDs.
+#
+# Read by scripts/cloud_images.py (pve-template CLI, config validation).
+# Naming, tags, and the template lifecycle are specified in
+# docs/technical-specification.md#cloud-template-lifecycle.
+#
+# Source resolution: the resolver lists `index_url`, keeps entries whose
+# href fully matches `match` (named groups become fields), picks the newest by
+# `version_fields` (natural sort), or the entry equal to `pin` when set, then
+# expands `image_path` and `checksums_path` with those fields ({match} is the
+# whole matched href). The checksum file is verified against `signature`
+# before its digest is trusted; Proxmox then downloads the image itself and
+# checks it against that digest.
+#
+# DISCOVER markers are facts that must be confirmed out of band before the
+# first build.
+schema_version: 2
+
+images:
+  - id: debian-13
+    # I in template VMID 9NIG (docs/technical-specification.md#vmid-allocation-policy).
+    vmid_slot: 0
+    enabled: true
+    description: Debian 13 (trixie) generic cloud image
+    os_family: debian
+    release: "13"
+    arch: x86_64
+    source:
+      index_url: https://cloud.debian.org/images/cloud/trixie/
+      match: '(?P<build>[0-9]{8}-[0-9]+)/'
+      version_fields: [build]
+      pin: null
+      image_path: '{build}/debian-13-genericcloud-amd64-{build}.qcow2'
+      checksums_path: '{build}/SHA512SUMS'
+      checksum_algorithm: sha512
+      image_format: qcow2
+      # Debian publishes no signature for cloud image checksums (checked
+      # 2026-12-08: the build directory has only SHA512SUMS).
+      signature:
+        type: none
+        unsigned_reason: >-
+          No vendor signature published for cloud image checksums; integrity
+          relies on HTTPS to cloud.debian.org plus the Proxmox-side digest check.
+    guest:
+      default_user: debian
+      ostype: l26
+      bios: seabios
+      machine: q35
+      cpu: x86-64-v2-AES
+      scsihw: virtio-scsi-single
+      citype: nocloud
+      serial_console: true
+    provision:
+      package_manager: apt
+      packages: [qemu-guest-agent, cloud-guest-utils]
+      services: [qemu-guest-agent]
+      upgrade: true
+    defaults:
+      cores: 2
+      memory_mib: 2048
+      disk_gib: 20
+
+  - id: rocky-9
+    vmid_slot: 1
+    enabled: true
+    description: Rocky Linux 9 GenericCloud Base image (RHEL-compatible)
+    os_family: rhel
+    release: "9"
+    arch: x86_64
+    source:
+      index_url: https://dl.rockylinux.org/pub/rocky/9/images/x86_64/
+      match: 'Rocky-9-GenericCloud-Base-(?P<version>9\.[0-9]+)-(?P<build>[0-9]{8}\.[0-9]+)\.x86_64\.qcow2'
+      version_fields: [version, build]
+      pin: null
+      image_path: '{match}'
+      checksums_path: '{match}.CHECKSUM'
+      checksum_algorithm: sha256
+      image_format: qcow2
+      # Each CHECKSUM file has a detached signature by the Rocky 9 release key
+      # (verified 2026-12-08; see keys/README.md).
+      signature:
+        type: gpg-detached
+        path: '{match}.CHECKSUM.asc'
+        keyring: rocky-9-release.asc
+        fingerprints: [21CB256AE16FC54C6E652949702D426D350D275D]
+    guest:
+      default_user: rocky
+      ostype: l26
+      bios: seabios
+      machine: q35
+      cpu: x86-64-v2-AES
+      scsihw: virtio-scsi-single
+      citype: nocloud
+      serial_console: true
+    provision:
+      package_manager: dnf
+      packages: [qemu-guest-agent, cloud-utils-growpart]
+      services: [qemu-guest-agent]
+      upgrade: true
+    defaults:
+      cores: 2
+      memory_mib: 2048
+      disk_gib: 20
+
+  # Derived image: cloned from the base image's `current` template, then
+  # converted by `build_playbook`. Used for the nested agent sandbox host.
+  - id: pve-9
+    vmid_slot: 2
+    enabled: true
+    description: Proxmox VE 9 on Debian 13, for nested sandbox hosts
+    os_family: debian
+    release: "9"
+    arch: x86_64
+    base: debian-13
+    build_playbook: orchestration/ansible/playbooks/build-pve-template.yml
+    guest:
+      # Nested virtualization needs the host CPU model.
+      cpu: host
+    provision:
+      package_manager: apt
+      packages: []
+      # pve-cluster and pveproxy running on a test clone show it rebuilt its
+      # cluster database and node certificates on first boot.
+      services: [qemu-guest-agent, pve-cluster, pveproxy]
+      # pve_host already did a full upgrade; a second pass after its cleanup
+      # could restart the removed cluster state.
+      upgrade: false
+    defaults:
+      cores: 4
+      memory_mib: 4096
+      disk_gib: 64
+
+  # Kept for a planned Podman VM (iac/terraform/environments/private);
+  # disabled until a target enables it in proxmox-templates.yaml.
+  - id: ubuntu-24.04
+    vmid_slot: 3
+    enabled: true
+    description: Ubuntu 24.04 LTS (noble) server cloud image
+    os_family: debian
+    release: "24.04"
+    arch: x86_64
+    source:
+      index_url: https://cloud-images.ubuntu.com/releases/noble/
+      match: 'release-(?P<build>[0-9]{8}(\.[0-9]+)?)/'
+      version_fields: [build]
+      pin: null
+      image_path: 'release-{build}/ubuntu-24.04-server-cloudimg-amd64.img'
+      checksums_path: 'release-{build}/SHA256SUMS'
+      checksum_algorithm: sha256
+      image_format: qcow2
+      # Canonical's "UEC Image Automatic Signing Key"; see keys/README.md.
+      signature:
+        type: gpg-detached
+        path: 'release-{build}/SHA256SUMS.gpg'
+        keyring: ubuntu-cloud-image.asc
+        fingerprints: [D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81]
+    guest:
+      default_user: ubuntu
+      ostype: l26
+      bios: seabios
+      machine: q35
+      cpu: x86-64-v2-AES
+      scsihw: virtio-scsi-single
+      citype: nocloud
+      serial_console: true
+    provision:
+      package_manager: apt
+      packages: [qemu-guest-agent]
+      services: [qemu-guest-agent]
+      upgrade: true
+    defaults:
+      cores: 2
+      memory_mib: 2048
+      disk_gib: 20

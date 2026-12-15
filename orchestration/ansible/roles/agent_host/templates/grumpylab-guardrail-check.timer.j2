@@ -1,0 +1,11 @@
+# {{ ansible_managed }} (agent_host role, tasks/guardrail-check.yml)
+[Unit]
+Description=Compare the guardrails with main after boot and every few hours
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec={{ agent_host_guardrail_check_every }}
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""The weekly Proxmox VE patch test on the sandbox host (docs/runbooks/test-proxmox-patches.md).
+
+  sandbox-patch-test [--urgent]   update the host, check it, and record the versions
+  sandbox-patch-test --steps      list the steps
+
+Run it as `make sandbox-host-patch-test`. It refuses while someone uses the host,
+and on a host that is due for its rebuild. The first failure stops it. A failure
+from the update on is a result too: it is recorded, and the host is rebuilt unless
+the cause was something else.
+
+--urgent is for an urgent security fix: real nodes may get the set after 24 hours
+instead of 7 days.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+import datetime as dt
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from checkout_paths import require_live, tree  # noqa: E402
+import patch_sets  # noqa: E402
+from proxmox_config import Config, ConfigError  # noqa: E402
+from sandbox_host import sandbox_host  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ".sandbox/patch-test.json"
+GUEST = "patch-test"
+IMAGE = "debian-13"
+PLAYBOOKS = "orchestration/ansible/playbooks"
+# The configuration's inventory, as make uses it (the grumpylab_config inventory plugin).
+INVENTORY = "orchestration/ansible/inventory.yml"
+
+
+@dataclass
+class Step:
+    name: str
+    what: str
+    commands: list[list[str]] = field(default_factory=list)
+    unchanged: bool = False  # the last command is an Ansible run that may change nothing
+
+
+def steps() -> list[Step]:
+    sandbox, template = [sys.executable, "scripts/sandbox"], [sys.executable, "scripts/pve-template"]
+
+    def play(name: str, *extra: str) -> list[str]:
+        return ["ansible-playbook", "-i", INVENTORY, f"{PLAYBOOKS}/{name}",
+                "-e", "sandbox_connect_user=agent-rw", *extra]
+
+    target = ["--target", "sandbox", "--image", IMAGE]
+    converge = play("converge-sandbox-host.yml", "-e", "agent_sudo_hours=")
+    return [
+        Step("check", "Nobody uses the host, and its outer firewall is as configured", [[*sandbox, "host-check", "--empty"]]),
+        Step("update", "Update every package and reboot", [play("patch-sandbox-host.yml")]),
+        Step("converge", "It converges, and a second run changes nothing", [converge, converge], unchanged=True),
+        Step("template", "Build, test and promote a template",
+             [[*template, "refresh", "--force", *target], [*template, "prune", *target]]),
+        Step("validate", "The checks of a Proxmox VE node, a template dump and restore, and the versions",
+             [play("validate-sandbox-host.yml", "-e", f"sandbox_patch_state_file={ROOT / STATE}")]),
+        Step("guest", "Create, use and remove a guest",
+             [[*sandbox, "up", GUEST, "--ttl", "1"], [*sandbox, "exec", f"sbx-{GUEST}", "--", "uname", "-a"],
+              [*sandbox, "down", GUEST]]),
+    ]
+
+
+def changes(output: str) -> int | None:
+    """The number of changed tasks in an Ansible recap, or None without a recap."""
+    found = re.findall(r"^\S+\s+: ok=\d+\s+changed=(\d+)", output, re.M)
+    return sum(map(int, found)) if found else None
+
+
+def run(command: list[str]) -> tuple[int, str]:
+    """Run it, showing and keeping its output."""
+    print("+ " + " ".join(command), flush=True)
+    process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True)
+    lines = []
+    for line in process.stdout or []:
+        print(line, end="", flush=True)
+        lines.append(line)
+    return process.wait(), "".join(lines)
+
+
+def run_step(step: Step, runner: Callable[[list[str]], tuple[int, str]]) -> bool:
+    output = ""
+    for command in step.commands:
+        code, output = runner(command)
+        if code:
+            return False
+    if step.unchanged and changes(output) != 0:
+        print(f"sandbox-patch-test: the second run was not clean (changed: {changes(output)})", file=sys.stderr)
+        return False
+    return True
+
+
+def main(argv: list[str], *, runner: Callable[[list[str]], tuple[int, str]] = run, host=None, root: Path = ROOT,
+         now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)) -> int:
+    parser = argparse.ArgumentParser(prog="sandbox-patch-test", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--urgent", action="store_true")
+    parser.add_argument("--steps", action="store_true")
+    args = parser.parse_args(argv)
+    if args.steps:
+        for step in steps():
+            print(f"{step.name:<10} {step.what}")
+        return 0
+    require_live(tree(root))
+    try:
+        host = host or sandbox_host(Config())
+        if host.now() >= host.rebuild_due:
+            print(f"sandbox-patch-test: {host.age_warning()}", file=sys.stderr)
+            return 1
+    except (ConfigError, RuntimeError, OSError) as exc:
+        print(f"sandbox-patch-test: {exc}", file=sys.stderr)
+        return 2
+    state_file = root / STATE
+    state_file.parent.mkdir(exist_ok=True)
+    state_file.unlink(missing_ok=True)
+    failed = None
+    for step in steps():
+        print(f"\n== {step.name}: {step.what}", flush=True)
+        if not run_step(step, runner):
+            if step.name == "check":
+                print("sandbox-patch-test: not started; nothing was changed or recorded", file=sys.stderr)
+                return 1
+            failed = step.name
+            break
+    state = json.loads(state_file.read_text()) if state_file.exists() else None
+    record = patch_sets.build(now(), host=host.name, urgent=args.urgent, failed_step=failed, state=state,
+                              previous=patch_sets.newest_passed(tree(root)))
+    path = patch_sets.write(tree(root), record)
+    print(f"\n{record['result']}: {path.relative_to(tree(root).config)}. Commit it in a pull request.")
+    if failed:
+        print(f"sandbox-patch-test: {failed} failed. If the update caused it, rebuild the host: "
+              "docs/runbooks/test-proxmox-patches.md#when-it-fails", file=sys.stderr)
+        return 1
+    print(f"Real nodes may get these versions from {record['production_from']}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

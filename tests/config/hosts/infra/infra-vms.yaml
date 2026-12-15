@@ -1,0 +1,30 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml;
+# a VM ID is 1000 + the last number of its address (technical specification, VMID allocation).
+---
+infra_vms:
+  - name: infra01
+    name_confirmed: true
+    fqdn: infra01.lab.example.net
+    roles: [dns-primary, ldap]
+    segment: primary
+    template_image: debian-13
+    pool: foundation
+    protection: true
+    node: node02
+    address: 192.0.2.53
+    vmid: 1053
+    size_class: small
+    datastore_id: local-lvm
+  - name: infra02
+    name_confirmed: true
+    fqdn: infra02.lab.example.net
+    roles: [dns-secondary, ldap]
+    segment: primary
+    template_image: debian-13
+    pool: foundation
+    protection: true
+    node: node03
+    address: 192.0.2.54
+    vmid: 1054
+    size_class: small
+    datastore_id: local-lvm

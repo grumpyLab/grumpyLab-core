@@ -1,0 +1,31 @@
+---
+# Checks of the sandbox host after an update, and its exact package versions. Part of
+# `make sandbox-host-patch-test` (docs/runbooks/test-proxmox-patches.md). It restores
+# a template to a spare VM ID and removes it again; it changes nothing else.
+- name: Load the sandbox configuration
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+  tasks:
+    - name: Add the sandbox host
+      ansible.builtin.import_tasks: tasks/sandbox-host-connection.yml
+
+- name: Run the checks of a Proxmox VE node
+  ansible.builtin.import_playbook: validate-proxmox.yml
+  vars:
+    proxmox_validate_hosts: agent_sandbox
+
+- name: Check the sandbox host after an update
+  hosts: agent_sandbox
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-templates.yaml') }}"
+  tasks:
+    - name: Run the checks
+      ansible.builtin.import_tasks: tasks/sandbox-host-patch-check.yml
+      vars:
+        sandbox_patch_copy_vmid: "{{ targets.sandbox.test_vmid_block.end }}"

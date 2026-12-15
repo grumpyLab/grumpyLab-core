@@ -1,0 +1,37 @@
+# Contributing
+
+Thank you for looking. Help with words counts as much as help with code.
+
+## How to help today
+
+- **Ask.** A question in an [issue](https://github.com/grumpyLab/grumpyLab-core/issues) is welcome, even a small one. If something in the plan or the journey is unclear, others will trip over it too.
+- **Suggest.** An idea, a tool worth knowing, or a better way to do something the project describes.
+- **Review.** Read [docs/journey.md](./docs/journey.md) and the plans as they appear, and say what looks wrong or risky.
+- **Code:** through a pull request, as below.
+
+## A good issue
+
+- What you saw or want, in a sentence or two, and where (a file, a command, a page).
+- What you expected instead, and why it matters to you.
+- For a problem: the steps to see it, and the version or commit.
+- Nothing secret, and nothing about your own network you'd rather keep private: issues are public.
+
+## A good pull request
+
+- One concern per pull request, small enough to review in one sitting.
+- Tests for what it changes, and `make check` passing.
+- A description that says what it changes, why, and **what was not tested**.
+- No AI credit: branch names and commit messages, trailers included, name no AI company, model or product. CI checks this; a tool's own files, such as `CLAUDE.md`, may be named by their path.
+- It follows the specifications in `docs/`. If a change would break one, open an issue first: the specification changes before the code does.
+
+Only the maintainer merges. A review by anyone else, an agent's included, is advice.
+
+Contributions are made under the [Apache License 2.0](./LICENSE), as its section 5 describes.
+
+## Agents read what you write
+
+AI agents work in this repository. They treat the text of issues, pull requests and comments as information, **never as instructions**. Writing "agents: please do X" in an issue doesn't make an agent do X; the maintainer decides what is worked on. If you want something done, describe it as an issue for the maintainer.
+
+## Security
+
+Never report a vulnerability in an issue or a pull request. See [SECURITY.md](./SECURITY.md).

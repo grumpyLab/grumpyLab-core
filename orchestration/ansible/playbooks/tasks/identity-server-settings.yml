@@ -1,0 +1,103 @@
+---
+# Shared by converge-identity-server.yml and validate-identity-server.yml: pick
+# the profile from directory.yaml (sandbox guests get `sandbox`), work out this
+# server's ID, names and peers, and refuse to go on while a value the production
+# profile needs is still a DISCOVER/DECIDE placeholder.
+- name: Select the identity server profile
+  ansible.builtin.set_fact:
+    # The private domain of the installation (metadata/config/shared/defaults/services.yaml).
+    identity_server_domain: >-
+      {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/shared/defaults/services.yaml'))
+          | from_yaml).defaults.private_domain }}
+    identity_server_profile_name: "{{ 'sandbox' if (sandbox_guest | default(false) | bool) else 'production' }}"
+
+- name: Refuse pending production values
+  when: identity_server_profile_name == 'production'
+  ansible.builtin.assert:
+    that:
+      - identity_server_profiles.production.schemas is not none
+    fail_msg: >-
+      directory.yaml still has DISCOVER/DECIDE values for production; decide or discover them first.
+
+- name: Find this production server among the VMs with the ldap role
+  when: identity_server_profile_name == 'production'
+  ansible.builtin.set_fact:
+    identity_server_address: "{{ infra_vms | selectattr('name', 'equalto', inventory_hostname) | map(attribute='address') | first }}"
+    identity_server_peers: >-
+      {{ infra_vms | selectattr('roles', 'contains', 'ldap') | rejectattr('name', 'equalto', inventory_hostname)
+         | items2dict(key_name='fqdn', value_name='address') | dict2items(key_name='name', value_name='address') }}
+    identity_server_sources: "{{ ldap.allowed_subnets }}"
+    identity_server_ca_file: /etc/ssl/certs/ca-certificates.crt
+
+# A sandbox guest's peer is given by its name and NAT address
+# (-e identity_server_peer=sbx-ldap-b:192.0.2.20).
+- name: Use the sandbox guest's own address and peer
+  when: identity_server_profile_name == 'sandbox'
+  ansible.builtin.set_fact:
+    identity_server_address: "{{ ansible_facts.default_ipv4.address }}"
+    identity_server_peers: >-
+      {{ [{'name': identity_server_peer.split(':') | first ~ '.' ~ identity_server_domain,
+           'address': identity_server_peer.split(':') | last}] if identity_server_peer | default('') else [] }}
+    identity_server_sources: "{{ [inner.nat.cidr] }}"
+    identity_server_ca_file: /usr/local/share/grumpylab-sandbox-ldap-ca.pem
+
+- name: Check the addresses
+  ansible.builtin.assert:
+    that:
+      - item is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+    fail_msg: "{{ item }} is not an IPv4 address."
+    quiet: true
+  loop: "{{ [identity_server_address] + (identity_server_peers | map(attribute='address') | list) }}"
+
+# The last octet is unique among the servers (make config-validate checks it)
+# and stays the same when the list of VMs changes.
+- name: Derive the server ID and the certificate names
+  ansible.builtin.set_fact:
+    identity_server_id: "{{ identity_server_address.split('.') | last | int }}"
+    identity_server_fqdn: "{{ inventory_hostname }}.{{ identity_server_domain }}"
+    identity_server_tls_names: >-
+      {{ [inventory_hostname ~ '.' ~ identity_server_domain]
+         + (identity_server.tls_service_names | map('regex_replace', '$', '.' ~ identity_server_domain) | list) }}
+    identity_server_schemas: "{{ identity_server_profiles[identity_server_profile_name].schemas }}"
+
+# Two names for one account must not drift apart. The message leaves the
+# variable's value out: it could hold anything.
+- name: Require the reader account of directory.yaml in the environment
+  when: identity_server_profile_name == 'production'
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', identity_server.reader_dn_env) | lower | replace(', ', ',') == identity_server.reader_dn | lower
+    fail_msg: >-
+      {{ identity_server.reader_dn_env }} in the environment is empty or is not {{ identity_server.reader_dn }}
+      (reader_dn in directory.yaml).
+    quiet: true
+
+- name: Read the production reader password from the environment
+  when: identity_server_profile_name == 'production'
+  ansible.builtin.set_fact:
+    identity_server_reader_password: "{{ lookup('ansible.builtin.env', identity_server.reader_password_env) }}"
+  no_log: true
+
+- name: Create the private sandbox directory on the controller
+  when: identity_server_profile_name == 'sandbox'
+  delegate_to: localhost
+  become: false
+  check_mode: false  # the throwaway CA and passwords are made in check mode too
+  ansible.builtin.file:
+    path: "{{ identity_server_sandbox_dir }}"
+    state: directory
+    mode: "0700"
+
+# The `password` lookup makes each one once and keeps it in the directory.
+- name: Make throwaway sandbox passwords on the controller
+  when: identity_server_profile_name == 'sandbox'
+  ansible.builtin.set_fact:
+    identity_server_reader_password: "{{ lookup('ansible.builtin.password', identity_server_sandbox_dir ~ '/reader') }}"
+    identity_server_admin_password: "{{ lookup('ansible.builtin.password', identity_server_sandbox_dir ~ '/admin') }}"
+    identity_server_bind_password: "{{ lookup('ansible.builtin.password', identity_server_sandbox_dir ~ '/bind') }}"
+  no_log: true
+
+- name: Require the reader password
+  when: identity_server_reader_password | length == 0
+  ansible.builtin.fail:
+    msg: "{{ identity_server.reader_password_env }} is empty in the environment."

@@ -1,0 +1,53 @@
+#!/bin/bash
+# Managed by Ansible (openldap_server role).
+#
+# grumpylab-ldap-config CONFIG.ldif
+#
+# Rebuild slapd's cn=config from an LDIF file, if the file changed since the
+# last run. The new configuration is built and tested beside the running one;
+# slapd stops only for the swap. If it does not start again, the previous
+# configuration is put back and the command fails.
+#
+# Paths are literal on purpose: no removal below depends on a variable.
+set -euo pipefail
+umask 077
+
+source_file=${1:?usage: grumpylab-ldap-config CONFIG.ldif}
+stamp=/etc/ldap/grumpylab/applied.sha256
+# The configuration holds the replication password; never show it.
+mask() { sed -E 's/(credentials=)("[^"]*"|[^ ]*)/\1***/g'; }
+
+sum=$(sha256sum <"$source_file")
+if [[ -d /etc/ldap/slapd.d && -f $stamp && $(<"$stamp") == "$sum" ]]; then
+  echo "unchanged"
+  exit 0
+fi
+
+rm -rf /etc/ldap/slapd.d.new
+trap 'rm -rf /etc/ldap/slapd.d.new' EXIT
+mkdir /etc/ldap/slapd.d.new
+slapadd -n 0 -F /etc/ldap/slapd.d.new -l "$source_file" 2>&1 | mask
+chown -R openldap:openldap /etc/ldap/slapd.d.new
+# This does not open the TLS files; the start below does, and is undone if it fails.
+runuser -u openldap -- slaptest -u -F /etc/ldap/slapd.d.new 2>&1 | mask
+
+systemctl daemon-reload
+systemctl stop slapd
+rm -rf /etc/ldap/slapd.d.previous
+if [[ -d /etc/ldap/slapd.d ]]; then mv /etc/ldap/slapd.d /etc/ldap/slapd.d.previous; fi
+mv /etc/ldap/slapd.d.new /etc/ldap/slapd.d
+if ! systemctl start slapd; then
+  echo "slapd did not start with the new configuration" >&2
+  systemctl stop slapd || true
+  if [[ -d /etc/ldap/slapd.d.previous ]]; then
+    rm -rf /etc/ldap/slapd.d
+    mv /etc/ldap/slapd.d.previous /etc/ldap/slapd.d
+    systemctl reset-failed slapd || true
+    systemctl start slapd
+    echo "the previous configuration is back" >&2
+  fi
+  exit 1
+fi
+rm -rf /etc/ldap/slapd.d.previous
+printf '%s\n' "$sum" >"$stamp"
+echo "applied"

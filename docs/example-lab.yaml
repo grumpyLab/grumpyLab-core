@@ -1,0 +1,79 @@
+---
+# The invented lab that the core's documents use as their example (format 1).
+#
+# Written once, and never updated: a document that needs a role not listed here
+# asks for it on its ticket first. Each example name stands for one machine or
+# value only, in every document. Names are invented; domains are reserved for
+# documentation (RFC 2606); addresses are reserved for documentation (RFC 5737:
+# 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) or for benchmarking (RFC 2544:
+# 198.18.0.0/15), because the lab has more segments than RFC 5737 has networks.
+# None is used by any real network on the internet.
+#
+# An installation's configuration says which of its own machines each example
+# stands for (scripts/example_names.py writes that page). VMIDs follow the
+# numbering rule of the technical specification from the addresses below. Names
+# that the code derives itself, such as the directory's service names ldap<NN>,
+# are not listed: documents write them as the code makes them.
+format: 1
+title: The example lab
+entries:
+  # Domains
+  - {role: Public domain, example: example.net}
+  - {role: Lab domain, example: lab.example.net}
+
+  # Network segments, and the firewall pair's shared gateway address on each
+  - {role: Primary segment, example: 192.0.2.0/24}
+  - {role: File-services segment, example: 198.18.2.0/24}
+  - {role: Private segment, example: 203.0.113.0/24}
+  - {role: DMZ segment, example: 198.51.100.0/24}
+  - {role: IoT segment, example: 198.18.168.0/24}
+  - {role: Shared gateway on the primary segment, example: 192.0.2.1}
+  - {role: Shared gateway on the private segment, example: 203.0.113.1}
+  - {role: Shared gateway on the DMZ segment, example: 198.51.100.1}
+
+  # Firewalls
+  - {role: Firewall HA pair, example: fw01-ha}
+  - {role: Firewall node A, example: fw01a, address: 192.0.2.2}
+  - {role: Firewall node B, example: fw01b, address: 192.0.2.3}
+  - {role: Firewall pair on the file-services segment, example: fw01-fs, address: 198.18.2.1}
+
+  # Hypervisors and storage
+  - {role: Hypervisor node 1, example: node01, address: 192.0.2.11}
+  - {role: Hypervisor node 2, example: node02, address: 192.0.2.12}
+  - {role: Hypervisor node 3, example: node03, address: 192.0.2.13}
+  - {role: Storage appliance, example: nas01, address: 192.0.2.5}
+  - {role: Storage appliance on the file-services segment, example: nas01-fs, address: 198.18.2.5}
+  - {role: Shared NFS datastore of the hypervisors, example: nfs-nas01-vms}
+
+  # Access
+  - {role: Jump host, example: bastion01, address: 192.0.2.20}
+  - {role: Second jump host, example: bastion02, address: 192.0.2.21}
+  - {role: Agent host 1, example: workbench01, address: 192.0.2.61}
+  - {role: Agent host 2, example: workbench02, address: 192.0.2.62}
+  - {role: Agent sandbox host, example: testbed01, address: 192.0.2.70}
+
+  # DNS and identity
+  - {role: DNS and identity server 1, example: infra01, address: 192.0.2.53}
+  - {role: DNS and identity server 2, example: infra02, address: 192.0.2.54}
+  - {role: Older DNS and directory server 1, example: old-dns-a, address: 192.0.2.31}
+  - {role: Older DNS and directory server 2, example: old-dns-b, address: 192.0.2.32}
+  - {role: DNS server in the DMZ, example: dmz-dns01, address: 198.51.100.53}
+
+  # Workloads and services
+  - {role: Container host, example: app01, address: 203.0.113.42}
+  - {role: Kubernetes control-plane node, example: kube-cp01, address: 203.0.113.50}
+  - {role: Kubernetes worker node 1, example: kube-wk01, address: 203.0.113.51}
+  - {role: Kubernetes worker node 2, example: kube-wk02, address: 203.0.113.52}
+  - {role: Ingress host, example: ingress01, address: 203.0.113.60}
+  - {role: Automation server (Rundeck), example: automation01, address: 192.0.2.40}
+  - {role: Observability server, example: monitor01, address: 192.0.2.41}
+  - {role: Secrets server, example: vault01, address: 192.0.2.42}
+  - {role: Mail hub, example: mail01, address: 198.51.100.25}
+
+  # Accounts and people
+  - {role: Ansible's login on the hosts, example: deploy}
+  - {role: Directory account that clients bind with, example: service-bind}
+  - {role: Directory account that servers replicate with, example: directory-reader}
+  - {role: Older local administrator account, example: oldadmin}
+  - {role: The operator's name, example: Example Operator}
+  - {role: The operator's GitHub login, example: example-operator}

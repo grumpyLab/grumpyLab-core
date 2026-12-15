@@ -1,0 +1,4 @@
+# Managed by Ansible for UFW
+{% for key, value in ufw_sysctl.items() %}
+{{ key }}={{ value }}
+{% endfor %}

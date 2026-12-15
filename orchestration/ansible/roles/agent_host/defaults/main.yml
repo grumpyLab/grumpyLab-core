@@ -1,0 +1,126 @@
+---
+# Values for the real hosts: metadata/config/private/agent-hosts.yaml.
+agent_host_user: agent
+agent_host_uid: null
+agent_host_home: /home/agent
+# First subordinate ID for rootless containers, and how many. Far above the
+# ranges useradd hands out from 100000, so they cannot overlap.
+agent_host_subid_start: 1000000
+agent_host_subid_count: 65536
+
+# Public keys that may log in as the account, and optionally from where.
+agent_host_authorized_keys: []
+agent_host_key_sources: []
+# Everyone who may log in over SSH. Must include Ansible's own login.
+agent_host_ssh_users: []
+
+# Guest swap file in MiB, from the VM's size class.
+agent_host_swap_mb: 0
+agent_host_swap_file: /swapfile
+
+# Paths on the controller of the files that are installed root-owned: the guard,
+# the hook that names sessions, and the managed settings that call both.
+agent_host_guard_src: ""
+agent_host_session_title_src: ""
+agent_host_managed_settings_src: ""
+agent_host_guard_dir: /usr/local/lib/grumpylab
+agent_host_settings_dir: /etc/claude-code
+
+# GitHub access (tasks/credentials.yml; make agent-github-key installs the key).
+# With no organization, none of it is installed. The App's key is installed by
+# the operator, never by this role.
+agent_host_github_org: ""
+# The GitHub App of each host, by inventory name; no two hosts share one:
+# {host: {name: ..., app_id: ..., installation_id: ...}}. The name is the one in
+# github.com/apps/NAME. Both ids stay empty until the App exists.
+agent_host_github_apps: {}
+agent_host_github_api_url: https://api.github.com
+# The permissions each token is narrowed to. It reaches every repository that the
+# App is installed on.
+agent_host_github_permissions: {}
+# Git's name and address for the account, per host by inventory name:
+# {host: {name: ..., email: ...}}.
+agent_host_git_identities: {}
+# Checkouts under the account's home that get `origin` when they have none:
+# [{path: src/x, repository: x}].
+agent_host_github_checkouts: []
+agent_host_github_config_dir: /etc/grumpylab/github-app
+agent_host_github_key_dir: /etc/grumpylab/github-app-key
+agent_host_github_token_dir: /run/grumpylab-agent/github
+agent_host_libexec_dir: /usr/local/libexec/grumpylab
+
+# Secrets from the agents project (tasks/secrets.yml).
+# With no project id, none of it is installed. The token is installed by the
+# operator (playbooks/install-agent-secrets-token.yml), never by this role.
+agent_host_secrets_project_id: ""
+# The keys the project holds: the catalog's agents keys. The playbook fills it.
+agent_host_secrets_keys: []
+agent_host_secrets_config_dir: /etc/grumpylab/agent-secrets
+agent_host_secrets_token_dir: /etc/grumpylab/agent-secrets-token
+agent_host_secrets_dir: /run/grumpylab-agent/secrets
+# The one replaceable part: a command that prints the project's secrets as JSON.
+agent_host_secrets_source: "{{ agent_host_libexec_dir }}/grumpylab-agent-secrets-bws"
+# The same release and checksums as the toolbox's Containerfile.
+agent_host_bws_version: 1.0.0
+agent_host_bws_sha256:
+  x86_64: 9077fb7b336a62abc8194728fea8753afad8b0baa3a18723fc05fc02fdb53568
+  aarch64: 20a3dcb9e3ce7716a1dc3c0e1c76cea9d5e2bf75094cbb5aad54ced4304929cb
+
+# The scheduled guardrail check (tasks/guardrail-check.yml): the repository whose
+# main holds the guardrails, as ORG/REPO, and the managed settings' path in it.
+# Without a repository it is not installed. It needs the GitHub access above.
+agent_host_guardrail_repository: ""
+agent_host_guardrail_settings_path: ""
+agent_host_guardrail_check_every: 6h
+
+# What starts again after a reboot (tasks/autostart.yml): the toolbox container
+# and Remote Control in server mode, as the account's user services. Off by default.
+agent_host_autostart_toolbox: false
+agent_host_autostart_remote_control: false
+agent_host_toolbox_container: grumpylab-bootstrap-toolbox
+# The checkout, under the account's home, where Remote Control opens sessions.
+agent_host_remote_control_dir: "{{ (agent_host_github_checkouts | first).path if agent_host_github_checkouts else '' }}"
+_agent_host_autostart:
+  - {unit: grumpylab-toolbox.service, enabled: "{{ agent_host_autostart_toolbox | bool }}"}
+  - {unit: grumpylab-remote-control.service, enabled: "{{ agent_host_autostart_remote_control | bool }}"}
+
+agent_host_claude_channel: stable
+agent_host_claude_url: https://downloads.claude.ai/claude-code-releases
+
+agent_host_packages:
+  # Sessions and repository work
+  - tmux
+  - git
+  - gh
+  - make
+  - jq
+  - rsync
+  - python3
+  - python3-venv
+  # The toolbox, in rootless Podman
+  - podman
+  - podman-compose
+  - uidmap
+  - passt
+  - dbus-user-session
+  # Lets Ansible become the account from its own unprivileged login
+  - acl
+  # Checks the signature on Claude Code's release manifest
+  - gpg
+  - gpgv
+  # Signs the GitHub App's request for a token (tasks/credentials.yml)
+  - python3-cryptography
+
+# An agent host must keep working while the directory and the file server are down.
+agent_host_forbidden_packages:
+  - nslcd
+  - sssd
+  - sssd-common
+  - libnss-ldap
+  - libnss-ldapd
+  - libnss-sss
+  - libpam-ldap
+  - libpam-ldapd
+  - autofs
+  - nfs-common
+  - nfs-kernel-server

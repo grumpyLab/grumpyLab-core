@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Run Terraform for the private root with config-derived credentials.
+
+  private-tf init|validate|plan [terraform args]
+  private-tf apply <saved-plan>
+
+Reads the provider node and identity from
+metadata/config/private/terraform-private.yaml (and proxmox-access.yaml),
+then runs terraform in iac/terraform/environments/private of the configuration
+tree (scripts/checkout_paths.py; an example configuration is refused) with:
+  TF_VAR_core_dir                  the core checkout relative to that root, for
+                                   the modules' source (every command)
+  TF_VAR_proxmox_api_token_secret  from the identity's secret_env
+                                   (TERRAFORM_TOKEN_SECRET_<NODE>)
+  TF_VAR_node_token_secrets        map of node -> token secret for the other
+                                   nodes in the root's local.vm_nodes, each
+                                   from that node's identity secret_env
+                                   (TERRAFORM_TOKEN_SECRET_<NODE> of each)
+  TF_VAR_ssh_public_key            required in the environment
+  SSL_CERT_FILE                    a temporary bundle of the pinned API CAs of
+                                   provider_node and the vm_nodes (plan/apply),
+                                   removed once terraform exits
+Secret values travel only in the environment, never in arguments or output.
+It refuses to run while a terraform.tfvars exists in the root: Terraform loads
+that file automatically and its values beat TF_VAR_* from the environment.
+`apply` accepts only a saved plan, shows its changes, and requires the operator
+to type `apply grumpyLab` at /dev/tty. It is denied to agents by the
+agent-guard hook and the .claude/settings.json backstop.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from proxmox_config import Config, ConfigError, load_yaml, token_secret  # noqa: E402
+except ModuleNotFoundError as exc:  # host Python without the toolbox's packages
+    print(f"private-tf: {exc}; run it in the toolbox: scripts/toolbox make tf-plan-private", file=sys.stderr)
+    sys.exit(2)
+
+from checkout_paths import ConfigError as LookupFailed, core_dir_from, require_live, tree  # noqa: E402
+
+TF_REL = "iac/terraform/environments/private"
+# The root in the live configuration tree; main() sets it before terraform runs.
+TF_DIR: Path | None = None
+SETTINGS = "metadata/config/private/terraform-private.yaml"
+# Only the repository's pinned CA files may enter the bundle; never the system store.
+CA_DIR = "metadata/config/private/proxmox/ca"
+OFFLINE = {"init", "validate", "fmt"}
+# Exactly this text, at the terminal. It names no node, so it is the same everywhere.
+APPLY_CONFIRMATION = "apply grumpyLab"
+APPLY_TTY_ERROR = (
+    "apply needs an interactive terminal; it cannot be confirmed from a pipe "
+    "or by an agent"
+)
+VM_NODES = re.compile(r"(?m)^[ \t]*vm_nodes[ \t]*=[ \t]*toset\(\[([^\]]*)\]\)")
+NODE_NAME = re.compile(r'"([a-z0-9][a-z0-9-]*)"')
+
+
+def vm_nodes(config: Config) -> list[str]:
+    """The private root's local.vm_nodes (vms.tf), the nodes whose VMs may be planned."""
+    path = config.tree / TF_REL / "vms.tf"
+    if not path.exists():
+        raise ConfigError(f"missing {TF_REL}/vms.tf")
+    found = VM_NODES.findall(path.read_text())
+    if len(found) != 1:
+        raise ConfigError(f"{TF_REL}/vms.tf: expected one `vm_nodes = toset([...])`")
+    nodes = []
+    for item in (part.strip() for part in found[0].split(",")):
+        if not item:
+            continue
+        match = NODE_NAME.fullmatch(item)
+        if not match:
+            raise ConfigError(f"{TF_REL}/vms.tf: vm_nodes entry {item!r} is not a quoted node name")
+        nodes.append(match.group(1))
+    return nodes
+
+
+def pinned_ca(config: Config, node: str) -> Path:
+    """The node's pinned API CA; it must be a repository file under CA_DIR."""
+    ca_file = config.hypervisor(node).get("api_ca_file")
+    pinned_dir = (config.tree / CA_DIR).resolve()
+    path = (config.tree / ca_file).resolve() if ca_file else None
+    if not path or not path.is_file():
+        raise ConfigError(f"pinned CA missing for {node}: {ca_file}")
+    if path.parent != pinned_dir:
+        raise ConfigError(f"pinned CA for {node} is not under {CA_DIR}: {ca_file}")
+    return path
+
+
+def credentials(
+    config: Config, environ: dict[str, str]
+) -> tuple[str, dict[str, str], list[Path]]:
+    """Environment additions and pinned CA files for plan/apply.
+
+    Covers provider_node and every node in the root's local.vm_nodes. Raises
+    ConfigError (naming a missing key, never a value) when anything is missing.
+    """
+    settings = load_yaml(config.tree / SETTINGS)
+    node = settings.get("provider_node")
+    if not node:
+        raise ConfigError(f"{SETTINGS}: provider_node is not set")
+    identity_name = settings.get("identity") or "terraform"
+    nodes = [node] + [n for n in vm_nodes(config) if n != node]
+    ca_files = [pinned_ca(config, n) for n in nodes]
+    identity = config.identity(node, identity_name)
+    node_secrets = {}
+    for other in nodes[1:]:
+        try:
+            other_identity = config.identity(other, identity_name)
+        except ConfigError:
+            raise ConfigError(
+                f"{other} is in local.vm_nodes but proxmox-access.yaml has no "
+                f"{identity_name!r} identity for it"
+            ) from None
+        node_secrets[other] = token_secret(other_identity, environ)
+    key = environ.get("TF_VAR_ssh_public_key", "").strip()
+    if not key:
+        raise ConfigError("TF_VAR_ssh_public_key is not set")
+    return node, {
+        "TF_VAR_proxmox_api_token_secret": token_secret(identity, environ),
+        # Always set, so a stale map in the caller's environment never reaches the root.
+        "TF_VAR_node_token_secrets": json.dumps(node_secrets, sort_keys=True),
+    }, ca_files
+
+
+def _remove_when_released(path: str) -> None:
+    """Remove `path` once every holder of a pipe's write end has exited.
+
+    The write end stays open (inheritable) in this process and, across exec,
+    in terraform; a forked watcher holds the read end and removes the file at
+    end of file, however the run ends (return, error, exec'd terraform exits).
+    """
+    read_end, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # watcher
+        try:
+            # Hold nothing of the caller's (terminal, pipes) but the read end.
+            devnull = os.open(os.devnull, os.O_RDWR)
+            for std in (0, 1, 2):
+                os.dup2(devnull, std)
+            max_fd = os.sysconf("SC_OPEN_MAX") if hasattr(os, "sysconf") else 1024
+            os.closerange(3, read_end)
+            os.closerange(read_end + 1, max(max_fd, read_end + 2))
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+                signal.signal(sig, signal.SIG_IGN)
+            while os.read(read_end, 1):
+                pass
+        finally:
+            try:
+                os.unlink(path)
+            finally:
+                os._exit(0)
+    os.close(read_end)
+    os.set_inheritable(write_end, True)
+
+
+def ca_bundle(ca_files: list[Path]) -> str:
+    """Write the pinned CAs to a private temporary bundle, removed when the run ends."""
+    fd, path = tempfile.mkstemp(prefix="private-tf-ca-", suffix=".pem")  # mode 0600
+    try:
+        with os.fdopen(fd, "wb") as bundle:
+            for ca_file in ca_files:
+                data = ca_file.read_bytes()
+                bundle.write(data if data.endswith(b"\n") else data + b"\n")
+    except BaseException:
+        os.unlink(path)
+        raise
+    _remove_when_released(path)
+    return path
+
+
+def _contains_foundation_pool(value: object) -> bool:
+    if isinstance(value, dict):
+        if any(
+            value.get(key) == "foundation"
+            for key in ("pool", "pool_id", "pool_name")
+        ):
+            return True
+        return any(_contains_foundation_pool(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_foundation_pool(item) for item in value)
+    return False
+
+
+def _plan_summary(plan: object) -> tuple[dict[str, int], bool]:
+    if not isinstance(plan, dict) or not isinstance(plan.get("resource_changes"), list):
+        raise ValueError("missing resource_changes")
+
+    counts = {"create": 0, "update": 0, "delete": 0, "replace": 0}
+    foundation_change = False
+    for resource in plan["resource_changes"]:
+        if not isinstance(resource, dict) or not isinstance(resource.get("change"), dict):
+            raise ValueError("invalid resource change")
+        change = resource["change"]
+        actions = change.get("actions")
+        if not isinstance(actions, list) or not all(isinstance(action, str) for action in actions):
+            raise ValueError("invalid resource actions")
+        if "create" in actions and "delete" in actions:
+            counts["replace"] += 1
+        else:
+            if "create" in actions:
+                counts["create"] += 1
+            if "update" in actions:
+                counts["update"] += 1
+            if "delete" in actions:
+                counts["delete"] += 1
+
+        changed = any(action not in {"no-op", "read"} for action in actions)
+        if changed and (
+            _contains_foundation_pool(change.get("before"))
+            or _contains_foundation_pool(change.get("after"))
+        ):
+            foundation_change = True
+    return counts, foundation_change
+
+
+def _terraform_show(
+    args: list[str], env: dict[str, str], description: str
+) -> str | None:
+    try:
+        result = subprocess.run(args, env=env, capture_output=True, text=True)
+    except OSError as exc:
+        print(f"private-tf: could not run terraform show: {exc}", file=sys.stderr)
+        return None
+    if result.returncode != 0:
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+            if not result.stderr.endswith("\n"):
+                sys.stderr.write("\n")
+        print(
+            f"private-tf: terraform show {description} failed; apply cancelled",
+            file=sys.stderr,
+        )
+        return None
+    return result.stdout
+
+
+def _apply_saved_plan(
+    plan_file: str, env: dict[str, str], tty_path: str
+) -> int:
+    show_args = ["terraform", f"-chdir={TF_DIR}", "show", "-no-color", plan_file]
+    plan_output = _terraform_show(show_args, env, "output")
+    if plan_output is None:
+        return 2
+    sys.stdout.write(plan_output)
+    if plan_output and not plan_output.endswith("\n"):
+        sys.stdout.write("\n")
+
+    json_args = ["terraform", f"-chdir={TF_DIR}", "show", "-json", plan_file]
+    plan_json = _terraform_show(json_args, env, "JSON output")
+    if plan_json is None:
+        return 2
+    try:
+        counts, foundation_change = _plan_summary(json.loads(plan_json))
+    except (json.JSONDecodeError, ValueError):
+        print("private-tf: could not summarize the saved plan; apply cancelled", file=sys.stderr)
+        return 2
+
+    print(
+        "Plan summary: "
+        f"create={counts['create']} update={counts['update']} "
+        f"delete={counts['delete']} replace={counts['replace']}"
+    )
+    warnings = []
+    if counts["delete"] or counts["replace"]:
+        warnings.append("delete or replace changes")
+    if foundation_change:
+        warnings.append("changes to pool foundation")
+    if warnings:
+        print(f"WARNING: plan includes {' and '.join(warnings)}")
+    sys.stdout.flush()
+
+    try:
+        # A terminal is not seekable, so it cannot be opened "r+"; open it
+        # for reading first (fails closed if absent), then for writing.
+        with open(tty_path, "r", encoding="utf-8") as terminal_in, open(
+            tty_path, "w", encoding="utf-8"
+        ) as terminal_out:
+            # Only a line typed after the prompt counts: drop anything typed or
+            # written to the terminal before it, then ask. Dropping it after the
+            # prompt could lose an answer typed right after the prompt appears.
+            # Not a terminal: fail closed.
+            termios.tcflush(terminal_in.fileno(), termios.TCIFLUSH)
+            terminal_out.write(f"Type '{APPLY_CONFIRMATION}' to apply this plan: ")
+            terminal_out.flush()
+            answer = terminal_in.readline()
+    except (OSError, termios.error):
+        print(APPLY_TTY_ERROR, file=sys.stderr)
+        return 2
+
+    if answer.rstrip("\r\n") != APPLY_CONFIRMATION:
+        print("not applied", file=sys.stderr)
+        return 1
+
+    args = ["terraform", f"-chdir={TF_DIR}", "apply", "-input=false", plan_file]
+    os.execvpe("terraform", args, env)
+    return 0
+
+
+def root_dir() -> Path:
+    """The private root in the configuration tree; an example configuration is refused."""
+    live = tree()
+    require_live(live)
+    return live / TF_REL
+
+
+def main(argv: list[str], *, tty_path: str = "/dev/tty") -> int:
+    global TF_DIR
+    if not argv or argv[0] not in {"init", "validate", "plan", "apply"}:
+        print(__doc__, file=sys.stderr)
+        return 2
+    command = argv[0]
+    if command == "apply" and (
+        len(argv) != 2 or not argv[1] or argv[1].startswith("-")
+    ):
+        print("private-tf: apply requires exactly one saved plan file", file=sys.stderr)
+        return 2
+    if not shutil.which("terraform"):
+        print("private-tf: terraform is not on PATH; run it in the toolbox: "
+              f"scripts/toolbox make tf-{command}-private", file=sys.stderr)
+        return 2
+    env = dict(os.environ)
+    try:
+        TF_DIR = root_dir()
+        # Always set, so a value from the caller's environment never reaches the root.
+        env["TF_VAR_core_dir"] = core_dir_from(TF_DIR)
+    except LookupFailed as exc:
+        print(f"private-tf: {exc.message}", file=sys.stderr)
+        return 2
+    try:
+        if (TF_DIR / "terraform.tfvars").exists():
+            raise ConfigError(f"{TF_DIR / 'terraform.tfvars'} exists and would override the token from "
+                              "the environment; move it aside")
+        if command not in OFFLINE:
+            _, additions, ca_files = credentials(Config(), env)
+            additions["SSL_CERT_FILE"] = ca_bundle(ca_files)
+            env.update(additions)
+    except ConfigError as exc:
+        print(f"private-tf: {exc}", file=sys.stderr)
+        return 2
+    if command == "apply":
+        return _apply_saved_plan(argv[1], env, tty_path)
+    args = ["terraform", f"-chdir={TF_DIR}", command, *argv[1:]]
+    if command in {"init", "plan", "apply"}:
+        args += ["-input=false"]
+    os.execvpe("terraform", args, env)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,0 +1,151 @@
+---
+# Sandbox rehearsal of the VM path of make agent-access-sudo-grant: the tasks of
+# agent-rw-sudo.yml, run through Ansible with become, on a disposable sandbox
+# guest. It checks the grant, its end time, that the expiry removes sudo by
+# itself, that a grant survives a reboot, and the revoke:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-agent-rw-sudo.yml --group sandbox_guests'
+# test-agent-access-sudo.yml covers the script itself (dry run, the role over
+# it, a missed expiry); this covers the way Ansible runs it.
+- name: Rehearse the agent-rw sudo grant through Ansible on a sandbox guest
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+  vars:
+    rehearsal_account: "{{ agent_access_accounts | selectattr('role', 'equalto', 'rw') | first }}"
+    rehearsal_user: "{{ rehearsal_account.user }}"
+    rehearsal_unit: "grumpylab-{{ rehearsal_user }}-sudo-expiry"
+    rehearsal_sudoers: "/etc/sudoers.d/90-grumpylab-{{ rehearsal_user }}"
+    agent_access_user: "{{ rehearsal_user }}"
+    agent_access_role: rw
+    agent_access_uid: "{{ rehearsal_account.uid }}"
+    agent_access_gid: "{{ rehearsal_account.gid }}"
+    agent_access_public_keys: ["{{ rehearsal_key.content | b64decode | trim }}"]
+    agent_access_key_sources: [192.0.2.1]  # documentation address: the key is never used
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Create a throwaway public key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -f, /root/rehearsal]
+        creates: /root/rehearsal
+
+    - name: Read the throwaway public key
+      ansible.builtin.slurp:
+        src: /root/rehearsal.pub
+      register: rehearsal_key
+
+    - name: Create the account with the role, without sudo
+      ansible.builtin.include_role:
+        name: agent_access
+      vars:
+        agent_access_sudo_hours: 0
+
+    - name: Check the account has no sudo yet
+      ansible.builtin.command:
+        argv: &use_sudo [runuser, -u, "{{ rehearsal_user }}", --, sudo, -n, id, -u]
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.rc == 0
+
+    - name: Dry-run a grant
+      ansible.builtin.include_tasks: tasks/agent-rw-sudo-run.yml
+      vars:
+        agent_rw_sudo_args: [--hours, "1", --dry-run]
+
+    - name: Look for a sudoers file left by the dry run
+      ansible.builtin.stat:
+        path: "{{ rehearsal_sudoers }}"
+      register: rehearsal_file
+      failed_when: rehearsal_file.stat.exists
+
+    - name: Grant sudo for one hour
+      ansible.builtin.include_tasks: tasks/agent-rw-sudo-run.yml
+      vars:
+        agent_rw_sudo_args: [--hours, "1"]
+
+    - name: Check the grant printed its end
+      ansible.builtin.assert:
+        that: "agent_rw_sudo_result.stdout is search('expires: [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}')"
+
+    - name: Check sudo works
+      ansible.builtin.command:
+        argv: *use_sudo
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.stdout != '0'
+
+    - name: Check the timer ends the grant about one hour from now
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          next="$(systemctl show --property=NextElapseUSecRealtime --value {{ rehearsal_unit }}.timer)"
+          left=$(( $(date -d "$next" +%s) - $(date +%s) ))
+          echo "$left"
+          (( left > 3300 && left <= 3600 ))
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Reboot with the grant running
+      ansible.builtin.reboot:
+        reboot_timeout: 300
+
+    - name: Check the timer still runs after the reboot
+      ansible.builtin.command:
+        argv: [systemctl, is-active, "{{ rehearsal_unit }}.timer"]
+      changed_when: false
+
+    - name: Check sudo still works after the reboot
+      ansible.builtin.command:
+        argv: *use_sudo
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.stdout != '0'
+
+    # The timer starts this service at the end; starting it now is the expiry
+    # without waiting an hour. test-agent-access-sudo.yml waits for a real one.
+    - name: Run the expiry now
+      ansible.builtin.systemd_service:
+        name: "{{ rehearsal_unit }}.service"
+        state: started
+      changed_when: true
+
+    - name: Check the expiry removed the sudoers file
+      ansible.builtin.stat:
+        path: "{{ rehearsal_sudoers }}"
+      register: rehearsal_file
+      failed_when: rehearsal_file.stat.exists
+
+    - name: Check sudo is gone after the expiry
+      ansible.builtin.command:
+        argv: *use_sudo
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.rc == 0
+
+    - name: Grant again, then revoke
+      ansible.builtin.include_tasks: tasks/agent-rw-sudo-run.yml
+      vars:
+        agent_rw_sudo_args: "{{ item }}"
+      loop: [[--hours, "2"], [--revoke]]
+
+    - name: Look for files left by the revoke
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ rehearsal_sudoers }}"
+        - "/etc/systemd/system/{{ rehearsal_unit }}.service"
+        - "/etc/systemd/system/{{ rehearsal_unit }}.timer"
+      register: rehearsal_revoked_files
+      failed_when: rehearsal_revoked_files.stat.exists
+
+    - name: Check sudo is gone after the revoke
+      ansible.builtin.command:
+        argv: *use_sudo
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.rc == 0

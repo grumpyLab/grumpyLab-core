@@ -1,0 +1,18 @@
+---
+udhcpd_manage: false
+udhcpd_package_name: udhcpd
+udhcpd_service_name: udhcpd
+udhcpd_profile: "{{ inventory_hostname }}"
+udhcpd_profiles: {}
+udhcpd_settings:
+  enabled: true
+  interface: ens18
+  range_start: 192.0.2.170
+  range_end: 192.0.2.179
+  dns_servers: []
+  router: 192.0.2.1
+  subnet_mask: 255.255.255.0
+  domain: lab.example.net
+  lease_seconds: 43200
+  static_leases: []
+  opts: -S

@@ -1,0 +1,309 @@
+"""Template replication: copy a source target's `current` templates to a replicated target.
+
+The template pipeline's rules: a replicated target gets its source's tested
+template by dump and restore, never by a native build; only the source's
+`current` template is copied, as Tier 2; the copy is tagged
+`from-<node>-<vmid>`; and on the target it gets a quick boot check, not the
+full test suite, which runs only on the source:
+
+1. dump the source's `current` template onto the transfer storage that both
+   nodes mount (vzdump, with the source's identity);
+2. restore it into the target's block as a `candidate` and verify that its
+   `sha-` tag and digest match the source;
+3. boot check: full-clone it, start the clone with cloud-init `ip=dhcp`, and
+   pass when the guest agent answers; the clone is always destroyed;
+4. promote it, retiring the target's previous `current`.
+
+The dump is deleted from the transfer storage whether or not the restore
+worked. Live behaviour is UNVERIFIED until the first replication; unit tests
+use a fake API.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import datetime as dt
+import ipaddress
+import re
+from typing import Callable
+
+import cloud_images as ci
+from pve_templates import Outcome, TemplateService, TemplateVm
+
+
+@dataclass
+class ReplicaItem:
+    image_id: str
+    action: str  # replicate | resume | skip | blocked
+    reason: str
+    source: TemplateVm | None = None
+    existing: TemplateVm | None = None  # the target's copy, for resume and skip
+    base: TemplateVm | None = None  # the target's base for a derived image
+
+
+def origin_tag(node: str, vmid: int) -> str:
+    """Provenance tag of a replicated template: the node and VMID it was copied from."""
+    return ci.tag_safe(f"from-{node}-{vmid}")
+
+
+def _first_line(exc: Exception) -> str:
+    return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+
+
+class Replicator:
+    """Replicates templates from `source` (a building target) to `target` (a replicated one)."""
+
+    def __init__(self, source: TemplateService, target: TemplateService, *,
+                 log: Callable[[str], None] = print, now: Callable[[], float] | None = None):
+        if not target.target.replica:
+            raise ValueError(f"target {target.target.name} is not a replicated target (no source)")
+        if target.target.source != source.target.name:
+            raise ValueError(f"target {target.target.name} replicates from {target.target.source}, "
+                             f"not {source.target.name}")
+        self.source = source
+        self.target = target
+        self.log = log
+        self.now = now or target.now
+
+    @property
+    def storage(self) -> str:
+        return self.target.target.transfer_storage or ""
+
+    # Plan --------------------------------------------------------------------
+
+    def plan(self, image_ids: list[str] | None = None, force: bool = False) -> list[ReplicaItem]:
+        """What each image needs: copy the source's `current`, finish an earlier copy, or nothing."""
+        items: list[ReplicaItem] = []
+        planned: dict[str, ReplicaItem] = {}
+        for image_id in self.target.ordered_images(image_ids):
+            item = self._plan_one(image_id, force, planned)
+            planned[image_id] = item
+            items.append(item)
+        return items
+
+    def _plan_one(self, image_id: str, force: bool, planned: dict[str, ReplicaItem]) -> ReplicaItem:
+        if image_id not in self.target.target.images:
+            return ReplicaItem(image_id, "blocked", f"not enabled on target {self.target.target.name}")
+        source = self.source.current(image_id)
+        if not source:
+            return ReplicaItem(image_id, "blocked", f"no current template on {self.source.target.name}")
+        if not source.sha:
+            return ReplicaItem(image_id, "blocked", f"{source.name} ({source.vmid}) has no sha- tag", source)
+        base = None
+        image = self.target.config.image(image_id)
+        if image.get("base"):
+            base_item = planned.get(image["base"])
+            if base_item and base_item.action in ("replicate", "resume"):
+                # Only a preview: replicate() plans each image after the
+                # images before it are done, so it sees the new base.
+                return ReplicaItem(image_id, "replicate", f"{source.name} ({source.vmid}) from "
+                                   f"{self.source.node}, after its base {image['base']}", source)
+            base = self.target.current(image["base"])
+            wanted = self.source.base_of(source)
+            if not base or wanted is None or origin_tag(self.source.node, wanted) not in base.tags:
+                return ReplicaItem(image_id, "blocked", f"{source.name} was built from {self.source.node} base "
+                                   f"{wanted}, which is not current here", source)
+        copies = [t for t in self.target.templates(image_id) if t.sha == source.sha and t.lifecycle != "retired"]
+        copy = max(copies, key=lambda t: t.order) if copies else None
+        if copy and not force:
+            if copy.lifecycle == "current":
+                return ReplicaItem(image_id, "skip", f"{copy.name} ({copy.vmid}) is current", source, copy, base)
+            if copy.lifecycle in ("candidate", "tested"):
+                return ReplicaItem(image_id, "resume", f"{copy.lifecycle} copy {copy.vmid} of {source.vmid}",
+                                   source, copy, base)
+            return ReplicaItem(image_id, "blocked", f"copy {copy.name} ({copy.vmid}) is {copy.lifecycle}; prune it "
+                               f"or use --force", source, copy, base)
+        return ReplicaItem(image_id, "replicate", f"{source.name} ({source.vmid}) from {self.source.node}",
+                           source, base=base)
+
+    # Replicate (Tier 2) --------------------------------------------------------
+
+    def replicate(self, image_ids: list[str] | None = None, force: bool = False,
+                  promote: bool = True) -> list[Outcome]:
+        """Copy, boot-check, and promote each image; one failure does not stop the rest."""
+        outcomes = []
+        for image_id in self.target.ordered_images(image_ids):
+            # Planned one at a time, so a derived image sees the base copy
+            # promoted earlier in this run.
+            item = self._plan_one(image_id, force, {})
+            if item.action in ("blocked", "skip"):
+                outcomes.append(Outcome(item.image_id, "blocked" if item.action == "blocked" else "up to date",
+                                        item.reason, item.existing.vmid if item.existing else None))
+                continue
+            try:
+                copy = item.existing if item.action == "resume" else self.copy(item)
+            except Exception as exc:  # recorded; the next image still runs
+                outcomes.append(Outcome(item.image_id, "copy failed", _first_line(exc)))
+                continue
+            if copy.lifecycle != "tested":
+                try:
+                    copy = self.boot_check(item.image_id, copy.vmid)
+                except Exception as exc:
+                    outcomes.append(Outcome(item.image_id, "test failed", f"{copy.name} ({copy.vmid}): "
+                                            + _first_line(exc), copy.vmid))
+                    continue
+            if not promote:
+                outcomes.append(Outcome(item.image_id, "tested", f"{copy.name} ({copy.vmid}) is ready to promote",
+                                        copy.vmid))
+                continue
+            try:
+                self.target.promote(item.image_id, vmid=copy.vmid)
+            except Exception as exc:
+                outcomes.append(Outcome(item.image_id, "tested", f"{copy.name} ({copy.vmid}) not promoted: "
+                                        + _first_line(exc), copy.vmid))
+                continue
+            outcomes.append(Outcome(item.image_id, "promoted", f"{copy.name} ({copy.vmid}) is current", copy.vmid))
+        return outcomes
+
+    def copy(self, item: ReplicaItem) -> TemplateVm:
+        """Dump the source template, restore it as a candidate, and always delete the dump."""
+        source = item.source
+        if item.action != "replicate" or source is None:
+            raise RuntimeError(f"{item.image_id}: nothing to replicate ({item.reason})")
+        image = self.target.config.image(item.image_id)
+        existing = self.target.templates(item.image_id)
+        latest = max(existing, key=lambda t: t.order).vmid if existing else None
+        vmid = ci.allocate_generation(ci.image_vmids(self.target.target.vmid_block, image["vmid_slot"]),
+                                      self.target.used_vmids(), latest)
+        volid = self.dump(source)
+        try:
+            return self.restore(item, volid, vmid)
+        finally:
+            self.delete_dump(volid)
+
+    def _backups(self, vmid: int) -> set[str]:
+        content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content",
+                                      {"content": "backup", "vmid": vmid}) or []
+        return {entry["volid"] for entry in content if entry.get("volid")}
+
+    def dump(self, source: TemplateVm) -> str:
+        before = self._backups(source.vmid)
+        self.log(f"dumping {source.name} ({source.vmid}) on {self.source.node} to {self.storage}")
+        # remove=0: never prune other backups of this VMID by the storage's
+        # retention settings.
+        self.source.api.call("POST", self.source.node, f"/nodes/{self.source.node}/vzdump", {
+            "vmid": source.vmid,
+            "storage": self.storage,
+            "mode": "stop",
+            "compress": "zstd",
+            "remove": 0,
+        }, timeout=3600)
+        new = sorted(self._backups(source.vmid) - before)
+        if len(new) != 1:
+            raise RuntimeError(f"expected one new dump of {source.vmid} on {self.storage}, found {len(new)}")
+        return new[0]
+
+    def delete_dump(self, volid: str) -> None:
+        try:
+            self.source.api.call("DELETE", self.source.node,
+                                 f"/nodes/{self.source.node}/storage/{self.storage}/content/{volid}")
+            self.log(f"deleted dump {volid}")
+        except Exception as exc:  # the replication result stands; the operator removes it
+            self.log(f"WARNING: could not delete dump {volid} on {self.source.node}: {_first_line(exc)}")
+
+    def restore(self, item: ReplicaItem, volid: str, vmid: int) -> TemplateVm:
+        source = item.source
+        assert source is not None
+        node = self.target.node
+        self.log(f"restoring {volid} on {node} as VMID {vmid}")
+        self.target.api.call("POST", node, f"/nodes/{node}/qemu", {
+            "vmid": vmid,
+            "archive": volid,
+            "storage": self.target.target.template_storage,
+            "pool": self.target.target.template_pool,
+            "unique": 1,
+        }, timeout=3600)
+        try:
+            config = self.target.api.get(f"/nodes/{node}/qemu/{vmid}/config") or {}
+            self.verify_digest(source, config, vmid)
+            tags = (ci.parse_tags(config.get("tags")) - set(ci.LIFECYCLE)
+                    - {t for t in ci.parse_tags(config.get("tags")) if t.startswith(("base-", "from-"))})
+            tags |= {"candidate", origin_tag(self.source.node, source.vmid)}
+            if item.base:
+                tags.add(f"base-{item.base.vmid}")
+            stamp = dt.datetime.fromtimestamp(self.now(), dt.timezone.utc)
+            description = (config.get("description") or "").rstrip() + (
+                f"\n- replicated: {stamp:%Y-%m-%dT%H:%MZ} from {self.source.node} {source.vmid} ({source.name})"
+                + (f", base {item.base.vmid}" if item.base else ""))
+            self.target.api.call("POST", node, f"/nodes/{node}/qemu/{vmid}/config",
+                                 {"tags": ci.tags_value(tags), "description": description})
+            if not (self.target.api.get(f"/nodes/{node}/qemu/{vmid}/config") or {}).get("template"):
+                self.target.api.call("POST", node, f"/nodes/{node}/qemu/{vmid}/template")
+        except Exception:
+            self.log(f"restore of {vmid} failed; destroying it")
+            self.target.destroy(vmid)
+            raise
+        name = config.get("name") or source.name
+        self.log(f"restored candidate {name} ({vmid}) from {self.source.node} {source.vmid}")
+        return TemplateVm(vmid, name, tags, node)
+
+    @staticmethod
+    def verify_digest(source: TemplateVm, config: dict, vmid: int) -> None:
+        """The restored copy must carry the source's sha- tag (and its full digest, when recorded)."""
+        sha = ci.tag_value(ci.parse_tags(config.get("tags")), "sha")
+        if sha != source.sha:
+            raise RuntimeError(f"restored {vmid} has sha-{sha}, source {source.vmid} has sha-{source.sha}")
+        digest = re.search(r"^- digest: ([0-9a-f]+)\s*$", config.get("description") or "", re.M)
+        if digest and not digest.group(1).startswith(source.sha):
+            raise RuntimeError(f"restored {vmid}: recorded digest {digest.group(1)[:12]} does not match "
+                               f"sha-{source.sha}")
+
+    # Boot check ----------------------------------------------------------------
+
+    def boot_check(self, image_id: str, vmid: int, keep: bool = False, timeout: float = 600) -> TemplateVm:
+        """Quick boot check on the target: clone, start with DHCP, pass when the guest agent answers.
+
+        The full test suite ran on the source before it promoted the template.
+        """
+        service = self.target
+        node = service.node
+        found = [t for t in service.templates(image_id) if t.vmid == vmid
+                 and t.lifecycle in ("candidate", "tested", "failed")]
+        if not found:
+            raise RuntimeError(f"{image_id}: no candidate, tested or failed template {vmid} on {node}")
+        template = found[0]
+        clone_id = ci.test_vmid(template.vmid, service.target.vmid_block, service.target.test_vmid_block)
+        if clone_id in service.used_vmids():
+            raise RuntimeError(f"test clone VMID {clone_id} is in use (a stale test clone?); destroy it first")
+        self.log(f"boot check of {template.name} ({template.vmid}) as clone {clone_id}")
+        created = False
+        try:
+            service._clone(template.vmid, clone_id, f"test-{template.name}"[:63], service.target.template_pool)
+            created = True
+            service.api.call("POST", node, f"/nodes/{node}/qemu/{clone_id}/config", {
+                "ipconfig0": "ip=dhcp",
+                "tags": ci.tags_value(["template-test", ci.tag_safe(f"img-{image_id}")]),
+            })
+            service._start(clone_id)
+            service.wait_agent(clone_id, timeout)
+            address = self.dhcp_address(clone_id)
+            self.log(f"guest agent answered on clone {clone_id}; address {address or 'not reported'}")
+        except Exception as exc:
+            if created:
+                service.diagnose(clone_id)
+            service._record_test(template, "failed", "boot check: " + _first_line(exc)[:200])
+            self.log(f"{image_id}: boot check failed; {template.name} ({template.vmid}) is now failed")
+            raise
+        finally:
+            if created and not keep:
+                service.destroy(clone_id)
+        return service._record_test(template, "tested", f"boot check ok on {node} (guest agent; "
+                                    f"dhcp {address or 'not reported'})")
+
+    def dhcp_address(self, vmid: int) -> str | None:
+        """Best effort: the first global IPv4 address the guest reports (reported, not required)."""
+        try:
+            data = self.target.api.get(f"/nodes/{self.target.node}/qemu/{vmid}/agent/network-get-interfaces") or {}
+        except Exception:  # the agent answered ping; addresses are only informational
+            return None
+        for interface in data.get("result") or []:
+            for entry in interface.get("ip-addresses") or []:
+                if entry.get("ip-address-type") != "ipv4":
+                    continue
+                try:
+                    address = ipaddress.ip_address(entry.get("ip-address", ""))
+                except ValueError:
+                    continue
+                if not (address.is_loopback or address.is_link_local):
+                    return str(address)
+        return None

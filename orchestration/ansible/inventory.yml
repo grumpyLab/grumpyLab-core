@@ -1,0 +1,5 @@
+---
+# The inventory of the configuration tree: GRUMPYLAB_CONFIG_DIR, or this
+# checkout (plugins/inventory/grumpylab_config.py).
+plugin: grumpylab_config
+source: metadata/inventory/private/hosts.yml

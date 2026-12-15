@@ -1,0 +1,4 @@
+---
+podman_quadlet_services: []
+podman_quadlet_source_dir: ""  # the playbook passes the folder of quadlet files
+podman_quadlet_target_dir: /etc/containers/systemd

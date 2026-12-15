@@ -1,0 +1,158 @@
+"""The agent access settings in agent-access.yaml, read with the standard library only.
+
+Used by scripts/agent-access-sudo and scripts/agent-jump, which must work
+without a Python environment.
+
+Run as a script, it gives the Makefile its defaults for seeding agent access from the
+configuration tree, with the standard library alone.
+"""
+
+from __future__ import annotations
+
+import re
+
+
+def read_mappings(text: str) -> dict:
+    """The block mappings of a YAML file, enough for the inventory and agent-access.yaml.
+
+    Keys with a scalar, a nested mapping, a flow list of plain scalars, or a
+    block list of plain scalars. A block list of anything else, and everything
+    indented under it, is left out (its key reads as an empty mapping). The
+    tests hold the result to PyYAML's on the real files.
+    """
+    root: dict = {}
+    stack: list[tuple[int, dict]] = [(-1, root)]
+    skip_below: int | None = None
+    opened: tuple[dict, str, int] | None = None  # the last key with nothing after its colon
+    for raw in text.splitlines():
+        line = raw.split(" #", 1)[0].rstrip() if not raw.lstrip().startswith("#") else ""
+        if not line.strip() or line.strip() == "---":
+            continue
+        indent = len(line) - len(line.lstrip())
+        if skip_below is not None and indent > skip_below:
+            continue
+        skip_below = None
+        if line.lstrip().startswith("- "):
+            item = line.strip()[2:].strip()
+            if opened and indent > opened[2] and not re.search(r":( |$)", item):
+                values = opened[0][opened[1]]
+                if values == {}:
+                    values = opened[0][opened[1]] = []
+                if isinstance(values, list):
+                    values.append(item.strip("'\""))
+                    continue
+            skip_below = indent
+            continue
+        match = re.fullmatch(r"( *)([A-Za-z0-9_.-]+):(?: +(.*))?", line)
+        if match is None:
+            raise ValueError(f"unexpected line: {raw!r}")
+        while stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1][1]
+        key, value = match[2], (match[3] or "").strip()
+        opened = None
+        if not value:
+            parent[key] = {}
+            stack.append((indent, parent[key]))
+            opened = (parent, key, indent)
+        elif value.startswith("["):
+            parent[key] = [item.strip().strip("'\"") for item in value.strip("[]").split(",") if item.strip()]
+        else:
+            parent[key] = value.strip("'\"")
+    return root
+
+
+def jump_hosts(access: dict) -> list[str]:
+    """The agent jump hosts, in the order to try them.
+
+    agent_access_jump_host names one; agent_access_jump_hosts lists one or more
+    (docs/access-specification.md#agent-jump-hosts). Exactly one of the two.
+    """
+    one, several = access.get("agent_access_jump_host"), access.get("agent_access_jump_hosts")
+    if one and several:
+        raise ValueError("set agent_access_jump_host or agent_access_jump_hosts, not both")
+    hosts = [one] if isinstance(one, str) and one else several if isinstance(several, list) else []
+    if not hosts:
+        raise ValueError("set agent_access_jump_hosts (a list) or agent_access_jump_host")
+    for host in hosts:
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+", host):
+            raise ValueError(f"jump host {host!r} must be a fully qualified name")
+    if len(set(hosts)) != len(hosts):
+        raise ValueError("a jump host is listed twice")
+    domains = {host.split(".", 1)[1] for host in hosts}
+    if len(domains) != 1:
+        raise ValueError(f"the jump hosts must share one domain, not {', '.join(sorted(domains))}")
+    return hosts
+
+
+def jump_addresses(access: dict, hosts: list[str]) -> dict[str, str]:
+    """Each jump host's address to use when its name does not resolve (agent_access_jump_addresses).
+
+    Optional; for recovery while DNS is down. Every name must be one of the jump
+    hosts, and every address an IPv4 or IPv6 address.
+    """
+    import ipaddress
+
+    addresses = access.get("agent_access_jump_addresses") or {}
+    if not isinstance(addresses, dict):
+        raise ValueError("agent_access_jump_addresses must map jump host names to addresses")
+    for name, address in addresses.items():
+        if name not in hosts:
+            raise ValueError(f"agent_access_jump_addresses: {name} is not a jump host")
+        try:
+            ipaddress.ip_address(str(address))
+        except ValueError:
+            raise ValueError(f"agent_access_jump_addresses: {name}: {address!r} is not an address") from None
+    return {name: str(address) for name, address in addresses.items()}
+
+
+USAGE = "usage: agent_access_config.py jump-host | jump-address | node-addresses"
+
+
+def main(argv: list[str]) -> int:
+    """The Makefile's defaults for seeding the agent access, read from the configuration tree.
+
+      jump-host        the first agent jump host
+      jump-address     that jump host's address (agent_access_jump_addresses)
+      node-addresses   every standalone Proxmox node's ansible_endpoint, space separated
+    """
+    import sys
+
+    from checkout_paths import path
+
+    if len(argv) != 1 or argv[0] not in ("jump-host", "jump-address", "node-addresses"):
+        print(USAGE, file=sys.stderr)
+        return 2
+    try:
+        if argv[0] == "node-addresses":
+            text = path("hosts/hypervisors/proxmox-standalone-nodes.yaml").read_text()
+            try:
+                import yaml
+            except ImportError:  # the host's python3 without PyYAML: the file's one key per line
+                addresses = re.findall(r"^\s+ansible_endpoint:\s*(\S+)\s*$", text, re.M)
+            else:
+                nodes = yaml.safe_load(text) or {}
+                addresses = [node.get("ansible_endpoint") for node in nodes.get("hypervisors") or []]
+            if not addresses or not all(addresses):
+                raise ValueError("every node in hosts/hypervisors/proxmox-standalone-nodes.yaml needs an ansible_endpoint")
+            print(" ".join(addresses))
+            return 0
+        access = read_mappings(path("metadata/config/private/agent-access.yaml").read_text())
+        hosts = jump_hosts(access)
+        if argv[0] == "jump-host":
+            print(hosts[0])
+            return 0
+        address = jump_addresses(access, hosts).get(hosts[0])
+        if not address:
+            raise ValueError(f"agent_access_jump_addresses has no address for {hosts[0]}")
+        print(address)
+        return 0
+    except (OSError, ValueError) as exc:
+        print(f"agent_access_config: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(main(sys.argv[1:]))

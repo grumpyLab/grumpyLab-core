@@ -1,0 +1,74 @@
+---
+# Used by validate-dns-server.yml when recursion is on: the server at
+# dns_server_query_address must resolve each validate_outside_names entry at the
+# first try, and refuse validate_broken_dnssec_name because of DNSSEC alone.
+#
+# One name is not enough: a resolver that runs out of queries on a cold cache
+# fails only some names, and answers them a few tries later. So each name is
+# asked once (`+tries=1`), a name that fails is asked again, and the result
+# tells the two cases apart. named also caches a SERVFAIL for a second, so the
+# later tries wait longer than that.
+#
+# Names still cached from an earlier run prove less. The checks do not clear the
+# cache, because that changes a live server.
+- name: Query each outside name once
+  ansible.builtin.command: dig @{{ dns_server_query_address }} +tries=1 +time=15 +noall +comments {{ item }} A
+  register: dns_server_outside_first
+  changed_when: false
+  failed_when: false
+  loop: "{{ validate_outside_names }}"
+
+- name: Query the names that failed again
+  vars:
+    dns_server_outside_failed: >-
+      {{ dns_server_outside_first.results | rejectattr('stdout', 'search', 'status: NOERROR')
+         | map(attribute='item') | list }}
+  ansible.builtin.command: dig @{{ dns_server_query_address }} +tries=1 +time=15 +noall +comments {{ item }} A
+  register: dns_server_outside_again
+  changed_when: false
+  failed_when: false
+  until: "'status: NOERROR' in dns_server_outside_again.stdout"
+  retries: 3
+  delay: 3
+  loop: "{{ dns_server_outside_failed }}"
+
+- name: Assert every outside name resolves at the first try
+  vars:
+    dns_server_outside_again_ok: "{{ dns_server_outside_again.results | selectattr('stdout', 'search', 'status: NOERROR') | map(attribute='item') | list }}"
+    dns_server_outside_never: "{{ dns_server_outside_again.results | rejectattr('stdout', 'search', 'status: NOERROR') | map(attribute='item') | list }}"
+  ansible.builtin.assert:
+    that:
+      - validate_outside_names | length > 0
+      - dns_server_outside_again.results | length == 0
+    fail_msg: >-
+      {{ dns_server_outside_again.results | length }} of {{ validate_outside_names | length }} outside names
+      failed at the first try. Resolved later: {{ dns_server_outside_again_ok }}.
+      Never resolved: {{ dns_server_outside_never }}.
+    success_msg: "All {{ validate_outside_names | length }} outside names resolved at the first try."
+
+# With checking off (+cd) the same name must resolve: otherwise the SERVFAIL
+# could be any failed lookup and would not show that validation works.
+- name: Query a name with broken DNSSEC, with checking off
+  ansible.builtin.command: dig @{{ dns_server_query_address }} +tries=1 +time=15 +cd +noall +comments {{ validate_broken_dnssec_name }} A
+  register: dns_server_broken_unchecked
+  changed_when: false
+  failed_when: false
+  until: "'status: NOERROR' in dns_server_broken_unchecked.stdout"
+  retries: 3
+  delay: 3
+
+- name: Query a name with broken DNSSEC
+  ansible.builtin.command: dig @{{ dns_server_query_address }} +tries=1 +time=15 +noall +comments {{ validate_broken_dnssec_name }} A
+  register: dns_server_broken_checked
+  changed_when: false
+  failed_when: false
+
+- name: Assert DNSSEC validation refuses it
+  ansible.builtin.assert:
+    that:
+      - "'status: NOERROR' in dns_server_broken_unchecked.stdout"
+      - "'status: SERVFAIL' in dns_server_broken_checked.stdout"
+    fail_msg: >-
+      {{ validate_broken_dnssec_name }} must give SERVFAIL, and NOERROR with checking off (+cd). Got:
+      {{ dns_server_broken_checked.stdout | regex_search('status: [A-Z]+') | default('no answer', true) }}; with +cd:
+      {{ dns_server_broken_unchecked.stdout | regex_search('status: [A-Z]+') | default('no answer', true) }}.

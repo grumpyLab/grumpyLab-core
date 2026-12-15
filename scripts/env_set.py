@@ -1,0 +1,642 @@
+"""Make operator changes to the root .env (scripts/env-set, make env-set).
+
+  env-set [--env-file PATH] [--dry-run] from-token (--identity NAME NODE... | --file PATH...)
+                                        [--token-dir DIR] [--push] [--delete-files]
+  env-set [--env-file PATH] [--dry-run] rename (OLD=NEW... | --map FILE) [--keep-old]
+  env-set [--env-file PATH] [--dry-run] remove KEY...
+  env-set [--env-file PATH] [--dry-run] fill KEY... | --all
+  env-set [--env-file PATH] push KEY... [--force]
+  env-set [--env-file PATH] [--dry-run] tsig-key [--name NAME] [--replace]
+  env-set [--env-file PATH] [--dry-run] agent-keys new | switch | back
+  env-set [--env-file PATH] [--dry-run] read-token
+
+from-token  Copy each new Proxmox token secret, written by the proxmox_access
+            role to secrets/runtime/proxmox-tokens/<node>-<identity>.json, into
+            the key the file names (its secret_env). With --push, push those
+            keys to Secrets Manager; with --delete-files as well, delete the
+            token files once the push has succeeded.
+rename      Rename keys in place, keeping each line's form. A key already
+            renamed is left alone; an old and new key with the same value
+            collapse to the new one; different values stop the run. With
+            --keep-old the new key is added and the old one kept.
+remove      Remove keys the repository no longer uses. A key that .env.example
+            or the Secrets Manager catalog still lists is refused, and nothing
+            is removed. Only .env changes, not Secrets Manager.
+fill        Fill keys that are missing or empty in .env from Secrets Manager,
+            through scripts/secrets-manager-env.py --write-env. Populated keys
+            are never overwritten. Both Bitwarden projects are searched.
+push        Push named keys from .env to Secrets Manager, through
+            scripts/push-secrets-manager.py, each to the project its catalog
+            entry names. A key the other project holds is refused. Every push
+            asks for the write token at a hidden prompt; the stored
+            BWS_ACCESS_TOKEN is never used for writing.
+tsig-key    Create the hmac-sha256 key for RFC2136 DNS updates: set
+            INTERNAL_DNS_KEY_NAME, _SECRET, and _ALGORITHM in .env, then push
+            the secret to Secrets Manager. A key already in .env is kept and
+            pushed, so a re-run after a failed push is safe; only --replace
+            generates another, and then overwrites the one in Secrets Manager.
+agent-keys  Renew the agents' SSH keys.
+            `new` creates agent-ro.key.new and agent-rw.key.new beside the
+            current keys and prints their public lines; nothing uses them yet.
+            `switch` puts them in use, keeping the current ones as *.key.old,
+            sets the four AGENT_RO/RW_SSH_*_KEY* names in .env, and pushes the
+            private ones to Secrets Manager. It refuses a key that the
+            repository does not list, because no host would accept it. `back`
+            undoes the switch. All three are safe to re-run.
+read-token  Store a new operations-read token as BWS_ACCESS_TOKEN. It is typed
+            in at a hidden prompt and first used to fetch every catalog key
+            (names only are printed); only if that works is .env backed up and
+            the token stored. Then revoke the old token in Bitwarden and run
+            make bootstrap-recreate, because the toolbox keeps a copy of .env.
+
+Rules (docs/technical-specification.md#secrets-manager-integration): .env is
+backed up (mode 0600) before every write and written atomically at 0600;
+only names and a status are printed, never values; a BWS token is prompted for
+with hidden input, and the write token every time; every subcommand is safe to re-run. --dry-run reports what
+would change and writes nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Callable
+
+from checkout_paths import secrets_dir, tree
+from operator_env import NAME, present, read_env
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOG = tree() / "metadata/config/shared/secrets-manager-catalog.yaml"
+EXAMPLE = ROOT / ".env.example"
+# Keys secrets-manager-env.py and push-secrets-manager.py read for themselves.
+BWS_KEYS = ("BWS_ACCESS_TOKEN", "BWS_PROJECT_ID", "BWS_PROJECT_ID_AGENTS")
+# The field the proxmox_access role writes the token secret to.
+TOKEN_FIELD = "secret"
+# The update key variables named in metadata/config/private/dns-server.yaml.
+# Only the secret is a Secrets Manager key; the other two are plain settings.
+TSIG_NAME, TSIG_SECRET, TSIG_ALGORITHM = (f"INTERNAL_DNS_KEY_{part}" for part in ("NAME", "SECRET", "ALGORITHM"))
+TSIG_DEFAULT_NAME = "grumpylab-update"
+TSIG_HMAC = "hmac-sha256"
+TSIG_BYTES = 32  # the SHA-256 output size, as tsig-keygen generates
+
+
+AGENTS = ("agent-ro", "agent-rw")
+AGENT_ACCESS = tree() / "metadata/config/private/agent-access.yaml"
+
+
+class EnvSetError(RuntimeError):
+    """A problem to report by name; never carries a value."""
+
+
+# ---------------------------------------------------------------- .env lines
+
+def _line_key(line: str) -> str | None:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped.startswith("export "):
+        stripped = stripped[7:].lstrip()
+    name, separator, _ = stripped.partition("=")
+    name = name.strip()
+    return name if separator and NAME.fullmatch(name) else None
+
+
+class EnvFile:
+    """The .env as lines, so edits keep comments, order, and quoting."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        if not path.exists():
+            raise EnvSetError(f"{path} does not exist")
+        self.values = read_env(path)  # validates: no duplicates, quoting
+        self.lines = path.read_text().splitlines(keepends=True)
+        self.changed = False
+
+    def index(self, key: str) -> int | None:
+        return next((i for i, line in enumerate(self.lines) if _line_key(line) == key), None)
+
+    def raw(self, key: str) -> str | None:
+        """The text after '=' (quoting included), to compare without parsing."""
+        i = self.index(key)
+        return None if i is None else self.lines[i].split("=", 1)[1].strip()
+
+    def set(self, key: str, value: str) -> str:
+        if "\n" in value or "\r" in value:
+            raise EnvSetError(f"{key}: multiline values are not supported")
+        current = self.values.get(key)
+        if current == value:
+            return "unchanged"
+        line = f"{key}={shlex.quote(value)}\n"
+        i = self.index(key)
+        if i is None:
+            if self.lines and not self.lines[-1].endswith("\n"):
+                self.lines[-1] += "\n"
+            self.lines.append(line)
+            status = "added"
+        else:
+            prefix = "export " if self.lines[i].lstrip().startswith("export ") else ""
+            self.lines[i] = prefix + line
+            status = "set" if not present(current or "") else "replaced (the value differed)"
+        self.values[key] = value
+        self.changed = True
+        return status
+
+    def rename(self, old: str, new: str, keep_old: bool) -> str:
+        i_old, i_new = self.index(old), self.index(new)
+        if i_old is None:
+            return "already renamed" if i_new is not None else "absent, nothing to rename"
+        if i_new is not None:
+            if self.raw(old) != self.raw(new):
+                raise EnvSetError(f"{old} and {new} are both set with different values; resolve by hand first")
+            if keep_old:
+                return "already copied"
+            del self.lines[i_old]
+            self.values.pop(old, None)
+            self.changed = True
+            return f"removed {old} (same value as {new})"
+        renamed = re.sub(rf"^(\s*(?:export\s+)?){re.escape(old)}(\s*=)",
+                         lambda m: f"{m.group(1)}{new}{m.group(2)}", self.lines[i_old], count=1)
+        if keep_old:
+            self.lines.insert(i_old + 1, renamed if renamed.endswith("\n") else renamed + "\n")
+        else:
+            self.lines[i_old] = renamed
+            self.values.pop(old, None)
+        self.values[new] = read_env_line(renamed)
+        self.changed = True
+        return f"copied from {old}" if keep_old else f"renamed from {old}"
+
+    def remove(self, key: str) -> str:
+        i = self.index(key)
+        if i is None:
+            return "absent, nothing to remove"
+        del self.lines[i]
+        self.values.pop(key, None)
+        self.changed = True
+        return "removed"
+
+    def save(self) -> Path | None:
+        if not self.changed:
+            return None
+        backup = backup_env(self.path)
+        atomic_write(self.path, "".join(self.lines))
+        self.changed = False
+        return backup
+
+
+def read_env_line(line: str) -> str:
+    raw = line.split("=", 1)[1]
+    parts = shlex.split(raw, comments=True, posix=True)
+    return parts[0] if parts else ""
+
+
+def backup_env(path: Path) -> Path:
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    target, n = path.with_name(f"{path.name}.bak-{stamp}"), 1
+    while target.exists():
+        target, n = path.with_name(f"{path.name}.bak-{stamp}-{n}"), n + 1
+    atomic_write(target, path.read_text())
+    return target
+
+
+def atomic_write(path: Path, text: str) -> None:
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent, text=True)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------- Secrets Manager helpers
+
+def catalog_keys(catalog: Path) -> list[str]:
+    from secrets_manager_catalog import catalog_keys as load
+
+    return load(catalog)
+
+
+def bws_environment(env: EnvFile, keys: list[str], prompt: Callable[[str], str], purpose: str,
+                    environ: dict | None = None) -> dict[str, str]:
+    """The child environment for a Secrets Manager helper.
+
+    The selected keys are removed, so the helper reads them from .env as it is
+    now, not from a stale copy that make loaded before this run. The token is
+    prompted for (hidden) unless it is already in the environment; Enter keeps
+    the one in .env.
+    """
+    child = {k: v for k, v in (environ if environ is not None else os.environ).items() if k not in keys}
+    if not present(child.get("BWS_ACCESS_TOKEN", "")):
+        token = prompt(f"BWS_ACCESS_TOKEN ({purpose}; hidden, Enter to use .env): ")
+        if present(token):
+            child["BWS_ACCESS_TOKEN"] = token
+        elif not present(env.values.get("BWS_ACCESS_TOKEN", "")):
+            raise EnvSetError("BWS_ACCESS_TOKEN is not set in the environment or .env")
+        else:
+            child.pop("BWS_ACCESS_TOKEN", None)
+    return child
+
+
+def hidden_prompt(message: str) -> str:
+    if not sys.stdin.isatty():
+        raise EnvSetError("this asks for a token at a hidden prompt; run it in a terminal")
+    return getpass.getpass(message)
+
+
+def run_helper(script: str, args: list[str], child_env: dict[str, str]) -> int:
+    command = [sys.executable, str(ROOT / "scripts" / script), *args]
+    return subprocess.run(command, env=child_env, check=False).returncode
+
+
+# ---------------------------------------------------------------- subcommands
+
+class Context:
+    def __init__(self, args: argparse.Namespace, out: Callable[[str], None],
+                 prompt: Callable[[str], str], runner: Callable, environ: dict | None):
+        self.args, self.out, self.prompt, self.runner, self.environ = args, out, prompt, runner, environ
+        self.env = EnvFile(args.env_file)
+
+    def save(self) -> None:
+        if self.args.dry_run:
+            if self.env.changed:
+                self.out("DRY RUN: .env not written")
+            return
+        backup = self.env.save()
+        if backup:
+            self.out(f".env backup: {backup.name} (mode 600; delete it once the change is verified)")
+        else:
+            self.out(".env unchanged")
+
+    def push(self, keys: list[str], force: bool = False) -> int:
+        if self.args.dry_run:
+            self.out("DRY RUN: would push " + ", ".join(keys))
+            return 0
+        # The helper asks for the write token itself; the stored read token is not passed on.
+        child = {k: v for k, v in (self.environ if self.environ is not None else os.environ).items()
+                 if k not in keys and k != "BWS_ACCESS_TOKEN"}
+        args = ["--env-file", str(self.args.env_file), "--catalog", str(self.args.catalog)]
+        args += [arg for key in keys for arg in ("--only", key)] + (["--force"] if force else [])
+        return self.runner("push-secrets-manager.py", args, child)
+
+
+def token_files(args: argparse.Namespace) -> list[Path]:
+    if args.file:
+        return list(args.file)
+    if not args.identity or not args.nodes:
+        raise EnvSetError("from-token needs --identity NAME NODE... or --file PATH...")
+    return [args.token_dir / f"{node}-{args.identity}.json" for node in args.nodes]
+
+
+def cmd_from_token(ctx: Context) -> int:
+    args, keys = ctx.args, catalog_keys(ctx.args.catalog)
+    consumed: list[tuple[Path, str]] = []
+    problems = False
+    for path in token_files(args):
+        if not path.exists():
+            ctx.out(f"{path.name}: no token file (already stored, or not created yet)")
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            raise EnvSetError(f"{path.name}: not a readable JSON token file") from None
+        key, value = data.get("secret_env", ""), data.get(TOKEN_FIELD, "")
+        if not NAME.fullmatch(key or "") or key not in keys:
+            ctx.out(f"{path.name}: secret_env {key or '(none)'} is not a Secrets Manager catalog key; SKIPPED")
+            problems = True
+            continue
+        if not present(value if isinstance(value, str) else ""):
+            ctx.out(f"{path.name}: no '{TOKEN_FIELD}' field; its fields are {', '.join(sorted(data))}; SKIPPED")
+            problems = True
+            continue
+        ctx.out(f"{key}: {ctx.env.set(key, value)} (from {path.name})")
+        consumed.append((path, key))
+    ctx.save()
+    if problems:
+        return 1
+    if not consumed or not args.push:
+        return 0
+    if ctx.push([key for _, key in consumed]) != 0:
+        ctx.out("Push failed: the token files are kept")
+        return 1
+    if args.delete_files and not args.dry_run:
+        for path, _ in consumed:
+            path.unlink()
+            ctx.out(f"{path.name}: deleted")
+    return 0
+
+
+def parse_map(args: argparse.Namespace) -> list[tuple[str, str]]:
+    pairs: list[str] = list(args.pairs)
+    if args.map:
+        text = args.map.read_text()
+        if args.map.suffix in {".yaml", ".yml", ".json"}:
+            import yaml
+
+            data = yaml.safe_load(text) or {}
+            if not isinstance(data, dict):
+                raise EnvSetError(f"{args.map}: expected a mapping of OLD: NEW")
+            pairs += [f"{old}={new}" for old, new in data.items()]
+        else:
+            pairs += [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    result = []
+    for pair in pairs:
+        old, sep, new = pair.partition("=")
+        old, new = old.strip(), new.strip()
+        if not sep or not NAME.fullmatch(old) or not NAME.fullmatch(new) or old == new:
+            raise EnvSetError(f"rename: {pair.split('=')[0]!r}: expected OLD=NEW with two different key names")
+        result.append((old, new))
+    if not result:
+        raise EnvSetError("rename needs OLD=NEW pairs or --map FILE")
+    news = [new for _, new in result]
+    if len(set(news)) != len(news) or set(news) & {old for old, _ in result}:
+        raise EnvSetError("rename: the map renames two keys to one name, or chains renames")
+    return result
+
+
+def cmd_rename(ctx: Context) -> int:
+    for old, new in parse_map(ctx.args):
+        ctx.out(f"{new}: {ctx.env.rename(old, new, ctx.args.keep_old)}")
+    ctx.save()
+    return 0
+
+
+def cmd_remove(ctx: Context) -> int:
+    # A mistyped argument could hold a value, so it is not echoed.
+    if not all(NAME.fullmatch(key) for key in ctx.args.keys):
+        raise EnvSetError("remove: expected key names only")
+    in_use = set(catalog_keys(ctx.args.catalog)) | set(read_env(EXAMPLE)) | set(BWS_KEYS)
+    refused = [key for key in ctx.args.keys if key in in_use]
+    if refused:
+        raise EnvSetError("still used by the repository, not removed: " + ", ".join(refused))
+    for key in ctx.args.keys:
+        ctx.out(f"{key}: {ctx.env.remove(key)}")
+    ctx.save()
+    return 0
+
+
+def cmd_fill(ctx: Context) -> int:
+    keys = catalog_keys(ctx.args.catalog)
+    wanted = keys if ctx.args.all else list(ctx.args.keys)
+    unknown = [key for key in wanted if key not in keys]
+    if unknown:
+        raise EnvSetError("not Secrets Manager catalog keys: " + ", ".join(unknown))
+    if not wanted:
+        raise EnvSetError("fill needs KEY... or --all")
+    missing = [key for key in wanted if not present(ctx.env.values.get(key, ""))]
+    for key in wanted:
+        ctx.out(f"{key}: {'missing, to fill' if key in missing else 'present, left alone'}")
+    if not missing:
+        return 0
+    if ctx.args.dry_run:
+        ctx.out("DRY RUN: .env not written")
+        return 0
+    child = bws_environment(ctx.env, missing, ctx.prompt, "read-only is enough", ctx.environ)
+    backup = backup_env(ctx.args.env_file)
+    ctx.out(f".env backup: {backup.name} (mode 600; delete it once the change is verified)")
+    args = ["--env-file", str(ctx.args.env_file), "--catalog", str(ctx.args.catalog),
+            "--write-env", str(ctx.args.env_file)] + [arg for key in missing for arg in ("--only", key)]
+    code = ctx.runner("secrets-manager-env.py", args, child)
+    after = read_env(ctx.args.env_file)
+    for key in missing:
+        ctx.out(f"{key}: {'filled' if present(after.get(key, '')) else 'STILL MISSING'}")
+    return code
+
+
+def cmd_push(ctx: Context) -> int:
+    keys = catalog_keys(ctx.args.catalog)
+    unknown = [key for key in ctx.args.keys if key not in keys]
+    if unknown:
+        raise EnvSetError("not Secrets Manager catalog keys: " + ", ".join(unknown))
+    return ctx.push(list(ctx.args.keys), force=ctx.args.force)
+
+
+def cmd_tsig_key(ctx: Context) -> int:
+    from dns_server_config import KEY_NAME
+
+    args, stored = ctx.args, ctx.env.values
+    if TSIG_SECRET not in catalog_keys(args.catalog):
+        raise EnvSetError(f"not a Secrets Manager catalog key: {TSIG_SECRET}")
+    if args.name is not None and not KEY_NAME.fullmatch(args.name):
+        raise EnvSetError("tsig-key: --name must be letters, digits, '.', '_' or '-'")
+    current = {key: stored.get(key, "") if present(stored.get(key, "")) else ""
+               for key in (TSIG_NAME, TSIG_SECRET, TSIG_ALGORITHM)}
+    generate = args.replace or not current[TSIG_SECRET]
+    if not args.replace:
+        if args.name and current[TSIG_NAME] not in ("", args.name):
+            raise EnvSetError(f"{TSIG_NAME} is already set to another name; use --replace to replace the key")
+        if generate and current[TSIG_ALGORITHM] not in ("", TSIG_HMAC):
+            raise EnvSetError(f"{TSIG_ALGORITHM} is not {TSIG_HMAC}; use --replace to change it")
+
+    ctx.out(f"{TSIG_NAME}: {ctx.env.set(TSIG_NAME, args.name or current[TSIG_NAME] or TSIG_DEFAULT_NAME)}")
+    if generate:
+        secret = base64.b64encode(secrets.token_bytes(TSIG_BYTES)).decode()
+        ctx.out(f"{TSIG_SECRET}: {ctx.env.set(TSIG_SECRET, secret)} (new {TSIG_HMAC} key)")
+    else:
+        ctx.out(f"{TSIG_SECRET}: present, kept")
+    algorithm = TSIG_HMAC if generate else current[TSIG_ALGORITHM] or TSIG_HMAC
+    ctx.out(f"{TSIG_ALGORITHM}: {ctx.env.set(TSIG_ALGORITHM, algorithm)}")
+    # Saved before the push: if the push fails, a re-run finds this key and pushes it.
+    ctx.save()
+    try:
+        code = ctx.push([TSIG_SECRET], force=args.replace)
+    except EnvSetError as exc:
+        ctx.out(f"Not pushed: {exc}")
+        code = 1
+    if code != 0:
+        retry = f"push {TSIG_SECRET} --force" if args.replace else "tsig-key"
+        ctx.out("The key is in .env, but the push did not succeed. To push that same key: "
+                f"make env-set ENV_SET_ARGS='{retry}'")
+        return 1
+    return 0
+
+
+def key_pair(path: Path) -> tuple[Path, Path]:
+    return path, path.with_name(path.name + ".pub")
+
+
+def key_body(path: Path) -> str:
+    """The public key of a key pair, without its comment."""
+    fields = key_pair(path)[1].read_text().split()
+    if len(fields) < 2:
+        raise EnvSetError(f"{path.name}.pub: not a public key")
+    return " ".join(fields[:2])
+
+
+def listed_keys(config: Path) -> dict[str, set[str]]:
+    import yaml
+
+    keys = yaml.safe_load(config.read_text())["agent_access_public_keys"]
+    return {user: {" ".join(entry["key"].split()[:2]) for entry in entries} for user, entries in keys.items()}
+
+
+def cmd_agent_keys(ctx: Context) -> int:
+    args = ctx.args
+    current = {user: args.key_dir / f"{user}.key" for user in AGENTS}
+    if args.action == "new":
+        for user, path in current.items():
+            new = path.with_name(path.name + ".new")
+            if new.exists():
+                ctx.out(f"{new.name}: exists, kept")
+            elif args.dry_run:
+                ctx.out(f"{new.name}: would be created")
+                continue
+            else:
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"{user}@grumpylab", "-f", str(new)],
+                               check=True, stdin=subprocess.DEVNULL)
+                ctx.out(f"{new.name}: created")
+            ctx.out(f"  public: {key_pair(new)[1].read_text().strip()}")
+        ctx.out("Next: add the public lines to agent_access_public_keys (the runbook's step 2).")
+        return 0
+
+    # `switch` takes *.new and leaves *.old; `back` does the reverse.
+    take, leave = (".new", ".old") if args.action == "switch" else (".old", ".new")
+    source = {user: path.with_name(path.name + take) for user, path in current.items()}
+    chosen = {user: source[user] if source[user].exists() else current[user] for user in AGENTS}
+    listed = listed_keys(args.agent_access)
+    for user, path in chosen.items():
+        if key_body(path) not in listed.get(user, set()):
+            raise EnvSetError(f"{path.name}: not in agent_access_public_keys, so no host accepts it; nothing changed")
+        if path == source[user] and path.with_name(current[user].name + leave).exists():
+            raise EnvSetError(f"{current[user].name}{leave} is in the way; remove it and its .pub first; nothing changed")
+    for user, path in chosen.items():
+        if path == current[user]:
+            ctx.out(f"{path.name}: no {take} key, left as it is")
+            continue
+        ctx.out(f"{current[user].name}: kept as {current[user].name}{leave}, replaced by {path.name}")
+        if not args.dry_run:
+            moves = zip(key_pair(current[user]), key_pair(current[user].with_name(current[user].name + leave)))
+            for old, kept in [*moves, *zip(key_pair(path), key_pair(current[user]))]:
+                old.rename(kept)
+    secret_names = []
+    for user, path in chosen.items():
+        path = path if args.dry_run else current[user]
+        prefix = user.upper().replace("-", "_") + "_SSH"
+        public, private = f"{prefix}_PUBLIC_KEY", f"{prefix}_PRIVATE_KEY_B64"
+        ctx.out(f"{public}: {ctx.env.set(public, key_pair(path)[1].read_text().strip())}")
+        ctx.out(f"{private}: {ctx.env.set(private, base64.b64encode(path.read_bytes()).decode())}")
+        secret_names.append(private)
+    # Saved before the push: a re-run finds the keys in place and pushes them.
+    ctx.save()
+    try:
+        code = ctx.push(secret_names, force=True)
+    except EnvSetError as exc:
+        ctx.out(f"Not pushed: {exc}")
+        code = 1
+    if code != 0:
+        ctx.out("The keys are in use here, but the push did not succeed. Run the same command again to push them.")
+    return 1 if code else 0
+
+
+# ---------------------------------------------------------------- main
+
+def cmd_read_token(ctx: Context) -> int:
+    if ctx.args.dry_run:
+        ctx.out("DRY RUN: would ask for the new read token, test it and store it as BWS_ACCESS_TOKEN")
+        return 0
+    token = ctx.prompt("New operations-read token (hidden): ")
+    if not present(token):
+        raise EnvSetError("no token given; .env unchanged")
+    if token == ctx.env.values.get("BWS_ACCESS_TOKEN"):
+        ctx.out("BWS_ACCESS_TOKEN: unchanged (this token is already stored)")
+        return 0
+    child = {k: v for k, v in (ctx.environ if ctx.environ is not None else os.environ).items()
+             if k != "BWS_ACCESS_TOKEN"}
+    child["BWS_ACCESS_TOKEN"] = token
+    args = ["--env-file", str(ctx.args.env_file), "--catalog", str(ctx.args.catalog), "--check"]
+    if ctx.runner("secrets-manager-env.py", args, child) != 0:
+        ctx.out("The new token could not fetch every catalog key: .env unchanged")
+        return 1
+    ctx.out(f"BWS_ACCESS_TOKEN: {ctx.env.set('BWS_ACCESS_TOKEN', token)}")
+    ctx.save()
+    ctx.out("Next: revoke the old token in Bitwarden, then run make bootstrap-recreate "
+            "(the toolbox keeps a copy of .env).")
+    return 0
+
+
+def default_env_file() -> Path:
+    return Path(os.environ.get("GRUMPYLAB_ENV_FILE") or ROOT / ".env")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="env-set", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--env-file", type=Path, default=None, help="default: $GRUMPYLAB_ENV_FILE or the repo .env")
+    parser.add_argument("--catalog", type=Path, default=CATALOG)
+    parser.add_argument("--dry-run", action="store_true", help="report what would change; write nothing")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("from-token", help="copy Proxmox token secrets from their JSON files")
+    p.add_argument("--identity", help="identity name in proxmox-access.yaml, e.g. agent-ro")
+    p.add_argument("nodes", nargs="*", help="nodes, e.g. node01 node02")
+    p.add_argument("--file", type=Path, action="append", help="a token file (instead of --identity and nodes)")
+    p.add_argument("--token-dir", type=Path, default=secrets_dir(ROOT) / "proxmox-tokens")
+    p.add_argument("--push", action="store_true", help="push the keys set to Secrets Manager")
+    p.add_argument("--delete-files", action="store_true", help="delete the token files after a successful push")
+
+    p = sub.add_parser("rename", help="rename keys")
+    p.add_argument("pairs", nargs="*", metavar="OLD=NEW")
+    p.add_argument("--map", type=Path, help="a YAML/JSON mapping, or OLD=NEW lines")
+    p.add_argument("--keep-old", action="store_true", help="copy to the new name and keep the old one")
+
+    p = sub.add_parser("remove", help="remove keys the repository no longer uses")
+    p.add_argument("keys", nargs="+", metavar="KEY")
+
+    p = sub.add_parser("fill", help="fill missing keys from Secrets Manager")
+    p.add_argument("keys", nargs="*", metavar="KEY")
+    p.add_argument("--all", action="store_true", help="every catalog key")
+
+    p = sub.add_parser("push", help="push named keys to Secrets Manager")
+    p.add_argument("keys", nargs="+", metavar="KEY")
+    p.add_argument("--force", action="store_true", help="overwrite a different value in Secrets Manager")
+
+    p = sub.add_parser("tsig-key", help="create the DNS update key and push its secret")
+    p.add_argument("--name", help=f"key name (default: the one in .env, or {TSIG_DEFAULT_NAME})")
+    p.add_argument("--replace", action="store_true",
+                   help="replace an existing key, in .env and in Secrets Manager")
+
+    p = sub.add_parser("agent-keys", help="renew the agents' SSH keys")
+    p.add_argument("action", choices=("new", "switch", "back"))
+    p.add_argument("--key-dir", type=Path, default=secrets_dir(ROOT))
+    p.add_argument("--agent-access", type=Path, default=AGENT_ACCESS, help="the file that lists the public keys")
+
+    sub.add_parser("read-token", help="store a new operations-read token in .env")
+
+    args = parser.parse_args(argv)
+    args.env_file = args.env_file or default_env_file()
+    if args.command == "from-token" and args.delete_files and not args.push:
+        parser.error("--delete-files needs --push: token files are deleted only after they are stored")
+    return args
+
+
+COMMANDS = {"from-token": cmd_from_token, "rename": cmd_rename, "remove": cmd_remove,
+            "fill": cmd_fill, "push": cmd_push, "tsig-key": cmd_tsig_key, "agent-keys": cmd_agent_keys,
+            "read-token": cmd_read_token}
+
+
+def main(argv: list[str], out: Callable[[str], None] = print, prompt: Callable[[str], str] = hidden_prompt,
+         runner: Callable = run_helper, environ: dict | None = None) -> int:
+    args = parse_args(argv)
+    if args.dry_run:
+        out("DRY RUN: nothing is written or pushed.")
+    try:
+        return COMMANDS[args.command](Context(args, out, prompt, runner, environ))
+    except (EnvSetError, ValueError, OSError) as exc:
+        # read_env and our own errors name keys and line numbers, never values.
+        print(f"env-set: {exc}", file=sys.stderr)
+        return 1

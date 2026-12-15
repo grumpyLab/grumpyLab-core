@@ -1,0 +1,19 @@
+# Test data: invented, written for the tests (core#10).
+---
+manager:
+  max_workers: 2
+providers:
+  zones:
+    class: octodns.provider.yaml.YamlProvider
+    directory: ./zones
+    default_ttl: 300
+    enforce_order: true
+  private_yaml:
+    class: octodns.provider.yaml.YamlProvider
+    directory: ./rendered/private
+    default_ttl: 300
+    enforce_order: true
+zones:
+  lab.example.net.:
+    sources: [zones]
+    targets: [private_yaml]

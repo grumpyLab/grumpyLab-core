@@ -1,0 +1,96 @@
+---
+# Platform layer: converge the nested Proxmox VE agent sandbox host described in
+# metadata/config/private/agent-sandbox.yaml.
+#
+#   make sandbox-host-converge [SANDBOX_CONNECT_USER=agent-rw] [ANSIBLE_CHECK=1]
+#
+# First run (Tier 3): the host was just cloned from the pve-9 template by the
+# agent-sandbox Terraform root, with cloud-init login `outer.bootstrap_user`
+# holding the agent-rw public key. Pin its SSH host key first (read out of band
+# with `scripts/sandbox host-key`), then run as that user. The base comes
+# first and creates the agent accounts. Then come the NAT bridge and DHCP, the inner
+# pools/roles/agent token, the API CA pin and agent-rw's sudo, and the bootstrap
+# login's key is removed. Later runs connect as agent-rw (Tier 2 inside the
+# sandbox). Take the clean-baseline snapshot after this playbook.
+#
+# The host is not in the inventory group `proxmox`, so the base treats it as an
+# ordinary cloud-init VM and waits for cloud-init. Like the Proxmox nodes, it gets no
+# automatic updates: the weekly patch test updates it (docs/runbooks/test-proxmox-patches.md).
+#
+- name: Load the sandbox configuration
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+  tasks:
+    - name: Add the sandbox host
+      ansible.builtin.import_tasks: tasks/sandbox-host-connection.yml
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: agent_sandbox
+    common_baseline_manage_unattended_upgrades: false
+
+- name: Converge the sandbox host
+  hosts: agent_sandbox
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
+  vars:
+    agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
+  become: true
+  pre_tasks:
+    - name: Ensure the controller token directory exists
+      ansible.builtin.file:
+        path: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+  tasks:
+    - name: Converge host name, NAT bridge, DHCP, and CA pin
+      ansible.builtin.include_role:
+        name: sandbox_host
+      vars:
+        sandbox_host_name: "{{ outer.name }}"
+        sandbox_host_fqdn: "{{ outer.fqdn }}"
+        sandbox_host_address: "{{ outer.network.address | ansible.utils.ipaddr('address') }}"
+        sandbox_host_nat: "{{ inner.nat }}"
+        sandbox_host_upstream_dns: "{{ outer.network.dns_servers }}"
+        sandbox_host_ca_pin: "{{ lookup('grumpylab_path', inner.ca_file) }}"
+        sandbox_host_idle: "{{ outer.idle }}"
+        sandbox_host_vmid_range: "{{ inner.vmid_range }}"
+        sandbox_host_standing_sudo_user: >-
+          {{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user if outer.agent_rw_standing_sudo else '' }}
+
+    - name: Apply the inner access model
+      ansible.builtin.include_role:
+        name: proxmox_access
+      vars:
+        proxmox_access_target_name: sandbox
+        proxmox_access_target: "{{ pve_access_targets.sandbox }}"
+        proxmox_access_roles: "{{ pve_custom_roles }}"
+        proxmox_access_inner_node: "{{ outer.name }}"
+        proxmox_access_token_dir: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        # A rebuilt host keeps SANDBOX_TOKEN_SECRET when the controller has it.
+        proxmox_access_stored_secrets: true
+        proxmox_access_repo_root: "{{ lookup('grumpylab_path', folder='core') }}"
+
+    - name: Give agent-rw its time-limited sudo, which the base leaves alone
+      when: not outer.agent_rw_standing_sudo
+      ansible.builtin.include_role:
+        name: agent_accounts
+      vars:
+        agent_accounts_sudo_hours: "{{ agent_sudo_hours | default(8) }}"
+
+  post_tasks:
+    - name: Remove the bootstrap login's key
+      when: ansible_user == outer.bootstrap_user
+      ansible.builtin.file:
+        path: "/home/{{ outer.bootstrap_user }}/.ssh/authorized_keys"
+        state: absent

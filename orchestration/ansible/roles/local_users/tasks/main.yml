@@ -1,0 +1,116 @@
+---
+- name: Require a supported OS family
+  ansible.builtin.assert:
+    that: ansible_facts.os_family in local_users_group_names
+    fail_msg: >-
+      local_users supports {{ local_users_group_names.keys() | join(', ') }};
+      {{ inventory_hostname }} is {{ ansible_facts.os_family }}.
+    quiet: true
+
+- name: Look up the owners of managed UIDs
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item.uid }}"]
+  loop: "{{ managed_local_users | selectattr('uid', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: local_users_uid_owner
+  changed_when: false
+  check_mode: false  # read-only lookup; must run in check mode too
+  failed_when: local_users_uid_owner.rc not in [0, 2]
+
+- name: Look up the owners of managed GIDs
+  ansible.builtin.command:
+    argv: [getent, group, "{{ item.group_id }}"]
+  loop: "{{ managed_local_users | selectattr('group_id', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: local_users_gid_owner
+  changed_when: false
+  check_mode: false  # read-only lookup; must run in check mode too
+  failed_when: local_users_gid_owner.rc not in [0, 2]
+
+# Never take over another account's UID or another group's GID
+# (docs/data-specification.md#account-uid-and-gid-allocation).
+- name: Refuse UID or GID collisions
+  ansible.builtin.assert:
+    that: >-
+      item.rc == 2 or item.stdout.split(':')[0] ==
+      (item.item.name if 'passwd' in item.cmd else item.item.group | default(item.item.name))
+    fail_msg: >-
+      {{ 'UID ' ~ item.item.uid if 'passwd' in item.cmd else 'GID ' ~ item.item.group_id }}
+      for {{ item.item.name }} already belongs to {{ item.stdout.split(':')[0] }} on {{ inventory_hostname }}.
+    quiet: true
+  loop: "{{ local_users_uid_owner.results + local_users_gid_owner.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Ensure primary groups exist
+  ansible.builtin.group:
+    name: "{{ item.group }}"
+    gid: "{{ item.group_id | default(omit) }}"
+    state: present
+  loop: "{{ managed_local_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# useradd -m creates only the home directory itself; /local/home does not
+# exist on cloud images.
+- name: Ensure parents of managed home directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: >-
+    {{ managed_local_users | selectattr('home', 'defined')
+       | rejectattr('create_home', 'false') | map(attribute='home') | map('dirname') | unique | list }}
+
+- name: Read the host's groups
+  ansible.builtin.getent:
+    database: group
+  check_mode: false  # read-only lookup; must run in check mode too
+  when: local_users_skip_missing_groups | bool
+
+- name: Report supplementary groups skipped because the host lacks them
+  ansible.builtin.debug:
+    msg: "{{ item.name }}: skipping missing groups {{ _missing | join(', ') }}"
+  vars:
+    _names: "{{ local_users_group_names[ansible_facts.os_family] }}"
+    _listed: "{{ item.groups | default([]) }}"
+    _mapped: >-
+      {{ (_listed | reject('in', _names) | list)
+         + (_listed | select('in', _names) | map('extract', _names) | select | list) }}
+    _missing: "{{ _mapped | reject('in', ansible_facts.getent_group | default({})) | list }}"
+  loop: "{{ managed_local_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - local_users_skip_missing_groups | bool
+    - _missing | length > 0
+
+- name: Ensure managed local users exist
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    uid: "{{ item.uid | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+    groups: "{{ _groups | join(',') if _groups | length > 0 else omit }}"
+    append: true
+    shell: "{{ item.shell | default('/bin/bash') }}"
+    home: "{{ item.home | default(omit) }}"
+    create_home: "{{ item.create_home | default(true) }}"
+    password: "{{ item.password_hash | default(omit) }}"
+    state: present
+  vars:
+    _names: "{{ local_users_group_names[ansible_facts.os_family] }}"
+    _listed: "{{ item.groups | default([]) }}"
+    # Unmapped names as they are, plus mapped names with null (dropped) removed.
+    _mapped: >-
+      {{ (_listed | reject('in', _names) | list)
+         + (_listed | select('in', _names) | map('extract', _names) | select | list) }}
+    _groups: >-
+      {{ _mapped | select('in', ansible_facts.getent_group | default({})) | list
+         if local_users_skip_missing_groups | bool else _mapped }}
+  loop: "{{ managed_local_users }}"
+  loop_control:
+    label: "{{ item.name }}"

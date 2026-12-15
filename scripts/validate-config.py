@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import ipaddress
+from pathlib import Path
+import sys
+
+import yaml
+from secrets_manager_catalog import catalog_keys
+from checkout_paths import Tree, own_configuration, tree
+from proxmox_config import Config, ConfigError
+import agent_access_config
+import dns_server_config
+import identity_server_config
+import publication_check
+import vm_size_classes
+
+VALID_EXPOSURE = {"private", "public", "hybrid", "both"}
+EXPOSURE_ALIASES = {"both": "hybrid"}
+
+
+def load_yaml(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text())
+    return data or {}
+
+
+def validate_secrets_catalog(root: Path | Tree) -> list[str]:
+    path = root / "metadata/config/shared/secrets-manager-catalog.yaml"
+    if not path.exists():
+        return [f"missing secrets catalog: {path}"]
+
+    try:
+        catalog_keys(path)
+    except ValueError as exc:
+        return [str(exc)]
+    return []
+
+
+def validate_proxmox(root: Tree) -> tuple[list[str], list[str]]:
+    """Image catalog, template placement, access model, and sandbox config."""
+    try:
+        return Config(root.core, root.config).validate()
+    except (ConfigError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        return [f"proxmox configuration: {exc}"], []
+
+
+def validate_jump_hosts(root: Path | Tree) -> list[str]:
+    """The agent jump hosts, read as scripts/agent-jump reads them: one bad entry breaks every connection."""
+    path = root / "metadata/config/private/agent-access.yaml"
+    if not path.exists():
+        return []
+    try:
+        access = agent_access_config.read_mappings(path.read_text())
+        hosts = agent_access_config.jump_hosts(access)
+        agent_access_config.jump_addresses(access, hosts)
+    except ValueError as exc:
+        return [f"{path.name}: {exc}"]
+    errors = []
+    for host in hosts:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            continue
+        errors.append(f"{path.name}: jump host {host} must be a name, not an IP address")
+    return errors
+
+
+def pending_agent_hosts(root: Path | Tree) -> list[str]:
+    """Values the production agent-host converge refuses to run without."""
+    path = root / "metadata/config/private/agent-hosts.yaml"
+    settings = load_yaml(path)
+    pending = []
+    if not settings.get("agent_host_authorized_keys"):
+        pending.append(f"{path.name}: agent_host_authorized_keys")
+    managed = settings.get("agent_host_managed_settings")
+    if not managed or not (root / managed).is_file():
+        pending.append(f"{path.name}: {managed or 'agent_host_managed_settings'} does not exist yet")
+    return pending
+
+
+def main() -> int:
+    root = tree()  # the configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout
+    defaults = load_yaml(root / "metadata/config/shared/defaults/services.yaml").get("defaults", {})
+    services = load_yaml(root / "metadata/config/shared/services.yaml").get("services", {})
+    public_overrides = load_yaml(root / "metadata/config/public/dns/overrides.yaml").get("overrides", {}).get("services", {})
+    private_overrides = load_yaml(root / "metadata/config/private/dns/overrides.yaml").get("overrides", {}).get("services", {})
+
+    errors: list[str] = []
+    for name, service in services.items():
+        exposure = service.get("exposure")
+        if exposure not in VALID_EXPOSURE:
+            errors.append(f"{name}: invalid exposure '{exposure}'")
+            continue
+
+        normalized_exposure = EXPOSURE_ALIASES.get(exposure, exposure)
+        dns = service.get("dns", {})
+        if normalized_exposure in {"public", "hybrid"} and "public" not in dns:
+            errors.append(f"{name}: missing public dns block")
+        if normalized_exposure in {"private", "hybrid"} and "private" not in dns:
+            errors.append(f"{name}: missing private dns block")
+        if normalized_exposure == "private" and "public" in dns:
+            errors.append(f"{name}: private service must not define public dns")
+
+    for scope_name, overrides in (("public", public_overrides), ("private", private_overrides)):
+        for name in overrides:
+            if name not in services:
+                errors.append(f"{scope_name}: override references unknown service '{name}'")
+
+    errors.extend(validate_secrets_catalog(root))
+    errors.extend(validate_jump_hosts(root))
+    proxmox_errors, proxmox_pending = validate_proxmox(root)
+    errors.extend(proxmox_errors)
+    for item in proxmox_pending:
+        print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
+    try:
+        dns_errors, dns_pending = dns_server_config.validate(root)
+    except (KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        dns_errors, dns_pending = [f"dns-server.yaml: {exc}"], []
+    errors.extend(dns_errors)
+    try:
+        errors.extend(vm_size_classes.validate(root))
+    except yaml.YAMLError as exc:
+        errors.append(f"VM size classes: {exc}")
+    for item in dns_pending:
+        print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
+    try:
+        size_pending = vm_size_classes.pending(root)
+    except yaml.YAMLError:
+        size_pending = []  # validate() above already reported the file
+    for item in size_pending:
+        print(f"pending (DISCOVER, see docs/technical-specification.md#vm-size-classes): {item}")
+    try:
+        ldap_errors, ldap_pending = identity_server_config.validate(root)
+    except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        ldap_errors, ldap_pending = [f"directory.yaml: {exc}"], []
+    errors.extend(ldap_errors)
+    for item in ldap_pending:
+        print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
+    # Every file needs a side before it can be published; the scan itself is make publication-check.
+    # The sides belong to a checkout with a configuration of its own; a core alone has no sides.tsv.
+    if own_configuration(root.core):
+        errors.extend(publication_check.side_errors(root.core))
+    for item in pending_agent_hosts(root):
+        print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
+
+    print(f"Loaded {len(services)} shared services with default TTL {defaults.get('ttl', 'unset')}")
+    if errors:
+        print("Configuration validation failed:", file=sys.stderr)
+        for error in errors:
+            print(f" - {error}", file=sys.stderr)
+        return 1
+
+    print("Configuration validation passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

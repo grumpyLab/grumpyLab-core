@@ -1,0 +1,15 @@
+{# Example Jinja template for rendering a DNS record per scope #}
+{% if scope == 'public' and service.exposure in ['public', 'hybrid', 'both'] %}
+{{ service.dns.public.hostname }}:
+  octodns:
+    cloudflare:
+      proxied: {{ service.dns.public.proxied | default(false) }}
+  ttl: {{ service.dns.public.ttl | default(defaults.ttl) }}
+  type: {{ service.dns.public.type }}
+  value: {{ service.dns.public.value }}
+{% elif scope == 'private' and service.exposure in ['private', 'hybrid', 'both'] %}
+{{ service.dns.private.hostname }}:
+  ttl: {{ service.dns.private.ttl | default(defaults.ttl) }}
+  type: {{ service.dns.private.type }}
+  value: {{ service.dns.private.value }}
+{% endif %}

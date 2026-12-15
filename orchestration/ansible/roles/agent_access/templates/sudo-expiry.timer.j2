@@ -1,0 +1,11 @@
+# Managed by Ansible role agent_access
+[Unit]
+Description=Expire temporary grumpyLab sudo grant for {{ agent_access_user }}
+
+[Timer]
+OnCalendar={{ agent_access_sudo_expires }}
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

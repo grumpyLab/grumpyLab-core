@@ -1,0 +1,11 @@
+# Managed by Ansible
+{# ufw_default_policies uses `ufw default` names (allow, deny, reject); this file takes iptables targets. #}
+{% set targets = {'allow': 'ACCEPT', 'deny': 'DROP', 'reject': 'REJECT'} %}
+IPV6={{ 'yes' if ufw_ipv6 else 'no' }}
+DEFAULT_INPUT_POLICY="{{ targets[ufw_default_policies.incoming | lower] }}"
+DEFAULT_OUTPUT_POLICY="{{ targets[ufw_default_policies.outgoing | lower] }}"
+DEFAULT_FORWARD_POLICY="{{ targets[ufw_default_policies.routed | lower] }}"
+DEFAULT_APPLICATION_POLICY="SKIP"
+MANAGE_BUILTINS=no
+IPT_SYSCTL=/etc/ufw/sysctl.conf
+IPT_MODULES=""

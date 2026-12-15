@@ -1,0 +1,181 @@
+---
+# The operator installs, replaces or removes one agent host's GitHub App key.
+# Only root on that host can read the key. Operator only: agents
+# never run it.
+#
+#   make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/NAME.pem
+#   make agent-github-key-remove AGENT_VM=NAME
+#
+# Through Ansible's login, as the access specification asks (C12). The key goes
+# from the controller to a root-only file without being printed or logged; the
+# new key is tried before it replaces the old one, and a key of another host's
+# App is refused. Only its SHA-256 fingerprint is shown, the form GitHub lists
+# next to each key.
+- name: Install or remove an agent host's GitHub App key
+  hosts: agent_hosts
+  become: true
+  gather_facts: false
+  vars:
+    github_key_action: install
+    github_key_file: ""
+    _dir: "{{ agent_host_github_key_dir | default('/etc/grumpylab/github-app-key') }}"
+    _tool: "{{ agent_host_libexec_dir | default('/usr/local/libexec/grumpylab') }}/grumpylab-github-token"
+  tasks:
+    - name: Require one host, and a key file to install
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - github_key_action in ['install', 'remove']
+          - github_key_action == 'remove' or github_key_file is match('^/')
+        fail_msg: Name one host (AGENT_VM), and for an install the key's absolute path (KEY_FILE).
+      run_once: true
+
+    - name: Check the key file on the controller
+      ansible.builtin.stat:
+        path: "{{ github_key_file }}"
+      delegate_to: localhost
+      become: false
+      register: github_key_local
+      when: github_key_action == 'install'
+
+    - name: Require a readable key file
+      ansible.builtin.assert:
+        that: github_key_local.stat.exists and github_key_local.stat.readable
+        fail_msg: "No readable file at {{ github_key_file }}."
+      when: github_key_action == 'install'
+
+    - name: Require the token service from the agent host converge
+      ansible.builtin.stat:
+        path: "{{ _tool }}"
+      register: github_key_tool
+      failed_when: not github_key_tool.stat.exists
+
+    - name: Read the host's GitHub settings (no secret)
+      ansible.builtin.slurp:
+        src: "{{ agent_host_github_config_dir | default('/etc/grumpylab/github-app') }}/config.json"
+      register: github_key_settings
+
+    - name: Note the name of the host's App
+      ansible.builtin.set_fact:
+        github_key_app: "{{ (github_key_settings.content | b64decode | from_json).app }}"
+
+    - name: Install the key
+      when: github_key_action == 'install'
+      block:
+        - name: Copy the key as a candidate, root only
+          ansible.builtin.copy:
+            src: "{{ github_key_file }}"
+            dest: "{{ _dir }}/key.pem.new"
+            owner: root
+            group: root
+            mode: "0400"
+          no_log: true
+
+        - name: Try the candidate with GitHub before it replaces the key in use
+          ansible.builtin.command:
+            argv: [python3, "{{ _tool }}", --test, "{{ _dir }}/key.pem.new"]
+          register: github_key_test
+          changed_when: false
+
+        - name: Put the candidate in use
+          ansible.builtin.command:
+            argv: [mv, -f, "{{ _dir }}/key.pem.new", "{{ _dir }}/key.pem"]
+          register: github_key_swap
+          changed_when: true
+
+        - name: Make a token with it now
+          ansible.builtin.systemd_service:
+            name: grumpylab-github-token.service
+            state: started
+
+        # Its 20 minutes count from this start: before the key, nothing ran.
+        - name: Keep the timer running
+          ansible.builtin.systemd_service:
+            name: grumpylab-github-token.timer
+            state: started
+
+        - name: Read the key's fingerprint
+          ansible.builtin.command:
+            argv: [python3, "{{ _tool }}", --fingerprint, "{{ _dir }}/key.pem"]
+          register: github_key_fingerprint
+          changed_when: false
+
+        - name: Delete the controller's copy, which is no longer needed
+          ansible.builtin.file:
+            path: "{{ github_key_file }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+
+        - name: Say what to check on GitHub
+          ansible.builtin.debug:
+            msg:
+              - "{{ inventory_hostname }} uses the key {{ github_key_fingerprint.stdout }}; the copy at {{ github_key_file }} is deleted."
+              - "In the settings of {{ github_key_app }} on GitHub, the same fingerprint must be listed. Delete the key this host used before, if any."
+              - Delete any other copy of the downloaded file.
+      rescue:
+        - name: Drop the candidate, if it is still there
+          ansible.builtin.file:
+            path: "{{ _dir }}/key.pem.new"
+            state: absent
+
+        - name: Stop with the reason
+          ansible.builtin.fail:
+            msg: >-
+              {{ 'The key is in use, but a later step failed (' ~ _step ~ '); see above and `systemctl status grumpylab-github-token`.'
+                 if _swapped else
+                 'The key was not installed: ' ~ _reason ~ ' The key this host used before, if any, is unchanged.' }}
+          # A step that was not reached has registered nothing.
+          vars:
+            _step: "{{ ansible_failed_task.name }}"
+            _swapped: "{{ github_key_swap is defined and github_key_swap is success }}"
+            _refused: "{{ github_key_test is defined and github_key_test is failed }}"
+            _reason: "{{ github_key_test.stderr | default('', true) if _refused else 'this step failed: ' ~ _step ~ '.' }}"
+
+    - name: Remove the key
+      when: github_key_action == 'remove'
+      block:
+        - name: Read the fingerprint of the key in use
+          ansible.builtin.command:
+            argv: [python3, "{{ _tool }}", --fingerprint, "{{ _dir }}/key.pem"]
+          register: github_key_fingerprint
+          changed_when: false
+          failed_when: false
+
+        # Key first, then the token: otherwise the timer could make a new token in
+        # between, which would live on for up to an hour.
+        - name: Stop the token service and its timer for the removal
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: stopped
+          loop: [grumpylab-github-token.timer, grumpylab-github-token.service]
+
+        - name: Delete the key
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: ["{{ _dir }}/key.pem", "{{ _dir }}/key.pem.new"]
+
+        - name: Revoke the current token and delete it
+          ansible.builtin.command:
+            argv: [python3, "{{ _tool }}", --revoke]
+          register: github_key_revoked
+          changed_when: true
+          failed_when: false
+
+        - name: Start the timer again; without a key it starts nothing
+          ansible.builtin.systemd_service:
+            name: grumpylab-github-token.timer
+            state: started
+
+        - name: Check that no token came back
+          ansible.builtin.stat:
+            path: "{{ agent_host_github_token_dir | default('/run/grumpylab-agent/github') }}/token"
+          register: github_key_token_left
+          failed_when: github_key_token_left.stat.exists
+
+        - name: Say what is left to do on GitHub
+          ansible.builtin.debug:
+            msg:
+              - "{{ inventory_hostname }} has no key and no token now. {{ github_key_revoked.stderr }}"
+              - "Delete its key in the settings of {{ github_key_app }} on GitHub as well: {{ github_key_fingerprint.stdout | default('the one this host used') }}."

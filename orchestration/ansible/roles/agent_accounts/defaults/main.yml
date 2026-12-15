@@ -1,0 +1,20 @@
+---
+# Everything comes from the configuration's metadata/config folder, which the
+# playbook passes (lookup('grumpylab_path', 'metadata/config')); a missing
+# setting cannot leave a host without the accounts.
+agent_accounts_config: ""
+agent_accounts_shared: "{{ lookup('ansible.builtin.file', agent_accounts_config ~ '/shared/defaults/agent-access.yaml') | from_yaml }}"
+agent_accounts_private: "{{ lookup('ansible.builtin.file', agent_accounts_config ~ '/private/agent-access.yaml') | from_yaml }}"
+
+agent_accounts_public_keys: "{{ agent_accounts_private.agent_access_public_keys }}"
+agent_accounts_key_sources: "{{ agent_accounts_private.agent_access_key_sources }}"
+
+# The accounts this host gets: all, except those withheld from one of its groups.
+agent_accounts_withheld: >-
+  {{ group_names | select('in', agent_accounts_private.agent_access_withheld)
+     | map('extract', agent_accounts_private.agent_access_withheld) | flatten }}
+agent_accounts_list: "{{ agent_accounts_shared.agent_access_accounts | rejectattr('user', 'in', agent_accounts_withheld) | list }}"
+
+# agent-rw's sudo, as agent_access_sudo_hours: empty leaves a running grant
+# alone. Only the bootstrap and sandbox host playbooks set it.
+agent_accounts_sudo_hours: ""

@@ -1,0 +1,13 @@
+# Installed by the pve_host Ansible role; see /usr/local/sbin/grumpylab-pve-resolv.
+[Unit]
+Description=Write resolv.conf from the ifupdown DNS settings
+After=cloud-init-local.service cloud-init-network.service cloud-init.service
+Before=nss-lookup.target cloud-config.service cloud-final.service pve-cluster.service
+Wants=nss-lookup.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/grumpylab-pve-resolv
+
+[Install]
+WantedBy=multi-user.target

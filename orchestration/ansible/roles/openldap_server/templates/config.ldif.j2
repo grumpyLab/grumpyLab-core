@@ -1,0 +1,92 @@
+{% set local_root = 'dn.exact=gidNumber=0+uidNumber=0,cn=peercred,cn=external,cn=auth' %}
+# {{ ansible_managed }}
+# slapd's whole cn=config. Edit the openldap_server role, not slapd.d.
+dn: cn=config
+objectClass: olcGlobal
+cn: config
+olcPidFile: /run/slapd/slapd.pid
+olcArgsFile: /run/slapd/slapd.args
+olcLogLevel: {{ openldap_server_log_level }}
+olcToolThreads: 1
+olcServerID: {{ openldap_server_id }}
+olcTLSCertificateFile: {{ openldap_server_certificate_file }}
+olcTLSCertificateKeyFile: {{ openldap_server_key_file }}
+olcTLSProtocolMin: {{ openldap_server_tls_minimum }}
+# No anonymous binds, and no reads without a bind.
+olcDisallows: bind_anon
+olcRequires: authc
+# Refuse a password sent without encryption.
+olcSecurity: simple_bind=128
+
+dn: cn=module{0},cn=config
+objectClass: olcModuleList
+cn: module{0}
+olcModulePath: /usr/lib/ldap
+olcModuleLoad: back_mdb
+olcModuleLoad: syncprov
+
+dn: cn=schema,cn=config
+objectClass: olcSchemaConfig
+cn: schema
+
+{% for schema in openldap_server_schemas %}
+include: file:///etc/ldap/schema/{{ schema }}.ldif
+
+{% endfor %}
+dn: olcDatabase={-1}frontend,cn=config
+objectClass: olcDatabaseConfig
+objectClass: olcFrontendConfig
+olcDatabase: {-1}frontend
+olcSizeLimit: 500
+olcRequires: authc
+olcAccess: {0}to * by {{ local_root }} manage by * break
+olcAccess: {1}to dn.exact="" by * read
+olcAccess: {2}to dn.base="cn=Subschema" by * read
+
+# Read-only, even for root on this host: a change made here would be lost at the
+# next converge.
+dn: olcDatabase={0}config,cn=config
+objectClass: olcDatabaseConfig
+olcDatabase: {0}config
+olcAccess: {0}to * by {{ local_root }} read by * none
+
+dn: olcDatabase={1}mdb,cn=config
+objectClass: olcDatabaseConfig
+objectClass: olcMdbConfig
+olcDatabase: {1}mdb
+olcDbDirectory: /var/lib/ldap
+olcDbMaxSize: {{ openldap_server_max_size }}
+olcDbCheckpoint: 512 30
+olcLastMod: TRUE
+olcSuffix: {{ openldap_server_base_dn }}
+# No olcRootPW: the administrator's password is the one on its directory entry.
+olcRootDN: cn=admin,{{ openldap_server_base_dn }}
+{% for index in openldap_server_indexes %}
+olcDbIndex: {{ index }}
+{% endfor %}
+olcAccess: {0}to * by {{ local_root }} manage by * break
+# The clients' shared account comes before "self": it must not read its own hash,
+# or change its own password and lock out every other client.
+olcAccess: {1}to attrs=userPassword {% if openldap_server_bind_dn %}by dn.exact="{{ openldap_server_bind_dn }}" none {% endif %}by self write by dn.exact="{{ openldap_server_reader_dn }}" read by anonymous auth by * none
+olcAccess: {2}to attrs=shadowLastChange by self write by users read
+olcAccess: {3}to * by users read
+# Without this, replication stops at olcSizeLimit entries.
+olcLimits: {0}dn.exact="{{ openldap_server_reader_dn }}" size=unlimited time=unlimited
+{% for peer in openldap_server_peers %}
+{% set password = openldap_server_reader_password | replace('\\', '\\\\') | replace('"', '\\"') %}
+olcSyncrepl:: {{ ('{' ~ loop.index0 ~ '}rid=' ~ '%03d' % loop.index ~ ' provider=ldaps://' ~ peer.name ~ ':636'
+  ~ ' bindmethod=simple binddn="' ~ openldap_server_reader_dn ~ '" credentials="' ~ password ~ '"'
+  ~ ' searchbase="' ~ openldap_server_base_dn ~ '" type=refreshAndPersist retry="5 12 60 +"'
+  ~ ' timeout=10 network-timeout=5 keepalive=60:5:10'
+  ~ ' tls_cacert=' ~ openldap_server_ca_file ~ ' tls_reqcert=demand') | b64encode }}
+{% endfor %}
+{% if openldap_server_peers %}
+olcMultiProvider: TRUE
+{% endif %}
+
+dn: olcOverlay={0}syncprov,olcDatabase={1}mdb,cn=config
+objectClass: olcOverlayConfig
+objectClass: olcSyncProvConfig
+olcOverlay: {0}syncprov
+olcSpCheckpoint: 100 10
+olcSpSessionlog: 1000

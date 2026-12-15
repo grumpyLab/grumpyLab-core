@@ -1,0 +1,634 @@
+"""scripts/env-set against fake .env files in a temporary directory."""
+import base64
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+from uuid import UUID, uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import env_set  # noqa: E402
+from operator_env import read_env  # noqa: E402
+
+# The tests' own invented configuration (tests/config), never this installation's.
+CONFIG = Path(__file__).resolve().parent / "config"
+
+SECRET = "s3cr3t-token-value-0001"
+OTHER = "s3cr3t-token-value-0002"
+CATALOG = """keys:
+  - AGENT_RO_TOKEN_SECRET_NODE01
+  - AGENT_RO_TOKEN_SECRET_NODE02
+  - TERRAFORM_TOKEN_SECRET_NODE01
+  - INTERNAL_DNS_KEY_SECRET
+"""
+
+
+import configuration  # noqa: E402  (the configuration the tests are given)
+
+# Some targets here reach live systems: run them on a live copy, with fakes only.
+_LIVE = contextlib.ExitStack()
+
+
+def setUpModule():
+    configuration.live_copy(_LIVE)
+
+
+def tearDownModule():
+    _LIVE.close()
+
+
+class EnvSetFixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.env = self.dir / ".env"
+        self.env.write_text("# operator env\nBWS_PROJECT_ID=00000000-0000-0000-0000-000000000000\n"
+                            "export OLD_URL='https://a b'\nAGENT_RO_TOKEN_SECRET_NODE01=\n")
+        self.env.chmod(0o600)
+        self.catalog = self.dir / "catalog.yaml"
+        self.catalog.write_text(CATALOG)
+        self.tokens = self.dir / "proxmox-tokens"
+        self.tokens.mkdir()
+        self.out, self.prompts, self.runs = [], [], []
+        self.runner_rc = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def token(self, node, identity="agent-ro", secret=SECRET, secret_env=None):
+        path = self.tokens / f"{node}-{identity}.json"
+        path.write_text(json.dumps({"token_id": f"{identity}@pam!grumpylab", "secret": secret,
+                                    "secret_env": secret_env or f"AGENT_RO_TOKEN_SECRET_{node.upper()}"}))
+        return path
+
+    def runner(self, script, args, child_env):
+        self.runs.append((script, args, child_env))
+        return self.runner_rc
+
+    def prompt(self, message):
+        self.prompts.append(message)
+        return "prompted-bws-token"
+
+    def run_env_set(self, *argv, environ=None):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = env_set.main(["--env-file", str(self.env), "--catalog", str(self.catalog), *argv],
+                                out=self.out.append, prompt=self.prompt, runner=self.runner,
+                                environ=environ if environ is not None else {})
+        self.err = stderr.getvalue()
+        printed = "\n".join(self.out) + self.err
+        for value in (SECRET, OTHER, "prompted-bws-token", "https://a b"):
+            self.assertNotIn(value, printed)
+        return code
+
+    def backups(self):
+        return sorted(self.dir.glob(".env.bak-*"))
+
+
+class EnvSetTests(EnvSetFixture):
+    # ------------------------------------------------------------ from-token
+
+    def test_from_token_sets_the_key_with_a_backup_and_is_idempotent(self):
+        self.token("node01")
+        self.assertEqual(self.run_env_set("from-token", "--token-dir", str(self.tokens),
+                                          "--identity", "agent-ro", "node01"), 0)
+        self.assertEqual(read_env(self.env)["AGENT_RO_TOKEN_SECRET_NODE01"], SECRET)
+        self.assertEqual(stat.S_IMODE(self.env.stat().st_mode), 0o600)
+        [backup] = self.backups()
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        self.assertNotIn(SECRET, backup.read_text())
+        self.assertIn("AGENT_RO_TOKEN_SECRET_NODE01: set (from node01-agent-ro.json)", self.out)
+        self.assertIn("export OLD_URL='https://a b'\n", self.env.read_text())
+
+        self.out.clear()
+        self.assertEqual(self.run_env_set("from-token", "--token-dir", str(self.tokens),
+                                          "--identity", "agent-ro", "node01"), 0)
+        self.assertIn("AGENT_RO_TOKEN_SECRET_NODE01: unchanged (from node01-agent-ro.json)", self.out)
+        self.assertIn(".env unchanged", self.out)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_from_token_appends_a_new_key_and_replaces_a_different_value(self):
+        self.token("node02")
+        self.run_env_set("from-token", "--file", str(self.tokens / "node02-agent-ro.json"))
+        self.assertEqual(read_env(self.env)["AGENT_RO_TOKEN_SECRET_NODE02"], SECRET)
+        self.token("node02", secret=OTHER)
+        self.out.clear()
+        self.run_env_set("from-token", "--file", str(self.tokens / "node02-agent-ro.json"))
+        self.assertEqual(read_env(self.env)["AGENT_RO_TOKEN_SECRET_NODE02"], OTHER)
+        self.assertIn("replaced (the value differed)", self.out[0])
+
+    def test_from_token_reports_missing_files_and_refuses_unknown_keys(self):
+        self.token("node01", secret_env="NOT_IN_CATALOG")
+        code = self.run_env_set("from-token", "--token-dir", str(self.tokens), "--identity", "agent-ro",
+                                "node01", "node02")
+        self.assertEqual(code, 1)
+        self.assertTrue(any("NOT_IN_CATALOG is not a Secrets Manager catalog key" in line for line in self.out))
+        self.assertIn("node02-agent-ro.json: no token file (already stored, or not created yet)", self.out)
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(self.runs, [])
+
+    def test_from_token_push_uses_the_fresh_env_and_deletes_files_only_after_success(self):
+        path = self.token("node01")
+        stale = {"AGENT_RO_TOKEN_SECRET_NODE01": "stale-from-make", "PATH": "/bin"}
+        self.runner_rc = 1
+        self.assertEqual(self.run_env_set("from-token", "--token-dir", str(self.tokens), "--identity",
+                                          "agent-ro", "node01", "--push", "--delete-files", environ=stale), 1)
+        self.assertTrue(path.exists())
+        script, args, child = self.runs[0]
+        self.assertEqual(script, "push-secrets-manager.py")
+        self.assertEqual(args[-2:], ["--only", "AGENT_RO_TOKEN_SECRET_NODE01"])
+        self.assertNotIn("AGENT_RO_TOKEN_SECRET_NODE01", child)
+        self.assertNotIn("BWS_ACCESS_TOKEN", child)
+        self.assertEqual(self.prompts, [])
+
+        self.runner_rc = 0
+        self.assertEqual(self.run_env_set("from-token", "--token-dir", str(self.tokens), "--identity",
+                                          "agent-ro", "node01", "--push", "--delete-files"), 0)
+        self.assertFalse(path.exists())
+        self.assertIn("node01-agent-ro.json: deleted", self.out)
+
+    def test_documented_agent_ro_command_matches_the_role_and_config(self):
+        # secrets/README.md and the decision D hand-off use this exact command.
+        args = env_set.parse_args("from-token --identity agent-ro node01 node02 node03 "
+                                  "--push --delete-files".split())
+        self.assertTrue(args.push and args.delete_files)
+        self.assertEqual([p.name for p in env_set.token_files(args)],
+                         [f"node0{n}-agent-ro.json" for n in (1, 2, 3)])
+        import yaml
+        access = yaml.safe_load((CONFIG / "metadata/config/private/proxmox-access.yaml").read_text())
+        catalog = env_set.catalog_keys(CONFIG / "metadata/config/shared/secrets-manager-catalog.yaml")
+        for node in ("node01", "node02", "node03"):
+            self.assertIn(access["pve_access_targets"][node]["identities"]["agent-ro"]["secret_env"], catalog)
+        role = (env_set.ROOT / "orchestration/ansible/roles/proxmox_access/tasks/main.yml").read_text()
+        self.assertIn("{{ proxmox_access_target_name }}-{{ item.item.name }}.json", role)
+        self.assertIn("'secret': (item.stdout | from_json).value", role)
+
+    def test_delete_files_needs_push(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            env_set.main(["--env-file", str(self.env), "from-token", "--identity", "agent-ro", "node01",
+                          "--delete-files"])
+
+    def test_dry_run_writes_and_pushes_nothing(self):
+        path = self.token("node01")
+        before = self.env.read_text()
+        self.assertEqual(self.run_env_set("--dry-run", "from-token", "--token-dir", str(self.tokens),
+                                          "--identity", "agent-ro", "node01", "--push", "--delete-files"), 0)
+        self.assertEqual(self.env.read_text(), before)
+        self.assertEqual((self.backups(), self.runs), ([], []))
+        self.assertTrue(path.exists())
+
+    # ------------------------------------------------------------ rename
+
+    def test_rename_keeps_the_line_form_and_is_idempotent(self):
+        self.assertEqual(self.run_env_set("rename", "OLD_URL=PROXMOX_API_URL_NODE01"), 0)
+        text = self.env.read_text()
+        self.assertIn("export PROXMOX_API_URL_NODE01='https://a b'\n", text)
+        self.assertNotIn("OLD_URL", text)
+        self.assertEqual(len(self.backups()), 1)
+        self.out.clear()
+        self.assertEqual(self.run_env_set("rename", "OLD_URL=PROXMOX_API_URL_NODE01"), 0)
+        self.assertIn("PROXMOX_API_URL_NODE01: already renamed", self.out)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_rename_from_a_map_with_keep_old_then_collapse(self):
+        mapping = self.dir / "map.yaml"
+        mapping.write_text("OLD_URL: PROXMOX_API_URL_NODE01\nNEVER_SET: SOMETHING_NEW\n")
+        self.run_env_set("rename", "--map", str(mapping), "--keep-old")
+        values = read_env(self.env)
+        self.assertEqual(values["OLD_URL"], values["PROXMOX_API_URL_NODE01"])
+        self.assertIn("SOMETHING_NEW: absent, nothing to rename", self.out)
+        self.out.clear()
+        self.run_env_set("rename", "--map", str(mapping))
+        self.assertIn("PROXMOX_API_URL_NODE01: removed OLD_URL (same value as PROXMOX_API_URL_NODE01)",
+                      self.out)
+        self.assertNotIn("OLD_URL", read_env(self.env))
+
+    def test_rename_with_conflicting_values_writes_nothing(self):
+        self.env.write_text(self.env.read_text() + f"PROXMOX_API_URL_NODE01={OTHER}\n")
+        before = self.env.read_text()
+        self.assertEqual(self.run_env_set("rename", "OLD_URL=PROXMOX_API_URL_NODE01"), 1)
+        self.assertIn("different values", self.err)
+        self.assertEqual(self.env.read_text(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_rename_refuses_bad_maps(self):
+        for pair in ("OLD_URL", "OLD_URL=OLD_URL", "bad-name=NEW"):
+            self.assertEqual(self.run_env_set("rename", pair), 1, pair)
+        self.assertEqual(self.run_env_set("rename", "OLD_URL=A", "BWS_PROJECT_ID=A"), 1)
+
+    # ------------------------------------------------------------ fill and push
+
+    def test_remove_drops_retired_keys_with_a_backup_and_is_idempotent(self):
+        before = self.env.read_text()
+        self.env.write_text(before + f"ANSIBLE_PRIVATE_KEY='{SECRET}'\nexport TF_VAR_proxmox_api_token_id={OTHER}\n"
+                            "ANSIBLE_PRIVATE_KEY_B64=kept\n")
+        keys = ("ANSIBLE_PRIVATE_KEY", "TF_VAR_proxmox_api_token_id", "TF_VAR_proxmox_api_url")
+        self.assertEqual(self.run_env_set("remove", *keys), 0)
+        self.assertEqual(self.env.read_text(), before + "ANSIBLE_PRIVATE_KEY_B64=kept\n")
+        self.assertIn("ANSIBLE_PRIVATE_KEY: removed", self.out)
+        self.assertIn("TF_VAR_proxmox_api_url: absent, nothing to remove", self.out)
+        [backup] = self.backups()
+        self.assertIn(SECRET, backup.read_text())
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        self.assertEqual(self.run_env_set("remove", *keys), 0)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_remove_refuses_keys_still_in_use_and_changes_nothing(self):
+        self.env.write_text(self.env.read_text() + "RETIRED=x\n")
+        before = self.env.read_text()
+        for key in ("AGENT_RO_TOKEN_SECRET_NODE01", "ANSIBLE_PRIVATE_KEY_B64", "BWS_ACCESS_TOKEN",
+                    "BWS_PROJECT_ID_AGENTS"):
+            self.assertEqual(self.run_env_set("remove", "RETIRED", key), 1)
+            self.assertIn(f"not removed: {key}", self.err)
+        self.assertEqual(self.run_env_set("remove", f"RETIRED={SECRET}"), 1)
+        self.assertEqual(self.run_env_set("--dry-run", "remove", "RETIRED"), 0)
+        self.assertEqual(self.env.read_text(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_fill_asks_only_for_missing_keys(self):
+        self.env.write_text(self.env.read_text() + f"TERRAFORM_TOKEN_SECRET_NODE01={SECRET}\n")
+
+        def fake_fill(script, args, child_env):
+            self.runs.append((script, args, child_env))
+            with self.env.open("a") as stream:
+                stream.write(f"AGENT_RO_TOKEN_SECRET_NODE02={OTHER}\n")
+            return 0
+
+        self.runner = fake_fill
+        code = self.run_env_set("fill", "AGENT_RO_TOKEN_SECRET_NODE02", "TERRAFORM_TOKEN_SECRET_NODE01",
+                                environ={"AGENT_RO_TOKEN_SECRET_NODE02": "stale"})
+        self.assertEqual(code, 0)
+        script, args, child = self.runs[0]
+        self.assertEqual(script, "secrets-manager-env.py")
+        self.assertIn("--write-env", args)
+        self.assertEqual([a for a in args if a.isupper()], ["AGENT_RO_TOKEN_SECRET_NODE02"])
+        self.assertNotIn("AGENT_RO_TOKEN_SECRET_NODE02", child)
+        self.assertIn("TERRAFORM_TOKEN_SECRET_NODE01: present, left alone", self.out)
+        self.assertIn("AGENT_RO_TOKEN_SECRET_NODE02: filled", self.out)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_fill_with_nothing_missing_does_nothing(self):
+        self.env.write_text(self.env.read_text() + f"TERRAFORM_TOKEN_SECRET_NODE01={SECRET}\n")
+        self.assertEqual(self.run_env_set("fill", "TERRAFORM_TOKEN_SECRET_NODE01"), 0)
+        self.assertEqual((self.runs, self.prompts, self.backups()), ([], [], []))
+
+    def test_push_never_passes_the_stored_token_on(self):
+        self.env.write_text(self.env.read_text() + "BWS_ACCESS_TOKEN=stored-read-token\n")
+        self.run_env_set("push", "AGENT_RO_TOKEN_SECRET_NODE01", "--force",
+                         environ={"BWS_ACCESS_TOKEN": "from-environment"})
+        self.assertEqual(self.prompts, [])
+        script, args, child = self.runs[0]
+        self.assertEqual(script, "push-secrets-manager.py")
+        self.assertEqual(args[-3:], ["--only", "AGENT_RO_TOKEN_SECRET_NODE01", "--force"])
+        self.assertNotIn("BWS_ACCESS_TOKEN", child)
+
+    # ------------------------------------------------------------ read-token
+
+    def test_read_token_is_tested_then_stored_with_a_backup(self):
+        self.env.write_text(self.env.read_text() + "BWS_ACCESS_TOKEN=old-read-token\n")
+        self.assertEqual(self.run_env_set("read-token", environ={"BWS_ACCESS_TOKEN": "from-make"}), 0)
+        [(script, args, child)] = self.runs
+        self.assertEqual(script, "secrets-manager-env.py")
+        self.assertEqual(args[-1], "--check")
+        self.assertEqual(child["BWS_ACCESS_TOKEN"], "prompted-bws-token")
+        self.assertEqual(read_env(self.env)["BWS_ACCESS_TOKEN"], "prompted-bws-token")
+        self.assertEqual(stat.S_IMODE(self.env.stat().st_mode), 0o600)
+        [backup] = self.backups()
+        self.assertEqual(read_env(backup)["BWS_ACCESS_TOKEN"], "old-read-token")
+        self.assertIn("BWS_ACCESS_TOKEN: replaced (the value differed)", self.out)
+        self.assertIn("revoke the old token", self.out[-1])
+        self.assertNotIn("old-read-token", "\n".join(self.out) + self.err)
+
+    def test_read_token_that_cannot_fetch_changes_nothing(self):
+        before = self.env.read_text()
+        self.runner_rc = 1
+        self.assertEqual(self.run_env_set("read-token"), 1)
+        self.assertEqual((self.env.read_text(), self.backups()), (before, []))
+        self.assertIn("could not fetch every catalog key: .env unchanged", self.out[-1])
+
+    def test_read_token_refuses_an_empty_answer_and_skips_the_stored_one(self):
+        before = self.env.read_text()
+        self.prompt = lambda message: ""
+        self.assertEqual(self.run_env_set("read-token"), 1)
+        self.assertIn("no token given", self.err)
+        self.env.write_text(before + "BWS_ACCESS_TOKEN=prompted-bws-token\n")
+        self.prompt = EnvSetFixture.prompt.__get__(self)
+        self.assertEqual(self.run_env_set("read-token"), 0)
+        self.assertIn("BWS_ACCESS_TOKEN: unchanged (this token is already stored)", self.out)
+        self.assertEqual((self.runs, self.backups()), ([], []))
+
+    def test_read_token_dry_run_asks_and_writes_nothing(self):
+        before = self.env.read_text()
+        self.assertEqual(self.run_env_set("--dry-run", "read-token"), 0)
+        self.assertEqual((self.prompts, self.runs, self.backups(), self.env.read_text()), ([], [], [], before))
+
+    def test_push_refuses_unknown_keys(self):
+        self.assertEqual(self.run_env_set("push", "OLD_URL"), 1)
+        self.assertIn("not Secrets Manager catalog keys: OLD_URL", self.err)
+        self.assertEqual(self.runs, [])
+
+    # ------------------------------------------------------------ agent-keys
+
+    def agent_keys(self, action, *listed, rc=0, dry_run=False):
+        """Run agent-keys with the public files in `listed` named in the repository, and check that no private key shows."""
+        self.out.clear()
+        self.runs.clear()
+        self.runner_rc = rc
+        keys = self.dir / "keys"
+        lines = ["agent_access_public_keys:"]
+        for user in ("agent-ro", "agent-rw"):
+            lines.append(f"  {user}:")
+            lines += [f"    - key: {(keys / f'{user}.key{suffix}.pub').read_text().strip()}" for suffix in listed]
+        config = self.dir / "agent-access.yaml"
+        if listed:
+            config.write_text("\n".join(lines) + "\n")
+        code = self.run_env_set(*(["--dry-run"] if dry_run else []), "agent-keys", action,
+                                "--key-dir", str(keys), "--agent-access", str(config))
+        seen = "\n".join(self.out) + self.err + repr([run[:2] for run in self.runs])
+        self.assertNotIn("PRIVATE KEY-", seen)
+        for path in keys.iterdir():
+            if path.suffix != ".pub":
+                self.assertNotIn(base64.b64encode(path.read_bytes()).decode()[40:80], seen)
+        return code
+
+    def agent_key_dir(self):
+        self.catalog.write_text(CATALOG + "  - AGENT_RO_SSH_PRIVATE_KEY_B64\n  - AGENT_RW_SSH_PRIVATE_KEY_B64\n")
+        keys = self.dir / "keys"
+        keys.mkdir(mode=0o700)
+        for user in ("agent-ro", "agent-rw"):
+            (keys / f"{user}.key").write_text(f"old private {user} " + "o" * 60)
+            (keys / f"{user}.key.pub").write_text(f"ssh-ed25519 OLD{user[-2:]} {user}@grumpylab\n")
+        return keys
+
+    def test_agent_keys_new_creates_pairs_beside_the_current_ones(self):
+        keys, before = self.agent_key_dir(), self.env.read_text()
+        self.assertEqual(self.agent_keys("new", "", dry_run=True), 0)
+        self.assertEqual(len(list(keys.iterdir())), 4)
+        self.assertEqual(self.agent_keys("new", ""), 0)
+        new = keys / "agent-ro.key.new"
+        self.assertEqual(stat.S_IMODE(new.stat().st_mode), 0o600)
+        public = (keys / "agent-ro.key.new.pub").read_text().strip()
+        self.assertTrue(public.startswith("ssh-ed25519 ") and public.endswith(" agent-ro@grumpylab"))
+        self.assertIn(f"  public: {public}", self.out)
+        content = new.read_text()
+        self.assertEqual(self.agent_keys("new", ""), 0)
+        self.assertEqual(new.read_text(), content)
+        self.assertEqual((self.env.read_text(), self.runs), (before, []))
+
+    def test_agent_keys_switch_and_back(self):
+        keys = self.agent_key_dir()
+        self.agent_keys("new", "")
+        new, old = (keys / "agent-rw.key.new").read_text(), (keys / "agent-rw.key").read_text()
+        before = {path.name: path.read_text() for path in keys.iterdir()}
+        # Not in the repository yet, so no host accepts them.
+        self.assertEqual(self.agent_keys("switch", ""), 1)
+        self.assertIn("agent-ro.key.new: not in agent_access_public_keys", self.err)
+        self.assertEqual(self.agent_keys("switch", "", ".new", dry_run=True), 0)
+        self.assertEqual({path.name: path.read_text() for path in keys.iterdir()}, before)
+        self.assertEqual(self.backups(), [])
+
+        # A failed push leaves the keys in use, and a re-run pushes them.
+        self.assertEqual(self.agent_keys("switch", "", ".new", rc=1), 1)
+        self.assertEqual(self.agent_keys("switch"), 0)
+        self.assertEqual((keys / "agent-rw.key").read_text(), new)
+        self.assertEqual((keys / "agent-rw.key.old").read_text(), old)
+        values = read_env(self.env)
+        self.assertEqual(base64.b64decode(values["AGENT_RW_SSH_PRIVATE_KEY_B64"]).decode(), new)
+        self.assertEqual(values["AGENT_RW_SSH_PUBLIC_KEY"], (keys / "agent-rw.key.pub").read_text().strip())
+        [(script, args, _)] = self.runs
+        self.assertEqual(script, "push-secrets-manager.py")
+        self.assertEqual(args[-5:], ["--only", "AGENT_RO_SSH_PRIVATE_KEY_B64", "--only", "AGENT_RW_SSH_PRIVATE_KEY_B64", "--force"])
+
+        self.assertEqual(self.agent_keys("back"), 0)
+        self.assertEqual({path.name: path.read_text() for path in keys.iterdir()}, before)
+        self.assertEqual(base64.b64decode(read_env(self.env)["AGENT_RW_SSH_PRIVATE_KEY_B64"]).decode(), old)
+
+    # ------------------------------------------------------------ tsig-key
+
+    def tsig(self, *argv, **kwargs):
+        """Run tsig-key, check that no stored secret leaks, and return (exit code, .env values)."""
+        self.out.clear()
+        before = read_env(self.env).get("INTERNAL_DNS_KEY_SECRET", "")
+        code = self.run_env_set(*argv, **kwargs)
+        values = read_env(self.env)
+        seen = "\n".join(self.out) + self.err + "".join(self.prompts) + repr([run[:2] for run in self.runs])
+        for secret in {before, values.get("INTERNAL_DNS_KEY_SECRET", "")} - {""}:
+            self.assertNotIn(secret, seen)
+            for _, _, child in self.runs:
+                self.assertNotIn(secret, child.values())
+        return code, values
+
+    def test_tsig_key_generates_sets_and_pushes_only_the_secret(self):
+        self.env.write_text(self.env.read_text() + "INTERNAL_DNS_KEY_NAME=\nINTERNAL_DNS_KEY_SECRET=\n"
+                                                   "INTERNAL_DNS_KEY_ALGORITHM=hmac-sha256\n")
+        code, values = self.tsig("tsig-key", environ={"INTERNAL_DNS_KEY_SECRET": "stale-from-make"})
+        self.assertEqual(code, 0)
+        self.assertEqual(values["INTERNAL_DNS_KEY_NAME"], "grumpylab-update")
+        self.assertEqual(values["INTERNAL_DNS_KEY_ALGORITHM"], "hmac-sha256")
+        self.assertEqual(len(base64.b64decode(values["INTERNAL_DNS_KEY_SECRET"], validate=True)), 32)
+        self.assertEqual(stat.S_IMODE(self.env.stat().st_mode), 0o600)
+        [backup] = self.backups()
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        [(script, args, child)] = self.runs
+        self.assertEqual(script, "push-secrets-manager.py")
+        self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--only"], ["INTERNAL_DNS_KEY_SECRET"])
+        self.assertNotIn("--force", args)
+        self.assertNotIn("INTERNAL_DNS_KEY_SECRET", child)
+        self.assertNotIn("BWS_ACCESS_TOKEN", child)
+
+    def test_tsig_key_rerun_after_a_failed_push_pushes_the_stored_key(self):
+        self.runner_rc = 1
+        code, first = self.tsig("tsig-key", "--name", "my-key")
+        self.assertEqual(code, 1)
+        self.assertIn("To push that same key: make env-set ENV_SET_ARGS='tsig-key'", self.out[-1])
+        self.runner_rc = 0
+        code, second = self.tsig("tsig-key")
+        self.assertEqual((code, second), (0, first))
+        self.assertIn("INTERNAL_DNS_KEY_SECRET: present, kept", self.out)
+        self.assertEqual((len(self.runs), len(self.backups())), (2, 1))
+
+    def test_tsig_key_replaces_only_with_the_flag(self):
+        _, first = self.tsig("tsig-key")
+        before = self.env.read_text()
+        self.assertEqual(self.tsig("tsig-key", "--name", "other")[0], 1)
+        self.assertIn("use --replace", self.err)
+        self.assertEqual((self.env.read_text(), len(self.runs)), (before, 1))
+        code, second = self.tsig("tsig-key", "--replace", "--name", "other")
+        self.assertEqual((code, second["INTERNAL_DNS_KEY_NAME"]), (0, "other"))
+        self.assertNotEqual(second["INTERNAL_DNS_KEY_SECRET"], first["INTERNAL_DNS_KEY_SECRET"])
+        self.assertEqual(self.runs[-1][1][-1], "--force")
+        self.runner_rc = 1
+        self.assertEqual(self.tsig("tsig-key", "--replace")[0], 1)
+        self.assertIn("ENV_SET_ARGS='push INTERNAL_DNS_KEY_SECRET --force'", self.out[-1])
+
+    def test_tsig_key_keeps_a_stored_key_and_fills_the_plain_settings(self):
+        self.env.write_text(self.env.read_text() + f"INTERNAL_DNS_KEY_SECRET={SECRET}\n")
+        code, values = self.tsig("tsig-key")
+        self.assertEqual((code, values["INTERNAL_DNS_KEY_SECRET"]), (0, SECRET))
+        self.assertEqual(values["INTERNAL_DNS_KEY_NAME"], "grumpylab-update")
+        self.assertEqual(values["INTERNAL_DNS_KEY_ALGORITHM"], "hmac-sha256")
+
+    def test_tsig_key_dry_run_and_refusals_change_nothing(self):
+        before = self.env.read_text()
+        self.assertEqual(self.tsig("--dry-run", "tsig-key")[0], 0)
+        self.assertEqual(self.tsig("tsig-key", "--name", "bad name")[0], 1)
+        self.assertEqual(self.env.read_text(), before)
+        self.env.write_text(before + "INTERNAL_DNS_KEY_ALGORITHM=hmac-sha512\n")
+        self.assertEqual(self.tsig("tsig-key")[0], 1)
+        self.assertIn("is not hmac-sha256", self.err)
+        self.assertEqual((self.backups(), self.runs, self.prompts), ([], [], []))
+
+    def test_tsig_key_variables_match_the_dns_config_and_catalog(self):
+        import yaml
+        config = yaml.safe_load((CONFIG / "metadata/config/private/dns-server.yaml").read_text())
+        self.assertEqual(config["profiles"]["production"]["update_key"],
+                         {"name_env": env_set.TSIG_NAME, "secret_env": env_set.TSIG_SECRET,
+                          "algorithm_env": env_set.TSIG_ALGORITHM})
+        catalog = env_set.catalog_keys(CONFIG / "metadata/config/shared/secrets-manager-catalog.yaml")
+        self.assertIn(env_set.TSIG_SECRET, catalog)
+        self.assertNotIn(env_set.TSIG_NAME, catalog)
+        self.assertNotIn(env_set.TSIG_ALGORITHM, catalog)
+
+    def test_never_creates_an_env_file(self):
+        self.env.unlink()
+        self.assertEqual(self.run_env_set("rename", "A=B"), 1)
+        self.assertFalse(self.env.exists())
+
+
+class FakeSecretsManager:
+    """Two projects in memory: the parts of the SDK client that the helpers use."""
+
+    def __init__(self, projects):
+        self.projects_, self.items, self.logins = projects, [], []
+
+    def add(self, key, value, project):
+        self.items.append(SimpleNamespace(id=uuid4(), key=key, value=value, note="", project_ids=[project]))
+
+    def where(self):
+        return sorted((item.key, item.value, item.project_ids[0]) for item in self.items)
+
+    def auth(self):
+        return self
+
+    projects = secrets = auth
+
+    def login_access_token(self, token):
+        self.logins.append(token)
+        return SimpleNamespace(success=True, data=None)
+
+    def get(self, identifier):
+        if identifier in map(str, self.projects_):
+            return SimpleNamespace(success=True, data=SimpleNamespace(organization_id=UUID(int=9)))
+        return SimpleNamespace(success=True, data=next(item for item in self.items if str(item.id) == identifier))
+
+    def list(self, _organization):
+        return SimpleNamespace(success=True, data=SimpleNamespace(data=list(self.items)))
+
+    def create(self, _organization, key, value, _note, projects):
+        self.add(key, value, projects[0])
+        return SimpleNamespace(success=True, data=None)
+
+    def update(self, _organization, identifier, _key, value, _note, _projects):
+        self.get(identifier).data.value = value
+        return SimpleNamespace(success=True, data=None)
+
+
+class TwoProjectTests(EnvSetFixture):
+    """fill, push and from-token --push through the real helpers, against two fake projects."""
+
+    KEY = "AGENT_RO_TOKEN_SECRET_NODE01"
+    PLAIN = "TERRAFORM_TOKEN_SECRET_NODE01"
+    MAIN, AGENTS = UUID(int=1), UUID(int=2)
+
+    def setUp(self):
+        super().setUp()
+        self.catalog.write_text(f"keys: [{{name: {self.KEY}, project: agents}}, {self.PLAIN}]\n")
+        self.env.write_text(f"BWS_PROJECT_ID={self.MAIN}\nBWS_PROJECT_ID_AGENTS={self.AGENTS}\n")
+        self.bws = FakeSecretsManager([self.MAIN, self.AGENTS])
+        self.terminal, self.typed = True, []
+
+    def runner(self, script, args, child_env):
+        path = env_set.ROOT / "scripts" / script
+        spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        sdk = SimpleNamespace(BitwardenClient=lambda _settings: self.bws, DeviceType=SimpleNamespace(SDK="SDK"),
+                              client_settings_from_dict=lambda values: values)
+        terminal = SimpleNamespace(isatty=lambda: self.terminal)
+        with mock.patch.object(sys, "argv", [script, *args]), mock.patch.dict(os.environ, {**configuration.child_env(), **child_env}, clear=True), \
+             mock.patch.dict(sys.modules, {"bitwarden_sdk": sdk}), contextlib.redirect_stdout(sys.stderr), \
+             mock.patch.object(sys, "stdin", terminal), \
+             mock.patch("getpass.getpass", side_effect=lambda message: self.typed.append(message) or "typed-write"):
+            return helper.main()
+
+    def test_from_token_push_creates_the_key_in_its_own_project(self):
+        path = self.token("node01")
+        self.assertEqual(self.run_env_set("from-token", "--file", str(path), "--push", "--delete-files"), 0)
+        self.assertEqual(self.bws.where(), [(self.KEY, SECRET, self.AGENTS)])
+        self.assertFalse(path.exists())
+
+    def test_from_token_push_keeps_the_file_when_the_other_project_has_the_key(self):
+        self.bws.add(self.KEY, OTHER, self.MAIN)
+        path = self.token("node01")
+        self.assertEqual(self.run_env_set("from-token", "--file", str(path), "--push", "--delete-files"), 1)
+        self.assertEqual(self.bws.where(), [(self.KEY, OTHER, self.MAIN)])
+        self.assertTrue(path.exists())
+        self.assertIn("move it in Bitwarden first", self.err)
+
+    def test_push_follows_the_catalog_for_each_key(self):
+        self.env.write_text(self.env.read_text() + f"{self.KEY}={SECRET}\n{self.PLAIN}={OTHER}\n")
+        self.assertEqual(self.run_env_set("push", self.KEY, self.PLAIN), 0)
+        self.assertEqual(self.bws.where(), [(self.KEY, SECRET, self.AGENTS), (self.PLAIN, OTHER, self.MAIN)])
+
+    def test_every_push_logs_in_with_the_typed_write_token(self):
+        self.env.write_text(self.env.read_text() + f"BWS_ACCESS_TOKEN=stored-read\n{self.PLAIN}={OTHER}\n")
+        self.assertEqual(self.run_env_set("push", self.PLAIN, environ={"BWS_ACCESS_TOKEN": "injected-read"}), 0)
+        self.assertEqual(self.bws.logins, ["typed-write"])
+        self.assertEqual(len(self.typed), 1)
+        self.assertIn("write token", self.typed[0])
+        self.assertEqual(self.bws.where(), [(self.PLAIN, OTHER, self.MAIN)])
+
+    def test_a_push_without_a_terminal_writes_nothing(self):
+        self.env.write_text(self.env.read_text() + f"BWS_ACCESS_TOKEN=stored-read\n{self.PLAIN}={OTHER}\n")
+        self.terminal = False
+        self.assertEqual(self.run_env_set("push", self.PLAIN), 1)
+        self.assertIn("run it in a terminal", self.err)
+        self.assertEqual((self.bws.logins, self.bws.items, self.typed), ([], [], []))
+
+    def test_read_token_is_stored_only_if_it_fetches_every_key(self):
+        self.env.write_text(self.env.read_text() + "BWS_ACCESS_TOKEN=old-read\n")
+        self.bws.add(self.KEY, SECRET, self.AGENTS)
+        before = self.env.read_text()
+        self.assertEqual(self.run_env_set("read-token"), 1)  # PLAIN is missing
+        self.assertEqual((self.env.read_text(), self.backups()), (before, []))
+        self.bws.add(self.PLAIN, OTHER, self.MAIN)
+        self.assertEqual(self.run_env_set("read-token"), 0)
+        self.assertEqual(self.bws.logins, ["prompted-bws-token", "prompted-bws-token"])
+        self.assertEqual(read_env(self.env)["BWS_ACCESS_TOKEN"], "prompted-bws-token")
+        self.assertEqual(len(self.backups()), 1)
+        self.assertEqual(self.typed, [])
+
+    def test_fill_finds_keys_in_either_project(self):
+        settings = self.env.read_text()
+        for project, warned in ((self.AGENTS, False), (self.MAIN, True)):
+            with self.subTest(project=project):
+                self.env.write_text(settings)
+                self.bws.items.clear()
+                self.bws.add(self.KEY, SECRET, project)
+                self.bws.add(self.PLAIN, OTHER, self.MAIN)
+                self.assertEqual(self.run_env_set("fill", "--all"), 0)
+                values = read_env(self.env)
+                self.assertEqual((values[self.KEY], values[self.PLAIN]), (SECRET, OTHER))
+                self.assertEqual(f"Warning: {self.KEY} is in the main project" in self.err, warned)
+
+
+if __name__ == "__main__":
+    unittest.main()

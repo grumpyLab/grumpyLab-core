@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Claude Code hook on the agent hosts: name a session `<host> · <current work>`.
+
+Runs on SessionStart and UserPromptSubmit, from the managed settings:
+
+- no title yet: `<host> · Ready` at the start, then a few words of the first prompt
+  that says something;
+- a title that someone gave: kept, with the host put in front if it is missing.
+
+It reads its input and the machine's name, and nothing else. It never holds up a
+session: whatever goes wrong, it prints nothing and exits 0. Claude Code shows a
+title with the same effect as /rename, so the title this hook gives comes back as
+`session_title`, and only READY is ever replaced.
+"""
+
+import json
+import os
+import re
+import sys
+import unicodedata
+
+SEPARATOR = " · "
+READY = "Ready"
+MAX_TITLE = 60
+# A given title is never shortened; one longer than this is left as it is.
+MAX_GIVEN_TITLE = 200
+MAX_PROMPT = 20_000
+MAX_LINES = 50
+# Longer than a title, so that a secret cut off here is still recognized.
+MAX_LINE = 400
+
+# How Claude Code 2.1 hands over another session's message. Undocumented, so a text
+# that starts like one but has another form gives no title.
+PEER_INTRO = re.compile(r"\s*(?:<system-reminder[^>]*>\s*)?Another Claude session sent a message\b")
+PEER_TAG = "cross-session-message"
+# Claude Code's own blocks, such as <system-reminder> or <task-notification>. Unlike
+# HTML elements, their names have a hyphen or an underscore.
+BLOCK = re.compile(r"<([a-z]+(?:[-_][a-z]+)+)(?:\s[^<>]*)?>")
+PLACEHOLDER = re.compile(r"\[(?:Image|Pasted text|Request interrupted)[^\]]{0,200}\]")
+SLASH_COMMAND = re.compile(r"/[A-Za-z][\w:-]*(?:\s|$)")
+
+SECRET_WORD = re.compile(
+    r"[\w-]*(?:passw(?:or)?d|passphrase|passcode|secret|token|credential|bearer"
+    r"|(?:api|access|private|ssh|encryption)[-_ ]?key)[\w-]*|\b(?:pwd|pin|otp)\b",
+    re.IGNORECASE,
+)
+SECRET_VALUE = re.compile(
+    r"-----BEGIN"
+    r"|\b(?:gh[a-z]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA|eyJ)[\w-]{6,}"
+    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"          # a UUID, as in a Bitwarden access token
+    r"|\b(?=[A-Za-z]*[0-9])[A-Za-z0-9]{16,}"      # long, with a digit
+    r"|[A-Za-z0-9]{32,}"
+    r"|://[^\s/@]+@"                              # credentials in a URL
+)
+ISSUE = re.compile(r"[\w./-]*#[0-9]+\W*")
+
+
+def host_name() -> str:
+    name = os.uname().nodename.split(".")[0]
+    return name if re.fullmatch(r"[A-Za-z0-9-]{1,40}", name) else ""
+
+
+def clean(text: str) -> str:
+    """One line without control, formatting or unassigned characters."""
+    kept = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category == "Cf":  # invisible: it must not split a word
+            continue
+        kept.append(" " if category[0] in "CZ" else char)
+    return " ".join("".join(kept).split())
+
+
+def without_blocks(text: str) -> tuple[str, str]:
+    """The text without Claude Code's blocks, and the text inside pasted ones."""
+    kept, pasted, position = [], [], 0
+    while match := BLOCK.search(text, position):
+        kept.append(text[position:match.start()])
+        closing = f"</{match[1]}>"
+        end = text.find(closing, match.end())
+        inner = text[match.end():end if end >= 0 else len(text)]
+        if match[1] == "pasted_content":
+            pasted.append(inner)
+        position = end + len(closing) if end >= 0 else len(text)
+    kept.append(text[position:])
+    return "\n".join(kept), "\n".join(pasted)
+
+
+def looks_secret(word: str) -> bool:
+    if SECRET_VALUE.search(word):
+        return True
+    return (len(word) >= 8 and not ISSUE.fullmatch(word)
+            and re.search(r"[A-Za-z]", word) is not None
+            and re.search(r"[0-9]", word) is not None
+            and re.search(r"[!#$%^&*+=~]", word) is not None)
+
+
+def before_secret(line: str) -> str:
+    """The line up to the first thing that is, or may be followed by, a secret."""
+    end = len(line)
+    keyword = SECRET_WORD.search(line)
+    if keyword:
+        end = keyword.end()
+    for match in re.finditer(r"\S+", line[:end]):
+        word = match[0]
+        mixed = re.search(r"[A-Za-z]", word) and re.search(r"[0-9]", word)
+        if looks_secret(word) or (keyword and mixed):
+            return line[:match.start()]
+    return line[:end]
+
+
+def shorten(text: str, room: int) -> str:
+    if len(text) <= room:
+        return text
+    cut = text[:room]  # one character more than fits beside the ellipsis
+    cut = cut.rsplit(" ", 1)[0] if " " in cut else cut[:room - 1]
+    return cut[:room - 1].rstrip(" ,;:-–—(") + "…"
+
+
+def words_from(text: str) -> str:
+    """The first line that says something: at least two words, up to the sentence's end."""
+    for raw in text.splitlines()[:MAX_LINES]:
+        line = clean(raw[:MAX_LINE])
+        safe = before_secret(line)
+        words = re.sub(r"^(?:[#>*+•-]+\s+|[0-9]+[.)]\s+)+", "", safe)
+        words = re.sub(r"[`*]", "", words)
+        sentence = re.split(r"(?<=\w)[.!?:;](?:\s|$)", words, maxsplit=1)[0]
+        for candidate in (sentence, words):
+            candidate = candidate.strip(" .,:;!?-–—\"'")
+            if len(re.findall(r"[^\W\d_]{2,}", candidate)) >= 2:
+                return candidate
+        if safe != line or SECRET_WORD.search(line):  # what follows may be the secret itself
+            return ""
+    return ""
+
+
+def subject(prompt: str) -> str:
+    prompt = prompt[:MAX_PROMPT]
+    if PEER_INTRO.match(prompt):
+        match = re.search(rf"<{PEER_TAG}(?:\s[^<>]*)?>", prompt)
+        if not match:
+            return ""
+        prompt = prompt[match.end():].split(f"</{PEER_TAG}>", 1)[0]
+    own, pasted = without_blocks(prompt)
+    for text in (own, pasted):
+        text = PLACEHOLDER.sub(" ", text).strip()
+        if text:
+            return "" if SLASH_COMMAND.match(text) else words_from(text)
+    return ""
+
+
+def new_title(data: dict, host: str) -> str:
+    """The title to set, or nothing to leave the session as it is."""
+    event = data.get("hook_event_name")
+    if event == "SessionStart":
+        # Claude Code ignores a title from any other source.
+        if data.get("source") not in ("startup", "resume", "fork"):
+            return ""
+    elif event != "UserPromptSubmit":
+        return ""
+    if not host or data.get("agent_id"):  # a subagent has no title of its own
+        return ""
+
+    ready = f"{host}{SEPARATOR}{READY}"
+    current = data.get("session_title") or ""
+    if not isinstance(current, str):
+        return ""
+    if current and current != ready:
+        if re.match(rf"{re.escape(host)}(?![A-Za-z0-9])", current, re.IGNORECASE):
+            return ""
+        if len(current) > MAX_GIVEN_TITLE or any(unicodedata.category(c) in ("Cc", "Cs") for c in current):
+            return ""
+        return f"{host}{SEPARATOR}{current}"
+
+    words = ""
+    if event == "UserPromptSubmit" and isinstance(data.get("prompt"), str):
+        words = subject(data["prompt"])
+    if words:
+        return f"{host}{SEPARATOR}{shorten(words, MAX_TITLE - len(host) - len(SEPARATOR))}"
+    return "" if current else ready
+
+
+def main() -> None:
+    data = json.loads(sys.stdin.buffer.read())
+    title = new_title(data, host_name())
+    if title:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": data["hook_event_name"], "sessionTitle": title}}), flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BaseException:  # a missing title is better than a message in the session
+        pass
+    # Not sys.exit: that would flush a closed pipe again and report it.
+    os._exit(0)

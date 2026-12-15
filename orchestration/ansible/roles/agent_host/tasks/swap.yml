@@ -1,0 +1,69 @@
+---
+- name: Look at the swap file
+  ansible.builtin.stat:
+    path: "{{ agent_host_swap_file }}"
+    get_checksum: false
+  register: agent_host_swap_stat
+
+- name: Read the active swap
+  ansible.builtin.command:
+    argv: [swapon, --show=NAME, --noheadings]
+  register: agent_host_swap_active
+  changed_when: false
+  check_mode: false
+
+# Prepared under another name, so an interrupted run never leaves a swap file
+# of the right size that is not formatted.
+- name: Create the swap file
+  when: agent_host_swap_stat.stat.size | default(0) != agent_host_swap_mb | int * 1048576
+  block:
+    - name: Stop using the old swap file
+      ansible.builtin.command:
+        argv: [swapoff, "{{ agent_host_swap_file }}"]
+      changed_when: true
+      when: agent_host_swap_file in agent_host_swap_active.stdout_lines
+
+    - name: Remove a swap file left by an interrupted run
+      ansible.builtin.file:
+        path: "{{ agent_host_swap_file }}.new"
+        state: absent
+
+    - name: Reserve a private file
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ agent_host_swap_file }}.new"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Size, format and place the swap file
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [fallocate, -l, "{{ agent_host_swap_mb }}M", "{{ agent_host_swap_file }}.new"]
+        - [mkswap, "{{ agent_host_swap_file }}.new"]
+        - [mv, "{{ agent_host_swap_file }}.new", "{{ agent_host_swap_file }}"]
+      loop_control:
+        label: "{{ item.0 }}"
+      changed_when: true
+
+- name: Use the swap file at boot
+  ansible.posix.mount:
+    path: none
+    src: "{{ agent_host_swap_file }}"
+    fstype: swap
+    opts: sw
+    state: present
+
+- name: Read the active swap again
+  ansible.builtin.command:
+    argv: [swapon, --show=NAME, --noheadings]
+  register: agent_host_swap_active
+  changed_when: false
+  check_mode: false
+
+- name: Start using the swap file
+  ansible.builtin.command:
+    argv: [swapon, "{{ agent_host_swap_file }}"]
+  changed_when: true
+  when: agent_host_swap_file not in agent_host_swap_active.stdout_lines

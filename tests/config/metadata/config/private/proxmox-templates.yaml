@@ -1,0 +1,96 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+defaults:
+  template_pool: templates
+  retention: 1
+  stale_vm_hours: 6
+  ssh_user: agent-rw
+targets:
+  node01:
+    kind: hypervisor
+    hypervisor: node01
+    identity: template-builder
+    image_cache_storage: nfs-nas01-vms
+    snippets_storage: nfs-nas01-vms
+    template_storage: local-lvm
+    vmid_block:
+      start: 9100
+      end: 9199
+    test_vmid_block:
+      start: 8100
+      end: 8199
+    build_network:
+      bridge: vmbr0
+      addresses:
+      - 192.0.2.91/24
+      - 192.0.2.92/24
+      - 192.0.2.93/24
+      gateway: 192.0.2.1
+      dns_servers:
+      - 192.0.2.53
+      - 192.0.2.54
+      search_domain: lab.example.net
+    ssh_jumps:
+    - bastion01.lab.example.net
+    images:
+    - debian-13
+    - rocky-9
+    - pve-9
+    - ubuntu-24.04
+  node02:
+    kind: hypervisor
+    hypervisor: node02
+    identity: template-builder
+    source: node01
+    transfer_storage: nfs-nas01-vms
+    template_storage: local-lvm
+    vmid_block:
+      start: 9200
+      end: 9299
+    test_vmid_block:
+      start: 8200
+      end: 8299
+    images:
+    - debian-13
+    - rocky-9
+    - ubuntu-24.04
+  node03:
+    kind: hypervisor
+    hypervisor: node03
+    identity: template-builder
+    source: node01
+    transfer_storage: nfs-nas01-vms
+    template_storage: local-lvm
+    vmid_block:
+      start: 9300
+      end: 9399
+    test_vmid_block:
+      start: 8300
+      end: 8399
+    images:
+    - debian-13
+    - rocky-9
+    - ubuntu-24.04
+  sandbox:
+    kind: sandbox
+    identity: agent
+    image_cache_storage: local
+    snippets_storage: local
+    template_storage: local
+    vmid_block:
+      start: 9000
+      end: 9099
+    test_vmid_block:
+      start: 8000
+      end: 8099
+    build_network:
+      from_sandbox: true
+    ssh_jumps:
+    - bastion01.lab.example.net
+    - '{sandbox_host}'
+    api_via: bastion01.lab.example.net
+    images:
+    - debian-13
+    - rocky-9
+    - ubuntu-24.04
+    - pve-9

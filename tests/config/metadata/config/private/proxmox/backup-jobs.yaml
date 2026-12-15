@@ -1,0 +1,26 @@
+# Test data: invented, written for the tests (core#10). Only what a test reads.
+---
+defaults:
+  storage: nfs-nas01-vms
+  mode: snapshot
+  compress: zstd
+  enabled: true
+jobs:
+  - node: node01
+    id: backup-example-1
+    comment: Weekly
+    schedule: sun 01:00
+    vms: [9001, 9002]
+    keep_last: 2
+    max_age_days: 8
+  - node: node02
+    id: backup-example-2
+    comment: Monthly
+    schedule: sun *-1..7 03:00
+    vms: [9003]
+    keep_last: 3
+    max_age_days: 35
+not_permanent:
+  - node: node01
+    vmid: 9010
+    reason: an invented test VM that is rebuilt from code

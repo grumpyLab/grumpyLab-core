@@ -1,0 +1,38 @@
+#!/bin/sh
+# Map this node's name to its primary IPv4 address in /etc/hosts.
+#
+# Proxmox VE's pve-cluster refuses to start when the node name resolves to a
+# loopback address. Proxmox's cloud-init user-data sets manage_etc_hosts, so
+# cloud-init rewrites /etc/hosts with "127.0.1.1 <name>" on every boot; this
+# runs after it (grumpylab-pve-hosts.service) and before pve-cluster.
+# Installed by the pve_host Ansible role.
+set -eu
+
+name=$(hostname -s)
+fqdn=$(hostname -f 2>/dev/null || true)
+[ -n "$fqdn" ] || fqdn=$name
+# Source address of the default route: the primary address.
+addr=$(ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+if [ -z "$addr" ]; then
+  echo "grumpylab-pve-hosts: no default IPv4 route; /etc/hosts unchanged" >&2
+  exit 1
+fi
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+# Drop loopback and stale mappings of this node, keep everything else.
+awk -v n="$name" -v f="$fqdn" '
+  $1 == "127.0.1.1" { next }
+  $1 !~ /^127\./ && $1 != "::1" {
+    for (i = 2; i <= NF; i++) if ($i == n || $i == f) next
+  }
+  { print }
+' /etc/hosts > "$tmp"
+if [ "$fqdn" = "$name" ]; then
+  printf '%s %s\n' "$addr" "$name" >> "$tmp"
+else
+  printf '%s %s %s\n' "$addr" "$fqdn" "$name" >> "$tmp"
+fi
+if ! cmp -s "$tmp" /etc/hosts; then
+  cat "$tmp" > /etc/hosts
+fi

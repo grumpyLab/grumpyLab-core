@@ -1,0 +1,17 @@
+---
+# Service layer: the containers, on hosts that converge-podman-host.yml sets up first.
+#   make podman-deploy [ANSIBLE_LIMIT=app01]
+- name: Converge the Podman hosts
+  ansible.builtin.import_playbook: converge-podman-host.yml
+
+- name: Deploy Podman services via quadlets
+  hosts: podman_hosts
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  roles:
+    - podman_bitwarden_secrets
+    - role: podman_quadlet_deploy
+      podman_quadlet_source_dir: "{{ lookup('grumpylab_path', 'services/containers/podman/quadlets') }}"

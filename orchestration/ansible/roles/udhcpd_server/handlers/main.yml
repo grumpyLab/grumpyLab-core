@@ -1,0 +1,5 @@
+---
+- name: Restart udhcpd
+  ansible.builtin.service:
+    name: "{{ udhcpd_service_name }}"
+    state: restarted

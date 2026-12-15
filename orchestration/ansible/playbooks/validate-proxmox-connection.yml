@@ -1,0 +1,22 @@
+---
+# Stop before any connection to a real Proxmox node that tasks/proxmox-agent-rw-connection.yml
+# did not set up: the read-write agent account, through the jump host, with strict host keys.
+# Ansible's --limit leaves out the localhost play that sets it unless the limit names
+# localhost (the make targets do), and the node would then be reached with the inventory's
+# own login and no host key check. The assert runs on the controller and opens no connection.
+# A sandbox guest keeps the connection that `make sandbox-converge` gave it, and a run pointed
+# at the sandbox host (proxmox_validate_hosts) has its own.
+- name: Require the checked connection to each Proxmox node
+  hosts: "{{ proxmox_validate_hosts | default('proxmox') }}"
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Stop unless the read-write connection was set
+      ansible.builtin.assert:
+        that: proxmox_agent_rw_connection | default(false) | bool or sandbox_guest | default(false) | bool
+        fail_msg: >-
+          {{ inventory_hostname }}: the checked connection (tasks/proxmox-agent-rw-connection.yml) was not
+          set, so nothing connects. A --limit must also name localhost, as the make targets do:
+          make ansible-validate-proxmox PROXMOX_LIMIT={{ inventory_hostname }}
+        quiet: true
+      when: proxmox_validate_hosts | default('proxmox') == 'proxmox'

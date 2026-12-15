@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Agent sandbox guests in the nested Proxmox host (Tier 2; see docs/agent-sandbox.md).
+
+  sandbox up NAME [--image I] [--ttl HOURS] [--cores N] [--memory MIB] [--disk GIB] [--timeout S]
+                           (remove expired guests, create sbx-NAME, wait for cloud-init,
+                            write the SSH config)
+  sandbox exec sbx-NAME [--timeout S] -- COMMAND
+  sandbox exec sbx-NAME [--timeout S] --script FILE [-- ARGS]
+                           (run a command, or a script file of this checkout, on one
+                            guest; returns the guest's exit code)
+  sandbox copy sbx-NAME push FILE GUEST_PATH
+  sandbox copy sbx-NAME pull GUEST_PATH     (into .sandbox/sbx-NAME/)
+  sandbox down NAME        (destroy a guest this worktree created)
+
+  sandbox list             (the host's age and power, then its guests; never starts the host)
+  sandbox create NAME [--image I] [--ttl HOURS] [--cores N] [--memory MIB] [--disk GIB]
+  sandbox extend VMID --hours H
+  sandbox destroy VMID
+  sandbox gc [--dry-run]
+  sandbox ssh-config
+  sandbox converge sbx-NAME PLAYBOOK [--check] [--group G]... [-e VARS]... [--tags T] [-v]
+                           (run orchestration/ansible/playbooks/PLAYBOOK against one
+                            guest in the generated SSH config; refuses anything else)
+  sandbox host-check [--empty] [--boundary]
+                           (compare the host's outer firewall with agent-sandbox.yaml
+                            and show its age; --empty: also fail while a guest has time left;
+                            --boundary: also try, from the host, what must not be reachable)
+  sandbox reset            (operator: roll the sandbox host back to its baseline snapshot)
+  sandbox baseline [--replace]  (operator: snapshot the converged sandbox host as the reset point)
+  sandbox host-key [--write [--replace]]
+                           (operator: the sandbox host's SSH host key, read out of band
+                            through the guest agent; printed for review, or pinned in
+                            metadata/config/private/ssh/known_hosts with --write, as
+                            pve-host-key does)
+
+Limits (VMID range, pool, TTL, quotas, the host's lifetime) come from
+metadata/config/private/agent-sandbox.yaml.
+
+The host shuts itself down when nobody uses it. Every command that needs its API
+starts it and waits. `list`, `exec`, `copy` and `converge` do not: no guest runs
+on a host that is off.
+
+`sandbox args-from-env COMMAND` reads the arguments from SANDBOX_ARGV instead of
+the command line; the Make targets use it so that no local shell ever sees them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import patch_sets  # noqa: E402
+from proxmox_config import PATHS, Config, ConfigError, api_for  # noqa: E402
+from pve_guest import GuestError, apply_known_hosts, fingerprint, plan_known_hosts  # noqa: E402
+from sandbox_converge import ConvergeError, plan_converge, run_converge  # noqa: E402
+from sandbox_exec import (DEFAULT_TIMEOUT, SSH_FAILED, TIMED_OUT, plan_exec, plan_pull,  # noqa: E402
+                          plan_push, run_guest)
+from sandbox_host import sandbox_host  # noqa: E402
+from sandbox_vms import (SandboxError, SandboxService, guest_lines, read_host_key, reset_host,  # noqa: E402
+                         session_owner, take_baseline)
+
+SANDBOX_TARGET = "sandbox"
+ANSIBLE_UNREACHABLE = 4
+
+
+def add_guest_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--image")
+    parser.add_argument("--ttl", type=int, help="hours until the reaper destroys it")
+    parser.add_argument("--cores", type=int)
+    parser.add_argument("--memory", type=int, help="MiB")
+    parser.add_argument("--disk", type=int, help="GiB")
+
+
+def split_command(argv: list[str], environ: dict) -> tuple[list[str], str]:
+    """Split off the guest's command: everything after the first `--`, untouched.
+
+    From SANDBOX_ARGV it stays raw text for the guest's shell, quotes and pipes
+    included. On the command line the words are joined with spaces, as ssh does.
+    """
+    if argv[:1] == ["args-from-env"]:
+        text = environ.get("SANDBOX_ARGV", "")
+        if argv[1:] != ["exec"]:
+            return argv[1:2] + shlex.split(text), ""  # ` -- ` may be part of a quoted -e value
+        head, _, tail = f"{text} ".partition(" -- ")
+        return ["exec"] + shlex.split(head), tail
+    if argv[:1] == ["exec"] and "--" in argv:
+        index = argv.index("--")
+        return argv[:index], " ".join(argv[index + 1:])
+    return argv, ""
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="sandbox", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list")
+    create = sub.add_parser("create")
+    create.add_argument("name")
+    add_guest_options(create)
+    up = sub.add_parser("up")
+    up.add_argument("name")
+    add_guest_options(up)
+    up.add_argument("--timeout", type=int, default=600, help="seconds to wait for SSH and cloud-init")
+    down = sub.add_parser("down")
+    down.add_argument("name")
+    run = sub.add_parser("exec")
+    run.add_argument("guest", help="sbx-* guest name")
+    run.add_argument("--script", help="script file in this checkout, run with its #! line or bash")
+    run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="seconds")
+    copy = sub.add_parser("copy")
+    copy.add_argument("guest", help="sbx-* guest name")
+    ways = copy.add_subparsers(dest="way", required=True)
+    push = ways.add_parser("push")
+    push.add_argument("source", help="file in this checkout")
+    push.add_argument("remote", help="path on the guest")
+    ways.add_parser("pull").add_argument("remote", help="path on the guest")
+    extend = sub.add_parser("extend")
+    extend.add_argument("vmid", type=int)
+    extend.add_argument("--hours", type=int, required=True)
+    destroy = sub.add_parser("destroy")
+    destroy.add_argument("vmid", type=int)
+    gc = sub.add_parser("gc")
+    gc.add_argument("--dry-run", action="store_true")
+    sub.add_parser("ssh-config")
+    converge = sub.add_parser("converge")
+    converge.add_argument("guest", help="sbx-* guest name from `sandbox ssh-config`")
+    converge.add_argument("playbook", help="file name under orchestration/ansible/playbooks")
+    converge.add_argument("--check", action="store_true", help="check mode with diff")
+    converge.add_argument("--group", action="append", default=[],
+                          help="inventory group for the guest (default: the playbook's hosts patterns)")
+    converge.add_argument("-e", "--extra-vars", action="append", default=[])
+    converge.add_argument("--tags")
+    converge.add_argument("-v", "--verbose", action="count", default=0)
+    host_check = sub.add_parser("host-check")
+    host_check.add_argument("--empty", action="store_true", help="also fail while a guest has time left")
+    host_check.add_argument("--boundary", action="store_true", help="also test the limits from the host itself")
+    sub.add_parser("reset")
+    host_key = sub.add_parser("host-key")
+    host_key.add_argument("--write", action="store_true", help="pin the key in known_hosts")
+    host_key.add_argument("--replace", action="store_true", help="replace a different pinned key")
+    baseline = sub.add_parser("baseline")
+    baseline.add_argument("--replace", action="store_true")
+    return parser.parse_args(argv)
+
+
+def run_on_guest(config: Config, args: argparse.Namespace, command: str) -> int:
+    if args.command == "exec":
+        plan, timeout = plan_exec(config, args.guest, command, args.script), args.timeout
+    elif args.way == "push":
+        plan, timeout = plan_push(config, args.guest, args.source, args.remote), DEFAULT_TIMEOUT
+    else:
+        plan, timeout = plan_pull(config, args.guest, args.remote), DEFAULT_TIMEOUT
+    code = run_guest(plan, root=config.root, timeout=timeout)
+    if code == TIMED_OUT:
+        print(f"sandbox: {args.guest}: exit 124 (no answer within {timeout}s, or the command timed out)",
+              file=sys.stderr)
+    elif code == SSH_FAILED:
+        print(f"sandbox: {args.guest}: exit 255, usually a failed connection; if the guest is new or was "
+              "recreated, run `sandbox ssh-config`", file=sys.stderr)
+    elif code:
+        # Make turns every failure into its own exit code 2, so name the guest's.
+        print(f"sandbox: {args.guest}: exit {code}", file=sys.stderr)
+    elif plan.stdout:
+        print(f"copied to {plan.stdout.relative_to(config.root)}")
+    return code
+
+
+def explain_unreachable(config: Config) -> None:
+    """A guest did not answer: say so if that is because the host is off."""
+    try:
+        if sandbox_host(config).status().get("status") == "stopped":
+            print("sandbox: the sandbox host is powered down, so no guest runs on it; "
+                  "`sandbox up NAME` starts it", file=sys.stderr)
+    except (ConfigError, RuntimeError, OSError):
+        pass  # only a hint; the command already reported its own failure
+
+
+def boundary_script(config: Config) -> str:
+    """Run on the sandbox host: the internet answers, the private networks do not."""
+    outer = config.sandbox["outer"]
+    closed = [f"{config.hypervisor(name)['ansible_endpoint']} 8006" for name in config.hypervisor_names()]
+    closed += [f"{address} 22" for address in config.jump_sources()]
+    closed += [f"{outer['network']['gateway']} 443"]
+    tests = " ".join(shlex.quote(target) for target in closed)
+    return ("reach() { timeout 5 bash -c \"</dev/tcp/$1/$2\" 2>/dev/null; }; "
+            "reach deb.debian.org 443 || { echo 'boundary: the internet is not reachable either'; exit 1; }; "
+            f"for target in {tests}; do if reach $target; then echo \"boundary: $target IS REACHABLE\"; exit 1; fi; done; "
+            "echo 'boundary: holds'")
+
+
+def check_host(config: Config, host, service, empty: bool, boundary: bool) -> int:
+    print(host.describe())
+    warning = host.age_warning()
+    if warning:
+        print(f"warning: {warning}")
+    wrong = host.firewall_differences()
+    print("outer firewall: " + ("; ".join(wrong) if wrong else "as in agent-sandbox.yaml"))
+    if empty:
+        host.ensure_running()
+        active = service().active()
+        print("guests with time left: " + (", ".join(g.name for g in active) or "none"))
+        wrong = wrong or active
+    if boundary:
+        host.ensure_running()
+        command = [str(config.root / "scripts/agent-ssh"), f"agent-ro@{config.sandbox_host_address()}",
+                   boundary_script(config)]
+        wrong = wrong or subprocess.run(command, stdin=subprocess.DEVNULL, timeout=120, check=False).returncode
+    return 1 if wrong else 0
+
+
+def main(argv: list[str]) -> int:
+    try:
+        argv, command = split_command(argv, dict(os.environ))
+    except ValueError as exc:
+        print(f"sandbox: cannot read the arguments: {exc}", file=sys.stderr)
+        return 2
+    args = parse_args(argv)
+    try:
+        config = Config()
+        if args.command in ("exec", "copy"):
+            code = run_on_guest(config, args, command)
+            if code == SSH_FAILED:
+                explain_unreachable(config)
+            return code
+        if args.command == "converge":
+            plan = plan_converge(config, args.guest, args.playbook, groups=args.group, check=args.check,
+                                 extra_vars=args.extra_vars, tags=args.tags, verbosity=args.verbose)
+            print(f"converging {plan.guest} ({plan.address}) with {plan.playbook.name} "
+                  f"as {', '.join(plan.groups)}{' in check mode' if args.check else ''}", file=sys.stderr)
+            code = run_converge(plan, subprocess.run, root=config.root)
+            if code == ANSIBLE_UNREACHABLE:
+                explain_unreachable(config)
+            return code
+        if args.command in ("reset", "host-key", "baseline"):
+            outer = config.sandbox["outer"]
+            target = config.target(outer["target"])
+            target.identity = config.identity(outer["target"], "sandbox-operator")
+            api = api_for(target)
+            if args.command == "reset":
+                reset_host(api, target.node, outer["vmid"], outer["baseline_snapshot"])
+                return 0
+            if args.command == "baseline":
+                take_baseline(api, target.node, outer["vmid"], outer["baseline_snapshot"], replace=args.replace)
+                return 0
+            key = read_host_key(api, target.node, outer["vmid"])
+            address = config.sandbox_host_address()
+            if not key or not address:
+                raise SandboxError("host key or address not available (is the guest agent running?)")
+            names = [n for n in (outer.get("fqdn"), outer.get("name"), address) if n]
+            print(f"{outer['vmid']}: {key.split()[0]} {fingerprint(key)}", file=sys.stderr)
+            known_hosts = config.tree / PATHS["known_hosts"]
+            if args.write:
+                plan = apply_known_hosts(known_hosts, names, [key], replace=args.replace)
+                for line in plan.add:
+                    print(f"pinned: {line}")
+                if plan.present:
+                    print(f"already pinned: {key.split()[0]} {fingerprint(key)}")
+            else:
+                lines = known_hosts.read_text().splitlines() if known_hosts.exists() else []
+                plan = plan_known_hosts(lines, names, [key])
+                for line in plan.add:
+                    print(line)
+                for old, _ in plan.conflicts:
+                    print(f"warning: differs from the key pinned for {old.split()[0]}", file=sys.stderr)
+                if plan.present:
+                    print(f"already pinned: {key.split()[0]} {fingerprint(key)}", file=sys.stderr)
+            return 0
+        target = config.target(SANDBOX_TARGET)
+        host = sandbox_host(config)
+        if args.command == "host-check":
+            return check_host(config, host, lambda: SandboxService(api_for(target), target, config), args.empty,
+                              args.boundary)
+        if args.command == "list":
+            print(host.describe())
+            if host.age_warning():
+                print(f"warning: {host.age_warning()}")
+            print(patch_sets.describe(config.tree, host.now()))
+            if host.status().get("status") != "running":
+                print("no guest runs while it is off; `sandbox up NAME` starts it")
+                return 0
+        else:
+            if args.command in ("create", "up"):
+                host.check_new_guest()
+            host.ensure_running()
+        service = SandboxService(api_for(target), target, config)
+        owner = session_owner(config.root)
+        public_key = os.environ.get(config.sandbox["inner"]["guest"]["public_key_env"], "")
+
+        def write_ssh_config() -> list[str]:
+            host = config.sandbox_host_address()
+            if not host:
+                raise ConfigError("sandbox host address is not configured")
+            return service.write_ssh_config(host, target.ssh_user)
+
+        if args.command == "list":
+            print("\n".join(guest_lines(service.guests())))
+        elif args.command == "create":
+            guest = service.create(args.name, args.image, args.ttl, args.cores, args.memory, args.disk,
+                                   public_key, owner=owner)
+            print(f"created {guest.name} ({guest.vmid}); run `sandbox ssh-config` once it has booted")
+        elif args.command == "up":
+            guest = service.up(args.name, owner, image_id=args.image, ttl_hours=args.ttl, cores=args.cores,
+                               memory_mib=args.memory, disk_gib=args.disk, public_key=public_key)
+            service.wait_ready(
+                guest, write_ssh_config,
+                lambda command, timeout, quiet: run_guest(plan_exec(config, guest.name, command), root=config.root,
+                                                          timeout=timeout, quiet=quiet),
+                args.timeout)
+            print(f"{guest.name} ({guest.vmid}) is ready; remove it with `sandbox down {guest.name}`")
+        elif args.command == "down":
+            if not service.down(args.name, owner):
+                print(f"no guest named {args.name}; nothing to do")
+            write_ssh_config()
+        elif args.command == "extend":
+            expires = service.extend(args.vmid, args.hours, latest=host.latest_expiry())
+            print(f"{args.vmid} now expires {expires:%Y-%m-%d %H:%M}Z")
+        elif args.command == "destroy":
+            service.destroy(args.vmid)
+        elif args.command == "gc":
+            service.gc(dry_run=args.dry_run)
+        elif args.command == "ssh-config":
+            names = write_ssh_config()
+            print("ssh config written for: " + (", ".join(names) or "no running guests"))
+        return 0
+    except (ConfigError, SandboxError, ConvergeError, GuestError, RuntimeError, ValueError) as exc:
+        print(f"sandbox: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

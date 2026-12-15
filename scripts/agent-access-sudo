@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Time-limited sudo for agent-rw: grant it, revoke it, or report when it ends.
+
+  agent-access-sudo grant  --hosts 'HOST ...' --hours N [--operator NAME] [--dry-run]
+  agent-access-sudo revoke --hosts 'HOST ...' [--operator NAME] [--dry-run]
+  agent-access-sudo report [--hosts 'HOST ...']
+
+grant and revoke are Tier 3 (docs/technical-specification.md#elevated-access):
+the operator approves the hosts and the hours each time. Each runs
+scripts/agent-access-sudo-grant.sh as root on one host after another, with no
+agent credential, so it works when every agent grant has lapsed:
+
+- the Proxmox nodes and the jump hosts over the operator's own SSH login (root on
+  the nodes, the operator's account with sudo on a jump host). Only the
+  standard library is used, so this needs no Python environment; run it on the
+  operator's machine, not in the toolbox, which has no operator login;
+- the VMs through Ansible as Ansible's login (orchestration/ansible/playbooks/
+  agent-rw-sudo.yml). Ansible lives in the toolbox, so on the operator's machine
+  this part is handed to it. Agent VMs are refused: agent-rw is withheld there.
+
+A password is asked for by ssh or sudo on the terminal; without a terminal only
+keys and passwordless sudo work.
+
+report is a Tier 1 read as agent-ro (docs/technical-specification.md#tier-1-catalog).
+
+The hosts come from the configuration: the inventory's proxmox group, the
+jump hosts in agent-access.yaml, and the inventory's VMs. Names are completed
+with the jump hosts' domain.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+from typing import NamedTuple
+
+from agent_access_config import jump_hosts, read_mappings
+from checkout_paths import require_live, tree
+
+TREE = tree()
+KNOWN_HOSTS = TREE / "metadata/config/private/ssh/known_hosts"
+INVENTORY = TREE / "metadata/inventory/private/hosts.yml"
+ACCESS = TREE / "metadata/config/private/agent-access.yaml"
+INFRA_VMS = TREE / "hosts/infra/infra-vms.yaml"
+GRANT_SCRIPT = TREE / "scripts/agent-access-sudo-grant.sh"
+PLAYBOOK = TREE / "orchestration/ansible/playbooks/agent-rw-sudo.yml"
+AGENT_SSH = TREE / "scripts/agent-ssh"
+TOOLBOX = TREE / "scripts/toolbox"
+AGENT_USER = "agent-rw"
+EXPIRY_TIMER = "grumpylab-agent-rw-sudo-expiry.timer"
+SUDOERS_FILE = "/etc/sudoers.d/90-grumpylab-agent-rw"
+MAX_HOURS = 72
+
+# How a host is reached: as root, as the operator's own account with sudo, or
+# through Ansible as its login.
+ROOT_LOGIN, OPERATOR_SUDO, ANSIBLE = "root", "operator", "ansible"
+NODE_GROUP = "proxmox"
+VM_GROUPS = ("cloud_vms", "managed_linux")
+
+# What ssh needs from the caller's environment; Make loads .env, and none of
+# that may reach ssh.
+SSH_ENVIRONMENT = ("HOME", "LANG", "LOGNAME", "PATH", "SSH_AUTH_SOCK", "TERM", "USER")
+
+REPORT_COMMAND = (
+    f"systemctl show --property=LoadState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec {EXPIRY_TIMER}; "
+    "date '+Now=%a %Y-%m-%d %H:%M:%S %Z'; "
+    f"if [ ! -x /etc/sudoers.d ]; then echo Sudoers=unreadable; "
+    f"elif [ -e {SUDOERS_FILE} ]; then echo Sudoers=present; else echo Sudoers=absent; fi"
+)
+EXPIRES = re.compile(r"expires: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[^'\"\r\n]*)")
+
+
+class UsageError(ValueError):
+    pass
+
+
+class Host(NamedTuple):
+    name: str
+    fqdn: str
+    login: str
+
+
+def group_hosts(group: dict | None) -> set[str]:
+    """The hosts listed directly in an inventory group, and in its children."""
+    group = group or {}
+    names = set(group.get("hosts") or {})
+    for child in (group.get("children") or {}).values():
+        names |= group_hosts(child)
+    return names
+
+
+def known_hosts() -> dict[str, Host]:
+    """Every host that may receive a grant, by short name."""
+    inventory = read_mappings(INVENTORY.read_text())["all"].get("children") or {}
+    access = read_mappings(ACCESS.read_text())
+    try:
+        jumps = jump_hosts(access)
+    except ValueError as exc:
+        raise UsageError(f"{ACCESS.name}: {exc}") from None
+    domain = jumps[0].split(".", 1)[1]
+    withheld = {name for group, users in (access.get("agent_access_withheld") or {}).items()
+                if AGENT_USER in (users or []) for name in group_hosts(inventory.get(group))}
+    hosts = {name: Host(name, f"{name}.{domain}", ROOT_LOGIN) for name in group_hosts(inventory.get(NODE_GROUP))}
+    hosts.update({jump.split(".")[0]: Host(jump.split(".")[0], jump, OPERATOR_SUDO) for jump in jumps})
+    vms = set().union(*(group_hosts(inventory.get(group)) for group in VM_GROUPS)) - set(hosts) - withheld
+    hosts.update({name: Host(name, f"{name}.{domain}", ANSIBLE) for name in vms})
+    return dict(sorted(hosts.items()))
+
+
+def refused_hosts() -> dict[str, str]:
+    """Inventory hosts that never receive a grant, with the reason."""
+    inventory = read_mappings(INVENTORY.read_text())["all"].get("children") or {}
+    access = read_mappings(ACCESS.read_text())
+    reasons = {name: f"{AGENT_USER} is withheld from the {group} group"
+               for group, users in (access.get("agent_access_withheld") or {}).items()
+               if AGENT_USER in (users or []) for name in group_hosts(inventory.get(group))}
+    for group in inventory:
+        for name in group_hosts(inventory.get(group)):
+            reasons.setdefault(name, f"not a Proxmox node or a VM (inventory group {group})")
+    for name in known_hosts():
+        reasons.pop(name, None)
+    return reasons
+
+
+def resolve_hosts(text: str) -> list[Host]:
+    """The named hosts; refuses none, duplicates, and every host not known."""
+    names = text.replace(",", " ").split()
+    if not names:
+        raise UsageError("name the hosts, for example --hosts 'NAME OTHER'")
+    hosts, refused = known_hosts(), refused_hosts()
+    domain = next(iter(hosts.values())).fqdn.split(".", 1)[1]
+    resolved: list[Host] = []
+    for name in names:
+        match = next((host for host in hosts.values() if name in (host.name, host.fqdn)), None)
+        if match is None:
+            short = name.removesuffix(f".{domain}")
+            if short in refused:
+                raise UsageError(f"{name} is refused: {refused[short]}")
+            raise UsageError(f"unknown host {name!r}; known hosts: {', '.join(hosts)}")
+        if match in resolved:
+            raise UsageError(f"{match.fqdn} is named twice")
+        resolved.append(match)
+    return resolved
+
+
+def directory_holders(hosts: list[Host]) -> list[str]:
+    """The named VMs that hold the LDAP directory (the ldap role in infra-vms.yaml)."""
+    import yaml  # only on the Ansible path, which runs in the toolbox
+
+    vms = yaml.safe_load(INFRA_VMS.read_text()).get("infra_vms") or []
+    holders = {vm["name"] for vm in vms if "ldap" in (vm.get("roles") or [])}
+    return [host.name for host in hosts if host.name in holders]
+
+
+def check_hours(text: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]?", text) or int(text) > MAX_HOURS:
+        raise UsageError(f"hours must be a whole number from 1 to {MAX_HOURS}, not {text!r}")
+    return int(text)
+
+
+def pinned_hosts(path: Path | None = None) -> set[str]:
+    lines = (line.split() for line in (path or KNOWN_HOSTS).read_text().splitlines())
+    return {name for fields in lines if len(fields) >= 3 and not fields[0].startswith(("#", "@"))
+            for name in fields[0].split(",")}
+
+
+def ssh_argv(host: Host, script: str, script_args: list[str], operator: str | None, terminal: bool) -> list[str]:
+    """The ssh command that runs the grant script as root on one host."""
+    # The operator's own ~/.ssh/config still supplies the key and login name, but
+    # cannot change the address, the trusted host keys, or reuse a connection.
+    options = [f"HostName={host.fqdn}", f"HostKeyAlias={host.fqdn}", "StrictHostKeyChecking=yes",
+               f'UserKnownHostsFile="{KNOWN_HOSTS}"', "GlobalKnownHostsFile=/dev/null", "UpdateHostKeys=no",
+               "ControlMaster=no", "ControlPath=none", "ForwardAgent=no", "ForwardX11=no",
+               "ClearAllForwardings=yes", "ConnectTimeout=15"]
+    if not terminal:
+        options.append("BatchMode=yes")
+    # The script travels as an argument, so standard input stays the terminal
+    # for a sudo password. It holds no secrets.
+    command = ["bash", "-c", script, GRANT_SCRIPT.name, *script_args]
+    if host.login == OPERATOR_SUDO:
+        command = ["sudo", *([] if terminal else ["-n"]), *command]
+        login = f"{operator}@{host.fqdn}" if operator else host.fqdn
+    else:
+        login = f"root@{host.fqdn}"
+    argv = ["ssh", "-t" if terminal else "-T"]
+    for option in options:
+        argv += ["-o", option]
+    return [*argv, login, shlex.join(command)]
+
+
+def playbook_argv(host: Host, script_args: list[str], key_file: str) -> list[str]:
+    """The ansible-playbook command that runs the grant script on one VM as Ansible's login."""
+    return ["ansible-playbook", "-i", str(INVENTORY), "--private-key", key_file,
+            "--ssh-common-args", f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={KNOWN_HOSTS} "
+                                 "-o GlobalKnownHostsFile=/dev/null",
+            "--limit", host.name, str(PLAYBOOK), "-e", json.dumps({"agent_rw_sudo_args": script_args})]
+
+
+def run_teed(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
+    """Run argv, passing its output through as it arrives, and return it too."""
+    process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE)
+    assert process.stdout is not None
+    captured = b""
+    while chunk := os.read(process.stdout.fileno(), 4096):
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        captured += chunk
+    return process.wait(), captured.decode(errors="replace")
+
+
+def confirm_directory(holders: list[str]) -> None:
+    """A grant on a directory server reaches every account in the directory; the operator says yes each time."""
+    from typed_confirmation import ask
+
+    print(f"{', '.join(holders)} hold{'s' if len(holders) == 1 else ''} the LDAP directory: root there can "
+          "read and change every person's account in it, not only this host.", flush=True)
+    if (ask("Type 'directory' to grant sudo there anyway: ") or "").strip() != "directory":
+        # Nodes and the jump host in the same command were changed before the hand-off to the toolbox.
+        raise UsageError("not confirmed; nothing was changed on the VMs")
+
+
+def hand_to_toolbox(action: str, hosts: list[Host], args: argparse.Namespace) -> int:
+    """Run the VM part in the toolbox, where Ansible and its key are."""
+    argv = [str(TOOLBOX), "make", "--no-print-directory", f"agent-access-sudo-{action}",
+            f"AGENT_SUDO_HOSTS={' '.join(host.name for host in hosts)}"]
+    if action == "grant":
+        argv.append(f"HOURS={args.hours}")
+    if args.dry_run:
+        argv.append("DRY_RUN=1")
+    print(f"== in the toolbox: {shlex.join(argv[1:])}", flush=True)
+    return subprocess.run(argv).returncode
+
+
+def change(action: str, hosts: list[Host], script_args: list[str], args: argparse.Namespace) -> int:
+    in_toolbox = os.environ.get("GRUMPYLAB_TOOLBOX") == "1"
+    operator = args.operator
+    by_ssh = [host for host in hosts if host.login != ANSIBLE]
+    by_ansible = [host for host in hosts if host.login == ANSIBLE]
+    if in_toolbox and by_ssh:
+        raise UsageError(f"run {action} for {', '.join(h.name for h in by_ssh)} on the operator's machine, "
+                         "not in the toolbox (it has no operator login)")
+    if operator and not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", operator):
+        raise UsageError(f"invalid operator login {operator!r}")
+    if operator and operator.startswith("agent-"):
+        raise UsageError("use the operator's own login, not an agent account")
+    unpinned = [host.fqdn for host in hosts if host.fqdn not in pinned_hosts()]
+    if unpinned:
+        raise UsageError(f"no pinned host key for {', '.join(unpinned)} in {KNOWN_HOSTS}")
+    key_file = ""
+    if in_toolbox and by_ansible:
+        key_file = os.environ.get("ANSIBLE_PRIVATE_KEY_FILE", "")
+        if key_file and not os.path.isabs(key_file):
+            key_file = str(TREE.core / key_file)
+        if not key_file or not os.path.isfile(key_file):
+            raise UsageError("Ansible's key file is missing; run this through make, which prepares it")
+        if action == "grant" and "--dry-run" not in script_args:
+            holders = directory_holders(by_ansible)
+            if holders:
+                confirm_directory(holders)
+    script = GRANT_SCRIPT.read_text()
+    terminal = sys.stdin.isatty()
+    ssh_env = {name: os.environ[name] for name in SSH_ENVIRONMENT if name in os.environ}
+    ansible_env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True"}
+    results: dict[str, str] = {}
+    failed = False
+    for host in by_ssh + (by_ansible if in_toolbox else []):
+        print(f"== {host.fqdn}: {action} {' '.join(script_args)}", flush=True)
+        if host.login == ANSIBLE:
+            status, output = run_teed(playbook_argv(host, script_args, key_file), ansible_env)
+        else:
+            status, output = run_teed(ssh_argv(host, script, script_args, operator, terminal), ssh_env)
+        if status != 0:
+            failed = True
+            results[host.fqdn] = f"FAILED (exit {status}); check this host before relying on it"
+            continue
+        expires = EXPIRES.search(output)
+        done = "dry run, nothing changed" if "--dry-run" in script_args else "revoked" if action == "revoke" else "granted"
+        results[host.fqdn] = f"{done}{f', until {expires[1]}' if expires else ''}"
+    if results:
+        print("\nSummary")
+        for host, result in results.items():
+            print(f"  {host}: {result}")
+    if by_ansible and not in_toolbox:
+        failed = hand_to_toolbox(action, by_ansible, args) != 0 or failed
+    return 1 if failed else 0
+
+
+def describe(output: str) -> str:
+    """One line for the timer and sudoers state read from a host.
+
+    Debian keeps /etc/sudoers.d closed to other accounts, so agent-ro normally
+    sees only the timer: sudo given some other way does not show here.
+    """
+    values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    sudoers = values.get("Sudoers", "unreadable")
+    if "LoadState" not in values:
+        return "UNKNOWN: no timer state in the reply"
+    ends = values.get("NextElapseUSecRealtime", "")
+    if values["LoadState"] != "loaded":
+        state = "no expiry timer, so no time-limited grant"
+    elif values.get("ActiveState") == "active" and ends:
+        state = f"sudo ends {ends}"
+        try:
+            end, now = (datetime.strptime(" ".join(text.split()[1:3]), "%Y-%m-%d %H:%M:%S")
+                        for text in (ends, values.get("Now", "")))
+            state += f" (in {(end - now).total_seconds() / 3600:.1f} h)"
+        except ValueError:
+            pass
+        if sudoers == "absent":
+            state = f"no grant (timer set for {ends}, but the sudoers file is gone)"
+    else:
+        state = f"grant ended {values.get('LastTriggerUSec') or '(time unknown)'}"
+    if sudoers == "present" and not state.startswith("sudo ends"):
+        state = f"WARNING: sudo is granted with no running expiry timer ({state})"
+    return state
+
+
+def report(hosts: list[Host]) -> int:
+    failed = False
+    for host in hosts:
+        result = subprocess.run([str(AGENT_SSH), f"agent-ro@{host.fqdn}", REPORT_COMMAND],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if result.returncode != 0:
+            failed = True
+            lines = result.stderr.strip().splitlines()
+            print(f"{host.fqdn}: UNKNOWN: {lines[-1] if lines else f'exit {result.returncode}'}")
+        else:
+            print(f"{host.fqdn}: {describe(result.stdout)}")
+    return 1 if failed else 0
+
+
+def pinned(hosts: dict[str, Host]) -> list[Host]:
+    """The hosts with a pinned key: the ones a report without --hosts reads."""
+    keys = pinned_hosts()
+    return [host for host in hosts.values() if host.fqdn in keys]
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="agent-access-sudo", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for action in ("grant", "revoke", "report"):
+        command = sub.add_parser(action)
+        command.add_argument("--hosts", default="", help="host names, separated by spaces or commas")
+        if action == "grant":
+            command.add_argument("--hours", default="", help=f"1-{MAX_HOURS}; there is no default")
+        if action != "report":
+            command.add_argument("--operator", help="login on the jump host (default: ssh's own choice)")
+            command.add_argument("--dry-run", action="store_true",
+                                 help="log in and check, but change nothing")
+    args = parser.parse_args(argv)
+    require_live()  # every action logs in to the hosts
+    try:
+        if args.action == "report":
+            return report(resolve_hosts(args.hosts) if args.hosts.strip() else pinned(known_hosts()))
+        hosts = resolve_hosts(args.hosts)
+        script_args = ["--hours", str(check_hours(args.hours))] if args.action == "grant" else ["--revoke"]
+        if args.dry_run:
+            script_args.append("--dry-run")
+        return change(args.action, hosts, script_args, args)
+    except UsageError as exc:
+        print(f"agent-access-sudo: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

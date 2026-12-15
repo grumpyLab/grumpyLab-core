@@ -1,0 +1,44 @@
+# `bind9_server` role
+
+> See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and [`services/dns/README.md`](../../../../services/dns/README.md) for the octoDNS workflow.
+
+Converge a private authoritative BIND 9 server (TODO Phase 12) on a Debian-family host:
+
+- installs `bind9`, `bind9-utils`, and `bind9-dnsutils`;
+- writes `named.conf.options`: an allow-query ACL from the query sources plus localhost, authoritative only unless recursion is on (then recursion and the cache are open to the same ACL only, with optional forwarders; the role refuses recursion for any query source outside RFC 1918, so it is never an open resolver), no version or host name disclosure;
+- writes `named.conf.local`. With `bind9_server_role: primary` (the default), each zone is `primary`: RFC2136 updates are allowed only with the TSIG update key, and transfers only to that key, localhost, and `bind9_server_secondaries`, which are also sent NOTIFY. With `bind9_server_role: secondary`, each zone is `secondary`, transferred from `bind9_server_primaries` into named's cache directory; NOTIFY is accepted only from those primaries, there is no update key, and the role waits for each zone's first transfer;
+- writes the update key from the controller (`no_log`), or generates a throwaway one on the host when `generate: true` (sandbox only);
+- seeds each zone file once from its octoDNS YAML (`force: false`, checked with `named-checkzone`); afterwards named owns the file and records change through octoDNS RFC2136 updates;
+- runs `named-checkconf -z` before named reloads, then enables and starts `named`.
+
+In check mode on a host without BIND, the role ends after the package step and says what was not previewed.
+
+## Recursion without IPv6
+
+With recursion on, the role writes `query-source-v6 none;` unless `bind9_server_query_ipv6` is true, so named asks other name servers over IPv4 only. Set the variable to true only on a host with working IPv6 to the internet, and set `ufw_ipv6` to true with it: while that is false (the [`ufw_firewall`](../ufw_firewall/README.md) default, which the DNS servers use), ufw drops all outgoing IPv6 except loopback. It does not affect AAAA records, which clients can still look up.
+
+Without it, named on a host that cannot send IPv6 still tries the IPv6 addresses of name servers, and each failed attempt counts against `max-recursion-queries` (50 per name in Debian 13's BIND 9.20). While the cache is cold, some first lookups then run out and return SERVFAIL, and the same name resolves a few seconds later. The role leaves that limit at its default, because IPv4 alone stays within it.
+
+- Evidence: a Debian 13 container without an IPv6 route (BIND 9.20.30, 2026-12-11), 20 public names after each cold start, first lookups only:
+
+  | Setting | Failed |
+  |---|---|
+  | Defaults (limit 50) | 23 of 60 |
+  | `max-recursion-queries 100` | 7 of 60 |
+  | `max-recursion-queries 1000` and `max-query-count 2000` | 0 of 40 |
+  | `query-source-v6 none`, limit 50 | 0 of 120 |
+
+- It needs BIND 9.20.5 or later ([release notes](https://bind9.readthedocs.io/en/v9.20.5/notes.html)); on an older one `named-checkconf` fails and the run stops before named loads the file. ISC names it as the configuration equivalent of `named -4` ([bind-users, 2025-11-20](https://lists.isc.org/pipermail/bind-users/2025-November/110323.html)) and advises against the older `server ::/0 { bogus yes; };` ([AA-00206](https://kb.isc.org/docs/aa-00206)).
+
+## Cache limit
+
+With recursion on, the role writes `max-cache-size` from `bind9_server_max_cache_size`, `512m` by default. Without it, named may fill its cache to 90% of the host's memory ([BIND 9.20 manual](https://bind9.readthedocs.io/en/v9.20.26/reference.html#namedconf-statement-max-cache-size)), about 1.8 GiB of a 2 GiB VM such as the foundation VMs, which are also to run LDAP.
+
+- At the limit, named drops the least recently used records early; lookups still work, but more of them go out to other name servers.
+- The limit is per view. The role defines no views, so named has one cache for clients. It covers the cache only, not the rest of named's memory, such as zones and client handling.
+- The manual calls limits of 100 MB or lower unreliable, so don't go that low.
+- Evidence: BIND 9.20.30 in a Debian 13 container with 1.9 GiB (2026-12-12 UTC). named's log gives its default as 1749 MB. After 250,000 synthetic answers of about 1 KB for each view, named used 371 MiB without a limit, 115 MiB with `110m`, and 215 MiB with `110m` and two views. It accepts this role's options with `512m`; a cache that large was not filled.
+
+The firewall is not this role's job: [`converge-dns-server.yml`](../../playbooks/converge-dns-server.yml) passes TCP/UDP 53 rules for the same query sources to [`ufw_firewall`](../ufw_firewall/README.md).
+
+All values come from `metadata/config/private/dns-server.yaml` through the playbook; see [`defaults/main.yml`](defaults/main.yml) for the variables. Unsupported record types (anything outside `bind9_server_record_types`) and non-Debian hosts fail the converge.

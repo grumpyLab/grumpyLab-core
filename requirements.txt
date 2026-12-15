@@ -1,0 +1,14 @@
+# Root Python dependencies for grumpyLab operator workflows
+#
+# Sections:
+# - Scripts: Python scripts invoked by Makefile targets (validate-config, import-bind-zone)
+# - Pre-commit: Local hook framework for secret scanning and validation
+
+# Scripts dependencies
+dnspython>=2.6        # DNS zone file parsing for import-bind-zone.py
+natsort>=8.4          # Natural sorting for zone record output
+PyYAML>=6.0           # YAML parsing for validate-config.py and config files
+bitwarden-sdk==2.1.0  # Secrets Manager writes without secrets in process arguments
+
+# Pre-commit framework
+pre-commit>=3.0       # Hook orchestration for local secret scanning via gitleaks

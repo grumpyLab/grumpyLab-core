@@ -1,0 +1,24 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+agent_access_jump_host: bastion01.lab.example.net
+agent_access_key_sources:
+  - 192.0.2.20
+agent_access_jump_addresses:
+  bastion01.lab.example.net: 192.0.2.20
+agent_access_public_keys:
+  agent-ro:
+    - key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0WytMZGBmkYwMwIQ2iCfrK38qvqTJSqbo0866DU8mVw agent-ro@example
+      expires: '2027-01-01'
+  agent-rw:
+    - key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJaXVjFUJU60btzb0yb9nWei55aawdXZfql2gXS0npTg agent-rw@example
+      expires: '2027-01-01'
+agent_access_withheld:
+  agent_hosts:
+    - agent-rw
+agent_access_exceptions:
+  bastion01: The jump host, set up by hand
+  old-dns-a: Outside the framework
+  old-dns-b: Outside the framework
+  fw01a: Configured by API
+  fw01b: Configured by API
+  nas01: Storage appliance

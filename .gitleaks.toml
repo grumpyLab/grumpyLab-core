@@ -1,0 +1,38 @@
+title = "grumpyLab gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "grumpylab-sensitive-file-patterns"
+description = "Block commits that include high-risk secret-bearing files"
+regex = '''(?i).+'''
+path = '''(?i)(^|/)(\.env(\.[^/]+)?$|\.kube/config$|kubeconfig(\.[^/]+)?$|terraform\.tfvars$|.*\.auto\.tfvars$|.*\.tfstate(\.[^/]+)?$|id_(rsa|dsa|ecdsa|ed25519)$|age\.key$|.*\.agekey$|sops\.agekey$)'''
+secretGroup = 0
+entropy = 0.0
+keywords = [
+  ".env",
+  "kubeconfig",
+  "tfstate",
+  "terraform.tfvars",
+  "age.key",
+]
+
+[[allowlists]]
+description = "Allow non-secret examples and docs"
+paths = [
+  '''(^|/)\.env\.example$''',
+  '''(^|/)terraform\.tfvars\.example$''',
+  '''(^|/)secrets/README\.md$''',
+]
+
+[[allowlists]]
+description = "Credential-type labels (not values) in the retired metadata/config/shared/secrets-catalog.yaml history"
+condition = "AND"
+paths = [
+  '''(^|/)metadata/config/shared/secrets-catalog\.yaml$''',
+]
+regexTarget = "line"
+regexes = [
+  '''^\s*credential:\s*[a-z0-9-]+\s*$''',
+]

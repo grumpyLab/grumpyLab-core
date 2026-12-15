@@ -1,0 +1,52 @@
+---
+# Updates every package of a sandbox host and reboots it. Nobody can start a guest or
+# a template job meanwhile: the API port is closed, which scripts/sandbox waits out.
+# The reboot opens it again, and so does a failure.
+- name: Update and reboot
+  vars:
+    _block: [INPUT, -p, tcp, --dport, "8006", --syn, -j, REJECT, --reject-with, tcp-reset]
+  block:
+    - name: Close the API port to new connections
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '10', '-I'] + _block }}"
+      changed_when: true
+
+    - name: Let requests that were let in show up
+      ansible.builtin.pause:
+        seconds: 3
+
+    - name: Stop if someone uses the host
+      ansible.builtin.command: /usr/local/sbin/grumpylab-sandbox-idle --dry-run
+      register: sandbox_patch_use
+      changed_when: false
+      failed_when: >-
+        sandbox_patch_use.rc != 0 or
+        sandbox_patch_use.stdout is search('has time left|a template job|task \\S+ runs')
+
+    - name: Update all packages
+      ansible.builtin.include_role:
+        name: package_updates
+
+    - name: Reboot
+      ansible.builtin.reboot:
+        reboot_timeout: 900
+
+    - name: Wait until Proxmox VE answers
+      ansible.builtin.uri:
+        url: https://127.0.0.1:8006/
+        validate_certs: false  # only whether it answers
+      register: sandbox_patch_api
+      until: sandbox_patch_api.status == 200
+      retries: 30
+      delay: 10
+  rescue:
+    - name: Open the API port again
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '10', '-D'] + _block }}"
+      register: sandbox_patch_open
+      changed_when: sandbox_patch_open.rc == 0
+      failed_when: false  # after the reboot it is open already
+
+    - name: Report the failure
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }} {{ ansible_failed_result.stdout | default('') }}"

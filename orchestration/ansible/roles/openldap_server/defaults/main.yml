@@ -1,0 +1,58 @@
+---
+# OpenLDAP server for the `ldap` role of the infrastructure VMs. All values come
+# from metadata/config/private/ldap/directory.yaml through
+# converge-identity-server.yml.
+
+# The directory's suffix, for example dc=lab,dc=example,dc=net.
+openldap_server_base_dn: ""
+# Unique per server, 1-4095: it marks which server made a change.
+openldap_server_id: 0
+# This server's own name and address, in the same form as a peer below.
+openldap_server_self: {}
+
+# The other servers, each with the name its certificate carries and its address:
+# {name: infra02.lab.example.net, address: 192.0.2.18}. Each one is a provider
+# for this server, so a pair that lists each other replicates both ways. The role
+# keeps all the names in /etc/hosts, so that replication does not need DNS. Empty: a
+# lone server.
+openldap_server_peers: []
+
+# Read-only account the servers replicate with. It may read password hashes, so
+# its password is as sensitive as they are. slapd needs it in clear text.
+openldap_server_reader_dn: ""
+openldap_server_reader_password: ""
+
+# The account that all clients share for lookups. It reads no password hash and
+# changes nothing, its own password included. Empty: no such account.
+openldap_server_bind_dn: ""
+
+# The server's certificate (with its chain) and private key. Something else puts
+# them here and restarts slapd: cert_get_put in production. Until then the role
+# fills the gap with a self-signed pair that no client and no peer trusts.
+openldap_server_certificate_file: /etc/ldap/tls/server.crt
+openldap_server_key_file: /etc/ldap/tls/server.key
+# What the peers' certificates must chain to; the system's CAs by default.
+openldap_server_ca_file: /etc/ssl/certs/ca-certificates.crt
+# olcTLSProtocolMin: 3.3 is TLS 1.2. Debian 13 links slapd with OpenSSL (Ubuntu
+# 22.04 uses GnuTLS), whose default cipher list is kept.
+openldap_server_tls_minimum: "3.3"
+
+# Schemas from /etc/ldap/schema, in load order.
+openldap_server_schemas: [core, cosine, nis, inetorgperson]
+openldap_server_indexes:
+  - objectClass eq
+  - cn,uid eq
+  - uidNumber,gidNumber eq
+  - member,memberUid eq
+  - entryCSN,entryUUID eq
+  - sn,givenName,mail eq,subinitial
+# Upper bound of the database file. It is address space, not memory.
+openldap_server_max_size: 1073741824
+# stats logs each connection, bind DN and search, never a password.
+openldap_server_log_level: stats
+openldap_server_backup_calendar: "*-*-* 04:00:00"
+
+# Debian layout (the only family the role supports). The tools in files/ name
+# the same paths.
+openldap_server_packages: [slapd, ldap-utils, openssl, ca-certificates, git]
+openldap_server_conf_dir: /etc/ldap/grumpylab

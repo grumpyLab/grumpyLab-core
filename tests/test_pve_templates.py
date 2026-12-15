@@ -1,0 +1,397 @@
+import datetime as dt
+from pathlib import Path
+import contextlib
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloud_images as ci  # noqa: E402
+from proxmox_config import Config  # noqa: E402
+from pve_fake import FakePve  # noqa: E402
+from pve_templates import AnsibleProvisioner, PlanItem, TemplateService  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+# The tests' own invented configuration (tests/config), never this installation's.
+CONFIG = ROOT / "tests/config"
+DIGEST = "ab" * 64
+
+
+import configuration  # noqa: E402  (the configuration the tests are given)
+
+# The targets here reach live systems: run them on a live copy, with fakes only.
+_LIVE = contextlib.ExitStack()
+
+
+def setUpModule():
+    configuration.live_copy(_LIVE)
+
+
+def tearDownModule():
+    _LIVE.close()
+
+
+class FakeProvisioner:
+    def __init__(self, fail=False, fail_test=False):
+        self.runs = []
+        self.fail = fail
+        self.fail_test = fail_test
+
+    def keypair(self, directory):
+        key = directory / "build_key"
+        key.write_text("private")
+        return key, "ssh-ed25519 AAAABUILD pve-template-build"
+
+    def provision(self, address, user, host_key, private_key, extra_vars, playbooks):
+        self.runs.append({"address": address, "user": user, "host_key": host_key, "vars": extra_vars,
+                          "playbooks": [p.name for p in playbooks]})
+        if self.fail:
+            raise RuntimeError("provisioning failed")
+        if self.fail_test and "test-cloud-template.yml" in [p.name for p in playbooks]:
+            raise RuntimeError("smoke test failed")
+
+
+def resolver(image):
+    return ci.Resolved(image["id"], "20251117-2299", f"https://example.invalid/{image['id']}.qcow2", "sha512",
+                       DIGEST, "qcow2", "unsigned", "https://example.invalid/SHA512SUMS")
+
+
+class TemplateServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.config = Config(ROOT, CONFIG)
+        self.target = self.config.target("node01")
+        self.target.build_network.addresses = ["192.0.2.200/24", "192.0.2.201/24"]
+        self.api = FakePve(self.target.node)
+        self.api.add_vm(100, "unrelated", status="running", ipconfig0="ip=192.0.2.200/24")
+        self.provisioner = FakeProvisioner()
+        self.service = TemplateService(self.api, self.target, self.config, provisioner=self.provisioner,
+                                       resolver=resolver, today=lambda: dt.date(2026, 12, 8), log=lambda m: None,
+                                       sleep=lambda s: None)
+
+    def build(self, image_id="debian-13"):
+        [item] = self.service.plan([image_id])
+        self.assertEqual(item.action, "build")
+        return self.service.build(item)
+
+    def test_build_creates_tagged_candidate_from_config(self):
+        template = self.build()
+        block = self.target.vmid_block
+        self.assertEqual(template.vmid, block.start)
+        vm = self.api.vms[template.vmid]
+        self.assertTrue(vm["template"])
+        self.assertEqual(self.api.tags(template.vmid), set(ci.template_tags(
+            self.config.image("debian-13"), "20251117-2299", DIGEST, dt.date(2026, 12, 8), "candidate")))
+        config = vm["config"]
+        self.assertTrue(config["scsi0"].startswith(f"{self.target.template_storage}:0,import-from="
+                                                   f"{self.target.image_cache_storage}:import/debian-13-"))
+        self.assertEqual(config["pool"], self.target.template_pool)
+        self.assertNotIn("ipconfig0", config)
+        self.assertNotIn("sshkeys", config)
+        self.assertIn(DIGEST, config["description"])
+        # .200 is used by another VM in the block? No: VMID 100 is outside the block, so .200 is free.
+        self.assertEqual(self.provisioner.runs[0]["address"], "192.0.2.200/24")
+        self.assertEqual(self.provisioner.runs[0]["user"], "debian")
+        self.assertEqual(self.provisioner.runs[0]["host_key"], "ssh-ed25519 AAAAFAKEKEY0")
+        self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_package_manager"], "apt")
+
+    def test_vmids_follow_node_image_generation(self):
+        block = self.target.vmid_block
+        first = self.build()
+        self.assertEqual(first.vmid, block.start)
+        [forced] = self.service.plan(["debian-13"], force=True)
+        second = self.service.build(forced)
+        self.assertEqual(second.vmid, block.start + 1)
+        rocky = self.build("rocky-9")
+        self.assertEqual(rocky.vmid, block.start + 10 * self.config.image("rocky-9")["vmid_slot"])
+        self.service.test("debian-13", vmid=second.vmid)
+        clone = self.target.test_vmid_block.start + 1
+        self.assertTrue(any(p.endswith(f"/qemu/{second.vmid}/clone") for p in self.api.paths("POST")))
+        self.assertTrue(any(c[2].get("newid") == clone for c in self.api.calls if c[1].endswith("/clone")))
+
+    def test_test_clone_logs_in_as_a_distinct_user(self):
+        self.build()
+        self.service.test("debian-13")
+        run = self.provisioner.runs[-1]
+        self.assertEqual(run["user"], "tmpltest")
+        self.assertEqual(run["vars"]["template_test_login_user"], "tmpltest")
+        self.assertEqual(run["vars"]["template_test_absent_users"], ["debian"])
+        configs = [c[2] for c in self.api.calls if c[1].endswith("/config") and "template-test" in str(c[2].get("tags"))]
+        self.assertEqual(configs[-1]["ciuser"], "tmpltest")
+        # The build itself still connects as the image's default user.
+        self.assertEqual(self.provisioner.runs[0]["user"], "debian")
+        self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_build_user"], "debian")
+
+    def test_image_is_downloaded_once_and_rebuild_is_skipped(self):
+        self.build()
+        [item] = self.service.plan(["debian-13"])
+        self.assertEqual(item.action, "skip")
+        downloads = [p for p in self.api.paths("POST") if p.endswith("download-url")]
+        self.assertEqual(len(downloads), 1)
+        [forced] = self.service.plan(["debian-13"], force=True)
+        self.service.build(forced)
+        downloads = [p for p in self.api.paths("POST") if p.endswith("download-url")]
+        self.assertEqual(len(downloads), 1)
+
+    def test_failed_build_is_destroyed(self):
+        self.service.provisioner = FakeProvisioner(fail=True)
+        [item] = self.service.plan(["debian-13"])
+        with self.assertRaises(RuntimeError):
+            self.service.build(item)
+        self.assertEqual(set(self.api.vms), {100})
+
+    def test_failed_build_logs_guest_diagnostics_first(self):
+        messages = []
+        self.service.log = messages.append
+        self.service.provisioner = FakeProvisioner(fail=True)
+        vmid = self.target.vmid_block.start
+        self.api.files[(vmid, "/run/cloud-init/status.json")] = '{"v1": {"stage": "modules-final"}}\n'
+        [item] = self.service.plan(["debian-13"])
+        with self.assertRaises(RuntimeError):
+            self.service.build(item)
+        joined = "\n".join(messages)
+        self.assertIn('"stage": "modules-final"', joined)
+        self.assertLess(joined.index("diagnostics:"), joined.index("destroying"))
+
+    def test_image_not_on_target_is_blocked(self):
+        self.target.images = [i for i in self.target.images if i != "ubuntu-24.04"]
+        [item] = self.service.plan(["ubuntu-24.04"])
+        self.assertEqual(item.action, "blocked")
+
+    def test_derived_image_needs_tested_or_current_base(self):
+        [item] = self.service.plan(["pve-9"])
+        self.assertEqual(item.action, "blocked")
+        base = self.build()
+        [item] = self.service.plan(["pve-9"])
+        self.assertEqual(item.action, "blocked")  # an untested base is not enough
+        self.service.test("debian-13")
+        [item] = self.service.plan(["pve-9"])
+        self.assertEqual(item.action, "build")
+        self.assertEqual(item.base.vmid, base.vmid)
+        derived = self.service.build(item)
+        self.assertEqual(self.provisioner.runs[-1]["playbooks"], ["build-pve-template.yml", "build-cloud-template.yml"])
+        self.assertEqual(self.api.vms[derived.vmid]["config"]["cpu"], "host")
+        self.assertIn(f"base-{base.vmid}", self.api.tags(derived.vmid))
+        [again] = self.service.plan(["pve-9"])
+        self.assertEqual(again.action, "skip")
+
+    # Refresh, batch promote, rollback, prune ---------------------------------
+
+    def refresh_all(self, promote=False):
+        self.target.images = ["pve-9", "debian-13"]  # deliberately derived first
+        return {o.image_id: o for o in self.service.refresh(promote=promote)}
+
+    def test_refresh_promotes_what_passes_and_keeps_one_rollback(self):
+        self.target.retention = 1
+        first = self.refresh_all(promote=True)
+        self.assertEqual({o.result for o in first.values()}, {"promoted"})
+        self.assertEqual(self.service.current("pve-9").base_vmid, first["debian-13"].vmid)
+        self.service.today = lambda: dt.date(2026, 12, 9)
+        # A new vendor image: the base and everything derived from it refresh.
+        self.service.resolver = lambda image: ci.Resolved(image["id"], "20261209-1", "https://example.invalid/new",
+                                                          "sha512", "cd" * 64, "qcow2", "unsigned",
+                                                          "https://example.invalid/SHA512SUMS")
+        second = self.refresh_all(promote=True)
+        self.assertEqual(second["debian-13"].result, "promoted")
+        self.assertEqual(second["pve-9"].result, "promoted")  # rebuilt on the new base
+        self.assertEqual(self.service.current("pve-9").base_vmid, second["debian-13"].vmid)
+        self.assertEqual([t.vmid for t in self.service.find("debian-13", "retired")], [first["debian-13"].vmid])
+        self.service.prune("debian-13")
+        self.service.prune("pve-9")
+        self.assertEqual(len(self.service.find("pve-9", "retired")), 1)
+        self.service.rollback("pve-9")
+        self.assertEqual(self.service.current("pve-9").vmid, first["pve-9"].vmid)
+
+    def test_refresh_builds_and_tests_base_then_derived(self):
+        outcomes = self.refresh_all()
+        self.assertEqual(outcomes["debian-13"].result, "tested")
+        self.assertEqual(outcomes["pve-9"].result, "tested")
+        derived = self.api.tags(outcomes["pve-9"].vmid)
+        self.assertIn(f"base-{outcomes['debian-13'].vmid}", derived)
+        again = self.refresh_all()
+        self.assertEqual({o.result for o in again.values()}, {"up to date"})
+
+    def test_refresh_marks_a_failed_test_and_continues(self):
+        self.provisioner.fail_test = True
+        outcomes = self.refresh_all()
+        self.assertEqual(outcomes["debian-13"].result, "test failed")
+        self.assertIn("failed", self.api.tags(outcomes["debian-13"].vmid))
+        self.assertEqual(outcomes["pve-9"].result, "blocked")  # no tested base to build on
+        self.assertEqual(self.service.find("debian-13", "candidate"), [])
+
+    def test_batch_promote_moves_base_and_derived_together(self):
+        outcomes = self.refresh_all()
+        pending = self.service.promote_all(dry_run=True)
+        self.assertEqual([(p.image_id, p.blocked) for p in pending], [("debian-13", False), ("pve-9", False)])
+        self.assertIsNone(self.service.current("debian-13"))
+        with self.assertRaisesRegex(RuntimeError, "promote both together"):
+            self.service.promote("pve-9")
+        self.service.promote_all()
+        self.assertEqual(self.service.current("debian-13").vmid, outcomes["debian-13"].vmid)
+        self.assertEqual(self.service.current("pve-9").vmid, outcomes["pve-9"].vmid)
+        self.assertEqual(self.service.promote_all(dry_run=True), [])
+
+    def test_batch_promote_blocks_derived_without_its_base(self):
+        self.refresh_all()
+        pending = self.service.promote_all(["pve-9"], dry_run=True)
+        self.assertEqual(len(pending), 1)
+        self.assertTrue(pending[0].blocked)
+
+    def test_promote_reads_the_base_of_templates_built_before_base_tags(self):
+        outcomes = self.refresh_all()
+        derived = outcomes["pve-9"].vmid
+        config = self.api.vms[derived]["config"]
+        config["tags"] = ";".join(t for t in config["tags"].split(";") if not t.startswith("base-"))
+        self.assertIn(f"- base: ", config["description"])
+        self.assertEqual(self.service.base_of(self.service.find("pve-9", "tested")[0]), outcomes["debian-13"].vmid)
+        self.assertFalse(any(p.blocked for p in self.service.promote_all(dry_run=True)))
+
+    def test_rollback_restores_the_previous_template(self):
+        first = self.build()
+        self.service.test("debian-13")
+        self.service.promote("debian-13")
+        self.service.today = lambda: dt.date(2026, 12, 9)
+        [item] = self.service.plan(["debian-13"], force=True)
+        second = self.service.build(item)
+        self.service.test("debian-13", vmid=second.vmid)
+        self.service.promote("debian-13", vmid=second.vmid)
+        self.service.rollback("debian-13")
+        self.assertEqual(self.service.current("debian-13").vmid, first.vmid)
+        self.assertIn("failed", self.api.tags(second.vmid))
+        removed = self.service.prune("debian-13")
+        self.assertEqual([t.vmid for t in removed], [second.vmid])
+
+    def test_prune_removes_failed_superseded_and_stale(self):
+        old = self.build()
+        self.service.today = lambda: dt.date(2026, 12, 9)
+        [item] = self.service.plan(["debian-13"], force=True)
+        new = self.service.build(item)
+        self.service.test("debian-13", vmid=new.vmid)
+        self.service.promote("debian-13", vmid=new.vmid)
+        self.assertIn("candidate", self.api.tags(old.vmid))
+        self.service.now = lambda: 1_800_000_000
+        test_block = self.target.test_vmid_block
+        self.api.add_vm(test_block.start, "test-leftover", tags=("template-test",), meta="ctime=1700000000")
+        self.api.add_vm(test_block.start + 1, "test-running", tags=("template-test",), meta="ctime=1799999000")
+        self.api.add_vm(100 + 1, "not-ours", tags=("template-test",), meta="ctime=1700000000")
+        # A clone keeps its template's ctime; its own creation time is rtime, in milliseconds.
+        self.api.add_vm(test_block.start + 2, "test-new-clone", tags=("template-test",),
+                        meta="creation-qemu=9.2.0,ctime=1700000000,rtime=1799999000000")
+        self.api.add_vm(test_block.start + 3, "test-old-clone", tags=("template-test",),
+                        meta="ctime=1790000000,rtime=1700000000000")
+        removed = self.service.prune("debian-13", dry_run=True)
+        self.assertEqual([t.vmid for t in removed], [old.vmid])
+        self.assertIn(old.vmid, self.api.vms)
+        self.service.prune("debian-13")
+        self.assertNotIn(old.vmid, self.api.vms)
+        self.assertIn(new.vmid, self.api.vms)
+        self.assertEqual(self.service.prune_stale(), [test_block.start, test_block.start + 3])
+        self.assertIn(test_block.start + 1, self.api.vms)
+        self.assertIn(test_block.start + 2, self.api.vms)
+        self.assertIn(101, self.api.vms)
+
+    def test_dns_check_name_is_the_vendor_index_host(self):
+        image = self.config.image("debian-13")
+        host = __import__("urllib.parse").parse.urlparse(image["source"]["index_url"]).hostname
+        self.assertEqual(self.service.dns_check_name(image), host)
+        # A derived image uses its base's vendor host.
+        self.assertEqual(self.service.dns_check_name(self.config.image("pve-9")), host)
+
+    def test_test_promote_and_prune_lifecycle(self):
+        first = self.build()
+        self.service.test("debian-13")
+        self.assertIn("tested", self.api.tags(first.vmid))
+        self.assertEqual([v for v in self.api.vms if v in self.target.test_vmid_block], [])
+        self.service.promote("debian-13")
+        self.assertIn("current", self.api.tags(first.vmid))
+        retired = []
+        for day in (9, 10, 11):
+            self.service.today = lambda d=day: dt.date(2026, 12, d)
+            [item] = self.service.plan(["debian-13"], force=True)
+            built = self.service.build(item)
+            self.service.test("debian-13", vmid=built.vmid)
+            previous = self.service.current("debian-13")
+            self.service.promote("debian-13", vmid=built.vmid)
+            retired.append(previous.vmid)
+        self.assertEqual(len(self.service.find("debian-13", "retired")), 3)
+        removed = self.service.prune("debian-13")
+        self.assertEqual(sorted(t.vmid for t in removed), retired[:3 - self.target.retention])
+        self.assertEqual(len(self.service.find("debian-13", "retired")), self.target.retention)
+        self.assertEqual(len(self.service.find("debian-13", "current")), 1)
+
+    def test_promote_requires_tested(self):
+        self.build()
+        with self.assertRaises(RuntimeError):
+            self.service.promote("debian-13")
+
+    def test_destroy_refuses_vms_outside_template_blocks(self):
+        with self.assertRaises(RuntimeError):
+            self.service.destroy(100)
+
+    def test_build_refuses_nothing_to_build(self):
+        with self.assertRaises(RuntimeError):
+            self.service.build(PlanItem("debian-13", "skip", "already built"))
+
+
+class ProvisionerTests(unittest.TestCase):
+    def test_ssh_config_pins_host_key_and_uses_jump(self):
+        import tempfile
+        config = Config(ROOT, CONFIG)
+        target = config.target("node01")
+        provisioner = AnsibleProvisioner(target, runner=lambda *a, **k: None, environ={})
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            ssh_config = provisioner.ssh_files(directory, "192.0.2.200/24", "debian", "ssh-ed25519 AAAAKEY",
+                                               directory / "build_key")
+            text = ssh_config.read_text()
+            self.assertIn("HostName 192.0.2.200\n", text)
+            self.assertIn("StrictHostKeyChecking yes", text)
+            self.assertIn(f"agent-rw@{target.ssh_jumps[-1]}", text)
+            self.assertEqual((directory / "known_hosts").read_text(), "192.0.2.200 ssh-ed25519 AAAAKEY\n")
+
+    def test_ansible_keeps_the_pinned_host_key(self):
+        # ansible.cfg sets host_key_checking = False, and Ansible then puts
+        # StrictHostKeyChecking=no on the ssh command line, ahead of the pinning config.
+        import json
+        import subprocess
+        import tempfile
+        config = Config(ROOT, CONFIG)
+        target = config.target(config.target_names()[0])
+        calls = []
+
+        def runner(args, **kwargs):
+            if args[0] == "ansible-playbook":
+                calls.append((json.loads(Path(args[args.index("-i") + 1]).read_text()), kwargs["env"]))
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        provisioner = AnsibleProvisioner(target, runner=runner, environ={}, sleep=lambda s: None, clock=lambda: 0.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            provisioner.provision("192.0.2.200/24", "debian", "ssh-ed25519 AAAAKEY", Path(tmp) / "build_key", {},
+                                  [Path("a.yml"), Path("b.yml")])
+        self.assertEqual(len(calls), 2)
+        for inventory, env in calls:
+            self.assertIs(inventory["all"]["hosts"]["build"]["ansible_host_key_checking"], True)
+            self.assertEqual(env["ANSIBLE_HOST_KEY_CHECKING"], "True")
+
+    def test_wait_ssh_retries_then_reports_the_ssh_error(self):
+        import subprocess
+        target = Config(ROOT, CONFIG).target("node01")
+        results = [subprocess.CompletedProcess([], 255, "", "Connection refused"),
+                   subprocess.CompletedProcess([], 0, "", "")]
+        calls, sleeps = [], []
+        provisioner = AnsibleProvisioner(target, runner=lambda args, **k: calls.append(args) or results.pop(0),
+                                         environ={}, sleep=sleeps.append, clock=lambda: 0.0)
+        provisioner.wait_ssh(Path("/cfg"), {})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][-2:], ["build", "true"])
+        self.assertEqual(sleeps, [10])
+
+        now = iter([0.0, 500.0])
+        failing = AnsibleProvisioner(target, environ={}, sleep=lambda s: None, clock=lambda: next(now),
+                                     runner=lambda args, **k: subprocess.CompletedProcess(
+                                         [], 255, "", "channel 0: open failed: connect failed: No route to host"))
+        with self.assertRaisesRegex(RuntimeError, "No route to host"):
+            failing.wait_ssh(Path("/cfg"), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,4 @@
+# Managed by Ansible role agent_access
+# Expires {{ agent_access_sudo_expires }} via {{ agent_access_expiry_unit }}.timer
+Defaults:{{ agent_access_user }} !requiretty
+{{ agent_access_user }} ALL=(ALL:ALL) NOPASSWD: ALL

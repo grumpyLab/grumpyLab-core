@@ -1,0 +1,105 @@
+---
+# Order matters: turn the node (host) firewall off and set permissive host
+# policies before enabling the datacenter firewall, so enabling it only
+# activates VM-level rules and never changes hypervisor access.
+#
+# Preflight: enabling the datacenter firewall also activates the rules of any
+# guest whose own firewall option is already on (with firewall=1 on a NIC).
+# Such guests are listed and the run stops unless
+# proxmox_access_allow_guest_firewalls is true.
+- name: Read firewall options
+  ansible.builtin.command:
+    argv: [pvesh, get, "{{ item }}", --output-format, json]
+  loop:
+    - /cluster/firewall/options
+    - /nodes/{{ proxmox_access_inner_node }}/firewall/options
+  register: proxmox_access_fw
+  changed_when: false
+  check_mode: false
+
+- name: List guests
+  ansible.builtin.command:
+    argv: [pvesh, get, "/nodes/{{ proxmox_access_inner_node }}/{{ item }}", --output-format, json]
+  loop: [qemu, lxc]
+  register: proxmox_access_guests
+  changed_when: false
+  check_mode: false
+
+- name: Read guest firewall options
+  ansible.builtin.command:
+    argv: [pvesh, get, "/nodes/{{ proxmox_access_inner_node }}/{{ item.0 }}/{{ item.1.vmid }}/firewall/options",
+           --output-format, json]
+  loop: >-
+    {{ (['qemu'] | product(proxmox_access_guests.results[0].stdout | from_json))
+       + (['lxc'] | product(proxmox_access_guests.results[1].stdout | from_json)) }}
+  loop_control:
+    label: "{{ item.0 }}/{{ item.1.vmid }} {{ item.1.name | default('') }}"
+  register: proxmox_access_guest_fw
+  changed_when: false
+  check_mode: false
+
+- name: Compute the firewall plan
+  vars:
+    dc: "{{ proxmox_access_fw.results[0].stdout | from_json }}"
+    node: "{{ proxmox_access_fw.results[1].stdout | from_json }}"
+    want: "{{ proxmox_access_target.firewall }}"
+  ansible.builtin.set_fact:
+    proxmox_access_fw_node_want: "{{ 1 if want.node_enable | default(false) else 0 }}"
+    proxmox_access_fw_node_change: "{{ (node.enable | default(1) | int) != (1 if want.node_enable | default(false) else 0) }}"
+    proxmox_access_fw_dc_want: "{{ 1 if want.datacenter_enable else 0 }}"
+    proxmox_access_fw_dc_change: >-
+      {{ dc.policy_in | default('DROP') != want.policy_in
+         or dc.policy_out | default('ACCEPT') != want.policy_out
+         or (dc.enable | default(0) | int) != (1 if want.datacenter_enable else 0) }}
+    proxmox_access_fw_dc_have: >-
+      enable={{ dc.enable | default(0) }} policy_in={{ dc.policy_in | default('DROP') }}
+      policy_out={{ dc.policy_out | default('ACCEPT') }}
+    proxmox_access_fw_node_have: "enable={{ node.enable | default(1) }}"
+    proxmox_access_fw_guests_on: >-
+      {{ proxmox_access_guest_fw.results
+         | selectattr('stdout', 'defined')
+         | selectattr('stdout', 'search', '"enable"\s*:\s*1')
+         | map(attribute='item') | map('last')
+         | map(attribute='vmid') | map('string') | list }}
+
+- name: Report the firewall plan
+  vars:
+    want: "{{ proxmox_access_target.firewall }}"
+    dc_want: "enable={{ proxmox_access_fw_dc_want }} policy_in={{ want.policy_in }} policy_out={{ want.policy_out }}"
+    dc_note: "{{ '' if proxmox_access_fw_dc_change | bool else ' (no change)' }}"
+    node_note: "{{ '' if proxmox_access_fw_node_change | bool else ' (no change)' }}"
+  ansible.builtin.debug:
+    msg:
+      - "datacenter firewall: {{ proxmox_access_fw_dc_have }} -> {{ dc_want }}{{ dc_note }}"
+      - "node firewall: {{ proxmox_access_fw_node_have }} -> enable={{ proxmox_access_fw_node_want }}{{ node_note }}"
+      - "guests with their own firewall enabled: {{ proxmox_access_fw_guests_on or 'none' }}"
+  # Preview: "changed" when a firewall setting would change (the commands
+  # below skip in check mode).
+  changed_when: proxmox_access_fw_dc_change | bool or proxmox_access_fw_node_change | bool
+
+- name: Stop if enabling would activate existing guest firewalls
+  ansible.builtin.assert:
+    that: >-
+      proxmox_access_fw_guests_on | length == 0
+      or not proxmox_access_fw_dc_change | bool
+      or proxmox_access_allow_guest_firewalls | default(false) | bool
+    fail_msg: >-
+      Guests {{ proxmox_access_fw_guests_on | join(', ') }} have their firewall option enabled; enabling the
+      datacenter firewall would start enforcing their rules. Review them, then re-run with
+      -e proxmox_access_allow_guest_firewalls=true.
+
+- name: Set the node firewall state
+  ansible.builtin.command:
+    argv: [pvesh, set, "/nodes/{{ proxmox_access_inner_node }}/firewall/options", --enable,
+           "{{ proxmox_access_fw_node_want }}"]
+  when: proxmox_access_fw_node_change | bool
+  changed_when: true
+
+- name: Set datacenter firewall policies, then enable it
+  ansible.builtin.command:
+    argv: [pvesh, set, /cluster/firewall/options,
+           --policy_in, "{{ proxmox_access_target.firewall.policy_in }}",
+           --policy_out, "{{ proxmox_access_target.firewall.policy_out }}",
+           --enable, "{{ proxmox_access_fw_dc_want }}"]
+  when: proxmox_access_fw_dc_change | bool
+  changed_when: true

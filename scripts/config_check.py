@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Check a configuration tree against the core's layout list (metadata/configuration-layout.tsv).
+
+  make config-check                     the tree in GRUMPYLAB_CONFIG_DIR, or this checkout's
+  scripts/config_check.py [FOLDER]      another tree
+
+Refuses a required path that is missing, and a file that matches no line of the
+list (unknown). Only the configuration's side is looked at (scripts/checkout_paths.py
+CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
+every file when the tree is not a Git checkout. Standard library only.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir
+
+LAYOUT = CORE / "metadata/configuration-layout.tsv"
+
+
+def pattern(text: str) -> re.Pattern:
+    """A layout path as a regular expression: ** spans folders, * stays in one."""
+    parts = re.split(r"(\*\*/?|\*)", text)
+    out = ""
+    for part in parts:
+        out += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
+    return re.compile(out + r"\Z")
+
+
+def read_layout(path: Path = LAYOUT) -> list[tuple[str, bool, re.Pattern]]:
+    entries = []
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, _, kind = line.partition("\t")
+        if kind not in ("required", "optional"):
+            raise ValueError(f"{path.name}:{number}: say required or optional after a tab")
+        entries.append((name, kind == "required", pattern(name)))
+    return entries
+
+
+def tree_files(folder: Path) -> list[str]:
+    prefixes = [p for p in CONFIG_PATHS]
+    run = subprocess.run(["git", "-C", str(folder), "ls-files", "-z", "-co", "--exclude-standard", "--", *prefixes],
+                         capture_output=True, text=True)
+    if run.returncode == 0 and (folder / ".git").exists():
+        names = [name for name in run.stdout.split("\0") if name]
+    else:
+        names = [str(path.relative_to(folder)) for prefix in prefixes for path in
+                 ([folder / prefix] if (folder / prefix).is_file() else sorted((folder / prefix).rglob("*")))
+                 if path.is_file()]
+    return sorted(name for name in set(names)
+                  if not any(name == e or name.startswith(e + "/") for e in CORE_EXCEPTIONS))
+
+
+def check(folder: Path, layout: list | None = None) -> list[str]:
+    layout = read_layout() if layout is None else layout
+    files = tree_files(folder)
+    errors = [f"missing required path: {name}" for name, required, regex in layout
+              if required and not any(regex.match(file) for file in files)]
+    errors += [f"unknown path (not in metadata/configuration-layout.tsv): {file}" for file in files
+               if not any(regex.match(file) for _, _, regex in layout)]
+    return errors
+
+
+def main(argv: list[str]) -> int:
+    folder = Path(argv[0]) if argv else config_dir()
+    errors = check(folder)
+    for error in errors:
+        print(f"config-check: {error}", file=sys.stderr)
+    if errors:
+        return 1
+    print(f"config-check: {folder} matches the layout")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

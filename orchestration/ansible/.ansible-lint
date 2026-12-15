@@ -1,0 +1,14 @@
+---
+# ansible-lint configuration (run via `make ansible-lint` from the repo root).
+profile: production
+offline: true
+
+skip_list:
+  # Role variable names are consumed from metadata/config files; renaming them
+  # to role-prefixed names is a separate, coordinated metadata migration.
+  - var-naming[no-role-prefix]
+
+warn_list:
+  - yaml[line-length]
+  - no-handler
+  - args[module]

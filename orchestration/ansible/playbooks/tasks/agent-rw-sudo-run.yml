@@ -1,0 +1,13 @@
+---
+# Run scripts/agent-access-sudo-grant.sh as root with agent_rw_sudo_args, and
+# show what it printed. Used by agent-rw-sudo.yml and its sandbox rehearsal,
+# test-agent-rw-sudo.yml.
+- name: "Run the grant script: {{ agent_rw_sudo_args | join(' ') }}"
+  ansible.builtin.script:
+    cmd: "{{ ([lookup('grumpylab_path', 'scripts/agent-access-sudo-grant.sh')] + agent_rw_sudo_args) | map('quote') | join(' ') }}"
+  register: agent_rw_sudo_result
+  changed_when: "'--dry-run' not in agent_rw_sudo_args"
+
+- name: Show what it printed
+  ansible.builtin.debug:
+    var: agent_rw_sudo_result.stdout_lines

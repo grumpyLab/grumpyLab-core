@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run ssh (or scp/sftp via AGENT_SSH_COMMAND) with the agent SSH configuration:
+# agent keys from secrets/runtime, the hop through a jump host, and pinned host keys.
+#   scripts/agent-ssh agent-ro@node01 hostname
+#   AGENT_SSH_COMMAND=scp scripts/agent-ssh file agent-rw@node02:/tmp/
+#
+# secrets/runtime is gitignored, so a git worktree has none: the keys come
+# from the main checkout. Where that has no agent key, on an agent host, they
+# come from the fetched set (grumpylab_agent_keys_dir in scripts/lib/paths.sh).
+#
+# GRUMPYLAB_ROOT is the configuration tree, which agent_ssh_config's paths are
+# in: GRUMPYLAB_CONFIG_DIR, or this checkout. An example tree is refused.
+set -euo pipefail
+core_dir="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/lib/paths.sh
+source "$core_dir/scripts/lib/paths.sh"
+GRUMPYLAB_ROOT="$(grumpylab_live_config_dir)"
+GRUMPYLAB_SECRETS_DIR="${GRUMPYLAB_SECRETS_DIR:-$(grumpylab_agent_keys_dir "$core_dir")}"
+# The core, for scripts/agent-jump in the ProxyCommand.
+GRUMPYLAB_CORE="$core_dir"
+export GRUMPYLAB_ROOT GRUMPYLAB_SECRETS_DIR GRUMPYLAB_CORE
+exec "${AGENT_SSH_COMMAND:-ssh}" -F "$GRUMPYLAB_ROOT/metadata/config/private/ssh/agent_ssh_config" "$@"

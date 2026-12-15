@@ -1,0 +1,20 @@
+---
+# Apply one target's section of metadata/config/private/proxmox-access.yaml on
+# a Proxmox node: custom roles, pools, users, privilege-separated tokens,
+# ACLs, storage content types, snippets, and datacenter firewall options.
+# Additive only: nothing outside the configuration is removed.
+proxmox_access_target_name: ""
+# targets.<name> from proxmox-access.yaml.
+proxmox_access_target: {}
+# roles from proxmox-access.yaml.
+proxmox_access_roles: {}
+# Replaces {inner_node} in ACL paths.
+proxmox_access_inner_node: "{{ inventory_hostname }}"
+# Controller directory for new token secrets (0600 JSON, never printed).
+proxmox_access_token_dir: ""
+# Give each token the secret in the controller's environment variable named by
+# its secret_env, when that is set, new or not, instead of writing a new one to
+# the token directory. For a node that is rebuilt and whose token is already stored.
+proxmox_access_stored_secrets: false
+# Repository root on the controller, for snippet sources.
+proxmox_access_repo_root: ""

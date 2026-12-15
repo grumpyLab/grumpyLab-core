@@ -1,0 +1,207 @@
+---
+- name: Check the base system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Debian'
+      - ansible_facts.distribution_major_version == pve_host_debian_major
+      - pve_host_keyring_sha256 | length == 64
+    fail_msg: >-
+      Proxmox VE {{ pve_host_debian_major }}-series install needs Debian {{ pve_host_debian_major }} and a
+      pve_host_keyring_sha256 checked against the keyring Proxmox publishes.
+
+- name: Resolve the hostname to the primary address while installing
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^\S+\s+{{ ansible_facts.fqdn | regex_escape }}(\s|$)'
+    line: "{{ ansible_facts.default_ipv4.address }} {{ ansible_facts.fqdn }} {{ ansible_facts.hostname }}"
+    mode: "0644"
+
+- name: Remove loopback mappings of the hostname
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1\s'
+    state: absent
+
+# Proxmox's cloud-init user-data sets manage_etc_hosts, so cloud-init maps the
+# node name to 127.0.1.1 again on every boot and pve-cluster then fails. A
+# boot service that runs after cloud-init and before pve-cluster maps it to
+# the primary address on every boot, in the template and every clone.
+- name: Install the node-name mapping script
+  ansible.builtin.copy:
+    src: grumpylab-pve-hosts
+    dest: /usr/local/sbin/grumpylab-pve-hosts
+    mode: "0755"
+
+- name: Install the node-name mapping service
+  ansible.builtin.copy:
+    src: grumpylab-pve-hosts.service
+    dest: /etc/systemd/system/grumpylab-pve-hosts.service
+    mode: "0644"
+
+- name: Enable the node-name mapping service
+  ansible.builtin.systemd_service:
+    name: grumpylab-pve-hosts.service
+    enabled: true
+    daemon_reload: true
+
+# Once ifupdown2 owns networking nothing hands cloud-init's resolvers to
+# systemd-resolved, so clones could not resolve names. Like a PVE node
+# installed from the ISO, keep a static /etc/resolv.conf, written on every
+# boot from the dns-* lines cloud-init puts in the ifupdown configuration.
+# template_cleanup removes systemd-resolved.
+- name: Install the resolver script
+  ansible.builtin.copy:
+    src: grumpylab-pve-resolv
+    dest: /usr/local/sbin/grumpylab-pve-resolv
+    mode: "0755"
+
+- name: Install the resolver service
+  ansible.builtin.copy:
+    src: grumpylab-pve-resolv.service
+    dest: /etc/systemd/system/grumpylab-pve-resolv.service
+    mode: "0644"
+
+- name: Enable the resolver service
+  ansible.builtin.systemd_service:
+    name: grumpylab-pve-resolv.service
+    enabled: true
+    daemon_reload: true
+
+- name: Install the Proxmox archive keyring
+  ansible.builtin.get_url:
+    url: "{{ pve_host_keyring_url }}"
+    dest: "{{ pve_host_keyring_path }}"
+    checksum: "sha256:{{ pve_host_keyring_sha256 }}"
+    mode: "0644"
+
+- name: Configure the Proxmox VE repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/pve-install-repo.sources
+    content: |
+      Types: deb
+      URIs: {{ pve_host_repo_url }}
+      Suites: {{ ansible_facts.distribution_release }}
+      Components: {{ pve_host_repo_components | join(' ') }}
+      Signed-By: {{ pve_host_keyring_path }}
+    mode: "0644"
+
+- name: Upgrade the base system
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+
+# The kernel pulls in Proxmox's grub-pc. Debian cloud images record no GRUB
+# install device, so its postinst stops ("You must correct your GRUB install
+# devices") unless debconf names the disk that holds the root filesystem.
+- name: Find the boot disk
+  ansible.builtin.shell:
+    cmd: set -o pipefail; lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -n 1
+    executable: /bin/bash
+  register: pve_host_boot_disk
+  changed_when: false
+  failed_when: pve_host_boot_disk.rc != 0 or pve_host_boot_disk.stdout | trim | length == 0
+
+- name: Preseed the GRUB install device
+  ansible.builtin.debconf:
+    name: grub-pc
+    question: grub-pc/install_devices
+    value: "/dev/{{ pve_host_boot_disk.stdout | trim }}"
+    vtype: multiselect
+
+- name: Install the Proxmox VE kernel
+  ansible.builtin.apt:
+    name: proxmox-default-kernel
+    state: present
+  register: pve_host_kernel
+
+- name: Boot into the Proxmox VE kernel
+  when: pve_host_kernel is changed
+  ansible.builtin.reboot:
+    reboot_timeout: 900
+
+- name: Preseed postfix as local only
+  ansible.builtin.debconf:
+    name: postfix
+    question: postfix/main_mailer_type
+    value: Local only
+    vtype: select
+
+- name: Install Proxmox VE packages
+  ansible.builtin.apt:
+    name: "{{ pve_host_packages }}"
+    state: present
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Find Debian kernel packages
+  ansible.builtin.shell:
+    cmd: set -o pipefail; dpkg-query -W -f '${Package}\n' 'linux-image-*' | grep -v -e pve -e proxmox || true
+    executable: /bin/bash
+  register: pve_host_debian_kernels
+  changed_when: false
+
+- name: Remove the Debian kernel and unneeded packages
+  ansible.builtin.apt:
+    name: "{{ pve_host_debian_kernels.stdout_lines + pve_host_remove_packages }}"
+    state: absent
+    purge: true
+  register: pve_host_removed
+
+- name: Update the boot loader
+  when: pve_host_removed is changed
+  ansible.builtin.command: update-grub
+  changed_when: true
+
+- name: Remove the enterprise repositories added by the packages
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/apt/sources.list.d/pve-enterprise.sources
+    - /etc/apt/sources.list.d/ceph.sources
+
+- name: Reboot into the finished Proxmox VE system
+  ansible.builtin.reboot:
+    reboot_timeout: 900
+
+- name: Check Proxmox VE is running
+  ansible.builtin.command: pveversion
+  changed_when: false
+
+# cloud-init's final stage starts only after boot completes; a unit that never
+# finishes starting leaves clones half-initialized. Fail with the culprit.
+- name: Wait for boot to finish
+  ansible.builtin.command: timeout {{ pve_host_boot_timeout }} systemctl is-system-running --wait
+  register: pve_host_boot_state
+  changed_when: false
+  failed_when: false
+
+- name: Collect unfinished boot jobs and failed units  # noqa: command-instead-of-module
+  when: pve_host_boot_state.stdout | trim not in ['running', 'degraded']
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      systemctl list-jobs --no-pager
+      systemctl --failed --no-pager
+      for unit in $(systemctl --failed --plain --no-legend | awk '{print $1}'); do
+        echo "--- journal: $unit"
+        journalctl -b -u "$unit" -n 15 --no-pager
+      done
+    executable: /bin/bash
+  register: pve_host_boot_jobs
+  changed_when: false
+  failed_when: false
+
+- name: Stop if boot did not finish
+  when: pve_host_boot_state.stdout | trim not in ['running', 'degraded']
+  ansible.builtin.fail:
+    msg: "Boot did not finish ({{ pve_host_boot_state.stdout | trim }}): {{ pve_host_boot_jobs.stdout_lines }}"
+
+- name: Report failed units (boot finished degraded)
+  when: pve_host_boot_state.stdout | trim == 'degraded'
+  ansible.builtin.command: systemctl --failed --no-pager  # noqa: command-instead-of-module
+  changed_when: false
+
+- name: Remove per-host Proxmox VE state for the template
+  when: pve_host_template_cleanup
+  ansible.builtin.include_tasks: template_cleanup.yml

@@ -1,0 +1,333 @@
+# Test data: invented, written for the tests (core#10).
+---
+pve_custom_roles:
+  GrumpylabTemplateBuilder:
+  - VM.Allocate
+  - VM.Audit
+  - VM.Clone
+  - VM.Config.CDROM
+  - VM.Config.CPU
+  - VM.Config.Cloudinit
+  - VM.Config.Disk
+  - VM.Config.HWType
+  - VM.Config.Memory
+  - VM.Config.Network
+  - VM.Config.Options
+  - VM.PowerMgmt
+  - VM.GuestAgent.Audit
+  - VM.GuestAgent.FileRead
+  GrumpylabTerraformVM:
+  - VM.Allocate
+  - VM.Audit
+  - VM.Backup
+  - VM.Clone
+  - VM.Config.CDROM
+  - VM.Config.CPU
+  - VM.Config.Cloudinit
+  - VM.Config.Disk
+  - VM.Config.HWType
+  - VM.Config.Memory
+  - VM.Config.Network
+  - VM.Config.Options
+  - VM.GuestAgent.Audit
+  - VM.PowerMgmt
+  - VM.Snapshot
+  - VM.Snapshot.Rollback
+  GrumpylabTemplateBackup:
+  - VM.Backup
+  GrumpylabTemplateReplica:
+  - VM.Allocate
+  - VM.Audit
+  - VM.Clone
+  - VM.Config.Cloudinit
+  - VM.Config.Options
+  - VM.PowerMgmt
+  - VM.GuestAgent.Audit
+  GrumpylabPoolMember:
+  - Pool.Allocate
+  - Pool.Audit
+  GrumpylabImageCache:
+  - Datastore.AllocateSpace
+  - Datastore.AllocateTemplate
+  - Datastore.Audit
+  GrumpylabNodeDownload:
+  - Sys.AccessNetwork
+  - Sys.Audit
+  GrumpylabHostKeyReader:
+  - VM.Audit
+  - VM.GuestAgent.Audit
+  - VM.GuestAgent.FileRead
+  GrumpylabSandboxOperator:
+  - VM.Audit
+  - VM.PowerMgmt
+  - VM.Snapshot
+  - VM.Snapshot.Rollback
+  - VM.GuestAgent.Audit
+  - VM.GuestAgent.FileRead
+pve_access_targets:
+  node01:
+    pools:
+    - id: templates
+      comment: Cloud templates built by pve-template
+    - id: agent-sandbox
+      comment: Operator-owned agent sandbox host
+    - id: production
+      comment: Production workload VMs managed by the private Terraform root
+    - id: foundation
+      comment: "Foundational infrastructure VMs, operator-applied only"
+    storage_content:
+      nfs-nas01-vms:
+      - import
+      - snippets
+      - backup
+    firewall:
+      datacenter_enable: true
+      policy_in: ACCEPT
+      policy_out: ACCEPT
+      node_enable: false
+    snippets:
+    - storage: nfs-nas01-vms
+      name: grumpylab-template-vendor.yaml
+      src: virtual-machines/templates/snippets/template-vendor.yaml
+    identities:
+      template-builder:
+        user: template-builder@pve
+        token: grumpylab
+        secret_env: TEMPLATE_BUILDER_TOKEN_SECRET_NODE01
+        acls:
+        - path: /
+          role: PVEAuditor
+        - path: /pool/templates
+          role: GrumpylabTemplateBuilder
+        - path: /pool/templates
+          role: GrumpylabPoolMember
+        - path: /storage/local-lvm
+          role: PVEDatastoreUser
+        - path: /storage/nfs-nas01-vms
+          role: GrumpylabImageCache
+        - path: /nodes/node01
+          role: GrumpylabNodeDownload
+        - path: /sdn/zones/localnetwork/vmbr0
+          role: PVESDNUser
+        - path: /pool/templates
+          role: GrumpylabTemplateBackup
+      sandbox-operator:
+        user: sandbox-operator@pve
+        token: grumpylab
+        secret_env: SANDBOX_OPERATOR_TOKEN_SECRET_NODE01
+        acls:
+        - path: /pool/agent-sandbox
+          role: GrumpylabSandboxOperator
+      terraform:
+        user: terraform@pve
+        token: grumpylab
+        secret_env: TERRAFORM_TOKEN_SECRET_NODE01
+        acls:
+        - path: /
+          role: PVEAuditor
+        - path: /pool/agent-sandbox
+          role: PVEVMAdmin
+        - path: /pool/agent-sandbox
+          role: GrumpylabPoolMember
+        - path: /pool/templates
+          role: PVETemplateUser
+        - path: /storage/local-lvm
+          role: PVEDatastoreUser
+        - path: /storage/nfs-nas01-vms
+          role: PVEDatastoreUser
+        - path: /sdn/zones/localnetwork/vmbr0
+          role: PVESDNUser
+        - path: /pool/production
+          role: GrumpylabTerraformVM
+        - path: /pool/production
+          role: GrumpylabPoolMember
+        - path: /pool/foundation
+          role: GrumpylabTerraformVM
+        - path: /pool/foundation
+          role: GrumpylabPoolMember
+        - path: /sdn/zones/localnetwork/vmbr2
+          role: PVESDNUser
+      host-key-reader:
+        user: host-key-reader@pve
+        token: grumpylab
+        secret_env: HOST_KEY_READER_TOKEN_SECRET_NODE01
+        acls:
+        - path: /vms
+          role: GrumpylabHostKeyReader
+      agent-ro:
+        user: agent-ro@pam
+        token: grumpylab
+        secret_env: AGENT_RO_TOKEN_SECRET_NODE01
+        acls:
+        - path: /
+          role: PVEAuditor
+  node02:
+    pools:
+    - id: templates
+      comment: Cloud templates replicated from node01
+    - id: foundation
+      comment: "Foundational infrastructure VMs, operator-applied only"
+    - id: agent-hosts
+      comment: "Agent session hosts, operator-applied only"
+    storage_content:
+      nfs-nas01-vms:
+      - backup
+    identities:
+      template-builder:
+        user: template-builder@pve
+        token: grumpylab
+        secret_env: TEMPLATE_BUILDER_TOKEN_SECRET_NODE02
+        acls:
+        - path: /
+          role: PVEAuditor
+        - path: /pool/templates
+          role: GrumpylabTemplateReplica
+        - path: /pool/templates
+          role: GrumpylabPoolMember
+        - path: /storage/local-lvm
+          role: PVEDatastoreUser
+        - path: /storage/nfs-nas01-vms
+          role: PVEDatastoreAdmin
+        - path: /sdn/zones/localnetwork/vmbr0
+          role: PVESDNUser
+      host-key-reader:
+        user: host-key-reader@pve
+        token: grumpylab
+        secret_env: HOST_KEY_READER_TOKEN_SECRET_NODE02
+        acls:
+        - path: /vms
+          role: GrumpylabHostKeyReader
+      terraform:
+        user: terraform@pve
+        token: grumpylab
+        secret_env: TERRAFORM_TOKEN_SECRET_NODE02
+        acls:
+        - path: /
+          role: PVEAuditor
+        - path: /pool/foundation
+          role: GrumpylabTerraformVM
+        - path: /pool/foundation
+          role: GrumpylabPoolMember
+        - path: /pool/agent-hosts
+          role: GrumpylabTerraformVM
+        - path: /pool/agent-hosts
+          role: GrumpylabPoolMember
+        - path: /pool/templates
+          role: PVETemplateUser
+        - path: /storage/local-lvm
+          role: PVEDatastoreUser
+        - path: /storage/nfs-nas01-vms
+          role: PVEDatastoreUser
+        - path: /sdn/zones/localnetwork/vmbr0
+          role: PVESDNUser
+      agent-ro:
+        user: agent-ro@pam
+        token: grumpylab
+        secret_env: AGENT_RO_TOKEN_SECRET_NODE02
+        acls:
+        - path: /
+          role: PVEAuditor
+  node03:
+    pools:
+    - id: templates
+      comment: Cloud templates replicated from node01
+    - id: foundation
+      comment: "Foundational infrastructure VMs, operator-applied only"
+    - id: agent-hosts
+      comment: "Agent session hosts, operator-applied only"
+    storage_content:
+      nfs-nas01-vms:
+      - backup
+    identities:
+      template-builder:
+        user: template-builder@pve
+        token: grumpylab
+        secret_env: TEMPLATE_BUILDER_TOKEN_SECRET_NODE03
+        acls:
+        - path: /
+          role: PVEAuditor
+        - path: /pool/templates
+          role: GrumpylabTemplateReplica
+        - path: /pool/templates
+          role: GrumpylabPoolMember
+        - path: /storage/local-lvm
+          role: PVEDatastoreUser
+        - path: /storage/nfs-nas01-vms
+          role: PVEDatastoreAdmin
+        - path: /sdn/zones/localnetwork/vmbr0
+          role: PVESDNUser
+      host-key-reader:
+        user: host-key-reader@pve
+        token: grumpylab
+        secret_env: HOST_KEY_READER_TOKEN_SECRET_NODE03
+        acls:
+        - path: /vms
+          role: GrumpylabHostKeyReader
+      terraform:
+        user: terraform@pve
+        token: grumpylab
+        secret_env: TERRAFORM_TOKEN_SECRET_NODE03
+        acls:
+        - path: /
+          role: PVEAuditor
+        - path: /pool/foundation
+          role: GrumpylabTerraformVM
+        - path: /pool/foundation
+          role: GrumpylabPoolMember
+        - path: /pool/agent-hosts
+          role: GrumpylabTerraformVM
+        - path: /pool/agent-hosts
+          role: GrumpylabPoolMember
+        - path: /pool/templates
+          role: PVETemplateUser
+        - path: /storage/local-lvm
+          role: PVEDatastoreUser
+        - path: /storage/nfs-nas01-vms
+          role: PVEDatastoreUser
+        - path: /sdn/zones/localnetwork/vmbr0
+          role: PVESDNUser
+      agent-ro:
+        user: agent-ro@pam
+        token: grumpylab
+        secret_env: AGENT_RO_TOKEN_SECRET_NODE03
+        acls:
+        - path: /
+          role: PVEAuditor
+  sandbox:
+    pools:
+    - id: templates
+      comment: Cloud templates inside the sandbox
+    - id: sandbox
+      comment: Agent sandbox guests
+    storage_content:
+      local:
+      - images
+      - import
+      - snippets
+      - iso
+    snippets:
+    - storage: local
+      name: grumpylab-template-vendor.yaml
+      src: virtual-machines/templates/snippets/template-vendor.yaml
+    identities:
+      agent:
+        user: agent@pve
+        token: grumpylab
+        secret_env: SANDBOX_TOKEN_SECRET
+        acls:
+        - path: /
+          role: PVEAuditor
+        - path: /pool/sandbox
+          role: PVEVMAdmin
+        - path: /pool/sandbox
+          role: GrumpylabPoolMember
+        - path: /pool/templates
+          role: PVEVMAdmin
+        - path: /pool/templates
+          role: GrumpylabPoolMember
+        - path: /storage/local
+          role: GrumpylabImageCache
+        - path: /nodes/{inner_node}
+          role: GrumpylabNodeDownload
+        - path: /sdn/zones/localnetwork
+          role: PVESDNUser

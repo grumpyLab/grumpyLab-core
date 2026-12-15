@@ -1,0 +1,366 @@
+import base64
+import contextlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+import configuration  # noqa: E402  (the configuration the tests are given)
+
+# The targets here reach live systems: run them on a live copy, with fakes only.
+_LIVE = contextlib.ExitStack()
+
+
+def setUpModule():
+    configuration.live_copy(_LIVE)
+
+
+def tearDownModule():
+    _LIVE.close()
+
+
+class MakeEnvironmentTests(unittest.TestCase):
+    def run_make(self, env_file, inherited, expected, expected_bws=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
+            (root / ".env").write_text(env_file)
+            (root / "test.mk").write_text(
+                "verify-env:\n"
+                '\t@test "$${CLOUDFLARE_TOKEN}" = "$${EXPECTED_TOKEN}"\n'
+                '\t@test "$${CLOUDFLARE_EMAIL}" = "$${EXPECTED_EMAIL}"\n'
+                '\t@test "$${BWS_ACCESS_TOKEN-unset}" = "$${EXPECTED_BWS}"\n'
+                '\t@test "$${CUSTOM_SERVICE_TOKEN-unset}" = "$${EXPECTED_CUSTOM}"\n'
+            )
+            environment = {
+                **configuration.child_env(),
+                "TMPDIR": os.environ.get("TMPDIR", str(root)),
+                "EXPECTED_EMAIL": expected[0],
+                "EXPECTED_TOKEN": expected[1],
+                "EXPECTED_BWS": expected_bws or inherited.get("BWS_ACCESS_TOKEN", "unset"),
+                "EXPECTED_CUSTOM": inherited.get("CUSTOM_SERVICE_TOKEN", "unset"),
+                **inherited,
+            }
+            return subprocess.run(
+                ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-env"],
+                cwd=root,
+                env=environment,
+                capture_output=True,
+                check=False,
+            )
+
+    def test_inherited_values_override_empty_and_placeholder_file_values(self):
+        result = self.run_make(
+            "CLOUDFLARE_EMAIL=\nCLOUDFLARE_TOKEN=replace-me\n",
+            {"CLOUDFLARE_EMAIL": "direct-email", "CLOUDFLARE_TOKEN": "direct-$value"},
+            ("direct-email", "direct-$value"),
+        )
+        self.assertEqual(result.returncode, 0)
+
+    def test_file_values_are_exported_if_environment_is_empty(self):
+        result = self.run_make(
+            "CLOUDFLARE_EMAIL=file-email\nCLOUDFLARE_TOKEN=file-token\n",
+            {"CLOUDFLARE_EMAIL": "", "CLOUDFLARE_TOKEN": ""},
+            ("file-email", "file-token"),
+        )
+        self.assertEqual(result.returncode, 0)
+
+    def test_agents_project_setting_comes_from_the_file_or_the_environment(self):
+        for inherited, expected in (("", "from-file"), ("replace-with-project-id", "from-file"),
+                                    ("direct-$value", "direct-$value")):
+            with self.subTest(inherited=inherited), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
+                (root / ".env").write_text("BWS_PROJECT_ID_AGENTS=from-file\n")
+                (root / "test.mk").write_text(
+                    'verify-env:\n\t@test "$${BWS_PROJECT_ID_AGENTS}" = "$${EXPECTED}"\n')
+                result = subprocess.run(
+                    ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-env"],
+                    cwd=root,
+                    env={**configuration.child_env(),
+                         "TMPDIR": os.environ.get("TMPDIR", str(root)),
+                         "BWS_PROJECT_ID_AGENTS": inherited, "EXPECTED": expected},
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_literal_quoted_and_dollar_values_survive_make(self):
+        result = self.run_make(
+            "CLOUDFLARE_EMAIL='email with spaces'\n"
+            "CLOUDFLARE_TOKEN='file-$(touch SHOULD_NOT_EXIST)-$value'\n",
+            {},
+            ("email with spaces", "file-$(touch SHOULD_NOT_EXIST)-$value"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_injected_dollars_and_quotes_are_literal(self):
+        result = self.run_make(
+            "CLOUDFLARE_EMAIL=file\nCLOUDFLARE_TOKEN=replace-me\n",
+            {"CLOUDFLARE_EMAIL": "direct email", "CLOUDFLARE_TOKEN": "direct-$(bad)-$value"},
+            ("direct email", "direct-$(bad)-$value"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_injected_custom_service_value_remains_literal(self):
+        result = self.run_make(
+            "CLOUDFLARE_EMAIL=local\nCLOUDFLARE_TOKEN=local\n",
+            {"CUSTOM_SERVICE_TOKEN": "direct-$(bad)-$value"},
+            ("local", "local"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_file_may_supply_machine_access_token_but_runtime_wins(self):
+        # An accepted risk (docs/access-specification.md#secrets-manager-integration): .env may hold BWS_ACCESS_TOKEN.
+        content = "CLOUDFLARE_EMAIL=local\nCLOUDFLARE_TOKEN=local\nBWS_ACCESS_TOKEN=file-token\n"
+        result = self.run_make(content, {}, ("local", "local"), expected_bws="file-token")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        result = self.run_make(content, {"BWS_ACCESS_TOKEN": "runtime-token"}, ("local", "local"))
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_empty_key_paths_use_defaults_and_private_key_argument_is_current(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
+            # The keys and .env follow the configuration's checkout: this fake one is it.
+            (root / "grumpylab-config.yaml").write_text("example: false\n")
+            catalog = Path("metadata/config/shared/secrets-manager-catalog.yaml")
+            (root / catalog).parent.mkdir(parents=True)
+            shutil.copy(configuration.TEST_DATA / catalog, root / catalog)
+            (root / ".env").write_text(
+                "GRUMPYLAB_KEY_DIR=\nANSIBLE_PRIVATE_KEY_FILE=\n"
+                "ANSIBLE_PUBLIC_KEY_FILE=\nTEMPLATE_SSHKEY=\n"
+            )
+            (root / "test.mk").write_text(
+                "verify-key-paths:\n"
+                '\t@test "$${ANSIBLE_PRIVATE_KEY_FILE}" = "$(WORKDIR)/secrets/runtime/ansible-automation.key"\n'
+                '\t@test "$${TEMPLATE_SSHKEY}" = "$(WORKDIR)/secrets/runtime/ansible-automation.pub"\n'
+            )
+            result = subprocess.run(
+                ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-key-paths"],
+                cwd=root,
+                env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(root)),
+                     "TMPDIR": os.environ.get("TMPDIR", str(root))},
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0)
+
+
+class PerNodeEnvironmentTests(unittest.TestCase):
+    """Per-node names are kept by pattern: the caller's value wins over a make assignment for any node."""
+
+    NAMES = ("PROXMOX_API_URL_NODE04", "AGENT_RO_TOKEN_ID_NODE04", "AGENT_RO_TOKEN_SECRET_NODE04",
+             "HOST_KEY_READER_TOKEN_SECRET_NODE04", "SANDBOX_OPERATOR_TOKEN_SECRET_NODE04",
+             "TEMPLATE_BUILDER_TOKEN_SECRET_NODE04", "TERRAFORM_TOKEN_SECRET_NODE04")
+
+    def run_make(self, env_file, inherited, name, expected):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
+            (root / ".env").write_text(env_file)
+            (root / "test.mk").write_text(
+                f"{name} = from-makefile\nexport {name}\n"
+                f'verify-env:\n\t@test "$${{{name}-unset}}" = "$${{EXPECTED}}"\n')
+            return subprocess.run(
+                ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-env"],
+                cwd=root,
+                env={**configuration.child_env(),
+                     "TMPDIR": os.environ.get("TMPDIR", str(root)),
+                     "EXPECTED": expected, **inherited},
+                capture_output=True,
+                check=False,
+            )
+
+    def test_environment_wins_over_a_make_assignment_for_any_node(self):
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                result = self.run_make(f"{name}=file-value\n", {name: "direct-$(bad)-$value"},
+                                       name, "direct-$(bad)-$value")
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_placeholder_or_empty_environment_is_not_kept(self):
+        name = "TERRAFORM_TOKEN_SECRET_NODE04"
+        for inherited in ("", "replace-me", "your-token-here"):
+            with self.subTest(inherited=inherited):
+                result = self.run_make("", {name: inherited}, name, "from-makefile")
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_the_makefile_names_no_node(self):
+        makefile = (ROOT / "Makefile").read_text()
+        operator_vars = makefile.split("OPERATOR_ENV_VARS :=", 1)[1].split("\n\n", 1)[0]
+        self.assertNotRegex(operator_vars, r"_TOKEN_(ID|SECRET)_[A-Z]|PROXMOX_API_URL_[A-Z]")
+
+
+class MakeTargetDefaultTests(unittest.TestCase):
+    def make(self, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
+            return subprocess.run(
+                ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), *args],
+                cwd=root,
+                env={**configuration.child_env(),
+                     "TMPDIR": os.environ.get("TMPDIR", str(root))},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_proxmox_access_bootstrap_needs_a_named_limit(self):
+        result = self.make("proxmox-access-bootstrap")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Usage: make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE", result.stderr)
+        self.assertNotIn("ansible-playbook", result.stdout + result.stderr)
+
+    def test_proxmox_access_bootstrap_takes_the_named_limit(self):
+        result = self.make("-n", "proxmox-access-bootstrap", "PROXMOX_ACCESS_LIMIT=node01")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--limit "node01"', result.stdout)
+
+    def test_the_private_zone_import_target_is_gone(self):
+        result = self.make("-n", "dns-import-private")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("ALPHA_BIND_ZONE", (ROOT / "Makefile").read_text())
+
+
+class AutomationKeyTests(unittest.TestCase):
+    """ansible-keys-prepare takes the key file or ANSIBLE_PRIVATE_KEY_B64, not the retired raw name."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.key = self.root / "secrets/runtime/ansible-automation.key"
+        self.key.parent.mkdir(parents=True)
+        # The keys follow the configuration's checkout: this fake one is it.
+        (self.root / "grumpylab-config.yaml").write_text("example: false\n")
+        catalog = Path("metadata/config/shared/secrets-manager-catalog.yaml")
+        (self.root / catalog).parent.mkdir(parents=True)
+        shutil.copy(configuration.TEST_DATA / catalog, self.root / catalog)
+
+    def prepare(self, env_text):
+        shutil.copyfile(ROOT / "Makefile.venv", self.root / "Makefile.venv")
+        (self.root / ".env").write_text(env_text + "ANSIBLE_PUBLIC_KEY='ssh-ed25519 AAAA test'\n")
+        return subprocess.run(
+            ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "ansible-keys-prepare"],
+            cwd=self.root,
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.root)),
+                 "HOME": "/nonexistent",
+                 "TMPDIR": os.environ.get("TMPDIR", str(self.root))},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_base64_key_is_written(self):
+        material = "fake key line 1\nfake key line 2\n"
+        result = self.prepare(f"ANSIBLE_PRIVATE_KEY_B64={base64.b64encode(material.encode()).decode()}\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.key.read_text(), material)
+        self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
+
+    def test_existing_key_file_is_kept(self):
+        self.key.write_text("existing\n")
+        result = self.prepare("ANSIBLE_PRIVATE_KEY=leftover\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.key.read_text(), "existing\n")
+
+    def test_retired_raw_name_is_not_read(self):
+        result = self.prepare("ANSIBLE_PRIVATE_KEY=leftover-value\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ANSIBLE_PRIVATE_KEY_B64", result.stderr)
+        self.assertNotIn("leftover-value", result.stdout + result.stderr)
+        self.assertFalse(self.key.exists())
+
+
+class WorktreeEnvironmentTests(unittest.TestCase):
+    """A worktree under .claude/worktrees loads the main checkout's .env unless it has its own."""
+
+    def run_in(self, cwd, expected_token):
+        shutil.copyfile(ROOT / "Makefile.venv", cwd / "Makefile.venv")
+        (cwd / "test.mk").write_text(
+            "verify-env-file:\n"
+            '\t@test "$${CLOUDFLARE_TOKEN-unset}" = "$${EXPECTED_TOKEN}"\n'
+        )
+        return subprocess.run(
+            ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-env-file"],
+            cwd=cwd,
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)),
+                 "TMPDIR": os.environ.get("TMPDIR", str(cwd)),
+                 "EXPECTED_TOKEN": expected_token},
+            capture_output=True,
+            check=False,
+        )
+
+    def setUp(self):
+        # Resolved: make's CURDIR and Path.cwd() resolve symlinks (macOS /var -> /private/var).
+        self.main = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.main)
+        (self.main / ".env").write_text("CLOUDFLARE_TOKEN=main-token\n")
+        # The keys and .env follow the configuration's checkout: this fake one is it.
+        (self.main / "grumpylab-config.yaml").write_text("example: false\n")
+        self.worktree = self.main / ".claude" / "worktrees" / "stream"
+        self.worktree.mkdir(parents=True)
+
+    def test_worktree_without_env_uses_main_checkout_env(self):
+        result = self.run_in(self.worktree, "main-token")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_worktree_env_wins(self):
+        (self.worktree / ".env").write_text("CLOUDFLARE_TOKEN=worktree-token\n")
+        result = self.run_in(self.worktree, "worktree-token")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def key_path(self, cwd):
+        shutil.copyfile(ROOT / "Makefile.venv", cwd / "Makefile.venv")
+        (cwd / "print.mk").write_text("print-key:\n\t@echo '$(AGENT_RW_SSH_PRIVATE_KEY_FILE)'\n")
+        result = subprocess.run(
+            ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", "print-key"],
+            cwd=cwd,
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), "TMPDIR": os.environ.get("TMPDIR", str(cwd))},
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        return result.stdout.decode().strip()
+
+    def test_worktree_without_secrets_uses_main_checkout_keys(self):
+        self.assertEqual(self.key_path(self.worktree), f"{self.main}/secrets/runtime/agent-rw.key")
+
+    def test_main_checkout_uses_its_own_key_folder(self):
+        self.assertEqual(self.key_path(self.main), f"{self.main}/secrets/runtime/agent-rw.key")
+
+    def automation_key(self, cwd):
+        shutil.copyfile(ROOT / "Makefile.venv", cwd / "Makefile.venv")
+        (cwd / "print.mk").write_text('print-automation-key:\n\t@echo "$${ANSIBLE_PRIVATE_KEY_FILE}"\n')
+        result = subprocess.run(
+            ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", "print-automation-key"],
+            cwd=cwd,
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), "TMPDIR": os.environ.get("TMPDIR", str(cwd))},
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        return result.stdout.decode().strip()
+
+    def test_worktree_without_secrets_uses_main_checkout_automation_key(self):
+        self.assertEqual(self.automation_key(self.worktree),
+                         f"{self.main}/secrets/runtime/ansible-automation.key")
+
+    def test_main_checkout_automation_key_is_its_own(self):
+        self.assertEqual(self.automation_key(self.main), f"{self.main}/secrets/runtime/ansible-automation.key")
+
+    def test_other_directories_do_not_fall_back(self):
+        other = self.main / "elsewhere"
+        other.mkdir()
+        result = self.run_in(other, "unset")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+
+if __name__ == "__main__":
+    unittest.main()

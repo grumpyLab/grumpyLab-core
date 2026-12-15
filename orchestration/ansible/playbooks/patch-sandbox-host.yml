@@ -1,0 +1,22 @@
+---
+# Day-2: update every package of the sandbox host in place and reboot it. The first
+# half of the weekly patch test; run it through `make sandbox-host-patch-test`
+# (docs/runbooks/test-proxmox-patches.md).
+- name: Load the sandbox configuration
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+  tasks:
+    - name: Add the sandbox host
+      ansible.builtin.import_tasks: tasks/sandbox-host-connection.yml
+
+- name: Update the sandbox host
+  hosts: agent_sandbox
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Update and reboot
+      ansible.builtin.import_tasks: tasks/sandbox-host-patch.yml

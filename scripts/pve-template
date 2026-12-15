@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Cloud template lifecycle on a Proxmox target (see docs/vm-template-workflow.md).
+
+  pve-template refresh  [--target T | --all-targets] [--image I ...] [--force] [--no-promote]  (Tier 2)
+      build what changed, test it, and promote what passes; one failure
+      does not stop other images; the replaced template is the rollback
+  pve-template promote  [--target T | --all-targets] [--image I ...] [--dry-run] (Tier 3)
+      promote every image whose newest tested template is newer than current;
+      a derived image moves only with the base it was built from
+  pve-template promote  --image I --vmid N [--target T]                         (Tier 3)
+  pve-template rollback --image I [--target T]                                  (Tier 3)
+  pve-template prune    [--target T | --all-targets] [--image I ...] [--dry-run] (Tier 2)
+      retired beyond retention, failed, superseded candidates, leftover VMs
+  pve-template plan     [--target T] [--image I ...] [--force]
+  pve-template build    [--target T] [--image I ...] [--force] [--keep-failed] [--dry-run]
+  pve-template test     --image I [--target T] [--vmid N] [--keep]
+  pve-template list     [--target T | --all-targets] [--image I]
+  pve-template replicate --target T [--from S] [--image I ...] [--force] [--no-promote] [--dry-run] (Tier 2)
+      on a replicated target (`source:` in proxmox-templates.yaml): copy the
+      source's current template by dump and restore, boot-check the copy on
+      the target, and promote it; `refresh` on such a target does the same,
+      `plan` previews it, and `test --vmid N` repeats the boot check
+
+Targets, images, storage, VMID blocks, and networks come from
+metadata/config/private/proxmox-templates.yaml and
+virtual-machines/templates/cloud-images.yaml. The target's token secret is
+read from the environment variable named in proxmox-access.yaml.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from proxmox_config import Config, ConfigError, api_for  # noqa: E402
+from pve_replicate import Replicator  # noqa: E402
+from pve_templates import AnsibleProvisioner, TemplateService  # noqa: E402
+from sandbox_host import sandbox_host  # noqa: E402
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="pve-template", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["refresh", "replicate", "plan", "build", "test", "promote", "rollback",
+                                            "prune", "list"])
+    parser.add_argument("--target", help="placement target (default: the first target in proxmox-templates.yaml)")
+    parser.add_argument("--from", dest="source",
+                        help="replicate: the source target (default and only allowed value: the target's source)")
+    parser.add_argument("--all-targets", action="store_true", help="every target in proxmox-templates.yaml")
+    parser.add_argument("--image", action="append", default=[], help="catalog image id (repeatable)")
+    parser.add_argument("--vmid", type=int, help="specific template VMID (test, promote one image)")
+    parser.add_argument("--force", action="store_true", help="rebuild even if an identical template exists")
+    parser.add_argument("--keep-failed", action="store_true", help="keep a failed build VM for debugging")
+    parser.add_argument("--keep", action="store_true", help="keep the test clone")
+    parser.add_argument("--no-promote", action="store_true", help="refresh: leave passing templates tested")
+    parser.add_argument("--dry-run", action="store_true", help="show what would change without changing it")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    try:
+        config = Config()
+        if not config.target_names():
+            raise ConfigError("no template targets in proxmox-templates.yaml")
+        if args.all_targets and args.target:
+            raise ConfigError("use --target or --all-targets, not both")
+        if args.all_targets and args.command not in ("refresh", "promote", "prune", "list"):
+            raise ConfigError(f"{args.command} runs on one target")
+        names = config.target_names() if args.all_targets else [args.target or config.target_names()[0]]
+        status = 0
+        for name in names:
+            if len(names) > 1:
+                print(f"== target {name}")
+            status = max(status, run(args, config, name))
+        return status
+    except (ConfigError, RuntimeError, ValueError) as exc:
+        print(f"pve-template: {exc}", file=sys.stderr)
+        return 2
+
+
+def run(args: argparse.Namespace, config: Config, target_name: str) -> int:
+    target = config.target(target_name)
+    if args.command in ("test", "rollback") and len(args.image) != 1:
+        raise ConfigError(f"{args.command} needs exactly one --image")
+    if args.command == "promote" and args.vmid is not None and len(args.image) != 1:
+        raise ConfigError("promote --vmid needs exactly one --image")
+    if args.source and args.source != target.source:
+        raise ConfigError(f"target {target.name} replicates from {target.source or 'nowhere'}, not {args.source}")
+    if target.kind == "sandbox":
+        sandbox_host(config).ensure_running()  # it shuts itself down when nobody uses it
+    api = api_for(target)
+    service = TemplateService(api, target, config, provisioner=AnsibleProvisioner(target))
+    images = args.image or None
+    if target.replica and args.command in ("refresh", "replicate", "plan", "build", "test"):
+        return run_replica(args, config, target, service, images)
+    if args.command == "replicate":
+        raise ConfigError(f"target {target.name} builds its own templates; replicate needs a target with a source")
+    if args.command == "list":
+        for template in service.templates(args.image[0] if args.image else None):
+            print(f"{template.vmid:>6}  {template.name:<40} {template.lifecycle or '?':<10} {template.image}")
+        return 0
+    if args.command in ("plan", "build"):
+        plan = service.plan(images, force=args.force)
+        for item in plan:
+            print(f"{item.action:<8} {item.image_id:<14} {item.reason}")
+        if args.command == "plan" or args.dry_run:
+            return 1 if any(i.action == "blocked" for i in plan) else 0
+        _require_complete(target)
+        for item in plan:
+            if item.action == "build":
+                service.build(item, keep_failed=args.keep_failed)
+        return 1 if any(i.action == "blocked" for i in plan) else 0
+    if args.command == "refresh":
+        _require_complete(target)
+        outcomes = service.refresh(images, force=args.force, promote=not args.no_promote)
+        print(f"refresh summary ({target.name}):")
+        for outcome in outcomes:
+            print(f"  {outcome.image_id:<14} {outcome.result:<12} {outcome.detail}")
+        if any(o.result == "promoted" for o in outcomes):
+            print("rollback if a promoted template misbehaves: make template-rollback TEMPLATE_IMAGE=<image>")
+        return 1 if any(o.result in ("build failed", "test failed", "blocked") for o in outcomes) else 0
+    if args.command == "test":
+        service.test(args.image[0], vmid=args.vmid, keep=args.keep)
+    elif args.command == "promote":
+        if args.vmid is not None:
+            service.promote(args.image[0], vmid=args.vmid)
+        else:
+            plan = service.promote_all(images, dry_run=args.dry_run)
+            return 1 if any(p.blocked for p in plan) else 0
+    elif args.command == "rollback":
+        service.rollback(args.image[0])
+    elif args.command == "prune":
+        for image_id in images or target.images:
+            service.prune(image_id, dry_run=args.dry_run)
+        if not images:
+            service.prune_stale(dry_run=args.dry_run)
+    return 0
+
+
+def run_replica(args: argparse.Namespace, config: Config, target, service: TemplateService,
+                images: list[str] | None) -> int:
+    """Commands on a replicated target: refresh means replicate (the template pipeline's decision D2)."""
+    if args.command == "build":
+        raise ConfigError(f"target {target.name} never builds; use replicate")
+    source_target = config.target(target.source)
+    source = TemplateService(api_for(source_target), source_target, config)
+    replicator = Replicator(source, service)
+    if args.command == "plan" or args.dry_run:
+        plan = replicator.plan(images, force=args.force)
+        for item in plan:
+            print(f"{item.action:<9} {item.image_id:<14} {item.reason}")
+        return 1 if any(i.action == "blocked" for i in plan) else 0
+    _require_complete(target)
+    if args.command == "test":
+        if args.vmid is None:
+            raise ConfigError("test on a replicated target needs --vmid (the copy to boot-check)")
+        replicator.boot_check(args.image[0], args.vmid, keep=args.keep)
+        return 0
+    outcomes = replicator.replicate(images, force=args.force, promote=not args.no_promote)
+    print(f"replicate summary ({source_target.name} -> {target.name}):")
+    for outcome in outcomes:
+        print(f"  {outcome.image_id:<14} {outcome.result:<12} {outcome.detail}")
+    if any(o.result == "promoted" for o in outcomes):
+        print(f"rollback if a promoted template misbehaves: make template-rollback TEMPLATE_TARGET={target.name} "
+              f"TEMPLATE_IMAGE=<image>")
+    return 1 if any(o.result in ("copy failed", "test failed", "blocked") for o in outcomes) else 0
+
+
+def _require_complete(target) -> None:
+    if target.pending:
+        raise ConfigError("configuration incomplete: " + "; ".join(target.pending))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

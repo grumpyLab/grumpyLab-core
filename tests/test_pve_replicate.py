@@ -1,0 +1,381 @@
+"""pve-template replicate: dump on the source, restore, boot-check, and promote on the target."""
+
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import io
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloud_images as ci  # noqa: E402
+from proxmox_config import PATHS, Config, ConfigError  # noqa: E402
+from pve_fake import FakePve  # noqa: E402
+from pve_replicate import Replicator, origin_tag  # noqa: E402
+from pve_templates import TemplateService  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+import configuration  # noqa: E402  (the configuration the tests are given)
+# The tests' own invented configuration (tests/config), never this installation's.
+CONFIG = ROOT / "tests/config"
+DIGEST = "cd" * 64
+STORE = "nfs-nas01-vms"
+
+
+def template_config(image_id, vmid, lifecycle, digest=DIGEST, base=None, built=dt.date(2026, 12, 9)):
+    image = {"id": image_id, "release": "13"}
+    tags = ci.template_tags(image, "20261201-1", digest, built, lifecycle, base_vmid=base)
+    description = ci.provenance({"image": image_id, "digest": digest, "built": built.isoformat()})
+    return tags, description
+
+
+class ReplicateTests(unittest.TestCase):
+    def setUp(self):
+        # A copy of the test configuration with its pinned CA files, which it doesn't carry.
+        self.config = self.config_with(lambda targets: None)
+        self.source_target = self.config.target("node01")
+        self.target = self.config.target("node02")
+        self.shared: dict = {}
+        self.source_api = FakePve(self.source_target.node, backups=self.shared)
+        self.api = FakePve(self.target.node, backups=self.shared)
+        self.logs: list[str] = []
+        self.source = TemplateService(self.source_api, self.source_target, self.config, log=self.logs.append)
+        self.service = TemplateService(self.api, self.target, self.config, log=self.logs.append,
+                                       sleep=lambda s: None, now=lambda: 1765400000)
+        self.replicator = Replicator(self.source, self.service, log=self.logs.append)
+
+    def add_template(self, api, vmid, lifecycle, image_id="debian-13", digest=DIGEST, base=None, **extra):
+        tags, description = template_config(image_id, vmid, lifecycle, digest, base)
+        name = ci.template_name(image_id, dt.date(2026, 12, 9), digest)
+        api.add_vm(vmid, name, tags, template=True, description=description, net0="virtio,bridge=vmbr0", **extra)
+
+    def boot(self):
+        """Start clones so the fake guest agent answers."""
+        original = self.api._power
+
+        def power(params, vmid, action):
+            result = original(params, vmid, action)
+            self.api.interfaces[vmid] = [{"name": "eth0", "ip-addresses": [
+                {"ip-address-type": "ipv4", "ip-address": "127.0.0.1"},
+                {"ip-address-type": "ipv4", "ip-address": "192.0.2.150"}]}]
+            return result
+        self.api._power = power
+
+    # Configuration -----------------------------------------------------------
+
+    def test_replicated_targets_carry_source_instead_of_build_settings(self):
+        for name, digit in (("node02", 2), ("node03", 3)):
+            target = self.config.target(name)
+            self.assertTrue(target.replica)
+            self.assertEqual(target.source, "node01")
+            self.assertEqual(target.transfer_storage, STORE)
+            self.assertIsNone(target.image_cache_storage)
+            self.assertEqual(target.vmid_block.start, 9000 + digit * 100)
+            self.assertEqual(target.test_vmid_block.start, 8000 + digit * 100)
+            self.assertEqual(target.identity.token_id, "template-builder@pve!grumpylab")
+            self.assertEqual(target.identity.secret_env, f"TEMPLATE_BUILDER_TOKEN_SECRET_NODE0{digit}")
+            self.assertEqual(target.pending, [])
+            # The operator's decision: rocky and ubuntu are replicated; pve-9 is not.
+            self.assertEqual(target.images, ["debian-13", "rocky-9", "ubuntu-24.04"])
+        self.assertFalse(self.source_target.replica)
+
+    def test_access_scopes_each_target_token_to_its_templates_pool(self):
+        self.check_access_scopes(self.config)
+
+    @configuration.real_configuration
+    def test_real_configuration_scopes_each_target_token_to_its_templates_pool(self):
+        # The limits of the tokens' rights stay checked on this installation's own
+        # configuration until the configuration has checks of its own.
+        self.check_access_scopes(Config(ROOT, configuration.CONFIG))
+
+    def check_access_scopes(self, config):
+        """Node names and the shared store come from the configuration itself."""
+        placement = config.placement["targets"]
+        replicas = sorted(name for name, target in placement.items() if target.get("source"))
+        [source] = {placement[name]["source"] for name in replicas}
+        [store] = {placement[name]["transfer_storage"] for name in replicas}
+        targets = config.access["pve_access_targets"]
+        roles = config.access["pve_custom_roles"]
+        self.assertNotIn("VM.GuestAgent.FileRead", roles["GrumpylabTemplateReplica"])
+        self.assertIn({"path": "/pool/templates", "role": "GrumpylabTemplateBackup"},
+                      targets[source]["identities"]["template-builder"]["acls"])
+        self.assertIn("backup", targets[source]["storage_content"][store])
+        self.assertTrue(replicas)
+        for node in replicas:
+            acls = targets[node]["identities"]["template-builder"]["acls"]
+            vm_acls = [a for a in acls if a["role"].startswith("GrumpylabTemplate")]
+            self.assertEqual(vm_acls, [{"path": "/pool/templates", "role": "GrumpylabTemplateReplica"}])
+            # D4 option A, temporary: Datastore.Allocate on the shared store.
+            self.assertIn({"path": f"/storage/{store}", "role": "PVEDatastoreAdmin"}, acls)
+            # The operator's decisions: a foundation pool and terraform@pve on the
+            # replicated nodes, no production pool there, and an agent-hosts pool.
+            self.assertEqual([p["id"] for p in targets[node]["pools"]], ["templates", "foundation", "agent-hosts"])
+            terraform = targets[node]["identities"]["terraform"]
+            self.assertEqual(terraform["secret_env"], f"TERRAFORM_TOKEN_SECRET_{node.upper()}")
+            self.assertEqual(terraform["acls"], [
+                {"path": "/", "role": "PVEAuditor"},
+                {"path": "/pool/foundation", "role": "GrumpylabTerraformVM"},
+                {"path": "/pool/foundation", "role": "GrumpylabPoolMember"},
+                {"path": "/pool/agent-hosts", "role": "GrumpylabTerraformVM"},
+                {"path": "/pool/agent-hosts", "role": "GrumpylabPoolMember"},
+                {"path": "/pool/templates", "role": "PVETemplateUser"},
+                {"path": "/storage/local-lvm", "role": "PVEDatastoreUser"},
+                {"path": f"/storage/{store}", "role": "PVEDatastoreUser"},
+                {"path": "/sdn/zones/localnetwork/vmbr0", "role": "PVESDNUser"},
+            ])
+
+    def config_with(self, edit):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        for key in ("catalog", "placement", "access", "sandbox", "agent_access", "hypervisors"):
+            (tmp / PATHS[key]).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy((ROOT if key == "catalog" else CONFIG) / PATHS[key], tmp / PATHS[key])
+        for ca in ("node01", "node02", "node03", "sandbox"):
+            path = tmp / f"metadata/config/private/proxmox/ca/{ca}.pem"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("pem")
+        placement = yaml.safe_load((CONFIG / PATHS["placement"]).read_text())
+        edit(placement["targets"])
+        (tmp / PATHS["placement"]).write_text(yaml.safe_dump(placement))
+        return Config(tmp)
+
+    def test_replicated_target_rejects_build_settings(self):
+        config = self.config_with(lambda t: t["node02"].update(image_cache_storage=STORE))
+        with self.assertRaisesRegex(ConfigError, "remove image_cache_storage"):
+            config.target("node02")
+
+    def test_validation_requires_a_building_source_with_the_images(self):
+        def edit(targets):
+            targets["node02"]["images"] = ["debian-13", "rocky-9"]
+            targets["node01"]["images"] = ["debian-13"]
+            targets["node03"]["source"] = "node02"
+        errors, _ = self.config_with(edit).validate()
+        self.assertTrue(any("images not built on source node01: rocky-9" in e for e in errors), errors)
+        self.assertTrue(any("source node02 must be a building hypervisor target" in e for e in errors), errors)
+
+    # Plan --------------------------------------------------------------------
+
+    def test_plan_copies_only_the_source_current(self):
+        self.add_template(self.source_api, 9101, "tested", digest="ef" * 64)
+        [item] = self.replicator.plan(["debian-13"])
+        self.assertEqual(item.action, "blocked")
+        self.assertIn("no current template on node01", item.reason)
+        self.add_template(self.source_api, 9100, "current")
+        [item] = self.replicator.plan(["debian-13"])
+        self.assertEqual((item.action, item.source.vmid), ("replicate", 9100))
+
+    def test_plan_skips_a_current_copy_and_resumes_a_candidate(self):
+        self.add_template(self.source_api, 9101, "current")
+        self.add_template(self.api, 9200, "current")
+        self.assertEqual(self.replicator.plan(["debian-13"])[0].action, "skip")
+        self.api.vms.clear()
+        self.add_template(self.api, 9200, "candidate")
+        item = self.replicator.plan(["debian-13"])[0]
+        self.assertEqual((item.action, item.existing.vmid), ("resume", 9200))
+        self.api.vms.clear()
+        self.add_template(self.api, 9200, "failed")
+        self.assertEqual(self.replicator.plan(["debian-13"])[0].action, "blocked")
+        self.assertEqual(self.replicator.plan(["debian-13"], force=True)[0].action, "replicate")
+
+    def test_image_not_enabled_on_target_is_blocked(self):
+        [item] = self.replicator.plan(["pve-9"])
+        self.assertEqual(item.action, "blocked")
+        self.assertIn("not enabled on target node02", item.reason)
+
+    # Replicate ---------------------------------------------------------------
+
+    def test_replicate_restores_retags_boot_checks_and_promotes(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        self.add_template(self.api, 9200, "current", digest="aa" * 64)
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "promoted", outcome.detail)
+        self.assertEqual(outcome.vmid, 9201)
+        # Dumped on the source to the shared store, without pruning other backups.
+        [(_, _, dump)] = [c for c in self.source_api.calls if c[1].endswith("/vzdump")]
+        self.assertEqual(dump, {"vmid": 9101, "storage": STORE, "mode": "stop", "compress": "zstd", "remove": 0})
+        # Restored into the target's block, pool, and storage.
+        [(_, _, restore)] = [c for c in self.api.calls if c[0] == "POST" and c[1].endswith("/qemu")]
+        self.assertEqual(restore["vmid"], 9201)
+        self.assertEqual(restore["pool"], "templates")
+        self.assertEqual(restore["storage"], "local-lvm")
+        self.assertTrue(restore["archive"].startswith(f"{STORE}:backup/vzdump-qemu-9101-"))
+        tags = self.api.tags(9201)
+        self.assertIn("from-node01-9101", tags)
+        self.assertIn(f"sha-{DIGEST[:12]}", tags)
+        self.assertEqual(ci.lifecycle_of(tags), "current")
+        self.assertEqual(ci.lifecycle_of(self.api.tags(9200)), "retired")
+        # The source is untouched; the dump is gone; the clone is destroyed.
+        self.assertEqual(ci.lifecycle_of(self.source_api.tags(9101)), "current")
+        self.assertEqual(self.shared, {})
+        self.assertNotIn(8201, self.api.vms)
+        description = self.api.vms[9201]["config"]["description"]
+        self.assertIn("- replicated: ", description)
+        self.assertIn("from node01 9101", description)
+        self.assertIn("boot check ok on node02 (guest agent; dhcp 192.0.2.150)", description)
+
+    def test_boot_check_uses_dhcp_and_the_guest_agent(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.vmid, 9200)  # first generation slot of the target's block
+        [(_, _, clone_config)] = [c for c in self.api.calls if c[1].endswith("/qemu/8200/config") and c[0] == "POST"]
+        self.assertEqual(clone_config["ipconfig0"], "ip=dhcp")
+        self.assertIn("template-test", clone_config["tags"])
+        self.assertIn("/nodes/node02/qemu/8200/agent/ping", self.api.paths("POST"))
+        # No SSH, no Ansible, no reserved test address.
+        self.assertNotIn("sshkeys", clone_config)
+
+    def test_dhcp_address_is_reported_but_not_required(self):
+        self.add_template(self.source_api, 9101, "current")
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "promoted")
+        self.assertIn("dhcp not reported", self.api.vms[outcome.vmid]["config"]["description"])
+
+    def test_digest_mismatch_destroys_the_copy(self):
+        self.add_template(self.source_api, 9101, "current")
+        original = self.source_api._vzdump
+
+        def tampered(params):
+            result = original(params)
+            for dump in self.shared.values():
+                dump["vm"]["config"]["tags"] = dump["vm"]["config"]["tags"].replace(
+                    f"sha-{DIGEST[:12]}", "sha-000000000000")
+            return result
+        self.source_api._vzdump = tampered
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "copy failed")
+        self.assertIn("sha-000000000000", outcome.detail)
+        self.assertNotIn(9201, self.api.vms)
+        self.assertEqual(self.shared, {})
+
+    def test_failed_boot_check_marks_the_copy_failed_and_keeps_current(self):
+        self.add_template(self.source_api, 9101, "current")
+        self.add_template(self.api, 9200, "current", digest="aa" * 64)
+        self.api.fail_on = r"agent/ping"
+        self.service.clock = iter(range(0, 10000, 100)).__next__
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "test failed")
+        self.assertEqual(ci.lifecycle_of(self.api.tags(9201)), "failed")
+        self.assertEqual(ci.lifecycle_of(self.api.tags(9200)), "current")
+        self.assertNotIn(8201, self.api.vms)
+
+    def test_restore_failure_still_deletes_the_dump(self):
+        self.add_template(self.source_api, 9101, "current")
+        self.api.fail_on = r"^POST /nodes/node02/qemu$"
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "copy failed")
+        self.assertEqual(self.shared, {})
+        self.assertTrue(any(p.startswith(f"/nodes/node01/storage/{STORE}/content/") for p in
+                            self.source_api.paths("DELETE")))
+
+    def test_dump_leaves_other_backups_of_the_vmid_alone(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        self.shared[f"{STORE}:backup/vzdump-qemu-9101-operator.vma.zst"] = {"owner": 9101, "vm": {}}
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "promoted", outcome.detail)
+        self.assertEqual(list(self.shared), [f"{STORE}:backup/vzdump-qemu-9101-operator.vma.zst"])
+
+    def test_resume_boot_checks_an_existing_candidate_without_a_new_dump(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        self.add_template(self.api, 9203, "candidate")
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual((outcome.result, outcome.vmid), ("promoted", 9203))
+        self.assertFalse([c for c in self.source_api.calls if c[1].endswith("/vzdump")])
+
+    def test_no_promote_leaves_the_copy_tested(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        [outcome] = self.replicator.replicate(["debian-13"], promote=False)
+        self.assertEqual(outcome.result, "tested")
+        self.assertEqual(ci.lifecycle_of(self.api.tags(outcome.vmid)), "tested")
+
+    def test_derived_image_points_at_the_target_base(self):
+        self.boot()
+        self.target.images = ["debian-13", "pve-9"]
+        self.add_template(self.source_api, 9101, "current")
+        self.add_template(self.source_api, 9131, "current", image_id="pve-9", digest="99" * 64, base=9101)
+        outcomes = self.replicator.replicate()
+        self.assertEqual([o.result for o in outcomes], ["promoted", "promoted"], [o.detail for o in outcomes])
+        derived = self.api.tags(outcomes[1].vmid)
+        self.assertEqual(outcomes[0].vmid, 9200)
+        self.assertIn("base-9200", derived)
+        self.assertNotIn("base-9101", derived)
+        self.assertIn("from-node01-9131", derived)
+
+    def test_derived_image_is_blocked_when_the_target_base_differs(self):
+        self.target.images = ["debian-13", "pve-9"]
+        self.add_template(self.source_api, 9101, "current")
+        self.add_template(self.source_api, 9131, "current", image_id="pve-9", digest="99" * 64, base=9100)
+        tags, description = template_config("debian-13", 9200, "current")
+        self.api.add_vm(9200, "tmpl-debian-13", tags + [origin_tag("node01", 9101)], template=True,
+                        description=description)
+        [_, derived] = self.replicator.plan()
+        self.assertEqual(derived.action, "blocked")
+        self.assertIn("base 9100", derived.reason)
+
+    def test_replicator_requires_a_matching_source(self):
+        with self.assertRaisesRegex(ValueError, "not a replicated target"):
+            Replicator(self.service, self.source)
+
+
+class CliTests(unittest.TestCase):
+    def cli(self):
+        loader = importlib.machinery.SourceFileLoader("pve_template_cli", str(ROOT / "scripts/pve-template"))
+        spec = importlib.util.spec_from_loader("pve_template_cli", loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        module.Config = lambda: Config(ROOT, CONFIG)
+        return module
+
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = self.cli().main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_from_must_match_the_configured_source(self):
+        code, _, err = self.run_cli(["replicate", "--from", "sandbox", "--target", "node02"])
+        self.assertEqual(code, 2)
+        self.assertIn("replicates from node01, not sandbox", err)
+
+    def test_replicate_refuses_a_building_target_and_build_refuses_a_replica(self):
+        cli = self.cli()
+        with mock.patch.object(cli, "api_for"):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(cli.main(["replicate", "--target", "node01"]), 2)
+                self.assertEqual(cli.main(["build", "--target", "node03"]), 2)
+        self.assertIn("builds its own templates", err.getvalue())
+        self.assertIn("never builds; use replicate", err.getvalue())
+
+    def test_plan_on_a_replica_previews_replication(self):
+        cli = self.cli()
+        shared: dict = {}
+        apis = {"node01": FakePve("node01", shared), "node02": FakePve("node02", shared)}
+        images = (("debian-13", 9101), ("rocky-9", 9111), ("ubuntu-24.04", 9131))
+        for image_id, vmid in images:
+            tags, description = template_config(image_id, vmid, "current")
+            apis["node01"].add_vm(vmid, f"tmpl-{image_id}", tags, template=True, description=description)
+        with mock.patch.object(cli, "api_for", side_effect=lambda target: apis[target.name]):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(["plan", "--target", "node02"])
+        self.assertEqual(code, 0)
+        for image_id, _ in images:
+            self.assertIn(f"replicate {image_id}", out.getvalue())
+        self.assertEqual(apis["node02"].paths("POST"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

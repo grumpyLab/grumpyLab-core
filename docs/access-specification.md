@@ -1,0 +1,485 @@
+# grumpyLab Access Specification
+
+**Status:** Canonical source  
+**Intended path:** `docs/access-specification.md`  
+**Last updated:** 2026-12-14  
+**Audience:** Operators, agents  
+**Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from
+
+> This document is normative. The keywords **MUST**, **SHOULD**, **MAY**, and **MUST NOT** are to be interpreted in RFC 2119-style usage.
+
+Security intent stays in the [architecture specification](./architecture-specification.md#security-and-trust-boundaries), agent delivery rules in the [AI-PDLC specification](./ai-pdlc-specification.md), and procedures in the READMEs and runbooks linked here.
+
+Names and addresses here are those of the invented [example lab](./example-lab.yaml). An installation keeps its own in its configuration, and its state, its open weaknesses and where its rules conflict in its private records. Where a rule and an installation's state disagree, the rule as written here stays in force until the operator decides.
+
+---
+
+<a id="accounts"></a>
+## 1. Accounts
+
+<a id="authentication"></a>
+### Principles
+
+Private infrastructure uses **LDAP-backed** identity patterns, implemented with `OpenLDAP` on the foundation VMs (ADR-009 in the [architecture specification](./architecture-specification.md#architectural-decision-summary)). Public services instead use provider-native identity, service accounts, API keys, or scoped tokens.
+
+Implementation expectations:
+
+- public auth flows must remain independent from private LDAP availability
+- least privilege applies to both human and machine identities
+- MFA should be enabled where the provider or service supports it
+- break-glass access must be documented and tightly controlled
+
+### Logins on hosts
+
+Rules for logins on hosts:
+
+- on ordinary hosts, people log in with their personal LDAP account, and an LDAP group gives admin rights. It becomes a requirement once an LDAP client role exists
+- the directory servers and the agent VMs **MUST NOT** use LDAP for logins: the directory servers serve it, and the agent VMs must work while it is down
+- a VM **MUST NOT** have an account for emergencies or any password that works, and `root` stays locked. Without SSH it is reached [from its Proxmox node](./runbooks/vm-without-ssh.md), or rebuilt. `make check` fails if a build would add such an account or the configuration holds a password hash; `root`'s lock comes with the cloud image and is unchecked
+- physical devices and the firewalls keep their built-in administrator, for emergencies. It **MUST** work while LDAP is down (unchecked)
+- in the web interfaces of Proxmox and the firewalls, people use their personal LDAP account with admin rights, once LDAP runs on the directory servers
+- where LDAP is not used or is down, work goes through the existing local accounts: Ansible's login (`deploy`) for Ansible, `agent-ro` and `agent-rw`, and `agent` on the agent VMs. Every playbook that converges a host **MUST** create `agent-ro`, and `agent-rw` except on the agent VMs, through the [`agent_accounts`](../orchestration/ansible/roles/agent_accounts/README.md) role; `make check` fails if one does not, or if a host is covered by none
+
+### Ansible's login and Rundeck
+
+Ansible's login has one name on every host (`deploy` in the example lab; the inventory's `ansible_user`). These rules apply to it under any older name a host still has.
+
+- Ansible's login **MUST** be used only by Ansible, whoever starts the run: the operator, an agent with a Tier 3 [grant](#grants), or Rundeck. People and agents **MUST NOT** log in with it to work (unchecked)
+- Rundeck **MUST NOT** have a login of its own on managed hosts, and **MUST NOT** use anyone's personal credentials. Its jobs run Ansible playbooks from this repository, and Ansible logs in with Ansible's login (unchecked)
+
+- each place that runs Ansible **MUST** have its own key for Ansible's login, so that one can be revoked without the others. Rundeck's key differs from the operator workstation's. How the keys are made, stored and installed changes how a secret is sourced, so it needs [its own decision](#secrets-manager-integration) first (unchecked)
+- people **MUST** sign in to Rundeck with their own LDAP account. Rundeck has one local emergency account, for when LDAP is down
+- Proxmox, OPNsense and other services with an API **MUST** get their own scoped tokens; Ansible's login is not used for them
+- the Rundeck host (`automation01`) **MUST** be protected like the directory servers, and **MUST NOT** be the general-purpose Podman VM
+
+### The directory (LDAP)
+
+For the directory servers (`infra01` and `infra02`). Who may connect is in the configuration's `metadata/config/private/ldap/directory.yaml`, its only home.
+
+- The DMZ **MUST NOT** reach LDAP (`make check` fails if `allowed_subnets` overlaps the `dmz` network of the configuration's `metadata/networks/segments.yaml`).
+- LDAPS on port 636 is the standard (`make check` fails if `uris` in `directory.yaml` names anything else; the settings of the clients themselves are unchecked). Port 389 stays open, for StartTLS only, until the last client has moved to `ldaps://`, and **MUST** then be closed (unchecked).
+- Clients **MUST** look people up with one shared bind account (`cn=service-bind`; unchecked). It **MUST NOT** be able to read password hashes or change anything ([`validate-identity-server.yml`](../orchestration/ansible/playbooks/validate-identity-server.yml)).
+- The replication account (`cn=directory-reader`) can read the hashes. It **MUST** be used only for replication and `make ldap-ids-plan`, and **MUST NOT** be set on a client (`make check` fails if `directory.yaml` gives clients this account; the clients themselves are unchecked).
+- Every password stored as `{MD5}` **MUST** be replaced within 30 days of the directory's move to new servers (unchecked).
+
+### Account list
+
+The kinds of account an installation has, with the example lab's names. An installation lists its own, with their state, in its private records. "Owner" is who controls the account's credential: the operator for all of them, except that each person holds their own LDAP password.
+
+**People and emergencies**
+
+| Account | Purpose | Where | UID | Admin rights | How it logs in |
+|---|---|---|---|---|---|
+| Personal LDAP accounts | People's own logins | The directory; hosts that use it | `65536-99999` by rule | An LDAP group | Password, checked by LDAP |
+| The operator's own account | Operator work, and granting `agent-rw` sudo | The jump hosts | — | sudo | SSH |
+| `root` on the Proxmox nodes | Operator administration; granting `agent-rw` sudo | `node01`-`node03` | `0` | Full | SSH as the operator; a temporary key for agents only through [elevated access](#elevated-access) |
+| `root` on systems outside the framework | Their administration | For example the storage appliance `nas01` | `0` | Full | As each system allows |
+| `root` on the firewalls | Their built-in administrator | `fw01a`, `fw01b` | `0` | Full | Password, at the console and in the web interface |
+
+**Automation and agents on hosts**
+
+| Account | Purpose | Where | UID | Admin rights | How it logs in |
+|---|---|---|---|---|---|
+| Ansible's login (`deploy`) | Ansible only ([rules](#ansibles-login-and-rundeck)) | Every VM that Terraform builds; cloud-init creates it | Given by cloud-init | sudo without a password | SSH with the Ansible key |
+| `agent-ro` | Tier 1 reads, system logs included | The jump hosts, the Proxmox nodes, the sandbox host, and every VM from its first converge | `70002` | Never | SSH with its own key, from a [jump host](#agent-jump-hosts) |
+| `agent-rw` | Tier 2, and Tier 3 under a grant | As `agent-ro`, except the agent VMs | `70004` | Time-limited sudo ([elevated access](#elevated-access)) | SSH with its own key, from a jump host |
+| `agent` on the agent VMs | Agent sessions | `workbench01`, `workbench02` | `70006` | Never | SSH with the operator's key; sessions use it only for [copies](#copies-to-the-agent-vms) |
+| `agent` on sandbox guests | Tier 2 work on disposable guests | Sandbox guests only | Set by cloud-init | sudo | SSH with the `agent-rw` key |
+| `debian` on the sandbox host | First converge only, then its key is removed | `testbed01` | `1000` | sudo | SSH with the `agent-rw` key |
+
+Three different accounts are called `agent`: the two above, and `agent@pve` below.
+
+**Proxmox API identities.** Rights are in the configuration's `metadata/config/private/proxmox-access.yaml`, their only home; the rules are [below](#proxmox-api-identities).
+
+| Identity | Purpose | Nodes | Tier |
+|---|---|---|---|
+| `agent-ro@pam` | Read-only state | Every node | 1 |
+| `template-builder@pve` | Build templates; copy them to the other nodes | Every node | 2 |
+| `sandbox-operator@pve` | Power, snapshots and host key of the sandbox host | The sandbox host's node | 2 |
+| `host-key-reader@pve` | Read SSH host keys from guests | Every node | Held like Tier 2 |
+| `agent@pve` | Manage guests and templates inside the sandbox | The sandbox host | 2 |
+| `terraform@pve` | Build and change VMs | Every node | 3 |
+
+**Other services**
+
+| Account | Purpose |
+|---|---|
+| Directory administrator, `cn=admin` | Changes to the directory |
+| Directory reader, `cn=directory-reader` | `make ldap-ids-plan`; replication between the directory servers; [never on a client](#the-directory-ldap) |
+| Directory bind account, `cn=service-bind` | Lookups by every client ([rules](#the-directory-ldap)); no write access, no password hashes |
+| Bitwarden machine accounts | Adding and reading secrets, each limited to the projects it needs |
+| Cloudflare token | Public DNS and certificates |
+| OPNsense API user, read-only | Firewall checks |
+| GitHub Apps, one per agent | Repository work of each agent, the coordinator included, each with its own App and key: tokens of at most one hour, no workflow files, no administration ([rules](#github-apps)) |
+| Agent login, one per agent VM | The agent sessions |
+| Argo CD and Rundeck tokens | Deployment and jobs |
+
+### Account UID and GID Allocation
+
+Local accounts that grumpyLab manages on hosts (agent accounts, and any other account mirroring an LDAP placeholder) take their IDs from a block that no distribution or tool allocates, so they never collide with accounts created on the host itself. The ranges follow Debian Policy 9.2.2, systemd, and shadow's subordinate IDs:
+
+| Range | Owner | Use in grumpyLab |
+|---|---|---|
+| `0-999` | System accounts (distribution) | Never assigned |
+| `1000-59999` | Dynamic user accounts (`adduser`, cloud-init's login user takes `1000`) | Never assigned to managed accounts |
+| `60000-64999` | Reserved by the Debian project (for example `ceph` `64045`) | Never assigned |
+| `61184-65519` | systemd `DynamicUser=` | Never assigned |
+| `65536-99999` | Directory (LDAP) accounts | **Managed accounts and their LDAP placeholders** |
+| `100000+` | Subordinate IDs (`/etc/subuid`, for example `root:100000:65536` on PVE) | Never assigned |
+
+Rules:
+
+1. A managed account's UID **MUST** be in `65536-99999` and match its LDAP placeholder entry; its primary GID **MUST** equal its UID.
+2. Assignments: `agent-ro` `70002` and `agent-rw` `70004`, in the configuration's `metadata/config/shared/defaults/agent-access.yaml`, and `agent` on the agent VMs `70006`, as `agent_host_uid` in its `metadata/config/private/agent-hosts.yaml`. A UID that a removed account had stays reserved and **MUST NOT** be used again.
+3. Roles that create managed accounts **MUST** refuse to take over a UID or GID that belongs to another account or group. The roles check it on each run (`local_users`, `agent_access`).
+4. An installation's other LDAP users may still sit outside this block; moving them is disruptive and may wait.
+
+### Proxmox API identities
+
+The configuration's `metadata/config/private/proxmox-access.yaml` is the single source for pools, custom roles, users, tokens, and ACLs on each Proxmox endpoint; [`bootstrap-proxmox-access.yml`](../orchestration/ansible/playbooks/bootstrap-proxmox-access.yml) applies it additively (Tier 3).
+
+- each automated job **MUST** use its own `name@pve` user with one privilege-separated token, granted the same ACLs on the user and the token
+- token secrets **MUST** come only from the environment variable named by `secret_env`, which is also the Secrets Manager key; new secrets are written once to `secrets/runtime/proxmox-tokens/` and never printed
+- the Tier 1 Proxmox identity <a id="tier-1-proxmox-identity"></a> is a read-only token per node: the `agent-ro` identity with `PVEAuditor` on `/` and a privilege-separated token `grumpylab`, ID and secret in `AGENT_RO_TOKEN_ID_<NODE>` and `AGENT_RO_TOKEN_SECRET_<NODE>`. It reuses the existing `agent-ro` account as `agent-ro@pam` where the node allows it, an exception to the `name@pve` rule above; otherwise it is `agent-ro@pve`. It holds no guest file, console, or write privileges (`proxmox_config.py` rejects any other role for it), and is verified per node through `/access/permissions`. It is defined in `proxmox-access.yaml` as `agent-ro@pam` on every node; the `proxmox_access` role refuses a `@pam` user whose Linux account is missing. Agents use it through `make pve-read` (`scripts/pve-read`), a GET-only client. On a node where it is not yet applied and its secret stored, Proxmox state reads (`pvesm`, `qm list`, `/etc/pve`) remain operator-only
+- the per-node `host-key-reader` identity holds `VM.GuestAgent.FileRead` on `/vms` for `scripts/pve-host-key`; because that privilege cannot be limited to a path, its token can read any file in any guest with an agent and **MUST** be held like a Tier 2 credential
+- API clients **MUST** verify TLS against the pinned node CA in the configuration's `metadata/config/private/proxmox/ca/`, never disable verification
+- the datacenter firewall is enabled only with permissive host policies and the node firewall off, so that only VM-level rules (the sandbox host's) take effect
+
+### GitHub Apps
+
+Each agent, the coordinator included, works on GitHub through an App of its own, installed in the organization by the operator. The configuration lists what the Apps may do (`agent_host_github_permissions` in `metadata/config/private/agent-hosts.yaml`), and the agent host role narrows every token to that list.
+
+- An App **MUST** hold only read or write on repository contents, pull requests, issues and organization projects, and read on metadata, checks, statuses and actions; nothing else.
+- No App **MAY** hold administration, of a repository or of the organization, nor workflows, secrets, environments, members or webhooks: each of these would let an agent change the guardrails, read the Actions secrets or widen its own access.
+- Only the operator changes an App's permissions, and the list in the configuration in the same step.
+- **Keys.** An App's private key exists only where it is used: root-only on an agent's host, and the coordinator's with mode `0600` in the workstation's key folder. A lost or exposed key is replaced by a new one on the App's page, never restored ([reissuable secrets](#reissuable-secrets)).
+- **The check:** `gh api apps/<app> --jq .permissions` shows what an App may do, and needs no key; it **MUST** equal the configuration's list for every App. An App's own token can't list the organization's installations (HTTP 403), which is what no administration looks like from inside.
+
+---
+
+<a id="access"></a>
+## 2. Access
+
+Where agents run their tools is in the [technical specification](./technical-specification.md#execution-environment). Proxmox pools, which bound what an identity can write to, are [there too](./technical-specification.md#proxmox-pools).
+
+### Who approves what
+
+An index of existing rules; the linked text is the rule. These standing approvals hold in an installation once its operator has adopted this specification; until then each action needs a [grant](#grants).
+
+| Action | Approved by | Rule |
+|---|---|---|
+| Tier 0 and Tier 2 work | Standing, within the resource class | [Access tiers](#access-tiers) |
+| Work on the sandbox host and its guests | Standing, except its replacement, firewall and secrets | [The sandbox host](#the-sandbox-host) |
+| Tier 1 reads as `agent-ro` | Standing | [Reads as `agent-ro`](#reads-as-agent-ro) |
+| Copying the repository and finished work to and from the agent VMs, as `agent` | Standing, with the operator's SSH key | [Copies to the agent VMs](#copies-to-the-agent-vms) |
+| Other Tier 1 reads | The operator, per session | [Grants](#grants) |
+| Tier 3 commands | The operator, per command | [Grants](#grants) |
+| sudo for `agent-rw` | The operator, naming hosts and hours | [Elevated access](#elevated-access) |
+| Merging a PR, pushing to `main` | The operator only | [Pull requests](./ai-pdlc-specification.md#merging) |
+| Creating a private repository in the organization, for a ticket | The operator, per repository | [Creating a repository](./ai-pdlc-specification.md#creating-a-repository) |
+| Changing an agent guardrail | The operator only | [AI-PDLC gates](./ai-pdlc-specification.md#in-the-loop) |
+| Changing how a secret is sourced or injected | The operator, in a decision record | [Secrets Manager integration](#secrets-manager-integration) |
+| Adding a key to the agents project | The operator, in a decision record | [Secrets Manager integration](#secrets-manager-integration) |
+| Creating a Bitwarden machine account | The operator | [Bootstrap push](../secrets/README.md#bootstrap-push) |
+
+### Access tiers
+
+A command's tier is the higher of the class of what it touches and the identity it runs as: a read that runs as a Tier 2 identity is Tier 2, and a read-only identity never lowers a command that touches a Tier 3 class.
+
+| | Tier 0 — Local | Tier 1 — Observe | Tier 2 — Bounded change | Tier 3 — Platform change |
+|---|---|---|---|---|
+| **Touches** | The repository, the toolbox, CI | Live systems, read only | Agent-owned resource classes only: the [agent sandbox](./technical-specification.md#agent-sandbox) ([its host](#the-sandbox-host), VM `1070`, and guest VMIDs `6000-6999` with their pools) and the `templates` pool on any node ([cloud templates](./technical-specification.md#cloud-template-lifecycle)) | Anything shared or in production: the `production`, `foundation` and `agent-hosts` pools, host configuration, DNS, firewalls, Secrets Manager, access and ACLs, sudo |
+| **Identity** | None | `agent-ro` (no sudo) and the per-node [Tier 1 Proxmox identity](#tier-1-proxmox-identity); other read-only, per-service scoped tokens | `agent-rw` inside the sandbox, and tokens scoped to one resource class (`template-builder`, `sandbox-operator`, `host-key-reader`, the inner `agent@pve`) | Operator credentials, root, write-capable platform tokens (for example `terraform@pve`), and `agent-rw` with [elevated access](#elevated-access) |
+| **Executes** | Agent | Agent | Agent | The agent after the operator approves the exact command, or the operator |
+| **Approval** | Standing | Standing for [reads as `agent-ro`](#reads-as-agent-ro); a Tier 1 [grant](#grants) for other identities | Standing within the resource class | A Tier 3 [grant](#grants) per command |
+| **Guardrail** | `allow` | No question for reads as `agent-ro`; for other identities `allow` inside a grant (session-scoped), otherwise `ask` | `allow` for the class's Make targets | `ask` or `deny` |
+| **Record** | Commit and CI | Results that matter in the work backlog; a grant, where one is needed, recorded before use | A run record in the work backlog | A run record in the work backlog with the command's output |
+
+### Reads as `agent-ro`
+
+Reads as `agent-ro` have the operator's standing approval, so that discovery costs as little as possible, and need no grant. They are logins with `scripts/agent-ssh agent-ro@<host>` on every host that has the account, and reads that use its Proxmox token or login, such as `make pve-read` and `make agent-access-sudo-report`. The account has no sudo, so the host's own permissions are the limit. These rules hold for every such read:
+
+- output **MUST NOT** contain secret values or private keys: do not read a file that may hold one, or remove the value on the host before it is printed
+- a read **MUST NOT** put noticeable load on a production service, for example by scanning, flooding or repeating heavy queries
+- host keys **MUST** be [checked strictly](#agent-access-requirements), through the jump host
+- a denied action **MUST NOT** be tried again by other means, such as another account, path or host
+- the login **MUST NOT** be used to go on to another host or account, to open a tunnel, or to change anything
+
+### The sandbox host
+
+All work on the agent sandbox host and its guests has the operator's standing approval: for the sandbox host (`testbed01`, VM `1070` on `node01`) and the guests on it, and for nothing else on that node:
+
+| On the sandbox host | Tier | Identity |
+|---|---|---|
+| Start, stop, snapshot, reset, read its SSH host key, compare its firewall | 2, standing | `sandbox-operator@pve` |
+| Converge it, and everything inside it | 2, standing | Its first login or `agent-rw`; `agent@pve` |
+| Replace it (`make sandbox-host-apply`) | 3 | `terraform@pve`, which can also change production VMs |
+| Change its outer firewall | 3, operator only | `terraform@pve` |
+| Store its secrets in `.env` or Secrets Manager | 3, operator only | The operator's |
+
+- An agent **MUST NOT** stop, reset or rebuild the host while another session's guest has time left. `sandbox-host-check SANDBOX_ARGS=--empty` shows it, and the rebuild starts with it (unchecked for a stop or a reset).
+- The agent guard doesn't ask for the host's rebuild, check, converge, host key, snapshot and reset. It refuses `sandbox-host-apply` (`tests/test_agent_guard.py`).
+- <a id="standing-sudo"></a>**Standing sudo.** `agent-rw` has sudo on this host for as long as it lives, and only there. This is the one exception to the 72 hours of [elevated access](#elevated-access). The [weekly patch test](./runbooks/test-proxmox-patches.md) needs root, and nothing but a rebuild could renew a grant that ended. Root there stays behind the outer firewall, which the host cannot change. `outer.agent_rw_standing_sudo` turns it off.
+
+### Copies to the agent VMs
+
+Where the agent VMs have no GitHub access of their own, sessions on the operator's workstation carry work to and from them, with the operator's standing approval. No grant is needed for what is listed here, and nothing else is covered:
+
+- **Login:** with the operator's own key, as `agent` on the agent VMs (`workbench01`, `workbench02`), with the host key [checked strictly](#agent-access-requirements). This is an exception to two rules there: agents use their own credentials, and they go through the jump host.
+- **Sending:** the newest `origin/main`, by the [runbook's commands](./runbooks/converge-agent-host.md#4-first-use), and then `scripts/toolbox make check`. The toolbox is rebuilt only if it warns that its image is stale. The commands reset the checkout, so a session **MUST** first look for uncommitted files and for commits that `main` lacks, and stop if it finds any.
+- **Fetching:** finished work, such as branches and drafts.
+- **Not covered:** other hosts or accounts, admin rights, starting or stopping the agent sessions, and their sign-in. The sessions' own configuration folder **MUST NOT** be read.
+- **End:** when the agent VMs have their own GitHub access, or when the operator says so.
+
+### Grants
+
+A grant is the operator's permission, in the operator's own words, quoted verbatim. Tier 3 commands need one, and so do Tier 1 reads with an identity other than `agent-ro`. Both use the same form:
+
+- **Holder:** exactly one session, the one the operator is speaking to unless the operator names another.
+- **Scope:** for Tier 1, the [Tier 1 catalog](#tier-1-catalog), whole or limited to named hosts (for example "Tier 1 for this session" or "Tier 1 on node02"); for Tier 3, the exact command, or for [elevated access](#elevated-access) the hosts and duration.
+- **Expiry:** for Tier 1, the end of the session or an earlier end the operator states; for a Tier 3 command, one execution; for elevated access, the stated duration.
+- **Record:** the quoted words, holder, scope, and expiry are written to the work backlog or the coordination record before the grant is used.
+
+A grant **MAY** be given at any point in a session. A coordinating session **MAY** relay a grant to one named session, verbatim; a relayed grant without the operator's quoted words is invalid. A grant **MUST NOT** be widened, carried over to another session, or, beyond the standing approval for [reads as `agent-ro`](#reads-as-agent-ro), persisted as `allow` rules in `.claude/settings.json` or `.claude/settings.local.json`. In Claude Code a Tier 1 grant is applied as session-scoped allow rules (such as `--allowedTools`) or as per-prompt approval, and the `ask` rules and the agent guard's questions remain the default when no grant exists. An allow rule may not silence a question from the guard; then each read is approved at its prompt. Without a grant, the agent queues the action as a `DISCOVER` item or a Tier 3 backlog step ([AI-PDLC](./ai-pdlc-specification.md#in-the-loop)).
+
+### Grants by PR approval
+
+This section says when a PR approval counts as a Tier 3 [grant](#grants).
+
+**Not in force until a reviewed change to this section says so.** Until then, no PR approval is a grant. It can come into force only when every session other than the operator writes on GitHub under an identity of its own, so that an approving review from the operator's account can only be the operator's. Its conditions:
+
+- the changes are tracked in [tickets](./ai-pdlc-specification.md#tickets);
+- agents open PRs under their own GitHub identity, because GitHub does not let an author approve their own PR;
+- agents cannot approve or merge as the operator;
+- `main` is protected, so that an agent can't merge its own request. Whether the rule may come into force without that protection is the operator's decision;
+- sessions on the operator's workstation don't write as the operator.
+
+An installation records the state of each condition in its private records.
+
+Once it is in force:
+
+- **What the PR names.** Its description has a section titled "Tier 3 command for approval" with exactly one command in full, its target hosts, the one session that will run it, and where it runs: a session on the operator's workstation, or another host the operator has named.
+- **What counts.** Only an approving review that the operator submits on that PR. A merge, a comment, a label, a ticket's status or an automated approval is not a grant.
+- **What it covers.** That command, exactly as written, run once by that session. A failed or interrupted run uses the approval up. Anything else needs its own grant, including a retry, a changed argument or host, the plan or check-mode run before it, and a rollback.
+- **When it lapses.** 24 hours after the approving review is submitted. The run **MUST** start before then; after that it needs a new approval.
+- **What voids it.** Any commit pushed to the PR, or any edit to its description, after the approval and before the run. The session **MUST** check for both, and that the approval has not lapsed, immediately before it runs the command.
+- **What it never does.** It is not a Tier 1 grant or [elevated access](#elevated-access), and it does not replace a guardrail, such as a `deny` rule or a confirmation typed at a terminal.
+- **Order.** If the command depends on changes in the PR, it runs only after the operator has merged them.
+- **Record.** Before the run, the session records the link to the approval, the command as approved, the approved commit and its own name; these stand in for the operator's quoted words. The command's output is recorded afterwards.
+
+### Tier 1 catalog
+
+For `agent-ro`, this table is guidance: it shows what is known to work, and other [reads as `agent-ro`](#reads-as-agent-ro) need no entry. For every other identity it is a limit: a Tier 1 grant covers only these commands, and adding an entry is a reviewed change to this table. An installation marks each entry **pending** until its condition is met; until then it is classified by the rule above.
+
+| Host class | Command | Identity |
+|---|---|---|
+| Jump hosts (`bastion01`, `bastion02`) | `scripts/agent-ssh agent-ro@bastion01.lab.example.net '<command>'`, for example with `dig @<server> <name>`, `ping -c <n> <address>`, or `ip neigh` | `agent-ro` |
+| Managed Linux hosts, through a jump host | `scripts/agent-ssh agent-ro@<host>.lab.example.net '<command>'` with commands that need no sudo, such as `lsblk`, `findmnt`, `df`, `ss -tln`, `systemctl status <unit>`, `journalctl -u <unit>` (where readable), `cat` of world-readable files | `agent-ro`, where the `agent_access` role is applied |
+| Proxmox nodes (API) | Read-only API reads: storage, VM lists, and configuration, the API form of `pvesh get`: `make pve-read PVE_READ_ARGS='<node> <path>'`, for example `/cluster/resources`, `/nodes/<node>/storage`, `/nodes/<node>/qemu` | [Tier 1 Proxmox identity](#tier-1-proxmox-identity), where it is applied and its secret stored |
+| OPNsense (API) | `make ansible-validate-opnsense` | A read-only OPNsense API user |
+| Proxmox, private Terraform root | `make tf-plan-private` | A read-only plan identity; with a token that can write, the plan is Tier 3 by identity |
+| Converged hosts | `make ansible-check` | `agent-ro`; with Ansible's login it is Tier 3 by identity |
+
+Read-only commands that run as a Tier 2 identity, such as `make template-list`, `make template-plan`, `make template-pending`, `make sandbox-list`, and `make pve-host-key` (the `host-key-reader` token, [held like a Tier 2 credential](#proxmox-api-identities)), are Tier 2 by the rule above and need no grant.
+
+### Elevated access
+
+Time-bound elevated access, such as passwordless sudo for `agent-rw` or the temporary root key seeded by `make agent-access-seed`, is an explicit Tier 3 grant, for at most 72 hours:
+
+- the grant names the hosts and a duration of at most 72 hours, with one exception, [the sandbox host](#standing-sudo);
+- the expiry **MUST** be persistent: it is enforced on the host and survives a reboot (the `agent_access` role's expiry timer), and the expiry time is recorded in the work backlog;
+- renewal **SHOULD NOT** depend on a grant that may have lapsed; `make agent-access-sudo-grant` renews `agent-rw` sudo over the operator's own login on the Proxmox nodes and the jump host, and through Ansible, with Ansible's login, on VMs ([Granting sudo](../orchestration/ansible/roles/agent_access/README.md#granting-sudo)). The agent VMs never get it;
+- a grant on a VM that holds the LDAP directory reaches the whole directory: root there can read and change every person's account in it, not only that host. The command says so before it runs, and the operator decides at each grant.
+
+How to grant, renew and revoke it is in the [`agent_access` README](../orchestration/ansible/roles/agent_access/README.md#granting-sudo).
+
+### Agent access requirements
+
+- agent credentials **MUST** be distinct from operator and automation credentials, least-privilege, and revocable independently; the one exception is [copies to the agent VMs](#copies-to-the-agent-vms)
+- agent SSH access **MUST** use two local accounts, each with its own key and a UID/GID reserved by an LDAP placeholder (the configuration's `metadata/config/shared/defaults/agent-access.yaml`; an installation's jump hosts and key sources in its `metadata/config/private/agent-access.yaml`): `agent-ro` for Tier 1, which **MUST NOT** have sudo, and `agent-rw` for Tiers 2–3, whose passwordless sudo **MUST** be an [elevated-access](#elevated-access) grant, except on [the sandbox host](#standing-sudo); downstream hosts **MUST** accept both keys only from the agent jump hosts
+- `agent-ro` may read system logs, through the groups `systemd-journal` and `adm` where a host has them. These are its only groups. Logs can hold names, addresses, and whatever a program writes by mistake, so a program that logs a secret is a defect to fix at the source
+- the agents' public keys are kept in the configuration's `agent-access.yaml`, each with the date it is to be replaced, and hosts accept exactly those. The date is tracked there, not enforced on each host; `make check` warns from 14 days before
+- <a id="agent-jump-hosts"></a>there are two agent jump hosts (`bastion01` and `bastion02`), and agents use whichever is up. No other host is a jump host, and agents get no direct SSH path around them, except for [copies to the agent VMs](#copies-to-the-agent-vms). The tooling takes several jump hosts in the order to try them (`agent_access_jump_hosts` in `agent-access.yaml`), and every hop uses the first one whose SSH port answers (`scripts/agent-jump`). A jump host is used only once its host key is pinned and its name and address are in `agent-access.yaml`
+- agent and agent-access SSH connections **MUST** check host keys strictly against the configuration's `metadata/config/private/ssh/known_hosts`; a changed host key **MUST** be verified out of band before that file is updated. A host key is verified by the path that built the host:
+  - hosts built by automation (for example template build VMs and sandbox guests) are pinned by their tooling, which reads the key from the guest; no manual check is needed;
+  - for other Proxmox VMs, `scripts/pve-host-key` (`make pve-host-key`) is the check: it reads the key through the QEMU guest agent over the TLS-pinned API, refuses to overwrite a different pinned key without `--replace`, and pins only the IP addresses the guest itself reports;
+  - any other host (hypervisors, appliances, hosts without a guest agent) is verified from its console by comparing fingerprints;
+  - a key that has not been verified by one of these paths **MUST NOT** be pinned or used by any path that feeds automation
+- agents **MUST NOT** read the root `.env`, runtime key material, Terraform state, `terraform.tfvars`, or saved Terraform plan files (`*.tfplan`), which can contain secret inputs and prior state; credentials are injected at runtime
+- client-side guardrails such as [`.claude/settings.json`](../.claude/settings.json) and [`.github/hooks/agent-guard.json`](../.github/hooks/agent-guard.json) deny or prompt for Tier 3 commands but are **not** a security boundary; credential scope is the boundary
+- [`scripts/agent-guard`](../scripts/agent-guard) decides by what a command runs, not by the words in it:
+  - it refuses Tier 3 applies, reads of protected files, merging a PR or turning on auto-merge, every push that can reach `main`, and a force push other than `--force-with-lease`
+  - it asks before a login, Ansible run, Make target or script that reaches a live host or uses operator access, and whenever it can't see the real command or target
+  - it gives no answer for local work, [sandbox](./technical-specification.md#agent-sandbox) guests (`sbx-*`) and [reads as `agent-ro`](#reads-as-agent-ro), so the other rules decide
+  - it asks for a Make target it does not know when the target's name or recipe reaches a live host
+  - on Copilot surfaces a question becomes a refusal, because not every one of them can ask
+- Per-surface guardrails and tier ceilings:
+
+  | Agent surface | Guardrail | Tier ceiling |
+  |---|---|---|
+  | Claude Code | `.claude/settings.json`, managed settings, and the `PreToolUse` agent guard | Tiers 0–3 as individually approved |
+  | Copilot cloud agent | Runner isolation, no secrets, and `.github/hooks/agent-guard.json` | Tier 0 |
+  | Copilot CLI | `.github/hooks/agent-guard.json`; verify the logged payload before enabling enforcement | Tier 0 until the logged check passes; Claude-equivalent tiers after |
+  | VS Code agent mode | Preview hook in `.github/hooks/agent-guard.json`; requires a trusted folder and hooks enabled | Tier 0 until the logged check passes |
+  | JetBrains and other clients | No known pre-tool hook | Tier 0 |
+
+  Any agent surface without a pre-tool hook is limited to Tier 0.
+
+---
+
+<a id="secrets"></a>
+## 3. Secrets
+
+### Handling
+
+- Non-secret configuration, topology, and defaults stay in Git.
+- Plaintext secrets **MUST NOT** be committed.
+- **Bitwarden Secrets Manager** is the source for unattended automation.
+- A local **Vault** (HashiCorp Vault or OpenBao) is planned as a later phase, for per-machine identities and short-lived access.
+- `sops` + `age` or **Ansible Vault** **MAY** still be used for temporary encrypted bootstrap material when a vault-backed workflow is not yet available.
+- Local `.env` files remain operator-local and gitignored.
+
+### Reissuable secrets
+
+- **Recreated, not stored.** Where the issuer makes a new secret at no cost and the old one can be revoked (GitHub App keys, API tokens, the agents' SSH keys, machine tokens), the secret **MUST** exist only where it is used. A lost one **MUST** be replaced, never restored: each stored copy would only be one more place to leak from. A workstation's machine token for the secrets manager that reads every secret, as with a single project, would also hand any such copy to every session there.
+- **Stored.** Secrets that can't be reissued **MUST** be kept in the secrets manager and in the installation's offline copy: root passwords of physical devices, recovery codes, encryption keys of backups, and a CA's private key.
+
+### Leakage prevention
+
+The repository baseline for secret leakage prevention is intentionally shared between local development and CI.
+
+Implementation expectations:
+
+- use a repository-local gitleaks configuration as the single policy source for local and CI scanning
+- enforce local commit-time scanning through pre-commit hooks
+- enforce CI scanning on both `push` and `pull_request` events
+- run CI scans against full reachable git history before public release readiness checks
+- fail CI on findings and publish SARIF results for security visibility: as a workflow artifact always, and to GitHub code scanning when it is enabled for the repository (public, or private with GitHub Advanced Security); an unavailable code-scanning upload must not mask the scan result
+- keep scan output redacted and avoid printing raw secret values in CI logs
+
+Operational notes:
+
+- local hook and CI behavior must remain aligned so developers see failures before review
+- repository examples such as `.env.example` and `terraform.tfvars.example` remain non-secret templates
+- operator secret resolution uses protected local inputs and Bitwarden Secrets Manager
+
+Operator guidance:
+
+- do not pass secrets directly on command lines when a file or environment reference is available
+- use protected runtime inputs for machine-account tokens
+- remove synthetic test artifacts immediately after validating controls
+
+The controls in place are described in [`secrets/README.md`](../secrets/README.md#automated-leak-prevention-controls).
+
+### Secrets Manager integration
+
+For unattended automation, the intended secret source is Bitwarden Secrets Manager with a scoped machine account and a `BWS_ACCESS_TOKEN`. The machine-account token **MAY** be stored in the repo root `.env` (mode `0600`, gitignored) as an accepted risk that the operator records; a value injected at runtime takes precedence. The token **MUST NOT** be committed to Git, passed in command arguments, or logged. The target model has separate read-only and read-write identities that limit blast radius, and autonomous rotation.
+
+Secrets Manager push and retrieval helpers use a project ID and a key catalog. The Podman secrets role retrieves keys on the Ansible controller; see its [role documentation](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md). The toolbox includes `bws` and the SDK for those paths. See [`../secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager) for usage.
+
+Secret sourcing:
+
+- Secret sources **MUST** be platform-agnostic: each source works on every host that runs the tooling (operator workstations, the jump hosts, and scheduled contexts), supports unattended refresh, and does not depend on an OS-specific credential store.
+- Any change to how a secret is sourced or injected **MUST** be an operator decision recorded in the installation's decision records before it is implemented. The record **MUST** argue from concrete deltas: which secrets and hosts change, what each host can then read or write, and what risk is added or removed. Agents **MUST NOT** change sourcing or injection on their own initiative.
+
+Changes to the root `.env`:
+
+- Changes the operator applies to `.env` **MUST** be delivered as a script, never as instructions to edit the file by hand. The script **MUST** back up `.env` first (mode `0600`), print variable names only (never values), prompt with hidden input for tokens, and be safe to re-run.
+- Recurring operations (copying values from a file, renaming variables, filling missing values from Secrets Manager) **SHOULD** use a reviewed repository tool rather than a one-off script. That tool is `scripts/env-set` (`make env-set`; usage in [`secrets/README.md`](../secrets/README.md#changing-env)).
+
+Keys and accounts:
+
+- Use one Secrets Manager secret per sensitive value. The key is the **exact, case-sensitive environment variable name** consumed by the relevant workflow.
+- Avoid duplicate keys, restrict each machine account to the required projects, and never create secret keys that could alter shell or program behavior (for example `PATH` or `LD_PRELOAD`).
+
+While the stored token can write, a leak of `.env` exposes the whole project, survives rotation of individual secrets until the token is revoked, and allows secrets to be changed. So keep `.env` at mode `0600`, set an expiry on the token, and revoke it immediately if `.env` may have been exposed.
+
+### Secret references
+
+`metadata/config/shared/secrets-manager-catalog.yaml` lists exact, case-sensitive Secrets Manager keys corresponding to consumer environment variables. The push and retrieval helpers use this catalog.
+
+Keep secret values and machine access tokens out of metadata and Git. See [`../secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager) for lookup behavior and operator guidance.
+
+### Per-node variable names
+
+Environment variable and Secrets Manager key names that repeat per node or per host **MUST** put the type first (the service or identity, then the kind of value) and the unique part (node or host name) last, for example `TERRAFORM_TOKEN_SECRET_NODE02` or `AGENT_RO_TOKEN_ID_NODE01`, so that related names sort together. Lists of such names (the catalog, `.env.example`, the `Makefile`) **SHOULD** be ordered by type, then node.
+
+### SSH key handling
+
+- Private keys **MUST NOT** be stored in user home directories.
+- Private keys for repo-driven automation are materialized only under `secrets/runtime/` (or a non-home explicit override path).
+- Runtime key files are gitignored and must remain untracked.
+- All Ansible CLI invocations should explicitly pass `--private-key "$ANSIBLE_PRIVATE_KEY_FILE"`.
+- Template creation must explicitly pass `--sshkey "$TEMPLATE_SSHKEY"`.
+- Public keys written by template workflows on managed Proxmox hosts are allowed for future access bootstrapping.
+
+### Classes of secret
+
+Names only; the exact key names are in the configuration's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`). Unless a row says otherwise, a secret's source is Bitwarden Secrets Manager; it is also in the root `.env` on the operator's workstation and in the toolbox, which copies `.env` when it is created; and only the operator may read it. Agents get values only injected at runtime, and may not read `.env` or key files ([rule](#agent-access-requirements)).
+
+| Class | Names | Differences and extra copies | How it is replaced |
+|---|---|---|---|
+| Bitwarden machine token | `BWS_ACCESS_TOKEN` | Not in Bitwarden | Revoke at once if `.env` may be exposed |
+| Cloudflare DNS credentials | `CLOUDFLARE_EMAIL`, `CLOUDFLARE_TOKEN` | — | — |
+| Internal DNS update key | `INTERNAL_DNS_KEY_SECRET` | Also on the primary DNS server, readable by root and `named` | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
+| OPNsense API credentials | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | — | — |
+| Ansible key | `ANSIBLE_PRIVATE_KEY_B64` | Also a key file under `secrets/runtime/`; the public half is on every VM that Terraform builds | — |
+| Agent SSH keys | `AGENT_RO_SSH_PRIVATE_KEY_B64`, `AGENT_RW_SSH_PRIVATE_KEY_B64` | Also key files under `secrets/runtime/` | Before the date recorded with each key |
+| Agent Proxmox tokens | `AGENT_RO_TOKEN_SECRET_*`, `SANDBOX_TOKEN_SECRET` | New ones are in `secrets/runtime/proxmox-tokens/` until stored | [Token rotation](./agent-sandbox.md#token-rotation) |
+| Other Proxmox tokens | `TEMPLATE_BUILDER_TOKEN_SECRET_*`, `SANDBOX_OPERATOR_TOKEN_SECRET_*`, `HOST_KEY_READER_TOKEN_SECRET_*`, `TERRAFORM_TOKEN_SECRET_*` | As above | [Token rotation](./agent-sandbox.md#token-rotation) |
+| Directory passwords | `LDAP_ADMIN_PASSWORD`, `LDAP_READER_PASSWORD`, `LDAP_BIND_PASSWORD` | The reader's password also on the directory servers, for replication | — |
+| People's password hashes | — | In the directory and its backups only, not in Bitwarden or `.env` | Each person's password |
+| Host passwords | — | `root` on physical devices and the firewalls; VMs have none. Kept by the operator outside the repository, and never in Secrets Manager, Vault, `.env` or Git | — |
+| Container secrets | Per service | Root-owned files, mode `0600`, on the Podman host ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)) | Change it in Bitwarden, then converge |
+| TLS private keys | — | Not in Bitwarden: made where `cert_get_put` runs, with copies there and on the server | [Certificates](./technical-specification.md#certificates) |
+| Terraform state, variables and saved plans | — | Not in Bitwarden. Local files that can contain secret inputs | — |
+| Synology service credentials | — | Protected input: operator-local environment or Ansible variables | — |
+| Argo CD and Rundeck tokens | `ARGOCD_AUTH_TOKEN`, `RD_TOKEN` | — | — |
+| Kubernetes bootstrap material | Cluster-specific | Encrypted bootstrap secret or vault-backed store | — |
+| Container registry credentials | Registry-specific | Secrets Manager or a runtime secret backend | — |
+| Agent VM credentials | One Bitwarden token, GitHub App key, agent login and notes key per VM | Kept out of the shared Bitwarden projects, per VM | Cutting off one VM revokes only its own |
+
+Which secrets an agent VM may hold, and which it never may, is an operator decision in the installation's records.
+
+### What never enters the repository
+
+- secret values, in any file ([handling](#handling))
+- the Bitwarden machine token ([rule](#secrets-manager-integration))
+- `.env`, key files under `secrets/runtime/`, Terraform state, `terraform.tfvars` and saved plans
+
+Public keys, SSH host keys, CA certificates, token IDs and key names are not secrets and may be in Git.
+
+---
+
+## 4. When something fails
+
+The access each failure leaves. An installation records its own state, and what it lacks, in its private records.
+
+| Failure | What still works | What does not |
+|---|---|---|
+| **LDAP is down** | Local accounts: Ansible's login (Ansible only), `agent-ro`, `agent-rw`. Hosts look in their local files first. | Personal LDAP logins. |
+| **A VM's SSH or network is down** | From its node: the guest agent, then its disk on another VM ([runbook](./runbooks/vm-without-ssh.md)), then a rebuild | Everything over SSH. |
+| **A node can't be reached either** | `root` at its own console, with its password | Its VMs. |
+| **Every jump host is down** | Ansible from the operator's workstation, with Ansible's login | All agent SSH: there is no path around the jump hosts. |
+| **`agent-rw`'s sudo has ended** | Its login. The operator [grants it again](../orchestration/ansible/roles/agent_access/README.md#granting-sudo), on VMs through Ansible. | Root work by agents until then. |
+| **Secrets Manager is unavailable** | The workstation works from `.env`. | Fetching, storing and rotating secrets. Container deployments stop, unless each value is set in the environment. |
+| **The operator's workstation is lost** | The secrets in Bitwarden. A new workstation starts from the [bootstrap path](./bootstrap-order.md#path-1-build-from-scratch). | Production changes that run only from that workstation, and whatever has no copy elsewhere. |
+| **`.env` may be exposed** | — | Revoke the Bitwarden token at once, then replace every value in it. |
+
+---
+
+## 5. Publishing
+
+The core and the example configuration are public; an installation's configuration is not ([data specification](./data-specification.md#publication)). Before a repository is made public, and for everything it publishes later:
+
+- **The scan.** `make publication-check` finds the installation's names, addresses, MAC addresses, accounts, keys, password hashes and dated quotes in every file that would be published, from values it reads out of the private configuration. A finding **MUST** be removed, or accepted by the operator in a pull request. `gitleaks` scans for secrets in CI and before each commit.
+- **The review.** A person reads what the scan can't judge: habits, weaknesses, undated quotes, and whether each file's side is right. The commit data, tickets and pull requests of a repository are read before it is published.
+- **Open weaknesses MUST NOT be published.** They stay in the installation's private records until they are closed.
+
+### Guard rules for two repositories
+
+The agent guard reads the commands in the repository it runs in, but work spans the core and a configuration:
+
+- the guard **MUST** treat a command as reaching a live system when it does so through either repository: a Make target of the core run with a configuration, or a script of the configuration;
+- protected paths (runtime keys, `.env`, Terraform state and plans) **MUST** be refused in the configuration's tree as in the core's;
+- the guard's rules and settings are the operator's to change in both repositories, never an agent's.

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""ProxyCommand for agent SSH: reach HOST:PORT through the first agent jump host that answers.
+
+  agent-jump -F CONFIG HOST PORT USER
+  agent-jump --identity KEY --known-hosts FILE HOST PORT USER
+
+The jump hosts are those in agent-access.yaml, tried in their order
+(docs/access-specification.md#agent-jump-hosts: agents use whichever is up).
+A jump host counts as up when its SSH port accepts a connection within a few
+seconds. A jump host whose name does not resolve, as while DNS is down, is
+tried at its address from agent_access_jump_addresses, if one is set; ssh then
+checks its host key under the name (HostKeyAlias), as pinned. Only that check falls through to the next one; once ssh runs, this
+process is ssh, so a session that fails later is never retried elsewhere.
+
+With -F, ssh takes everything else from that configuration (agent_ssh_config,
+through scripts/agent-ssh). With --identity and --known-hosts, as Ansible's
+ProxyCommand, it uses that key alone and only the pinned host keys.
+
+Only the standard library is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import sys
+
+from agent_access_config import jump_addresses, jump_hosts, read_mappings
+from checkout_paths import tree
+
+ACCESS = tree() / "metadata/config/private/agent-access.yaml"
+SSH_PORT = 22
+PROBE_SECONDS = 5
+
+
+def reachable(host: str, port: int = SSH_PORT, timeout: float = PROBE_SECONDS) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def resolves(host: str) -> bool:
+    try:
+        socket.getaddrinfo(host, SSH_PORT, type=socket.SOCK_STREAM)
+        return True
+    except OSError:
+        return False
+
+
+def ssh_argv(args: argparse.Namespace, jump: str, address: str | None = None) -> list[str]:
+    via = ["-o", f"HostName={address}", "-o", f"HostKeyAlias={jump}"] if address else []
+    if args.config:
+        options = ["-F", args.config]
+    else:
+        options = ["-i", args.identity, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+                   "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={args.known_hosts}",
+                   "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no"]
+    return ["ssh", *options, *via, "-W", f"{args.host}:{args.port}", f"{args.user}@{jump}"]
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="agent-jump", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-F", dest="config", help="ssh configuration for the hop")
+    parser.add_argument("--identity", help="the key for the jump host login")
+    parser.add_argument("--known-hosts", help="pinned host keys")
+    parser.add_argument("host")
+    parser.add_argument("port")
+    parser.add_argument("user")
+    args = parser.parse_args(argv)
+    if bool(args.config) == bool(args.identity or args.known_hosts) or (args.identity and not args.known_hosts) \
+            or (args.known_hosts and not args.identity):
+        parser.error("give -F CONFIG, or --identity KEY with --known-hosts FILE")
+    try:
+        access = read_mappings(ACCESS.read_text())
+        jumps = jump_hosts(access)
+        addresses = jump_addresses(access, jumps)
+    except (OSError, ValueError) as exc:
+        print(f"agent-jump: {exc}", file=sys.stderr)
+        return 255
+    for jump in jumps:
+        address = None
+        if jump in addresses and not resolves(jump):
+            address = addresses[jump]
+            print(f"agent-jump: {jump} does not resolve; trying its configured address {address}", file=sys.stderr)
+        if reachable(address or jump):
+            os.execvp("ssh", ssh_argv(args, jump, address))
+        print(f"agent-jump: {jump} does not answer on port {SSH_PORT}",
+              file=sys.stderr)
+    print(f"agent-jump: no jump host answers: {', '.join(jumps)}", file=sys.stderr)
+    return 255
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

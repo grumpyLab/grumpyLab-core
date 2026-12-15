@@ -1,0 +1,17 @@
+[Unit]
+Description=Reference whoami service for Podman quadlet validation
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=docker.io/traefik/whoami:v1.11.0
+ContainerName=whoami
+PublishPort=8088:80
+Environment=TZ=UTC
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,146 @@
+---
+- name: Require a supported OS family
+  ansible.builtin.assert:
+    that: ansible_facts.os_family in common_baseline_family
+    fail_msg: >-
+      common_baseline supports {{ common_baseline_family.keys() | join(', ') }};
+      {{ inventory_hostname }} is {{ ansible_facts.os_family }}.
+    quiet: true
+
+- name: Select OS family settings
+  ansible.builtin.set_fact:
+    common_baseline_os: "{{ common_baseline_family[ansible_facts.os_family] }}"
+
+- name: Build the package lists for this OS family
+  ansible.builtin.set_fact:
+    # Unmapped names as they are, plus mapped names with null (dropped) removed.
+    common_baseline_install: >-
+      {{ (common_baseline_packages | reject('in', _names) | list)
+         + (common_baseline_packages | select('in', _names) | map('extract', _names) | select | list) }}
+    common_baseline_remove: >-
+      {{ (common_remove_packages | reject('in', _names) | list)
+         + (common_remove_packages | select('in', _names) | map('extract', _names) | select | list) }}
+  vars:
+    _release: "{{ ansible_facts.distribution | default('') }}-{{ ansible_facts.distribution_major_version | default('') }}"
+    _names: >-
+      {{ common_baseline_os.package_names
+         | combine(common_baseline_release_package_names[_release] | default({})) }}
+
+# In check mode packages installed below are not installed, so their config files
+# and units do not exist yet; tasks that need them are skipped for packages
+# that check mode would install.
+- name: Read installed packages (check mode)
+  ansible.builtin.package_facts:
+  when: ansible_check_mode
+
+- name: Install baseline packages
+  ansible.builtin.package:
+    name: "{{ common_baseline_install }}"
+    state: present
+  when: common_baseline_install | length > 0
+
+- name: Remove legacy packages
+  ansible.builtin.package:
+    name: "{{ common_baseline_remove }}"
+    state: absent
+  when: common_baseline_remove | length > 0
+
+- name: Install the repositories that provide sshguard
+  ansible.builtin.package:
+    name: "{{ common_baseline_os.sshguard_repo_packages }}"
+    state: present
+  when:
+    - common_baseline_manage_sshguard
+    - common_baseline_os.sshguard_repo_packages | length > 0
+
+- name: Install sshguard
+  ansible.builtin.package:
+    name: sshguard
+    state: present
+  when:
+    - common_baseline_manage_sshguard
+    # Check mode: the repository package (EPEL) is not installed yet.
+    - >-
+      not ansible_check_mode or
+      (common_baseline_os.sshguard_repo_packages | difference(ansible_facts.packages | default({}) | list) | length == 0)
+
+- name: Ensure the sshguard whitelist directory exists
+  ansible.builtin.file:
+    path: "{{ common_baseline_sshguard_whitelist_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: common_baseline_manage_sshguard
+
+- name: Deploy sshguard whitelist
+  ansible.builtin.template:
+    src: sshguard-whitelist.j2
+    dest: "{{ common_baseline_sshguard_whitelist_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: common_baseline_manage_sshguard
+  notify: Restart sshguard
+
+- name: Point sshguard at the whitelist
+  ansible.builtin.lineinfile:
+    path: "{{ common_baseline_os.sshguard_conf }}"
+    regexp: '^#?\s*WHITELIST_FILE='
+    line: "WHITELIST_FILE={{ common_baseline_sshguard_whitelist_path }}"
+  when:
+    - common_baseline_manage_sshguard
+    - not ansible_check_mode or 'sshguard' in ansible_facts.packages | default({})
+  notify: Restart sshguard
+
+- name: Ensure sshguard service is enabled
+  ansible.builtin.service:
+    name: sshguard
+    state: started
+    enabled: true
+  when:
+    - common_baseline_manage_sshguard
+    - not ansible_check_mode or 'sshguard' in ansible_facts.packages | default({})
+
+- name: Set timezone
+  community.general.timezone:
+    name: "{{ timezone_name }}"
+  when: timezone_name is defined
+
+- name: Install automatic updates
+  ansible.builtin.package:
+    name: "{{ common_baseline_os.auto_update_packages }}"
+    state: present
+  when:
+    - common_baseline_manage_unattended_upgrades
+    - common_baseline_os.auto_update_packages | length > 0
+
+- name: Configure automatic updates
+  community.general.ini_file:
+    path: "{{ common_baseline_auto_update_config_path }}"
+    section: commands
+    option: "{{ item.key }}"
+    value: "{{ item.value }}"
+    mode: "0644"
+  loop: "{{ common_baseline_os.auto_update_config | dict2items }}"
+  when:
+    - common_baseline_manage_unattended_upgrades
+    - not ansible_check_mode or (common_baseline_os.auto_update_packages | difference(ansible_facts.packages | default({}) | list) | length == 0)
+
+- name: Enable automatic update timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: "{{ common_baseline_os.auto_update_timers }}"
+  when:
+    - common_baseline_manage_unattended_upgrades
+    - not ansible_check_mode or (common_baseline_os.auto_update_packages | difference(ansible_facts.packages | default({}) | list) | length == 0)
+
+- name: Exempt the jump hosts from sshd's per-source penalties
+  ansible.builtin.include_tasks: ssh-penalties.yml
+  when: common_baseline_ssh_penalty_exempt | length > 0
+
+- name: Install and enable the at job scheduler
+  ansible.builtin.include_tasks: scheduler.yml
+  when: common_baseline_manage_at

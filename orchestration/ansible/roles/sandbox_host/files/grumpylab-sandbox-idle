@@ -1,0 +1,177 @@
+#!/usr/bin/python3
+"""Shut this sandbox host down when nobody has used it for a while.
+
+  grumpylab-sandbox-idle           shut down if the host is idle
+  grumpylab-sandbox-idle --dry-run say what would happen, change nothing
+  grumpylab-sandbox-idle reopen    remove the port block, unless the host is going down
+
+Run by grumpylab-sandbox-idle.timer. The rules are in grumpyLab's
+docs/technical-specification.md#agent-sandbox, the settings in
+/etc/grumpylab/sandbox-idle.json. Installed by the sandbox_host Ansible role.
+
+In use means: a sandbox guest has time left, a Proxmox VE task or another VM (a
+template job) runs, or someone is logged in or connected. The host is idle when
+none of that was true for `shutdown_minutes`.
+
+A command may arrive at any moment. So before the last check this closes the SSH
+and API ports to new connections. Whoever got in before is seen by that check,
+and the host stays up. Whoever comes later is refused, and scripts/sandbox_host.py
+waits and starts the host again. When anything here fails, the host stays up.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+SETTINGS = "/etc/grumpylab/sandbox-idle.json"
+API_LOG = "/var/log/pveproxy/access.log"  # pveproxy writes a line for each request
+PORTS = "22,8006"
+BLOCK = ["INPUT", "-p", "tcp", "-m", "multiport", "--dports", PORTS, "--syn", "-j", "REJECT", "--reject-with", "tcp-reset"]
+# Time for a request that was let in to show up in the checks.
+SETTLE_SECONDS = 3
+STOP_SECONDS = 60
+
+
+def run(*argv):
+    return subprocess.run(argv, check=True, capture_output=True, text=True, timeout=120).stdout
+
+
+def pvesh(path, *options):
+    return json.loads(run("pvesh", "get", path, "--output-format", "json", *options))
+
+
+def expiry(vm):
+    """When a guest expires, from its `expires-<YYYYMMDD>t<HHMM>z` tag (scripts/sandbox_vms.py writes it)."""
+    for tag in vm.get("tags", "").replace(",", ";").split(";"):
+        if tag.strip().startswith("expires-"):
+            try:
+                when = datetime.strptime(tag.strip()[len("expires-"):], "%Y%m%dt%H%Mz")
+            except ValueError:
+                return None
+            return when.replace(tzinfo=timezone.utc).timestamp()
+    return None
+
+
+def read_state(node):
+    """Everything the decision needs. Any failure here raises, and the host stays up."""
+    sessions = json.loads(run("loginctl", "list-sessions", "--json=short") or "[]")
+    logins = subprocess.run(["journalctl", "-t", "sshd", "-t", "sshd-session", "-g", "^Accepted ", "-n", "1",
+                             "-o", "json", "--no-pager", "-q"], capture_output=True, text=True, timeout=120).stdout.strip()
+    return {
+        "vms": pvesh(f"/nodes/{node}/qemu"),
+        "tasks": [t for t in pvesh(f"/nodes/{node}/tasks", "--source", "active") if not t.get("endtime")],
+        "sessions": [s for s in sessions if str(s.get("class", "user")).startswith("user")],
+        # Every state but listening: a connection that closed a moment ago counts too.
+        "connections": [line for line in run("ss", "-Htan", "( sport = :22 or sport = :8006 )").splitlines()
+                        if not line.startswith("LISTEN")],
+        "last_login": int(json.loads(logins)["__REALTIME_TIMESTAMP"]) / 1e6 if logins else 0,
+        "last_request": os.path.getmtime(API_LOG) if os.path.exists(API_LOG) else 0,
+        "boot": time.time() - float(open("/proc/uptime").read().split()[0]),
+    }
+
+
+def is_guest(vm, settings):
+    tags = vm.get("tags", "").replace(",", ";").split(";")
+    return settings["vmid_start"] <= int(vm["vmid"]) <= settings["vmid_end"] and "sandbox" in tags
+
+
+def in_use(state, settings, now):
+    """Why the host must stay up; an empty list means it is idle."""
+    reasons, last = [], {"boot": state["boot"], "login": state["last_login"], "API request": state["last_request"]}
+    for vm in state["vms"]:
+        if vm.get("template"):
+            continue
+        name = vm.get("name") or vm["vmid"]
+        if is_guest(vm, settings):
+            expires = expiry(vm)
+            if expires and expires > now:
+                reasons.append(f"{name} has time left")
+            elif expires:
+                last[f"expiry of {name}"] = expires
+        elif vm.get("status") == "running" and vm.get("uptime", 0) < settings["leftover_hours"] * 3600:
+            reasons.append(f"{name} runs (a template job)")
+    reasons += [f"task {t.get('type')} runs" for t in state["tasks"]]
+    reasons += [f"{s.get('user')} is logged in" for s in state["sessions"]]
+    if state["connections"]:
+        reasons.append(f"{len(state['connections'])} connections to SSH or the API")
+    for what, when in last.items():
+        minutes = (now - when) / 60
+        if minutes < settings["shutdown_minutes"]:
+            reasons.append(f"{what} {max(minutes, 0):.0f} minutes ago")
+    return reasons
+
+
+def block(action):
+    return subprocess.run(["iptables", "-w", "10", action, *BLOCK], capture_output=True, timeout=60).returncode == 0
+
+
+def going_down():
+    return subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True,
+                          timeout=60).stdout.strip() == "stopping"
+
+
+def wait_until_going_down():
+    """A service may delay the shutdown for some seconds. Opening the ports in that time would let a command in."""
+    for _ in range(STOP_SECONDS):
+        if going_down():
+            return
+        time.sleep(1)
+    raise RuntimeError("the shutdown did not begin")
+
+
+def reopen():
+    if going_down():
+        return
+    while block("-C"):
+        if not block("-D"):
+            raise RuntimeError("cannot remove the port block")
+
+
+def remove_expired(state, settings, now):
+    for vm in state["vms"]:
+        expires = expiry(vm)
+        if not vm.get("template") and is_guest(vm, settings) and expires and expires <= now:
+            print(f"removing {vm.get('name')} ({vm['vmid']}): its time is over")
+            try:
+                if vm.get("status") == "running":
+                    run("qm", "stop", str(vm["vmid"]))
+                run("qm", "destroy", str(vm["vmid"]), "--purge", "--destroy-unreferenced-disks")
+            except (subprocess.SubprocessError, OSError) as exc:
+                print(f"left {vm.get('name')}: {exc}")  # `sandbox up` removes it
+
+
+def main(argv):
+    if argv == ["reopen"]:
+        reopen()
+        return 0
+    with open(SETTINGS) as handle:
+        settings = json.load(handle)
+    node = os.uname().nodename.split(".")[0]
+    reasons = in_use(read_state(node), settings, time.time())
+    if reasons or argv == ["--dry-run"]:
+        print("in use: " + "; ".join(reasons) if reasons else "idle: would shut down")
+        return 0
+    if not block("-I"):
+        raise RuntimeError("cannot block the ports")
+    try:
+        time.sleep(SETTLE_SECONDS)
+        state = read_state(node)
+        reasons = in_use(state, settings, time.time())
+        if reasons:
+            print("used again at the last moment: " + "; ".join(reasons))
+            return 0
+        remove_expired(state, settings, time.time())
+        print(f"idle for {settings['shutdown_minutes']} minutes: shutting down")
+        # Refuses while a package installation holds its lock.
+        run("systemctl", "poweroff", "--check-inhibitors=yes")
+        wait_until_going_down()
+    finally:
+        reopen()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

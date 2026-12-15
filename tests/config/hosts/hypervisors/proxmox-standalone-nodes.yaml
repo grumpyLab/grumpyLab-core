@@ -1,0 +1,62 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+hypervisor_group: proxmox-standalone-nodes
+topology: standalone
+notes: []
+hypervisors:
+  - name: node01
+    role: standalone-hypervisor
+    ansible_endpoint: 192.0.2.11
+    api_url: https://192.0.2.11:8006/api2/json
+    api_ca_file: metadata/config/private/proxmox/ca/node01.pem
+    proxmox_version: 9.0.0
+    capacity:
+      cpu_threads: 8
+      memory_mb: 32768
+    addresses:
+      primary: 192.0.2.11
+      fs: 198.18.2.11
+    bridges:
+      vmbr0: {address: 192.0.2.11/24, port: eth0, purpose: trusted}
+      vmbr1: {address: 198.18.2.11/24, port: eth1, purpose: trusted-fs}
+      vmbr2: {port: none, purpose: trusted-private}
+      vmbr3: {port: none, purpose: dmz}
+    storage: [local, local-lvm, nfs-nas01-vms]
+  - name: node02
+    role: standalone-hypervisor
+    ansible_endpoint: 192.0.2.12
+    api_url: https://192.0.2.12:8006/api2/json
+    api_ca_file: metadata/config/private/proxmox/ca/node02.pem
+    proxmox_version: 9.0.0
+    capacity:
+      cpu_threads: 4
+      memory_mb: 16384
+    addresses:
+      primary: 192.0.2.12
+      fs: 198.18.2.12
+    bridges:
+      vmbr0: {address: 192.0.2.12/24, port: eth0, purpose: trusted}
+      vmbr1: {address: 198.18.2.12/24, port: eth1, purpose: trusted-fs}
+      vmbr2: {port: none, purpose: trusted-private}
+      vmbr3: {port: none, purpose: dmz}
+    storage: [local, local-lvm, nfs-nas01-vms]
+  - name: node03
+    role: standalone-hypervisor
+    ansible_endpoint: 192.0.2.13
+    api_url: https://192.0.2.13:8006/api2/json
+    api_ca_file: metadata/config/private/proxmox/ca/node03.pem
+    proxmox_version: 9.0.0
+    capacity:
+      cpu_threads: 4
+      memory_mb: 16384
+    addresses:
+      primary: 192.0.2.13
+      fs: 198.18.2.13
+    bridges:
+      vmbr0: {address: 192.0.2.13/24, port: eth0, purpose: trusted}
+      vmbr1: {address: 198.18.2.13/24, port: eth1, purpose: trusted-fs}
+      vmbr2: {port: none, purpose: trusted-private}
+      vmbr3: {port: none, purpose: dmz}
+    storage: [local, local-lvm, nfs-nas01-vms]
+storage_backends:
+  - nfs: nas01-fs.lab.example.net

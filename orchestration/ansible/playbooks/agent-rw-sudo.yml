@@ -1,0 +1,25 @@
+---
+# Grant or revoke agent-rw's time-limited sudo on one VM, as Ansible's login.
+# Started only by scripts/agent-access-sudo, through
+#   make agent-access-sudo-grant AGENT_SUDO_HOSTS='NAME' HOURS=N   (Tier 3)
+# which picks the host, pins its key and passes the arguments. It runs the same
+# script as the ssh path to the Proxmox nodes, so both write the same files
+# (docs/access-specification.md#elevated-access).
+- name: Grant or revoke agent-rw sudo
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    agent_rw_sudo_args: []
+  tasks:
+    - name: Refuse a run without arguments, for several hosts, or on an agent VM
+      ansible.builtin.assert:
+        that:
+          - agent_rw_sudo_args | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname not in groups['agent_hosts'] | default([])
+          - inventory_hostname not in groups['proxmox'] | default([])
+        fail_msg: Run this only through make agent-access-sudo-grant or -revoke, one VM at a time.
+
+    - name: Run the grant script
+      ansible.builtin.include_tasks: tasks/agent-rw-sudo-run.yml

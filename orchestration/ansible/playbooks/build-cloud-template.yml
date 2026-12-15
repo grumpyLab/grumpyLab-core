@@ -1,0 +1,10 @@
+---
+# Provision and clean a template build VM. Run only by scripts/pve-template,
+# which creates the VM, pins its host key (read through the guest agent), and
+# passes the image's `provision` settings as extra vars. Not for live hosts.
+- name: Provision a cloud template build VM
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - template_provision

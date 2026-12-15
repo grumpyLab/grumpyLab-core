@@ -1,0 +1,11 @@
+# Managed by grumpyLab (roles/sandbox_host).
+[Unit]
+Description=Check whether the sandbox host is in use
+
+[Timer]
+OnBootSec={{ sandbox_host_idle.check_minutes }}min
+OnUnitInactiveSec={{ sandbox_host_idle.check_minutes }}min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

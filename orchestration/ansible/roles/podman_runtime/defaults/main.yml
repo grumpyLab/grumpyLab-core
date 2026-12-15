@@ -1,0 +1,10 @@
+---
+podman_runtime_packages:
+  - podman
+  - podman-compose
+podman_runtime_enable_socket: true
+podman_runtime_enable_linger: false
+podman_runtime_service_user: root
+podman_runtime_quadlet_dir: /etc/containers/systemd
+podman_runtime_env_dir: /etc/grumpylab/podman/env
+podman_runtime_secret_dir: /etc/grumpylab/podman/secrets

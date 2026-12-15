@@ -1,0 +1,100 @@
+---
+- name: Install UFW packages
+  ansible.builtin.package:
+    name: "{{ ufw_packages }}"
+    state: present
+
+# Check mode only pretends to install UFW, and every task below needs its
+# directory or its command. A real run never ends here.
+- name: Read the installed packages (check mode)
+  when: ansible_check_mode
+  ansible.builtin.package_facts:
+
+- name: End the preview here if UFW is not installed yet
+  when:
+    - ansible_check_mode
+    - "'ufw' not in ansible_facts.packages"
+  block:
+    - name: Say what was not previewed
+      ansible.builtin.debug:
+        msg: >-
+          NOT PREVIEWED on {{ inventory_hostname }}: everything the ufw_firewall role does
+          after installing its packages (settings, default policies, rules, turning the firewall on).
+          Check mode cannot show them before UFW is installed. A full sandbox run covers them.
+
+    - name: End the role
+      ansible.builtin.meta: end_role
+
+- name: Manage /etc/default/ufw
+  ansible.builtin.template:
+    src: default-ufw.j2
+    dest: /etc/default/ufw
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload ufw
+
+- name: Manage /etc/ufw/sysctl.conf
+  ansible.builtin.template:
+    src: ufw-sysctl.conf.j2
+    dest: /etc/ufw/sysctl.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: ufw_manage_sysctl
+  notify: Reload ufw
+
+- name: Set UFW logging
+  community.general.ufw:
+    logging: "{{ ufw_logging }}"
+
+- name: Set default UFW policies
+  community.general.ufw:
+    direction: "{{ item.key }}"
+    policy: "{{ item.value }}"
+  loop: "{{ ufw_default_policies | dict2items }}"
+
+- name: Apply application-based UFW rules
+  community.general.ufw:
+    rule: "{{ item.rule | default('allow') }}"
+    name: "{{ item.name }}"
+  loop: "{{ ufw_application_rules }}"
+  when: ufw_application_rules | length > 0
+
+- name: Apply port-based UFW rules
+  community.general.ufw:
+    rule: "{{ item.rule | default('allow') }}"
+    port: "{{ item.port | default(omit) }}"
+    proto: "{{ item.proto | default(omit) }}"
+    from_ip: "{{ item.from_ip | default(omit) }}"
+    to_ip: "{{ item.to_ip | default(omit) }}"
+    comment: "{{ item.comment | default(omit) }}"
+  loop: "{{ ufw_rules }}"
+  when: ufw_rules | length > 0
+
+- name: Read the current UFW rules
+  when: ufw_prune_comment | length > 0
+  ansible.builtin.slurp:
+    src: /etc/ufw/user.rules
+  register: ufw_user_rules
+  failed_when: false
+
+# filter_plugins/ufw_rules.py: only rules with ufw_prune_comment are touched.
+- name: Delete rules with the managed comment that are no longer wanted
+  when: ufw_prune_comment | length > 0
+  community.general.ufw:
+    rule: "{{ item.rule }}"
+    port: "{{ item.port if item.port != 'any' else omit }}"
+    proto: "{{ item.proto }}"
+    from_ip: "{{ item.from_ip }}"
+    to_ip: "{{ item.to_ip }}"
+    delete: true
+  loop: >-
+    {{ (ufw_user_rules.content | default('') | b64decode)
+       | ufw_stale_rules(ufw_rules, ufw_prune_comment) }}
+  loop_control:
+    label: "{{ item.rule }} {{ item.proto }}/{{ item.port }} from {{ item.from_ip }}"
+
+- name: Enable or disable UFW
+  community.general.ufw:
+    state: "{{ 'enabled' if ufw_firewall_enabled else 'disabled' }}"

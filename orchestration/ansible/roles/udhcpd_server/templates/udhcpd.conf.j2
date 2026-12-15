@@ -1,0 +1,16 @@
+# Managed by Ansible
+start		{{ udhcpd_effective_config.range_start }}
+end		{{ udhcpd_effective_config.range_end }}
+interface	{{ udhcpd_effective_config.interface }}
+
+{% for dns_server in udhcpd_effective_config.dns_servers | default([]) %}
+opt	dns	{{ dns_server }}
+{% endfor %}
+opt	router	{{ udhcpd_effective_config.router }}
+option	subnet	{{ udhcpd_effective_config.subnet_mask }}
+option	domain	{{ udhcpd_effective_config.domain }}
+option	lease	{{ udhcpd_effective_config.lease_seconds }}
+
+{% for lease in udhcpd_effective_config.static_leases | default([]) %}
+static_lease	{{ lease.mac }}	{{ lease.ip }}{% if lease.comment is defined %}	# {{ lease.comment }}{% endif %}
+{% endfor %}

@@ -1,0 +1,122 @@
+---
+# Shared by converge-agent-host.yml and validate-agent-host.yml. A real host
+# takes its values from agent-hosts.yaml and hosts/agents/agent-vms.yaml, and
+# its guardrails only as they are on main. A sandbox guest gets stand-ins.
+- name: Use the settings of a real host
+  when: not (sandbox_guest | default(false) | bool)
+  block:
+    - name: Load the agent VMs
+      ansible.builtin.include_vars:
+        file: "{{ lookup('grumpylab_path', 'hosts/agents/agent-vms.yaml') }}"
+
+    - name: Require this host, a public key and the managed settings
+      ansible.builtin.assert:
+        that:
+          - agent_vms | selectattr('name', 'equalto', inventory_hostname) | list | length == 1
+          - agent_host_authorized_keys | default([], true) | length > 0
+          - lookup('grumpylab_path', agent_host_managed_settings) is file
+        fail_msg: >-
+          {{ inventory_hostname }} must be in hosts/agents/agent-vms.yaml, agent_host_authorized_keys must be
+          set in metadata/config/private/agent-hosts.yaml, and {{ agent_host_managed_settings }} must exist.
+
+    # The checks below compare core files and the managed settings, which are
+    # the configuration's, with one repository's main. Until they know two
+    # repositories (split step 13), the configuration must be in this checkout.
+    - name: Require the configuration in this checkout
+      ansible.builtin.assert:
+        that: lookup('grumpylab_path', folder='config') == agent_host_repo
+        fail_msg: >-
+          The agent host's guardrail check needs the configuration in this checkout for now
+          (GRUMPYLAB_CONFIG_DIR unset), until the guard knows a configuration of its own.
+
+    # A checkout that has not fetched would pass with an old guard, so its
+    # origin/main must be GitHub's. The toolbox has no GitHub credential: there,
+    # the caller passes the commit as agent_host_main.
+    - name: Ask GitHub for the commit on main
+      ansible.builtin.command:
+        argv: [git, -c, safe.directory=*, ls-remote, origin, refs/heads/main]
+        chdir: "{{ agent_host_repo }}"
+      environment:
+        GIT_TERMINAL_PROMPT: "0"
+      register: agent_host_ls_remote
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      when: not agent_host_main | default('')
+
+    - name: Read the commit of this checkout's origin/main
+      ansible.builtin.command:
+        argv: [git, -c, safe.directory=*, rev-parse, --verify, origin/main]
+        chdir: "{{ agent_host_repo }}"
+      register: agent_host_origin_main
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse a checkout that does not know GitHub's main
+      ansible.builtin.assert:
+        that:
+          - _main is match('^[0-9a-f]{40}$')
+          - _main == agent_host_origin_main.stdout
+        fail_msg: >-
+          {{ 'origin/main here is ' ~ agent_host_origin_main.stdout ~ ', but main on GitHub is ' ~ _main ~ '. Run git fetch and update the checkout.'
+             if _main is match('^[0-9a-f]{40}$') else
+             'GitHub cannot be asked for the commit on main from here. Pass AGENT_HOST_MAIN; see docs/runbooks/converge-agent-host.md.' }}
+      vars:
+        _main: "{{ agent_host_main | default('', true) or (agent_host_ls_remote.stdout | default('')).split('\t')[0] }}"
+
+    - name: Read the guardrail files in this checkout and on main
+      ansible.builtin.command:
+        argv: "{{ item }}"
+        chdir: "{{ agent_host_repo }}"
+      loop:
+        - [git, -c, safe.directory=*, hash-object, scripts/agent-guard, scripts/session-title, "{{ agent_host_managed_settings }}"]
+        - [git, -c, safe.directory=*, rev-parse, "origin/main:scripts/agent-guard", "origin/main:scripts/session-title", "origin/main:{{ agent_host_managed_settings }}"]
+      loop_control:
+        label: "{{ item.3 }}"
+      register: agent_host_guardrails
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse guardrails that are not the ones on main
+      ansible.builtin.assert:
+        that: agent_host_guardrails.results[0].stdout == agent_host_guardrails.results[1].stdout
+        fail_msg: >-
+          scripts/agent-guard, scripts/session-title or {{ agent_host_managed_settings }} differs from
+          origin/main. Converge from an up-to-date checkout of main.
+
+    - name: Take the swap size from the VM's size class
+      ansible.builtin.set_fact:
+        agent_host_swap_mb: "{{ _vm.size_overrides.swap_mb.value | default(size_classes[_vm.size_class].swap_mb) }}"
+        agent_host_managed_settings_src: "{{ lookup('grumpylab_path', agent_host_managed_settings) }}"
+      vars:
+        _vm: "{{ agent_vms | selectattr('name', 'equalto', inventory_hostname) | first }}"
+
+# The guest's own login is already called agent and has sudo, so the account
+# gets another name. It accepts the key that the guest already accepts.
+- name: Use the settings of a sandbox guest
+  when: sandbox_guest | default(false) | bool
+  block:
+    - name: Read the key of the guest's login
+      ansible.builtin.slurp:
+        src: "/home/{{ ansible_facts.env.SUDO_USER }}/.ssh/authorized_keys"
+      register: agent_host_sandbox_keys
+
+    - name: Set the stand-ins
+      ansible.builtin.set_fact:
+        # No GitHub access on a guest unless a test gives it with -e (test-agent-host-github.yml).
+        agent_host_github_org: ""
+        agent_host_user: agent-sbx
+        agent_host_home: /home/agent-sbx
+        agent_host_ssh_users: "{{ ['agent-sbx', ansible_facts.env.SUDO_USER, 'agent-ro'] }}"
+        agent_host_authorized_keys: >-
+          {{ (agent_host_sandbox_keys.content | b64decode).splitlines() | select('match', '^(ssh|ecdsa|sk)-') | list }}
+        agent_host_swap_mb: "{{ size_classes[agent_host_size_class | default('small')].swap_mb }}"
+        agent_host_managed_settings_src: >-
+          {{ lookup('grumpylab_path', agent_host_sandbox_settings) if agent_host_sandbox_settings | default('')
+             else playbook_dir ~ '/files/agent-host-sandbox-settings.json' }}

@@ -1,0 +1,55 @@
+// {{ ansible_managed }} (bind9_server role, metadata/config/private/dns-server.yaml)
+acl "grumpylab-query" {
+    localhost;
+{% for cidr in bind9_server_query_sources %}
+    {{ cidr }};
+{% endfor %}
+};
+
+acl "grumpylab-secondaries" {
+{% for address in bind9_server_secondaries %}
+    {{ address }};
+{% else %}
+    none;
+{% endfor %}
+};
+
+options {
+    directory "{{ bind9_server_cache_dir }}";
+
+    listen-on { {% for item in bind9_server_listen_on %}{{ item }}; {% endfor %}};
+    listen-on-v6 { {% for item in bind9_server_listen_on_v6 %}{{ item }}; {% endfor %}};
+
+    allow-query { grumpylab-query; };
+    // Zones list their own transfer rules.
+    allow-transfer { none; };
+    notify explicit;
+{% if bind9_server_recursion | bool %}
+
+    recursion yes;
+    allow-recursion { grumpylab-query; };
+    allow-query-cache { grumpylab-query; };
+    max-cache-size {{ bind9_server_max_cache_size }};
+{%   if not bind9_server_query_ipv6 | bool %}
+    // No IPv6 here: attempts to reach IPv6 servers would use up the query limit.
+    query-source-v6 none;
+{%   endif %}
+{%   if bind9_server_forwarders | length > 0 %}
+    forward only;
+    forwarders { {% for address in bind9_server_forwarders %}{{ address }}; {% endfor %}};
+{%   endif %}
+    dnssec-validation auto;
+{% else %}
+
+    // Authoritative only.
+    recursion no;
+    allow-recursion { none; };
+    allow-query-cache { none; };
+    dnssec-validation no;
+{% endif %}
+
+    version none;
+    hostname none;
+    server-id none;
+    minimal-responses yes;
+};

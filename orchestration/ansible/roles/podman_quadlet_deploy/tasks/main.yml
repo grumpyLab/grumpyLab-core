@@ -1,0 +1,34 @@
+---
+- name: Ensure quadlet target directory exists
+  ansible.builtin.file:
+    path: "{{ podman_quadlet_target_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy quadlet unit files
+  ansible.builtin.copy:
+    src: "{{ podman_quadlet_source_dir }}/{{ item.source }}"
+    dest: "{{ podman_quadlet_target_dir }}/{{ item.source }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ podman_quadlet_services }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: podman_quadlet_copy_results
+
+- name: Reload systemd after quadlet changes
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: podman_quadlet_copy_results is changed
+
+- name: Ensure quadlet-generated services are enabled and in target state
+  ansible.builtin.systemd_service:
+    name: "{{ item.name }}.service"
+    enabled: "{{ item.enabled | default(true) }}"
+    state: "{{ item.state | default('started') }}"
+  loop: "{{ podman_quadlet_services }}"
+  loop_control:
+    label: "{{ item.name }}"

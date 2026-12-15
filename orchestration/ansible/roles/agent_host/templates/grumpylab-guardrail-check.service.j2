@@ -1,0 +1,13 @@
+# {{ ansible_managed }} (agent_host role, tasks/guardrail-check.yml)
+[Unit]
+Description=Report a guardrail that differs from main
+Wants=network-online.target
+After=network-online.target grumpylab-github-token.service
+
+[Service]
+Type=oneshot
+# The account's gh asks GitHub; the check only reads.
+User={{ agent_host_user }}
+# Skipped, not failed, until the GitHub part has installed the account's gh.
+ExecCondition=/usr/bin/test -x /usr/local/bin/gh
+ExecStart={{ agent_host_libexec_dir }}/grumpylab-guardrail-check

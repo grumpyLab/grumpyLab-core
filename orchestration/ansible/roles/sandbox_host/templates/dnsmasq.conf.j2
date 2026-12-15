@@ -1,0 +1,11 @@
+# Managed by grumpyLab (roles/sandbox_host); values from agent-sandbox.yaml.
+interface={{ sandbox_host_nat.bridge }}
+bind-interfaces
+except-interface=lo
+no-resolv
+{% for server in sandbox_host_upstream_dns %}
+server={{ server }}
+{% endfor %}
+dhcp-range={{ sandbox_host_nat.dhcp_range.start }},{{ sandbox_host_nat.dhcp_range.end }},{{ sandbox_host_nat.cidr | ansible.utils.ipaddr('netmask') }},12h
+dhcp-option=option:router,{{ sandbox_host_nat.gateway }}
+dhcp-option=option:dns-server,{{ sandbox_host_nat.gateway }}

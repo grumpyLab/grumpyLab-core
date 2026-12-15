@@ -1,0 +1,57 @@
+---
+# Sandbox rehearsal of the sandbox host's idle shutdown (roles/sandbox_host/tasks/idle.yml)
+# on a nested pve-9 guest. It stops that guest, so run it only on your own:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-sandbox-idle.yml --group sandbox_guests'
+# It installs the timer and checks every reason to stay up that one host can show.
+# `-e rehearsal_phase=shutdown` then lets the guest shut itself down; `sandbox-list`
+# shows it as stopped a few minutes later.
+- name: Rehearse the idle shutdown on a nested Proxmox VE guest
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+  vars:
+    rehearsal_phase: install
+    idle: /usr/local/sbin/grumpylab-sandbox-idle
+    sandbox_host_vmid_range: "{{ inner.vmid_range }}"
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Install and check
+      when: rehearsal_phase == 'install'
+      vars:
+        sandbox_host_idle: "{{ outer.idle }}"
+      block:
+        - name: Install the idle check
+          ansible.builtin.include_role:
+            name: sandbox_host
+            tasks_from: idle.yml
+
+        - name: Check that this login keeps the host up
+          ansible.builtin.command: "{{ idle }} --dry-run"
+          register: rehearsal_login
+          changed_when: false
+          failed_when: "'is logged in' not in rehearsal_login.stdout or 'connections' not in rehearsal_login.stdout"
+
+        - name: Close the ports as the check does, then kill the check
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              iptables -I INPUT -p tcp -m multiport --dports 22,8006 --syn -j REJECT --reject-with tcp-reset
+              systemctl start grumpylab-sandbox-idle.service
+              ! iptables -S INPUT | grep 22,8006
+            executable: /bin/bash
+          changed_when: true
+
+    - name: Let the host shut itself down
+      when: rehearsal_phase == 'shutdown'
+      vars:
+        # Two minutes without use; a check every minute.
+        sandbox_host_idle: {shutdown_minutes: 2, check_minutes: 1}
+      ansible.builtin.include_role:
+        name: sandbox_host
+        tasks_from: idle.yml

@@ -1,0 +1,285 @@
+---
+- name: Validate access inputs
+  ansible.builtin.assert:
+    that:
+      - proxmox_access_target_name | length > 0
+      - proxmox_access_target is mapping
+      - proxmox_access_token_dir is match('^/')
+      - proxmox_access_repo_root is match('^/')
+    fail_msg: Pass the target's proxmox-access.yaml section, its name, and absolute token and repository paths.
+
+# Reads ---------------------------------------------------------------------
+# Everything below the plan acts only on the computed plan, so check mode
+# reports exactly what an apply would change.
+
+# A PAM-realm user (agent-ro@pam) is a PVE entry for an existing Linux
+# account; PVE does not check that the account exists, so the role does.
+- name: Check that PAM-realm users have a Linux account
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item.value.user | regex_replace('@pam$', '') }}"]
+  loop: "{{ proxmox_access_target.identities | default({}) | dict2items
+            | selectattr('value.user', 'match', '^[a-z][a-z0-9-]*@pam$') | list }}"
+  loop_control:
+    label: "{{ item.value.user }}"
+  register: proxmox_access_pam_accounts
+  changed_when: false
+  check_mode: false
+  failed_when: proxmox_access_pam_accounts.rc not in [0, 2]
+
+- name: Require the Linux accounts of PAM-realm users
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: >-
+      {{ item.item.value.user }}: no Linux account {{ item.item.value.user | regex_replace('@pam$', '') }}
+      on {{ inventory_hostname }}. Apply bootstrap-agent-access.yml first, or use a @pve user.
+    quiet: true
+  loop: "{{ proxmox_access_pam_accounts.results }}"
+  loop_control:
+    label: "{{ item.item.value.user }}"
+
+- name: Read existing roles, pools, users, and ACLs
+  ansible.builtin.command:
+    argv: [pvesh, get, "{{ item }}", --output-format, json]
+  loop: [/access/roles, /pools, /access/users, /access/acl]
+  register: proxmox_access_current
+  changed_when: false
+  check_mode: false
+
+- name: Read existing tokens
+  ansible.builtin.command:
+    argv: [pveum, user, token, list, "{{ item.value.user }}", --output-format, json]
+  loop: "{{ proxmox_access_target.identities | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.value.user }}"
+  register: proxmox_access_tokens
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Read storage definitions
+  ansible.builtin.command:
+    argv: [pvesh, get, "/storage/{{ item.key }}", --output-format, json]
+  loop: "{{ proxmox_access_target.storage_content | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: proxmox_access_storage
+  changed_when: false
+  check_mode: false
+
+# Plan ----------------------------------------------------------------------
+
+- name: Compute the access plan
+  vars:
+    have_roles: "{{ proxmox_access_current.results[0].stdout | from_json | items2dict(key_name='roleid', value_name='privs') }}"
+    have_pools: "{{ proxmox_access_current.results[1].stdout | from_json | map(attribute='poolid') | list }}"
+    have_users: "{{ proxmox_access_current.results[2].stdout | from_json | map(attribute='userid') | list }}"
+    have_acls: "{{ proxmox_access_current.results[3].stdout | from_json }}"
+    identities: "{{ proxmox_access_target.identities | default({}) }}"
+  ansible.builtin.set_fact:
+    proxmox_access_plan_json: >-
+      {%- set ns = namespace(roles=[], pools=[], users=[], tokens=[], acls=[], content=[]) -%}
+      {%- set used_roles = identities.values() | map(attribute='acls') | flatten | map(attribute='role')
+                           | select('in', proxmox_access_roles) | unique | sort -%}
+      {%- for role in used_roles -%}
+        {%- set want = proxmox_access_roles[role] | sort -%}
+        {%- set have = (have_roles[role] | default('')).split(',') | map('trim') | select | sort -%}
+        {%- if role not in have_roles or have != want -%}
+          {%- set ns.roles = ns.roles + [{'role': role, 'action': 'modify' if role in have_roles else 'add',
+                                          'privs': want}] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- for pool in proxmox_access_target.pools | default([]) if pool.id not in have_pools -%}
+        {%- set ns.pools = ns.pools + [pool] -%}
+      {%- endfor -%}
+      {%- for name, ident in identities.items() -%}
+        {%- if ident.user not in have_users -%}
+          {%- set ns.users = ns.users + [{'name': name, 'user': ident.user}] -%}
+        {%- endif -%}
+        {%- for acl in ident.acls -%}
+          {%- set path = acl.path | replace('{inner_node}', proxmox_access_inner_node) -%}
+          {%- for ugid, kind in [(ident.user, 'user'), (ident.user ~ '!' ~ ident.token, 'token')] -%}
+            {%- if have_acls | selectattr('path', 'equalto', path) | selectattr('roleid', 'equalto', acl.role)
+                  | selectattr('ugid', 'equalto', ugid) | list | length == 0 -%}
+              {%- set ns.acls = ns.acls + [{'name': name, 'kind': kind, 'ugid': ugid, 'path': path,
+                                            'role': acl.role}] -%}
+            {%- endif -%}
+          {%- endfor -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {%- for result in proxmox_access_tokens.results -%}
+        {%- set ident = result.item.value -%}
+        {%- set have = (result.stdout | default('[]', true) | from_json | map(attribute='tokenid') | list)
+                       if result.rc == 0 else [] -%}
+        {%- if ident.token not in have -%}
+          {%- set ns.tokens = ns.tokens + [{'name': result.item.key, 'user': ident.user, 'token': ident.token,
+                                            'secret_env': ident.secret_env}] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- for result in proxmox_access_storage.results -%}
+        {%- set have = (result.stdout | from_json).content.split(',') -%}
+        {%- set add = result.item.value | difference(have) -%}
+        {%- if add -%}
+          {%- set ns.content = ns.content + [{'storage': result.item.key, 'add': add,
+                                              'content': (have + add) | unique | join(',')}] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ {'roles': ns.roles, 'pools': ns.pools, 'users': ns.users, 'tokens': ns.tokens, 'acls': ns.acls,
+          'storage_content': ns.content} | to_json }}
+
+- name: Index the plan
+  ansible.builtin.set_fact:
+    proxmox_access_plan: "{{ proxmox_access_plan_json | from_json }}"
+
+- name: Report the access plan
+  vars:
+    plan: "{{ proxmox_access_plan }}"
+  ansible.builtin.debug:
+    msg: >-
+      {%- set lines = [] -%}
+      {%- for r in plan.roles -%}{{ lines.append('role ' ~ r.action ~ ' ' ~ r.role ~ ': ' ~ r.privs | join(',')) }}{%- endfor -%}
+      {%- for p in plan.pools -%}{{ lines.append('pool add ' ~ p.id) }}{%- endfor -%}
+      {%- for u in plan.users -%}{{ lines.append('user add ' ~ u.user) }}{%- endfor -%}
+      {%- for t in plan.tokens -%}{{ lines.append('token add ' ~ t.user ~ '!' ~ t.token ~ ' (privsep)') }}{%- endfor -%}
+      {%- for a in plan.acls -%}{{ lines.append('acl ' ~ a.path ~ ' ' ~ a.role ~ ' -> ' ~ a.ugid) }}{%- endfor -%}
+      {%- for c in plan.storage_content -%}{{ lines.append('storage ' ~ c.storage ~ ' content +' ~ c.add | join(',')) }}{%- endfor -%}
+      {{ lines or ['no access changes'] }}
+  # The apply tasks below are commands, which skip in check mode. This report
+  # is the preview, so it reports "changed" whenever anything is pending and
+  # the play recap's changed count is honest in check mode too.
+  changed_when: >-
+    (proxmox_access_plan.roles + proxmox_access_plan.pools + proxmox_access_plan.users
+     + proxmox_access_plan.tokens + proxmox_access_plan.acls + proxmox_access_plan.storage_content) | length > 0
+
+# Apply ---------------------------------------------------------------------
+
+- name: Create or update custom roles
+  ansible.builtin.command:
+    argv: [pveum, role, "{{ item.action }}", "{{ item.role }}", --privs, "{{ item.privs | join(',') }}"]
+  loop: "{{ proxmox_access_plan.roles }}"
+  loop_control:
+    label: "{{ item.action }} {{ item.role }}"
+  changed_when: true
+
+- name: Create pools
+  ansible.builtin.command:
+    argv: [pveum, pool, add, "{{ item.id }}", --comment, "{{ item.comment | default('') }}"]
+  loop: "{{ proxmox_access_plan.pools }}"
+  loop_control:
+    label: "{{ item.id }}"
+  changed_when: true
+
+- name: Create users
+  ansible.builtin.command:
+    argv: [pveum, user, add, "{{ item.user }}", --comment, "grumpyLab {{ item.name }} (proxmox-access.yaml)"]
+  loop: "{{ proxmox_access_plan.users }}"
+  loop_control:
+    label: "{{ item.user }}"
+  changed_when: true
+
+- name: Create privilege-separated tokens
+  ansible.builtin.command:
+    argv: [pveum, user, token, add, "{{ item.user }}", "{{ item.token }}", --privsep, "1",
+           --comment, "grumpyLab {{ item.name }}", --output-format, json]
+  loop: "{{ proxmox_access_plan.tokens }}"
+  loop_control:
+    label: "{{ item.user }}!{{ item.token }}"
+  register: proxmox_access_new_tokens
+  changed_when: true
+  no_log: true
+
+# A rebuilt node gets a new random secret for each new token. With
+# proxmox_access_stored_secrets, every token of the target whose secret_env is set
+# on the controller gets that secret (files/set-token-secret.py), new or not, so a
+# run that failed half-way is repaired by the next, and nothing has to be stored again.
+- name: Give tokens the secret already stored for them
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('ansible.builtin.file', 'set-token-secret.py') }}"]
+    stdin: >-
+      {{ {'tokenid': item.value.user ~ '!' ~ item.value.token,
+          'secret': lookup('ansible.builtin.env', item.value.secret_env)} | to_json }}
+  when:
+    - proxmox_access_stored_secrets | bool
+    - lookup('ansible.builtin.env', item.value.secret_env | default('', true)) | length > 0
+  loop: "{{ proxmox_access_target.identities | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.value.user }}!{{ item.value.token }}"
+  register: proxmox_access_stored
+  changed_when: proxmox_access_stored.stdout == 'changed'
+  no_log: true
+
+- name: Remove token files that the stored secret makes outdated
+  ansible.builtin.file:
+    path: "{{ proxmox_access_token_dir }}/{{ proxmox_access_target_name }}-{{ item.key }}.json"
+    state: absent
+  when:
+    - proxmox_access_stored_secrets | bool
+    - lookup('ansible.builtin.env', item.value.secret_env | default('', true)) | length > 0
+  loop: "{{ proxmox_access_target.identities | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  delegate_to: localhost
+  become: false
+
+- name: Keep new token secrets on the controller only
+  when: >-
+    not (proxmox_access_stored_secrets | bool
+         and lookup('ansible.builtin.env', item.item.secret_env) | length > 0)
+  ansible.builtin.copy:
+    dest: "{{ proxmox_access_token_dir }}/{{ proxmox_access_target_name }}-{{ item.item.name }}.json"
+    content: >-
+      {{ {'token_id': item.item.user ~ '!' ~ item.item.token, 'secret_env': item.item.secret_env,
+          'secret': (item.stdout | from_json).value} | to_nice_json }}
+    mode: "0600"
+  loop: "{{ proxmox_access_new_tokens.results | default([]) | rejectattr('skipped', 'defined') | selectattr('stdout', 'defined') | list }}"
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: Grant ACLs to users and their tokens
+  ansible.builtin.command:
+    argv: [pveum, acl, modify, "{{ item.path }}", "{{ '--users' if item.kind == 'user' else '--tokens' }}",
+           "{{ item.ugid }}", --roles, "{{ item.role }}", --propagate, "1"]
+  loop: "{{ proxmox_access_plan.acls }}"
+  loop_control:
+    label: "{{ item.ugid }} {{ item.path }} {{ item.role }}"
+  changed_when: true
+
+- name: Add storage content types
+  ansible.builtin.command:
+    argv: [pvesm, set, "{{ item.storage }}", --content, "{{ item.content }}"]
+  loop: "{{ proxmox_access_plan.storage_content }}"
+  loop_control:
+    label: "{{ item.storage }} +{{ item.add | join(',') }}"
+  changed_when: true
+
+- name: Locate snippet paths
+  ansible.builtin.command:
+    argv: [pvesm, path, "{{ item.storage }}:snippets/{{ item.name }}"]
+  loop: "{{ proxmox_access_target.snippets | default([]) }}"
+  loop_control:
+    label: "{{ item.storage }}:{{ item.name }}"
+  register: proxmox_access_snippet_paths
+  changed_when: false
+  check_mode: false
+
+- name: Ensure snippet directories exist
+  ansible.builtin.file:
+    path: "{{ item.stdout | dirname }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ proxmox_access_snippet_paths.results }}"
+  loop_control:
+    label: "{{ item.stdout | dirname }}"
+
+- name: Install snippets
+  ansible.builtin.copy:
+    src: "{{ proxmox_access_repo_root }}/{{ item.item.src }}"
+    dest: "{{ item.stdout }}"
+    mode: "0644"
+  loop: "{{ proxmox_access_snippet_paths.results }}"
+  loop_control:
+    label: "{{ item.stdout }}"
+
+- name: Configure the datacenter firewall
+  when: proxmox_access_target.firewall is defined
+  ansible.builtin.include_tasks: firewall.yml

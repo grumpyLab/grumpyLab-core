@@ -1,0 +1,14 @@
+# Test data: invented, written for the tests (core#10).
+---
+agent_access_accounts:
+  - user: agent-ro
+    role: ro
+    uid: 4001
+    gid: 4001
+    groups: [systemd-journal, adm]
+  - user: agent-rw
+    role: rw
+    uid: 4002
+    gid: 4002
+agent_access_home_base: /home
+agent_access_shell: /bin/bash

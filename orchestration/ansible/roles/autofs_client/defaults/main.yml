@@ -1,0 +1,9 @@
+---
+autofs_packages:
+  - autofs
+  - nfs-common
+autofs_service_name: autofs
+autofs_map_name: grumpylab
+autofs_map_mount: /-
+autofs_default_options: --timeout=0,-fstype=nfs,nfsvers=3,rw,hard,intr,rsize=32768,wsize=32768,proto=tcp,local_lock=posix
+autofs_mounts: []

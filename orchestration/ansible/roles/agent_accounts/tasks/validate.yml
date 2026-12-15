@@ -1,0 +1,51 @@
+---
+- name: Require the configuration folder from the playbook
+  ansible.builtin.assert:
+    that: agent_accounts_config is match('^/')
+    fail_msg: Pass agent_accounts_config, the absolute path of the configuration's metadata/config.
+    quiet: true
+
+# Read-only checks that the accounts are as the repository describes them.
+- name: Read each agent account
+  ansible.builtin.shell:
+    cmd: |
+      id -u {{ agent_accounts_item.user }}
+      id -nG {{ agent_accounts_item.user }}
+      cut -d' ' -f2- {{ agent_accounts_shared.agent_access_home_base }}/{{ agent_accounts_item.user }}/.ssh/authorized_keys
+  loop: "{{ agent_accounts_list }}"
+  loop_control:
+    loop_var: agent_accounts_item
+    label: "{{ agent_accounts_item.user }}"
+  register: agent_accounts_found
+  changed_when: false
+
+- name: Assert each account's UID and keys
+  ansible.builtin.assert:
+    that:
+      - item.stdout_lines[0] == item.agent_accounts_item.uid | string
+      - item.stdout_lines[2:] | sort == agent_accounts_public_keys[item.agent_accounts_item.user] | map(attribute='key') | sort
+    fail_msg: "{{ item.agent_accounts_item.user }} differs from the repository; converge the host again."
+    quiet: true
+  loop: "{{ agent_accounts_found.results }}"
+  loop_control:
+    label: "{{ item.agent_accounts_item.user }}"
+
+- name: Look for accounts that are withheld from this host
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item }}"]
+  loop: "{{ agent_accounts_withheld }}"
+  register: agent_accounts_unwanted
+  changed_when: false
+  failed_when: agent_accounts_unwanted.rc != 2
+
+- name: Read the sudo rights of the read-only accounts
+  ansible.builtin.command:
+    argv: [sudo, -n, -l, -U, "{{ item.user }}"]
+  environment:
+    LC_ALL: C
+  loop: "{{ agent_accounts_list | selectattr('role', 'equalto', 'ro') | list }}"
+  loop_control:
+    label: "{{ item.user }}"
+  register: agent_accounts_sudo
+  changed_when: false
+  failed_when: "'is not allowed to run sudo' not in agent_accounts_sudo.stdout ~ agent_accounts_sudo.stderr"

@@ -1,0 +1,37 @@
+# The general identity rule (docs/ai-pdlc-specification.md#identity): branch names
+# and commit messages, trailers included, name no AI company, model or product.
+# scripts/commit_identity.py refuses these names in a core without a configuration
+# of its own, for everyone who opens a pull request; an installation's own list
+# (metadata/config/private/commit-identity.yaml) replaces this one in its checkout.
+# Lower case; a space also matches "-", "_" or nothing.
+# A person whose name is on the list (Claude is a first name too) fails with a
+# co-author line of their own; the maintainer handles that case by hand.
+names:
+  - anthropic
+  - chatgpt
+  - claude
+  - codex
+  - copilot
+  - cursor ai
+  - deepseek
+  - gemini
+  - mistral ai
+  - openai
+  - qwen
+# Ordinary words too (a GPT partition table, the Opus codec): found only with a
+# version number right behind them.
+names_with_version:
+  - fable
+  - gpt
+  - grok
+  - haiku
+  - llama
+  - opus
+  - sonnet
+# Files and folders that a tool finds only under its own name. A path in a commit
+# message that contains one of these is not a finding.
+tool_files:
+  - .claude
+  - CLAUDE.md
+  - copilot-instructions.md
+  - copilot-setup-steps.yml

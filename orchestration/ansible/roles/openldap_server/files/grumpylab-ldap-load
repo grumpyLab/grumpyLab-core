@@ -1,0 +1,85 @@
+#!/bin/bash
+# Managed by Ansible (openldap_server role).
+#
+# grumpylab-ldap-load FILE.ldif [--replace]   load a directory export
+# grumpylab-ldap-load --backup COMMIT --replace   load a backup (git -C /var/backups/ldap log)
+# grumpylab-ldap-load --empty --replace       empty the directory, to copy it from the other server
+#
+# Keeps every attribute in the file, operational ones and password hashes
+# included. The file is checked against the schema before slapd stops. A
+# database that already has entries is replaced only with --replace, and is
+# then kept in /var/lib/ldap.replaced-<time>, for you to delete.
+#
+# Replacing the directory on one of two replicating servers does not roll it
+# back: the other server still has the newer entries. Follow the restore steps
+# in docs/runbooks/converge-identity-server.md.
+#
+# Paths are literal on purpose: no removal below depends on a variable.
+set -euo pipefail
+umask 077
+
+die() { echo "grumpylab-ldap-load: $*" >&2; exit 1; }
+
+file="" replace="" empty=""
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --replace) replace=1 ;;
+    --empty) empty=1 ;;
+    --backup)
+      [[ -z $file && $# -gt 1 ]] || die "give one commit after --backup, and no file"
+      commit=$(git -C /var/backups/ldap rev-parse --verify --quiet "$2^{commit}") || die "no backup $2"
+      file=/run/grumpylab-ldap-restore.ldif
+      trap 'rm -f /run/grumpylab-ldap-restore.ldif' EXIT
+      git -C /var/backups/ldap show "$commit:directory.ldif" >"$file"
+      shift
+      ;;
+    -*) die "unknown option $1" ;;
+    *) [[ -z $file ]] || die "give one file"; file=$1 ;;
+  esac
+  shift
+done
+[[ -n $file || -n $empty ]] ||
+  die "usage: grumpylab-ldap-load FILE.ldif [--replace] | --backup COMMIT --replace | --empty --replace"
+[[ -z $file || -z $empty ]] || die "give a file or --empty, not both"
+
+entries() { { slapcat -n 1 2>/dev/null || true; } | grep -c '^dn:' || true; }
+
+have=$(entries)
+if [[ $have -gt 0 && -z $replace ]]; then
+  die "the directory has $have entries; use --replace"
+fi
+
+want=0
+options=()
+if [[ -n $file ]]; then
+  [[ -r $file ]] || die "cannot read $file"
+  want=$(grep -c '^dn:' "$file") || die "$file has no entries"
+  # An export already says how far each server had got; compute it only when it does not.
+  grep -q '^contextCSN:' "$file" || options+=(-w)
+  id=$(slapcat -n 0 -a '(objectClass=olcGlobal)' | sed -n 's/^olcServerID: //p')
+  options+=(-S "$id")
+  slapadd -u -n 1 -l "$file" >/dev/null || die "$file does not fit the schema; nothing changed"
+fi
+
+systemctl stop slapd
+aside=""
+if [[ $have -gt 0 ]]; then
+  aside=/var/lib/ldap.replaced-$(date +%Y%m%dT%H%M%S)
+  mkdir "$aside"
+  mv /var/lib/ldap/data.mdb "$aside/"
+fi
+rm -f /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb
+
+failed() {
+  rm -f /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb
+  if [[ -n $aside ]]; then mv "$aside/data.mdb" /var/lib/ldap/; rmdir "$aside"; fi
+  systemctl start slapd
+  die "loading failed; the directory is as it was"
+}
+if [[ -n $file ]]; then
+  slapadd -n 1 "${options[@]}" -l "$file" || failed
+  chown openldap:openldap /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb
+  [[ $(entries) -eq $want ]] || failed
+fi
+systemctl start slapd
+echo "loaded $want entries${aside:+; the previous $have are in $aside}"

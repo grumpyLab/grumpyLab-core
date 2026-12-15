@@ -1,0 +1,707 @@
+"""Load and validate the Proxmox template, access, and sandbox configuration.
+
+Sources (all repository files; secrets come only from the environment):
+  virtual-machines/templates/cloud-images.yaml      image catalog
+  metadata/config/private/proxmox-templates.yaml    template placement targets
+  metadata/config/private/proxmox-access.yaml       pools, roles, identities
+  metadata/config/private/agent-sandbox.yaml        nested sandbox host
+  metadata/config/private/agent-access.yaml         agent jump-host sources
+  hosts/hypervisors/proxmox-standalone-nodes.yaml   API URLs and CA files
+  hosts/firewalls/firewall-pair.yaml                  network segments (optional)
+"""
+
+from __future__ import annotations
+
+import atexit
+from dataclasses import dataclass, field
+import ipaddress
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import time
+from typing import Any
+from urllib import parse
+
+import yaml
+
+from checkout_paths import agent_keys_dir, require_live, secrets_dir, tree  # noqa: F401 (secrets_dir: tests)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PATHS = {
+    "catalog": "virtual-machines/templates/cloud-images.yaml",
+    "placement": "metadata/config/private/proxmox-templates.yaml",
+    "access": "metadata/config/private/proxmox-access.yaml",
+    "sandbox": "metadata/config/private/agent-sandbox.yaml",
+    "agent_access": "metadata/config/private/agent-access.yaml",
+    "hypervisors": "hosts/hypervisors/proxmox-standalone-nodes.yaml",
+    "known_hosts": "metadata/config/private/ssh/known_hosts",
+    # Optional: network segments, used to keep the sandbox NAT subnet disjoint.
+    "segments": "hosts/firewalls/firewall-pair.yaml",
+}
+
+# Build settings a replicated target does not carry: it restores, never builds.
+BUILD_ONLY_KEYS = ("image_cache_storage", "snippets_storage", "build_network", "ssh_jumps", "api_via")
+
+IMAGE_ID = re.compile(r"^[a-z][a-z0-9.-]*[a-z0-9]$")
+ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+SIGNATURE_TYPES = {"none", "gpg-detached", "gpg-clearsigned"}
+CHECKSUM_ALGORITHMS = {"sha256", "sha512"}
+IMAGE_FORMATS = {"qcow2", "raw", "vmdk"}
+PACKAGE_MANAGERS = {"apt", "dnf"}
+# The Tier 1 Proxmox identity (docs/technical-specification.md#tier-1-proxmox-identity).
+TIER1_IDENTITY = "agent-ro"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def load_yaml(path: Path) -> dict:
+    if not path.exists():
+        raise ConfigError(f"missing configuration file: {path}")
+    data = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: expected a mapping")
+    return data
+
+
+@dataclass(frozen=True)
+class Block:
+    start: int
+    end: int
+
+    def __contains__(self, vmid: object) -> bool:
+        return isinstance(vmid, int) and self.start <= vmid <= self.end
+
+    def __iter__(self):
+        return iter(range(self.start, self.end + 1))
+
+
+@dataclass(frozen=True)
+class Identity:
+    name: str
+    user: str
+    token: str
+    secret_env: str
+
+    @property
+    def token_id(self) -> str:
+        return f"{self.user}!{self.token}"
+
+
+@dataclass
+class BuildNetwork:
+    bridge: str
+    addresses: list[str]
+    gateway: str | None
+    dns_servers: list[str]
+    search_domain: str | None
+
+
+@dataclass
+class Target:
+    name: str
+    kind: str
+    node: str
+    api_url: str | None
+    ca_file: str | None
+    identity: Identity
+    # None on a replicated target, which never builds.
+    image_cache_storage: str | None
+    snippets_storage: str | None
+    template_storage: str
+    template_pool: str
+    vmid_block: Block
+    test_vmid_block: Block
+    build_network: BuildNetwork
+    ssh_user: str
+    ssh_jumps: list[str]
+    images: list[str]
+    retention: int
+    # Jump host to tunnel the API through when the API port only admits it
+    # (the sandbox host's outer firewall); None connects directly.
+    api_via: str | None = None
+    # Build or test VMs older than this are leftovers of interrupted runs.
+    stale_vm_hours: float = 6
+    pending: list[str] = field(default_factory=list)
+    # Replicated target: the target whose `current` templates it copies by
+    # dump and restore (the template pipeline's decision D1), and the storage
+    # both nodes mount that carries the dump. None on a building target.
+    source: str | None = None
+    transfer_storage: str | None = None
+
+    @property
+    def replica(self) -> bool:
+        return self.source is not None
+
+    @property
+    def vendor_snippet(self) -> str:
+        return f"{self.snippets_storage}:snippets/grumpylab-template-vendor.yaml"
+
+
+def _block(raw: Any, where: str) -> Block:
+    if not isinstance(raw, dict) or not isinstance(raw.get("start"), int) or not isinstance(raw.get("end"), int):
+        raise ConfigError(f"{where}: expected {{start: int, end: int}}")
+    block = Block(raw["start"], raw["end"])
+    if not 100 <= block.start <= block.end <= 999_999_999:
+        raise ConfigError(f"{where}: invalid VMID range {block.start}-{block.end}")
+    return block
+
+
+def expand_range(start: str, end: str, cidr: str) -> list[str]:
+    """Expand an inclusive address range into CIDR-form addresses in `cidr`."""
+    network = ipaddress.ip_network(cidr, strict=True)
+    first, last = ipaddress.ip_address(start), ipaddress.ip_address(end)
+    if first not in network or last not in network or first > last:
+        raise ConfigError(f"range {start}-{end} is not inside {cidr}")
+    return [f"{ipaddress.ip_address(i)}/{network.prefixlen}" for i in range(int(first), int(last) + 1)]
+
+
+class Config:
+    """All Proxmox template and sandbox configuration for one repository."""
+
+    def __init__(self, root: Path = ROOT, config: Path | None = None):
+        """`root` is the core checkout; the files come from its configuration tree (checkout_paths.tree)."""
+        self.root = Path(root)
+        self.tree = tree(self.root, config)
+        self.catalog = load_yaml(self.tree / PATHS["catalog"])
+        self.placement = load_yaml(self.tree / PATHS["placement"])
+        self.access = load_yaml(self.tree / PATHS["access"])
+        self.sandbox = load_yaml(self.tree / PATHS["sandbox"])
+        self.agent_access = load_yaml(self.tree / PATHS["agent_access"])
+        self.hypervisors = load_yaml(self.tree / PATHS["hypervisors"])
+        segments_path = self.tree / PATHS["segments"]
+        self.segments = (load_yaml(segments_path).get("network_segments") or {}) if segments_path.exists() else {}
+
+    # Image catalog -----------------------------------------------------------
+
+    def images(self) -> dict[str, dict]:
+        images = self.catalog.get("images") or []
+        return {image.get("id"): image for image in images if isinstance(image, dict)}
+
+    def image(self, image_id: str) -> dict:
+        """Return an image with a derived image's base settings merged in."""
+        images = self.images()
+        if image_id not in images:
+            raise ConfigError(f"unknown image {image_id!r}")
+        image = dict(images[image_id])
+        base_id = image.get("base")
+        if base_id:
+            base = images.get(base_id)
+            if not base:
+                raise ConfigError(f"image {image_id}: unknown base {base_id!r}")
+            for section in ("guest", "defaults"):
+                image[section] = {**(base.get(section) or {}), **(image.get(section) or {})}
+            image["provision"] = {**(base.get("provision") or {}), **(image.get("provision") or {})}
+        return image
+
+    # Identities --------------------------------------------------------------
+
+    def identity(self, target: str, name: str) -> Identity:
+        raw = (((self.access.get("pve_access_targets") or {}).get(target) or {}).get("identities") or {}).get(name)
+        if not raw:
+            raise ConfigError(f"proxmox-access.yaml: no identity {name!r} for target {target!r}")
+        return Identity(name, raw["user"], raw["token"], raw["secret_env"])
+
+    def jump_sources(self) -> list[str]:
+        return list(self.agent_access.get("agent_access_key_sources") or [])
+
+    # Targets -----------------------------------------------------------------
+
+    def target_names(self) -> list[str]:
+        return list((self.placement.get("targets") or {}).keys())
+
+    def hypervisor_names(self) -> list[str]:
+        return [entry["name"] for entry in self.hypervisors.get("hypervisors") or []]
+
+    def hypervisor(self, name: str) -> dict:
+        for entry in self.hypervisors.get("hypervisors") or []:
+            if entry.get("name") == name:
+                return entry
+        raise ConfigError(f"unknown hypervisor {name!r}")
+
+    def sandbox_host_address(self) -> str | None:
+        address = ((self.sandbox.get("outer") or {}).get("network") or {}).get("address")
+        return str(ipaddress.ip_interface(address).ip) if address else None
+
+    def target(self, name: str) -> Target:
+        targets = self.placement.get("targets") or {}
+        if name not in targets:
+            raise ConfigError(f"unknown template target {name!r}; known: {', '.join(targets)}")
+        raw = targets[name]
+        defaults = self.placement.get("defaults") or {}
+        pending: list[str] = []
+        kind = raw.get("kind")
+        network_raw = raw.get("build_network") or {}
+        source = raw.get("source")
+        if source is not None:
+            if kind != "hypervisor":
+                raise ConfigError(f"target {name}: only a hypervisor target can replicate (source)")
+            extra = [key for key in BUILD_ONLY_KEYS if key in raw]
+            if extra:
+                raise ConfigError(f"target {name}: a replicated target carries source instead of build settings; "
+                                  f"remove {', '.join(extra)}")
+            if not raw.get("transfer_storage"):
+                raise ConfigError(f"target {name}: a replicated target needs transfer_storage")
+        if kind == "hypervisor":
+            hypervisor = self.hypervisor(raw["hypervisor"])
+            node = hypervisor["name"]
+            api_url = hypervisor.get("api_url")
+            ca_file = hypervisor.get("api_ca_file")
+            network = BuildNetwork(
+                bridge=network_raw.get("bridge"),
+                addresses=list(network_raw.get("addresses") or []),
+                gateway=network_raw.get("gateway"),
+                dns_servers=list(network_raw.get("dns_servers") or []),
+                search_domain=network_raw.get("search_domain"),
+            )
+        elif kind == "sandbox":
+            outer = self.sandbox.get("outer") or {}
+            inner = self.sandbox.get("inner") or {}
+            nat = inner.get("nat") or {}
+            node = outer.get("name")
+            address = self.sandbox_host_address()
+            api_url = f"https://{address}:{inner.get('api_port', 8006)}/api2/json" if address else None
+            if not address:
+                pending.append("agent-sandbox.yaml outer.network.address is not set")
+            ca_file = inner.get("ca_file")
+            static = nat.get("static_range") or {}
+            network = BuildNetwork(
+                bridge=nat.get("bridge"),
+                addresses=expand_range(static["start"], static["end"], nat["cidr"]) if static else [],
+                gateway=nat.get("gateway"),
+                dns_servers=[nat["gateway"]] if nat.get("gateway") else [],
+                search_domain=(outer.get("network") or {}).get("search_domain"),
+            )
+        else:
+            raise ConfigError(f"target {name}: kind must be hypervisor or sandbox")
+        if not network.addresses and source is None:
+            pending.append(f"target {name}: no build network addresses configured")
+        if ca_file and not (self.tree / ca_file).exists():
+            pending.append(f"target {name}: pinned CA file {ca_file} does not exist yet")
+        jumps = []
+        for jump in raw.get("ssh_jumps") or []:
+            if "{sandbox_host}" in jump:
+                address = self.sandbox_host_address()
+                if not address:
+                    pending.append(f"target {name}: sandbox host address unknown for SSH")
+                    continue
+                jump = jump.replace("{sandbox_host}", address)
+            jumps.append(jump)
+        return Target(
+            name=name,
+            kind=kind,
+            node=node,
+            api_url=api_url,
+            ca_file=str(self.tree / ca_file) if ca_file else None,
+            identity=self.identity(name, raw["identity"]),
+            image_cache_storage=None if source is not None else raw["image_cache_storage"],
+            snippets_storage=None if source is not None else raw.get("snippets_storage", raw["image_cache_storage"]),
+            template_storage=raw["template_storage"],
+            template_pool=raw.get("template_pool", defaults.get("template_pool", "templates")),
+            vmid_block=_block(raw.get("vmid_block"), f"target {name} vmid_block"),
+            test_vmid_block=_block(raw.get("test_vmid_block"), f"target {name} test_vmid_block"),
+            build_network=network,
+            ssh_user=raw.get("ssh_user", defaults.get("ssh_user", "agent-rw")),
+            ssh_jumps=jumps,
+            images=list(raw.get("images") or []),
+            retention=int(raw.get("retention", defaults.get("retention", 2))),
+            api_via=raw.get("api_via"),
+            stale_vm_hours=float(raw.get("stale_vm_hours", defaults.get("stale_vm_hours", 6))),
+            pending=pending,
+            source=source,
+            transfer_storage=raw.get("transfer_storage"),
+        )
+
+    # Validation --------------------------------------------------------------
+
+    def validate(self) -> tuple[list[str], list[str]]:
+        """Return (errors, pending). Pending items are known gaps (DISCOVER/DECIDE)."""
+        errors: list[str] = []
+        pending: list[str] = []
+        errors.extend(self._validate_catalog())
+        targets: dict[str, Target] = {}
+        for name in self.target_names():
+            try:
+                targets[name] = self.target(name)
+            except (ConfigError, KeyError, ValueError) as exc:
+                errors.append(f"proxmox-templates.yaml target {name}: {exc}")
+        images = self.images()
+        outer_blocks: list[tuple[str, Block]] = []
+        for name, target in targets.items():
+            pending.extend(target.pending)
+            for image_id in target.images:
+                if image_id not in images:
+                    errors.append(f"target {name}: unknown image {image_id}")
+                elif not images[image_id].get("enabled", False):
+                    errors.append(f"target {name}: image {image_id} is disabled in the catalog")
+                elif images[image_id].get("base") and images[image_id]["base"] not in target.images:
+                    errors.append(f"target {name}: {image_id} needs its base {images[image_id]['base']} on the same target")
+            block, test = target.vmid_block, target.test_vmid_block
+            if not (9000 <= block.start <= 9900 and block.start % 100 == 0 and block.end == block.start + 99):
+                errors.append(f"target {name}: vmid_block must be 9N00-9N99 (N = node digit)")
+            if test.start != block.start - 1000 or test.end != block.end - 1000:
+                errors.append(f"target {name}: test_vmid_block must mirror vmid_block in 8xxx "
+                              f"({block.start - 1000}-{block.end - 1000})")
+            if not ENV_NAME.match(target.identity.secret_env):
+                errors.append(f"target {name}: invalid secret_env {target.identity.secret_env}")
+            if target.replica:
+                errors.extend(self._validate_replica(target, targets))
+            if target.kind == "hypervisor":
+                outer_blocks.append((name, target.vmid_block))
+                outer_blocks.append((f"{name} test", target.test_vmid_block))
+        for i, (a_name, a) in enumerate(outer_blocks):
+            for b_name, b in outer_blocks[i + 1:]:
+                if a.start <= b.end and b.start <= a.end:
+                    errors.append(f"VMID blocks overlap across outer targets (the node digit must differ): "
+                                  f"{a_name} and {b_name}")
+        errors.extend(self._validate_access())
+        sandbox_errors, sandbox_pending = self._validate_sandbox()
+        errors.extend(sandbox_errors)
+        pending.extend(sandbox_pending)
+        return errors, sorted(set(pending))
+
+    @staticmethod
+    def _validate_replica(target: Target, targets: dict[str, Target]) -> list[str]:
+        where = f"target {target.name}"
+        source = targets.get(target.source or "")
+        if source is None:
+            return [f"{where}: source {target.source} is not a valid template target"]
+        errors = []
+        if source.kind != "hypervisor" or source.replica:
+            errors.append(f"{where}: source {source.name} must be a building hypervisor target")
+        if source.node == target.node:
+            errors.append(f"{where}: source {source.name} is on the same node")
+        missing = [i for i in target.images if i not in source.images]
+        if missing:
+            errors.append(f"{where}: images not built on source {source.name}: {', '.join(missing)}")
+        return errors
+
+    def _validate_catalog(self) -> list[str]:
+        errors: list[str] = []
+        if self.catalog.get("schema_version") != 2:
+            errors.append("cloud-images.yaml: schema_version must be 2")
+        seen: set[str] = set()
+        slots: dict[int, str] = {}
+        for image in self.catalog.get("images") or []:
+            image_id = image.get("id", "")
+            where = f"cloud-images.yaml image {image_id or '?'}"
+            if not IMAGE_ID.match(image_id or ""):
+                errors.append(f"{where}: invalid id")
+            if image_id in seen:
+                errors.append(f"{where}: duplicate id")
+            seen.add(image_id)
+            slot = image.get("vmid_slot")
+            if not isinstance(slot, int) or isinstance(slot, bool) or not 0 <= slot <= 9:
+                errors.append(f"{where}: vmid_slot must be an integer 0-9 (the I in template VMID 9NIG)")
+            elif slot in slots:
+                errors.append(f"{where}: vmid_slot {slot} also used by {slots[slot]}")
+            else:
+                slots[slot] = image_id
+            if "vmid" in image or "storage" in image or "bridge" in image:
+                errors.append(f"{where}: placement (vmid, storage, bridge) belongs in proxmox-templates.yaml")
+            if image.get("base"):
+                if "source" in image:
+                    errors.append(f"{where}: a derived image has a base, not a source")
+                if not image.get("build_playbook"):
+                    errors.append(f"{where}: a derived image needs build_playbook")
+                elif not (self.tree / image["build_playbook"]).exists():
+                    errors.append(f"{where}: build_playbook {image['build_playbook']} does not exist")
+                continue
+            source = image.get("source") or {}
+            for key in ("index_url", "match", "version_fields", "image_path", "checksums_path", "checksum_algorithm", "image_format"):
+                if not source.get(key):
+                    errors.append(f"{where}: source.{key} is required")
+            if source.get("index_url") and not str(source["index_url"]).startswith("https://"):
+                errors.append(f"{where}: source.index_url must use https")
+            if source.get("checksum_algorithm") not in CHECKSUM_ALGORITHMS:
+                errors.append(f"{where}: unsupported checksum_algorithm")
+            if source.get("image_format") not in IMAGE_FORMATS:
+                errors.append(f"{where}: unsupported image_format")
+            try:
+                pattern = re.compile(source.get("match") or "")
+                for name in source.get("version_fields") or []:
+                    if name not in pattern.groupindex:
+                        errors.append(f"{where}: version field {name} is not a named group in match")
+            except re.error as exc:
+                errors.append(f"{where}: invalid match regex: {exc}")
+            signature = source.get("signature") or {}
+            kind = signature.get("type")
+            if kind not in SIGNATURE_TYPES:
+                errors.append(f"{where}: signature.type must be one of {sorted(SIGNATURE_TYPES)}")
+            elif kind == "none" and not signature.get("unsigned_reason"):
+                errors.append(f"{where}: an unsigned source needs signature.unsigned_reason")
+            elif kind != "none":
+                if not signature.get("keyring"):
+                    errors.append(f"{where}: signature.keyring is required")
+                if kind == "gpg-detached" and not signature.get("path"):
+                    errors.append(f"{where}: signature.path is required for gpg-detached")
+            guest = image.get("guest") or {}
+            if not guest.get("default_user"):
+                errors.append(f"{where}: guest.default_user is required")
+        for image in self.catalog.get("images") or []:
+            provision = image.get("provision") or {}
+            if provision.get("package_manager") not in PACKAGE_MANAGERS:
+                errors.append(f"cloud-images.yaml image {image.get('id')}: provision.package_manager must be apt or dnf")
+            if image.get("base") and image["base"] not in seen:
+                errors.append(f"cloud-images.yaml image {image.get('id')}: unknown base {image['base']}")
+        return errors
+
+    def _validate_access(self) -> list[str]:
+        errors: list[str] = []
+        roles = self.access.get("pve_custom_roles") or {}
+        for role, privileges in roles.items():
+            if not re.match(r"^Grumpylab[A-Za-z]+$", role):
+                errors.append(f"proxmox-access.yaml: custom role {role} must be named Grumpylab*")
+            if not privileges or not all(re.match(r"^[A-Z][A-Za-z]+(\.[A-Za-z]+)+$", p) for p in privileges):
+                errors.append(f"proxmox-access.yaml: role {role} has invalid privileges")
+        builtin = re.compile(r"^PVE[A-Za-z]+$")
+        secret_envs: dict[str, str] = {}
+        for target, data in (self.access.get("pve_access_targets") or {}).items():
+            pools = {pool.get("id") for pool in data.get("pools") or []}
+            for name, identity in (data.get("identities") or {}).items():
+                where = f"proxmox-access.yaml {target}/{name}"
+                user = identity.get("user", "")
+                if name == TIER1_IDENTITY:
+                    # The Tier 1 Proxmox identity reuses the agent-ro Linux
+                    # account (@pam) or falls back to @pve, and is read-only.
+                    if user not in {f"{TIER1_IDENTITY}@pam", f"{TIER1_IDENTITY}@pve"}:
+                        errors.append(f"{where}: user must be {TIER1_IDENTITY}@pam or {TIER1_IDENTITY}@pve")
+                    if any(acl.get("role") != "PVEAuditor" for acl in identity.get("acls") or []):
+                        errors.append(f"{where}: the Tier 1 identity may hold only PVEAuditor")
+                elif not re.match(r"^[a-z][a-z0-9-]*@pve$", user):
+                    errors.append(f"{where}: user must be name@pve")
+                if not re.match(r"^[a-z][a-z0-9-]*$", identity.get("token", "")):
+                    errors.append(f"{where}: invalid token name")
+                env = identity.get("secret_env", "")
+                if not ENV_NAME.match(env):
+                    errors.append(f"{where}: invalid secret_env")
+                elif env in secret_envs:
+                    errors.append(f"{where}: secret_env {env} also used by {secret_envs[env]}")
+                secret_envs[env] = where
+                for acl in identity.get("acls") or []:
+                    role = acl.get("role", "")
+                    if role not in roles and not builtin.match(role):
+                        errors.append(f"{where}: unknown role {role}")
+                    path = acl.get("path", "")
+                    if not path.startswith("/"):
+                        errors.append(f"{where}: ACL path must start with /")
+                    if path.startswith("/pool/") and path.split("/")[2] not in pools:
+                        errors.append(f"{where}: ACL references undefined pool {path}")
+        return errors
+
+    def _validate_sandbox(self) -> tuple[list[str], list[str]]:
+        errors: list[str] = []
+        pending: list[str] = []
+        outer = self.sandbox.get("outer") or {}
+        inner = self.sandbox.get("inner") or {}
+        if outer.get("target") not in self.target_names():
+            errors.append("agent-sandbox.yaml: outer.target must be a proxmox-templates.yaml target")
+        if outer.get("image") not in self.images():
+            errors.append("agent-sandbox.yaml: outer.image is not in the image catalog")
+        vmid = outer.get("vmid")
+        address = self.sandbox_host_address()
+        if not isinstance(vmid, int) or isinstance(vmid, bool):
+            errors.append("agent-sandbox.yaml: outer.vmid must be an integer")
+        elif address and vmid != address_vmid(address):
+            errors.append(f"agent-sandbox.yaml: outer.vmid must be {address_vmid(address)} "
+                          f"(1 + last octet of {address}, the online-VM convention)")
+        if not isinstance(outer.get("agent_rw_standing_sudo"), bool):
+            errors.append("agent-sandbox.yaml: outer.agent_rw_standing_sudo must be true or false")
+        lifetime, idle = outer.get("lifetime") or {}, outer.get("idle") or {}
+        if not 0 < int(lifetime.get("warn_days", 0)) < int(lifetime.get("max_days", 0)):
+            errors.append("agent-sandbox.yaml: outer.lifetime needs warn_days below max_days")
+        if not 0 < int(idle.get("check_minutes", 0)) < int(idle.get("shutdown_minutes", 0)):
+            errors.append("agent-sandbox.yaml: outer.idle needs check_minutes below shutdown_minutes")
+        pool = outer.get("pool")
+        outer_pools = {p.get("id") for p in ((self.access.get("pve_access_targets") or {}).get(outer.get("target")) or {}).get("pools") or []}
+        if pool not in outer_pools:
+            errors.append(f"agent-sandbox.yaml: outer.pool {pool} is not defined in proxmox-access.yaml")
+        address = (outer.get("network") or {}).get("address")
+        if address:
+            try:
+                ipaddress.ip_interface(address)
+            except ValueError:
+                errors.append("agent-sandbox.yaml: outer.network.address must be CIDR form")
+        else:
+            pending.append("agent-sandbox.yaml outer.network.address is not set")
+        try:
+            vmids = _block(inner.get("vmid_range"), "agent-sandbox.yaml inner.vmid_range")
+            if vmids.start < 6000 or vmids.end > 6999:
+                errors.append("agent-sandbox.yaml: inner.vmid_range must stay in 6000-6999")
+        except ConfigError as exc:
+            errors.append(str(exc))
+        nat = inner.get("nat") or {}
+        try:
+            network = ipaddress.ip_network(nat.get("cidr"), strict=True)
+            if not network.is_private:
+                errors.append("agent-sandbox.yaml: inner.nat.cidr must be private address space")
+            for segment in self.segments.values():
+                if network.overlaps(ipaddress.ip_network(segment)):
+                    errors.append(f"agent-sandbox.yaml: inner.nat.cidr overlaps {segment}")
+            for key in ("dhcp_range", "static_range"):
+                rng = nat.get(key) or {}
+                expand_range(rng.get("start"), rng.get("end"), nat["cidr"])
+            if ipaddress.ip_address(nat.get("gateway")) not in network:
+                errors.append("agent-sandbox.yaml: inner.nat.gateway is outside inner.nat.cidr")
+        except (TypeError, ValueError) as exc:
+            errors.append(f"agent-sandbox.yaml inner.nat: {exc}")
+        ttl = inner.get("ttl") or {}
+        if not 0 < int(ttl.get("default_hours", 0)) <= int(ttl.get("max_hours", 0)):
+            errors.append("agent-sandbox.yaml: ttl.default_hours must be positive and at most max_hours")
+        if not self.jump_sources():
+            errors.append("agent-access.yaml: agent_access_key_sources is empty")
+        return errors, pending
+
+
+def address_vmid(address: str, prefix: int = 1) -> int:
+    """Online-VM VMID convention: prefix digit followed by the address's last octet (1011 for x.x.x.11)."""
+    return prefix * 1000 + int(str(ipaddress.ip_interface(address).ip).split(".")[-1])
+
+
+def token_secret(identity: Identity, environ: dict | None = None, *, fetch=None) -> str:
+    """Return the identity's token secret (never logged).
+
+    From the environment; otherwise from the agent host's fetched set, or, when
+    BWS_ACCESS_TOKEN is set, fetched from Secrets Manager for this one call
+    (secrets_runtime.py).
+    """
+    environ = environ if environ is not None else os.environ
+    value = environ.get(identity.secret_env, "").strip()
+    if value and value.lower() not in {"replace-me", "changeme"}:
+        return value
+    import secrets_runtime
+
+    if not secrets_runtime.can_fetch(environ):
+        raise ConfigError(f"{identity.secret_env} is not set (token {identity.token_id})")
+    try:
+        value = (fetch or secrets_runtime.fetch)([identity.secret_env], environ)[identity.secret_env].strip()
+    except secrets_runtime.SecretsUnavailable as exc:
+        raise ConfigError(f"{exc} (token {identity.token_id})") from None
+    if not value:
+        raise ConfigError(f"{identity.secret_env} is empty in Secrets Manager (token {identity.token_id})")
+    return value
+
+
+def node_api(config: Config, node: str, identity: str, environ: dict | None = None, **kwargs):
+    """Build a PveApi client for an outer hypervisor and one of its access identities."""
+    from pve_api import PveApi
+
+    hypervisor = config.hypervisor(node)
+    ident = config.identity(node, identity)
+    api_url, ca_file = hypervisor.get("api_url"), hypervisor.get("api_ca_file")
+    if not api_url:
+        raise ConfigError(f"{node}: api_url is not set in {PATHS['hypervisors']}")
+    if not ca_file or not (config.tree / ca_file).exists():
+        raise ConfigError(f"{node}: pinned CA file missing: {ca_file}")
+    require_live(config.tree)
+    return PveApi(api_url, ident.token_id, token_secret(ident, environ),
+                  ca_file=str(config.tree / ca_file), **kwargs)
+
+
+def api_for(target: Target, environ: dict | None = None, **kwargs):
+    """Build a PveApi client for a target's identity."""
+    from pve_api import PveApi
+
+    if not target.api_url:
+        raise ConfigError(f"target {target.name}: API URL unknown ({'; '.join(target.pending)})")
+    if not target.ca_file or not Path(target.ca_file).exists():
+        raise ConfigError(f"target {target.name}: pinned CA file missing: {target.ca_file}")
+    require_live()
+    url, verify_hostname = target.api_url, True
+    if target.api_via:
+        # The API port admits only the jump host: forward a local port
+        # through it. TLS still verifies against the node's own pinned CA;
+        # only the host name check is off, since the URL is 127.0.0.1.
+        url = ApiTunnel.for_target(target).url(target.api_url)
+        verify_hostname = False
+    return PveApi(url, target.identity.token_id, token_secret(target.identity, environ),
+                  ca_file=target.ca_file, verify_hostname=verify_hostname, **kwargs)
+
+
+class ApiTunnel:
+    """SSH local forward to a target's API through its jump host, closed at exit."""
+
+    _open: dict[str, "ApiTunnel"] = {}
+
+    def __init__(self, jump: str, user: str, host: str, port: int, ssh_config: Path,
+                 runner=None, connect=None, clock=time.monotonic, sleep=time.sleep):
+        self.local_port = _free_port()
+        self.command = ["ssh", "-F", str(ssh_config), "-N", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes",
+                        "-L", f"127.0.0.1:{self.local_port}:{host}:{port}", f"{user}@{jump}"]
+        env = ssh_env()
+        self._runner = runner or (lambda cmd: subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                                               stderr=subprocess.PIPE, env=env))
+        self._connect = connect or (lambda p: socket.create_connection(("127.0.0.1", p), timeout=1).close())
+        self._clock, self._sleep = clock, sleep
+        self.process = None
+
+    @classmethod
+    def for_target(cls, target: Target) -> "ApiTunnel":
+        if target.name not in cls._open:
+            parsed = parse.urlparse(target.api_url)
+            tunnel = cls(target.api_via, target.ssh_user, parsed.hostname, parsed.port or 8006,
+                         tree() / "metadata/config/private/ssh/agent_ssh_config")
+            tunnel.start()
+            cls._open[target.name] = tunnel
+        return cls._open[target.name]
+
+    def start(self, timeout: float = 30) -> None:
+        self.process = self._runner(self.command)
+        atexit.register(self.close)
+        deadline = self._clock() + timeout
+        while True:
+            if self.process.poll() is not None:
+                error_text = (self.process.stderr.read() or b"").decode(errors="replace").strip()
+                raise ConfigError(f"API tunnel through {self.command[-1]} failed: {error_text or 'ssh exited'}")
+            try:
+                self._connect(self.local_port)
+                return
+            except OSError:
+                if self._clock() >= deadline:
+                    self.close()
+                    raise ConfigError(f"API tunnel through {self.command[-1]} did not open in {timeout:.0f}s")
+                self._sleep(0.2)
+
+    def url(self, api_url: str) -> str:
+        parsed = parse.urlparse(api_url)
+        return parse.urlunparse(parsed._replace(netloc=f"127.0.0.1:{self.local_port}"))
+
+    def close(self) -> None:
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+
+
+def ssh_env(environ: dict | None = None, root: Path | None = None) -> dict:
+    """Environment for ssh with agent_ssh_config, as scripts/agent-ssh sets it.
+
+    GRUMPYLAB_ROOT is the configuration tree, where agent_ssh_config's paths are;
+    an example tree is refused. GRUMPYLAB_CORE is
+    the core, for scripts/agent-jump in the ProxyCommand of every host behind a
+    jump host. The agent keys are the checkout's, or on an agent host the fetched
+    set's (checkout_paths.agent_keys_dir).
+    """
+    root = Path(root) if root else ROOT
+    env = dict(os.environ if environ is None else environ)
+    paths = tree(root)
+    env["GRUMPYLAB_ROOT"] = str(require_live(paths))
+    if not env.get("GRUMPYLAB_SECRETS_DIR"):
+        try:
+            env["GRUMPYLAB_SECRETS_DIR"] = str(agent_keys_dir(root, env))
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
+    env["GRUMPYLAB_CORE"] = str(paths.core)
+    return env
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]

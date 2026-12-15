@@ -1,0 +1,31 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+
+Include ${GRUMPYLAB_ROOT}/metadata/config/private/ssh/generated/*.conf
+
+Host bastion01 bastion01.lab.example.net
+  HostName bastion01.lab.example.net
+
+Host node01
+  HostName 192.0.2.11
+Host node02
+  HostName 192.0.2.12
+Host node03
+  HostName 192.0.2.13
+
+Match user agent-ro
+  IdentityFile ${GRUMPYLAB_SECRETS_DIR}/agent-ro.key
+Match user agent-rw
+  IdentityFile ${GRUMPYLAB_SECRETS_DIR}/agent-rw.key
+
+Match !host bastion01.lab.example.net
+  ProxyCommand ${GRUMPYLAB_CORE}/scripts/agent-jump -F ${GRUMPYLAB_ROOT}/metadata/config/private/ssh/agent_ssh_config %h %p %r
+
+Host *
+  IdentitiesOnly yes
+  UserKnownHostsFile ${GRUMPYLAB_ROOT}/metadata/config/private/ssh/known_hosts
+  GlobalKnownHostsFile /dev/null
+  StrictHostKeyChecking yes
+  UpdateHostKeys no
+  ForwardAgent no
+  ForwardX11 no
+  BatchMode yes

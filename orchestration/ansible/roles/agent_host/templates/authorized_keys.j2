@@ -1,0 +1,5 @@
+# Managed by Ansible (agent_host).
+{% set options = (['from="' ~ (agent_host_key_sources | join(',')) ~ '"'] if agent_host_key_sources else []) + ['no-agent-forwarding', 'no-X11-forwarding'] %}
+{% for key in agent_host_authorized_keys %}
+{{ options | join(',') }} {{ key | trim }}
+{% endfor %}

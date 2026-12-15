@@ -1,0 +1,282 @@
+---
+# Sandbox rehearsal of scripts/agent-access-sudo-grant.sh: refusal without the
+# account, dry run, grant, the agent_access role over it, reboot, revoke, and
+# expiry. Runs only on a disposable sandbox guest (it creates agent-rw, changes
+# the clock, and reboots):
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-agent-access-sudo.yml --group sandbox_guests'
+# It ends with a real one-hour grant. After that hour, add
+# `-e rehearsal_phase=expiry` to check that it lapsed, then
+# `-e rehearsal_phase=missed` to check that an expiry missed while the host was
+# down is caught at boot (this moves the guest's clock).
+- name: Rehearse the agent-rw sudo grant on a sandbox guest
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+  vars:
+    rehearsal_phase: grant
+    rehearsal_account: "{{ agent_access_accounts | selectattr('role', 'equalto', 'rw') | first }}"
+    rehearsal_user: "{{ rehearsal_account.user }}"
+    rehearsal_unit: "grumpylab-{{ rehearsal_user }}-sudo-expiry"
+    rehearsal_files:
+      - "/etc/sudoers.d/90-grumpylab-{{ rehearsal_user }}"
+      - "/etc/systemd/system/{{ rehearsal_unit }}.service"
+      - "/etc/systemd/system/{{ rehearsal_unit }}.timer"
+    # The same form as scripts/agent-access-sudo sends over ssh.
+    rehearsal_grant: [bash, -c, "{{ lookup('ansible.builtin.file', lookup('grumpylab_path', 'scripts/agent-access-sudo-grant.sh')) }}", grant]
+    rehearsal_report: >-
+      {{ lookup('ansible.builtin.pipe',
+                'python3 -c "import os, runpy, sys; sys.path.insert(0, os.path.dirname(sys.argv[1])); print(runpy.run_path(sys.argv[1])[\"REPORT_COMMAND\"])" '
+                ~ lookup('grumpylab_path', 'scripts/agent-access-sudo') | quote) }}
+    # Contents, owner and mode, with the expiry time (which always moves) masked.
+    rehearsal_state_command: |
+      for f in {{ rehearsal_files | join(' ') }}; do
+        stat -c '%n %U:%G %a' "$f"
+        sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}/TIME/' "$f"
+      done
+    agent_access_user: "{{ rehearsal_user }}"
+    agent_access_role: rw
+    agent_access_uid: "{{ rehearsal_account.uid }}"
+    agent_access_gid: "{{ rehearsal_account.gid }}"
+    agent_access_public_keys: ["{{ rehearsal_key.content | b64decode | trim }}"]
+    agent_access_key_sources: [192.0.2.1]  # documentation address: the key is never used
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Grant, replace, reboot, and revoke
+      when: rehearsal_phase == 'grant'
+      block:
+        - name: Run the grant before the account exists
+          ansible.builtin.command:
+            argv: "{{ rehearsal_grant + ['--hours', '1'] }}"
+          register: rehearsal_no_account
+          changed_when: false
+          failed_when: rehearsal_no_account.rc == 0 or 'no local account' not in rehearsal_no_account.stderr
+
+        - name: Create a throwaway public key
+          ansible.builtin.command:
+            argv: [ssh-keygen, -q, -t, ed25519, -N, "", -f, /root/rehearsal]
+            creates: /root/rehearsal
+
+        - name: Read the throwaway public key
+          ansible.builtin.slurp:
+            src: /root/rehearsal.pub
+          register: rehearsal_key
+
+        - name: Create the account with the role, without sudo
+          ansible.builtin.include_role:
+            name: agent_access
+          vars:
+            agent_access_sudo_hours: 0
+
+        - name: Dry-run the grant
+          ansible.builtin.command:
+            argv: "{{ rehearsal_grant + ['--hours', '72', '--dry-run'] }}"
+          register: rehearsal_dry_run
+          changed_when: false
+
+        - name: Look for files left by the dry run
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop: "{{ rehearsal_files }}"
+          register: rehearsal_dry_run_files
+          failed_when: rehearsal_dry_run_files.stat.exists
+
+        - name: Check the account has no sudo yet
+          ansible.builtin.command:
+            argv: &use_sudo [runuser, -u, "{{ rehearsal_user }}", --, sudo, -n, id, -u]
+          register: rehearsal_sudo
+          changed_when: false
+          failed_when: rehearsal_sudo.rc == 0
+
+        - name: Grant sudo
+          ansible.builtin.command:
+            argv: "{{ rehearsal_grant + ['--hours', '72'] }}"
+          register: rehearsal_granted
+          changed_when: true
+
+        - name: Check sudo works
+          ansible.builtin.command:
+            argv: *use_sudo
+          register: rehearsal_sudo
+          changed_when: false
+          failed_when: rehearsal_sudo.stdout != '0'
+
+        - name: Record the script's files
+          ansible.builtin.command:
+            argv: [bash, -c, "{{ rehearsal_state_command }}"]
+          register: rehearsal_script_state
+          changed_when: false
+
+        - name: Apply the role over the script's grant
+          ansible.builtin.include_role:
+            name: agent_access
+          vars:
+            agent_access_sudo_hours: 72
+
+        - name: Record the role's files
+          ansible.builtin.command:
+            argv: [bash, -c, "{{ rehearsal_state_command }}"]
+          register: rehearsal_role_state
+          changed_when: false
+
+        - name: Compare them
+          ansible.builtin.assert:
+            that: rehearsal_role_state.stdout == rehearsal_script_state.stdout
+
+        - name: Grant again over the role's grant
+          ansible.builtin.command:
+            argv: "{{ rehearsal_grant + ['--hours', '71'] }}"
+          changed_when: true
+
+        - name: Read the expiry before the reboot
+          ansible.builtin.command:
+            argv: &next_elapse [systemctl, show, --property=NextElapseUSecRealtime, --value, "{{ rehearsal_unit }}.timer"]
+          register: rehearsal_next_before
+          changed_when: false
+
+        - name: Reboot
+          ansible.builtin.reboot:
+            reboot_timeout: 300
+
+        - name: Read the expiry after the reboot
+          ansible.builtin.command:
+            argv: *next_elapse
+          register: rehearsal_next_after
+          changed_when: false
+          failed_when: >-
+            rehearsal_next_after.stdout | length == 0
+            or rehearsal_next_after.stdout != rehearsal_next_before.stdout
+
+        - name: Check sudo works after the reboot
+          ansible.builtin.command:
+            argv: *use_sudo
+          register: rehearsal_sudo
+          changed_when: false
+          failed_when: rehearsal_sudo.stdout != '0'
+
+        - name: Read the report without sudo
+          ansible.builtin.command:
+            argv: &read_report [runuser, -u, nobody, --, sh, -c, "{{ rehearsal_report }}"]
+          register: rehearsal_report_granted
+          changed_when: false
+
+        - name: Revoke
+          ansible.builtin.command:
+            argv: "{{ rehearsal_grant + ['--revoke'] }}"
+          register: rehearsal_revoked
+          changed_when: true
+
+        - name: Look for files left by the revoke
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop: "{{ rehearsal_files }}"
+          register: rehearsal_revoked_files
+          failed_when: rehearsal_revoked_files.stat.exists
+
+        - name: Check sudo is gone
+          ansible.builtin.command:
+            argv: *use_sudo
+          register: rehearsal_sudo
+          changed_when: false
+          failed_when: rehearsal_sudo.rc == 0
+
+        - name: Read the report after the revoke
+          ansible.builtin.command:
+            argv: *read_report
+          register: rehearsal_report_revoked
+          changed_when: false
+
+        - name: Leave a one-hour grant to expire by itself
+          ansible.builtin.command:
+            argv: "{{ rehearsal_grant + ['--hours', '1'] }}"
+          register: rehearsal_short
+          changed_when: true
+
+        - name: Show what the script and the report printed
+          ansible.builtin.debug:
+            msg:
+              dry_run: "{{ rehearsal_dry_run.stdout_lines }}"
+              granted: "{{ rehearsal_granted.stdout_lines }}"
+              report_granted: "{{ rehearsal_report_granted.stdout_lines }}"
+              revoked: "{{ rehearsal_revoked.stdout_lines }}"
+              report_revoked: "{{ rehearsal_report_revoked.stdout_lines }}"
+              one_hour: "{{ rehearsal_short.stdout_lines }}"
+
+    - name: Check the expiry
+      when: rehearsal_phase == 'expiry'
+      block:
+        - name: Check the one-hour grant lapsed
+          ansible.builtin.command:
+            argv: *use_sudo
+          register: rehearsal_sudo
+          changed_when: false
+          failed_when: rehearsal_sudo.rc == 0
+
+        - name: Check its sudoers file is gone
+          ansible.builtin.stat:
+            path: "{{ rehearsal_files[0] }}"
+          register: rehearsal_expired_file
+          failed_when: rehearsal_expired_file.stat.exists
+
+        - name: Read the report after the expiry
+          ansible.builtin.command:
+            argv: *read_report
+          register: rehearsal_report_expired
+          changed_when: false
+
+        - name: Show the report after the expiry
+          ansible.builtin.debug:
+            var: rehearsal_report_expired.stdout_lines
+
+    - name: Check an expiry missed while the host was down
+      when: rehearsal_phase == 'missed'
+      block:
+        - name: Grant over the lapsed grant
+          ansible.builtin.command:
+            argv: "{{ rehearsal_grant + ['--hours', '1'] }}"
+          changed_when: true
+
+        - name: Check sudo works again
+          ansible.builtin.command:
+            argv: *use_sudo
+          register: rehearsal_sudo
+          changed_when: false
+          failed_when: rehearsal_sudo.stdout != '0'
+
+        # As if the host were down when the grant ended: the timer is stopped,
+        # and the next boot starts with a clock past the expiry.
+        - name: Skip the clock past the expiry with the timer stopped
+          ansible.builtin.shell:
+            cmd: |
+              set -e
+              timedatectl set-ntp false
+              systemctl stop {{ rehearsal_unit }}.timer
+              timedatectl set-time "$(date -d '+2 hours' '+%Y-%m-%d %H:%M:%S')"
+              test -e {{ rehearsal_files[0] }}
+          changed_when: true
+
+        - name: Reboot past the expiry
+          ansible.builtin.reboot:
+            reboot_timeout: 300
+
+        - name: Check the missed expiry was caught at boot
+          ansible.builtin.command:
+            argv: *use_sudo
+          register: rehearsal_sudo
+          changed_when: false
+          failed_when: rehearsal_sudo.rc == 0
+
+        - name: Read the clock and the report after the missed expiry
+          ansible.builtin.command:
+            argv: *read_report
+          register: rehearsal_report_missed
+          changed_when: false
+
+        - name: Show the report after the missed expiry
+          ansible.builtin.debug:
+            var: rehearsal_report_missed.stdout_lines

@@ -1,0 +1,56 @@
+---
+# Sandbox only: write on one server, as the directory administrator, and wait
+# for the change on the other. Expects identity_server_way with from and to.
+- name: Add a probe entry on {{ identity_server_way.from }}
+  ansible.builtin.shell:
+    cmd: >-
+      exec 3<<<"$PROBE";
+      ldapmodify -x -H ldaps://{{ identity_server_way.from }} -D cn=admin,{{ ldap.base_dn }} -y /dev/stdin -f /dev/fd/3
+    executable: /bin/bash
+    stdin: "{{ identity_server_admin_password }}"
+    stdin_add_newline: false
+  environment: "{{ identity_server_tls_env | combine({'PROBE': identity_server_probe}) }}"
+  vars:
+    identity_server_probe: |
+      dn: cn=probe,{{ ldap.base_dn }}
+      changetype: add
+      objectClass: organizationalRole
+      cn: probe
+      description: from {{ identity_server_way.from }}
+  changed_when: true
+
+- name: Read the probe entry on {{ identity_server_way.to }}
+  ansible.builtin.command:
+    cmd: >-
+      ldapsearch -x -LLL -H ldaps://{{ identity_server_way.to }} -D {{ identity_server.reader_dn | quote }}
+      -y /dev/stdin -b {{ ldap.base_dn | quote }} (cn=probe) description
+    stdin: "{{ identity_server_reader_password }}"
+    stdin_add_newline: false
+  environment: "{{ identity_server_tls_env }}"
+  register: identity_server_probe_there
+  changed_when: false
+  until: ('from ' ~ identity_server_way.from) in identity_server_probe_there.stdout
+  retries: 10
+  delay: 1
+
+- name: Delete the probe entry on {{ identity_server_way.from }}
+  ansible.builtin.command:
+    cmd: ldapdelete -x -H ldaps://{{ identity_server_way.from }} -D cn=admin,{{ ldap.base_dn }} -y /dev/stdin cn=probe,{{ ldap.base_dn }}
+    stdin: "{{ identity_server_admin_password }}"
+    stdin_add_newline: false
+  environment: "{{ identity_server_tls_env }}"
+  changed_when: true
+
+- name: Look for the deleted entry on {{ identity_server_way.to }}
+  ansible.builtin.command:
+    cmd: >-
+      ldapsearch -x -LLL -H ldaps://{{ identity_server_way.to }} -D {{ identity_server.reader_dn | quote }}
+      -y /dev/stdin -b {{ ldap.base_dn | quote }} (cn=probe) dn
+    stdin: "{{ identity_server_reader_password }}"
+    stdin_add_newline: false
+  environment: "{{ identity_server_tls_env }}"
+  register: identity_server_probe_gone
+  changed_when: false
+  until: "'dn:' not in identity_server_probe_gone.stdout"
+  retries: 10
+  delay: 1

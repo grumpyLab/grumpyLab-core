@@ -1,0 +1,52 @@
+---
+# Platform layer: converge the hosts that Claude Code sessions run on, from
+# metadata/config/private/agent-hosts.yaml. Runbook:
+# docs/runbooks/converge-agent-host.md.
+#
+#   make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3)
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-agent-host.yml -e agent_host_size_class=large'   (Tier 2)
+#
+# It installs no credential and signs in to nothing.
+#
+# Tags: those of converge-base.yml (baseline and each role's name), agent_host.
+- name: Check the agent host settings
+  hosts: agent_hosts
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'virtual-machines/size-classes.yaml') }}"
+  vars:
+    agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
+  pre_tasks:
+    - name: Load the agent host settings
+      ansible.builtin.import_tasks: tasks/agent-host-settings.yml
+      tags: [always]
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: agent_hosts
+    base_serial: 1
+
+# The settings above are facts of the host, and go before vars_files.
+- name: Converge the agent host
+  hosts: agent_hosts
+  # One at a time: both hosts carry sessions, so a bad change stops at the first.
+  serial: 1
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
+  vars:
+    agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
+    agent_host_guard_src: "{{ agent_host_repo }}/scripts/agent-guard"
+    agent_host_session_title_src: "{{ agent_host_repo }}/scripts/session-title"
+    # The agents project (secrets/README.md#two-projects); while it is not set, the fetch is left out.
+    agent_host_secrets_project_id: "{{ lookup('ansible.builtin.env', 'BWS_PROJECT_ID_AGENTS') }}"
+    agent_host_secrets_keys: >-
+      {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/shared/secrets-manager-catalog.yaml'))
+          | from_yaml)['keys'] | select('mapping') | selectattr('project', 'equalto', 'agents') | map(attribute='name') | list }}
+  roles:
+    - role: agent_host
+      tags: [agent_host]

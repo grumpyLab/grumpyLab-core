@@ -1,0 +1,40 @@
+---
+# Sandbox only: make the guest's key and certificate on the controller and put
+# them where cert_get_put puts them in production, with the same owner and modes.
+- name: Make the guest's key and certificate
+  delegate_to: localhost
+  become: false
+  check_mode: false  # only files on the controller, which the next task reads
+  ansible.builtin.shell:
+    cmd: >-
+      set -eu;
+      openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN={{ identity_server_fqdn }}"
+      -addext "subjectAltName={{ identity_server_tls_names | map('regex_replace', '^', 'DNS:') | join(',') }}"
+      -keyout {{ inventory_hostname }}.key -out {{ inventory_hostname }}.csr;
+      openssl x509 -req -in {{ inventory_hostname }}.csr -CA ca.pem -CAkey ca.key -days 60
+      -copy_extensions copy -out {{ inventory_hostname }}.pem;
+      cat {{ inventory_hostname }}.pem ca.pem > {{ inventory_hostname }}.crt
+    chdir: "{{ identity_server_sandbox_dir }}"
+    creates: "{{ identity_server_sandbox_dir }}/{{ inventory_hostname }}.crt"
+
+- name: Install them
+  ansible.builtin.copy:
+    src: "{{ identity_server_sandbox_dir }}/{{ inventory_hostname }}.{{ item.type }}"
+    dest: "/etc/ldap/tls/server.{{ item.type }}"
+    owner: root
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {type: crt, group: root, mode: "0644"}
+    - {type: key, group: openldap, mode: "0640"}
+  loop_control:
+    label: "{{ item.type }}"
+  diff: false
+  register: identity_server_installed
+
+# Not a handler: the tasks after this one need the new certificate.
+- name: Restart slapd with the new certificate  # noqa: no-handler
+  when: identity_server_installed is changed
+  ansible.builtin.systemd_service:
+    name: slapd
+    state: restarted

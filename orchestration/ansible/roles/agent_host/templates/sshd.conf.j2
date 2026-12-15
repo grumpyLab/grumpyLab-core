@@ -1,0 +1,13 @@
+# Managed by Ansible (agent_host).
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers {{ agent_host_ssh_users | join(' ') }}
+# A forwarded agent would lend the operator's own keys to every session here.
+AllowAgentForwarding no
+X11Forwarding no
+
+# TCP and socket forwarding stay on: the Claude desktop app's SSH connection
+# reaches its helper through a socket.
+Match User {{ agent_host_user }}
+    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u

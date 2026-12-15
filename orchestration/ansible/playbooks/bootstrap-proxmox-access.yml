@@ -1,0 +1,58 @@
+---
+# Tier 3, one-time per outer Proxmox node: apply that node's section of
+# metadata/config/private/proxmox-access.yaml (pools, roles, users, tokens,
+# ACLs, storage content, snippets, datacenter firewall options).
+#
+#   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01 [ANSIBLE_CHECK=1]
+#
+# Connects as agent-rw (time-boxed sudo) through the jump host with strict host-key
+# checking, like bootstrap-agent-access.yml. Run with --check first: reads run,
+# changes are only reported. New token secrets are written only to
+# secrets/runtime/proxmox-tokens/ on the controller (0600); store them in
+# Secrets Manager under the `secret_env` names, then delete the files.
+- name: Bootstrap Proxmox API access
+  hosts: proxmox
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
+  vars:
+    agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
+    agent_access_rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
+    agent_access_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
+    ansible_user: "{{ agent_access_rw_user }}"
+    ansible_ssh_private_key_file: "{{ agent_access_rw_key_file }}"
+    ansible_host_key_checking: true
+    ansible_ssh_common_args: >-
+      -o IdentitiesOnly=yes
+      -o StrictHostKeyChecking=yes
+      -o UserKnownHostsFile={{ agent_access_known_hosts }}
+      -o GlobalKnownHostsFile=/dev/null
+      -o ProxyCommand="{{ lookup('grumpylab_path', 'scripts/agent-jump') }} --identity {{ agent_access_rw_key_file }}
+      --known-hosts {{ agent_access_known_hosts }} %h %p {{ agent_access_rw_user }}"
+  become: true
+  pre_tasks:
+    - name: Require a configured target for this node
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in pve_access_targets
+          - agent_access_rw_key_file | length > 0
+        fail_msg: "{{ inventory_hostname }} has no section in proxmox-access.yaml, or AGENT_RW_SSH_PRIVATE_KEY_FILE is unset."
+
+    - name: Ensure the controller token directory exists
+      ansible.builtin.file:
+        path: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+      run_once: true
+  roles:
+    - role: proxmox_access
+      vars:
+        proxmox_access_target_name: "{{ inventory_hostname }}"
+        proxmox_access_target: "{{ pve_access_targets[inventory_hostname] }}"
+        proxmox_access_roles: "{{ pve_custom_roles }}"
+        proxmox_access_token_dir: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        proxmox_access_repo_root: "{{ lookup('grumpylab_path', folder='core') }}"

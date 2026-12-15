@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Rebuild the sandbox host from the current pve-9 template (docs/agent-sandbox.md#rebuild-the-sandbox-host).
+
+  sandbox-rebuild [--from STEP]   run the steps, from STEP on
+  sandbox-rebuild --steps         list the steps
+
+Runs on the host, in the main checkout, which has the Terraform state and the
+keys. Each step is one of the runbook's commands; the first failure stops the
+run and prints how to go on.
+
+Two steps are the operator's: the Terraform apply and storing the new API token.
+The converge gives the new host the stored token when SANDBOX_TOKEN_SECRET is
+set, and then writes no token file, so the token step is skipped. In a terminal the script asks before each of them; Terraform then asks again.
+Only a line typed after the question counts (scripts/typed_confirmation.py).
+Without a terminal, as when an agent runs it, it stops there and prints the
+commands. It never confirms anything itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from checkout_paths import main_checkout, tree  # noqa: E402
+import typed_confirmation  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLBOX = "scripts/toolbox"
+NEW_TOKEN = "secrets/runtime/proxmox-tokens/sandbox-agent.json"
+# The toolbox may still hold the old host's token; without it Make reads the stored one from .env.
+FRESH = [TOOLBOX, "env", "-u", "SANDBOX_TOKEN_SECRET"]
+GUEST = "rebuild-check"
+
+
+@dataclass
+class Step:
+    name: str
+    what: str
+    commands: list[list[str]] = field(default_factory=list)
+    operator: bool = False
+    # Try again for this many seconds: the new VM is still booting.
+    retry: int = 0
+    # Run only when this file exists in the checkout.
+    only_if: str = ""
+    # Refuse to start while this file exists: it would be taken for this run's output.
+    not_if: str = ""
+
+
+def steps() -> list[Step]:
+    make = [TOOLBOX, "make"]
+    return [
+        Step("check", "No guest has time left; the old host's firewall is as configured",
+             [[*make, "sandbox-host-check", "SANDBOX_ARGS=--empty"]]),
+        Step("plan", "Preview: the VM and its four firewall resources are replaced, nothing else",
+             [[*make, "sandbox-host-plan", "SANDBOX_HOST_REBUILD=1"]]),
+        Step("apply", "Replace the VM and its firewall",
+             [[*make, "sandbox-host-apply", "SANDBOX_HOST_REBUILD=1"]], operator=True),
+        Step("firewall", "The new VM is behind the configured firewall", [[*make, "sandbox-host-check"]]),
+        Step("host-key", "Pin the new SSH host key, read through the outer node's API",
+             [[*make, "sandbox-host-key", "SANDBOX_ARGS=--write --replace"]], retry=600),
+        Step("converge", "Base, sandbox role and inner access model, as the first login; pins the new inner CA",
+             [["rm", "-f", str(tree() / "metadata/config/private/proxmox/ca/sandbox.pem")],
+              [*make, "sandbox-host-converge", "AGENT_SUDO_HOURS=72"]], not_if=NEW_TOKEN),
+        Step("token", "Store the new inner API token in .env and Secrets Manager",
+             [["make", "env-set", "ENV_SET_ARGS=from-token --identity agent sandbox"],
+              ["make", "env-set", "ENV_SET_ARGS=push SANDBOX_TOKEN_SECRET --force"],
+              ["rm", NEW_TOKEN]], operator=True, only_if=NEW_TOKEN),
+        # From here on the steps ask the new host's API, so they come after `token` and use FRESH.
+        Step("boundary", "The new host cannot reach the private networks",
+             [[*FRESH, "make", "sandbox-host-check", "SANDBOX_ARGS=--boundary"]]),
+        Step("templates", "Build, test and promote the inner templates",
+             [[*FRESH, "make", "template-refresh", "TEMPLATE_TARGET=sandbox"]]),
+        Step("baseline", "Take the snapshot that a reset goes back to", [[*make, "sandbox-baseline"]]),
+        Step("guest", "One guest from start to end",
+             [[*FRESH, "make", "sandbox-up", f"SANDBOX_ARGS={GUEST} --ttl 1"],
+              [*FRESH, "make", "sandbox-exec", f"SANDBOX_ARGS=sbx-{GUEST} -- uname -a"],
+              [*FRESH, "make", "sandbox-down", f"SANDBOX_ARGS={GUEST}"]]),
+    ]
+
+
+def shown(command: list[str]) -> str:
+    """The command as it can be pasted into a shell."""
+    words = []
+    for word in command:
+        name, equals, value = word.partition("=")
+        if equals and " " in value and name.replace("_", "").isalnum():
+            words.append(f"{name}='{value}'")
+        else:
+            words.append("'" + word.replace("'", "'\\''") + "'" if " " in word else word)
+    return " ".join(words)
+
+
+def run_step(step: Step, runner: Callable[..., object], clock: Callable[[], float], sleep: Callable[[float], None]) -> bool:
+    for command in step.commands:
+        print(f"+ {shown(command)}", flush=True)
+        deadline = clock() + step.retry
+        while getattr(runner(command, cwd=ROOT, check=False), "returncode") != 0:
+            if clock() >= deadline:
+                return False
+            sleep(15)
+    return True
+
+
+def main(argv: list[str], *, runner: Callable[..., object] = subprocess.run, terminal: bool | None = None,
+         ask: Callable[[str], str | None] = typed_confirmation.ask, worktree: object = None,
+         clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+         exists: Callable[[str], bool] = lambda path: (ROOT / path).exists()) -> int:
+    parser = argparse.ArgumentParser(prog="sandbox-rebuild", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    plan = steps()
+    names = [step.name for step in plan]
+    parser.add_argument("--from", dest="start", choices=names, default=names[0])
+    parser.add_argument("--steps", action="store_true")
+    args = parser.parse_args(argv)
+    if args.steps:
+        for step in plan:
+            print(f"{step.name:<10} {'operator' if step.operator else 'agent':<9} {step.what}")
+        return 0
+    if worktree if worktree is not None else main_checkout(ROOT):
+        print("sandbox-rebuild: run it in the main checkout, which has the Terraform state", file=sys.stderr)
+        return 2
+    if terminal is None:
+        terminal = sys.stdin.isatty() and sys.stdout.isatty()
+
+    def resume(name: str) -> str:
+        return f"make sandbox-host-rebuild SANDBOX_REBUILD_FROM={name}"
+
+    for index in range(names.index(args.start), len(plan)):
+        step = plan[index]
+        print(f"\n== {step.name}: {step.what}", flush=True)
+        if step.not_if and exists(step.not_if):
+            print(f"sandbox-rebuild: {step.not_if} is left from an earlier run, and the {step.name} step would "
+                  f"leave the token step to store it. If it holds the host's current token, store it with the "
+                  f"token step's commands (sandbox-rebuild --steps); otherwise delete it. Then: {resume(step.name)}",
+                  file=sys.stderr)
+            return 1
+        if step.only_if and not exists(step.only_if):
+            print(f"skipped: no {step.only_if}; the new host kept the stored token")
+            continue
+        if step.operator:
+            if not terminal:
+                print("This step is the operator's:")
+                for command in step.commands:
+                    print(f"  {shown(command)}")
+                print(f"Then go on with: {resume(names[index + 1])}")
+                return 3
+            # None: no terminal after all, so nothing to confirm with.
+            if (ask(f"Type '{step.name}' to run this step: ") or "").strip() != step.name:
+                print(f"stopped; go on with: {resume(step.name)}", file=sys.stderr)
+                return 1
+        if not run_step(step, runner, clock, sleep):
+            print(f"sandbox-rebuild: {step.name} failed; after the fix: {resume(step.name)}", file=sys.stderr)
+            return 1
+    print("\nThe host is rebuilt. Commit the two pinned files (metadata/config/private/ssh/known_hosts and "
+          "metadata/config/private/proxmox/ca/sandbox.pem) in a pull request: until it is merged, other worktrees "
+          "refuse the new host. If the token step ran, recreate the toolbox when no session needs it, because it "
+          "still holds the old token: make bootstrap-recreate")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

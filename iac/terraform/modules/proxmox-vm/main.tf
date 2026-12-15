@@ -1,0 +1,102 @@
+terraform {
+  required_providers {
+    proxmox = {
+      source  = "bpg/proxmox"
+      version = "~> 0.123.1"
+    }
+  }
+}
+
+# Templates are found by tags (docs/technical-specification.md#cloud-template-lifecycle):
+# the one `current` template of the catalog image on this node.
+data "proxmox_virtual_environment_vms" "template" {
+  count     = var.template_vm_id == null ? 1 : 0
+  node_name = var.node_name
+  tags      = ["template", "current", "img-${lower(replace(var.template_image, "/[^a-zA-Z0-9_.+-]+/", "-"))}"]
+
+  filter {
+    name   = "template"
+    values = ["true"]
+  }
+}
+
+locals {
+  # one() fails the plan if more than one template is tagged current.
+  template_vm_id = var.template_vm_id != null ? var.template_vm_id : one(data.proxmox_virtual_environment_vms.template[0].vms[*].vm_id)
+}
+
+resource "proxmox_virtual_environment_vm" "vm" {
+  name        = var.vm_name
+  vm_id       = var.vm_id
+  node_name   = var.node_name
+  description = var.description
+  tags        = var.tags
+  pool_id     = var.pool_id
+  protection  = var.protection
+  on_boot     = var.on_boot
+
+  clone {
+    vm_id   = local.template_vm_id
+    full    = true
+    retries = 3
+  }
+
+  cpu {
+    cores = var.cores
+    type  = var.cpu_type
+  }
+
+  memory {
+    dedicated = var.memory_mb
+    floating  = var.memory_min_mb
+  }
+
+  disk {
+    datastore_id = var.datastore_id
+    interface    = "scsi0"
+    size         = var.disk_size
+    discard      = "on"
+    file_format  = "raw"
+  }
+
+  network_device {
+    bridge   = var.bridge
+    model    = "virtio"
+    firewall = var.firewall
+  }
+
+  initialization {
+    ip_config {
+      ipv4 {
+        address = var.ipv4_address
+        gateway = var.ipv4_gateway
+      }
+    }
+
+    user_account {
+      username = var.cloud_init_user
+      keys     = [var.ssh_public_key]
+    }
+
+    dns {
+      servers = var.dns_servers
+      domain  = var.search_domain
+    }
+  }
+
+  agent {
+    enabled = true
+  }
+
+  serial_device {}
+
+  lifecycle {
+    # The clone source matters only at creation. Promoting a new `current`
+    # template must not replace running VMs; rebuild from a new template with
+    # an explicit `terraform apply -replace`.
+    ignore_changes = [
+      initialization,
+      clone,
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+# {{ ansible_managed }} (agent_host role, tasks/credentials.yml)
+[Unit]
+Description=Make the agent host's GitHub token from the GitHub App key
+Wants=network-online.target
+After=network-online.target
+# Retries after a failure never stop: see Restart below.
+StartLimitIntervalSec=0
+# Without a key there is nothing to do, and nothing to report as a failure:
+# before the operator installs one, and after a removal.
+ConditionPathExists={{ agent_host_github_key_dir }}/key.pem
+
+[Service]
+Type=oneshot
+ExecStart={{ agent_host_libexec_dir }}/grumpylab-github-token
+# After a failure, again every minute until it works; then the timer's 20 minutes.
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

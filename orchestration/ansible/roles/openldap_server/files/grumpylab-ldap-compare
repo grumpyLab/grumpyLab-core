@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Managed by Ansible (openldap_server role).
+
+grumpylab-ldap-compare [--ignore-operational] A.ldif B.ldif
+
+Compare two directory exports (slapcat). Prints entry counts, and the DN and
+attribute names that differ, never a value: exports hold password hashes.
+Exits 1 when they differ. contextCSN is never compared, because it changes
+when the servers replicate. --ignore-operational also skips what slapd keeps
+about each entry (who changed it and when, entryUUID, entryCSN).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+from pathlib import Path
+import sys
+
+OPERATIONAL = {"structuralobjectclass", "entryuuid", "creatorsname", "createtimestamp", "entrycsn",
+               "modifiersname", "modifytimestamp"}
+
+
+def parse(text: str) -> dict[str, dict[str, list[bytes]]]:
+    """Entries by lower-case DN; each maps lower-case attribute names to sorted values."""
+    entries: dict[str, dict[str, list[bytes]]] = {}
+    for block in text.replace("\r\n", "\n").replace("\n ", "").split("\n\n"):
+        entry: dict[str, list[bytes]] = {}
+        dn = None
+        for line in block.splitlines():
+            if not line or line.startswith("#"):
+                continue
+            name, separator, value = line.partition(":")
+            if not separator:
+                raise ValueError("not an LDIF export")
+            raw = base64.b64decode(value[1:].strip()) if value.startswith(":") else value.strip().encode()
+            if name.lower() == "dn":
+                dn = raw.decode().lower()
+            else:
+                entry.setdefault(name.lower(), []).append(raw)
+        if dn is not None:
+            if dn in entries:
+                raise ValueError(f"{dn} appears twice")
+            entries[dn] = {name: sorted(values) for name, values in entry.items()}
+    return entries
+
+
+def differences(a: dict, b: dict, ignore: set[str]) -> list[str]:
+    found = [f"only in the first: {dn}" for dn in sorted(a.keys() - b.keys())]
+    found += [f"only in the second: {dn}" for dn in sorted(b.keys() - a.keys())]
+    for dn in sorted(a.keys() & b.keys()):
+        names = sorted(name for name in a[dn].keys() | b[dn].keys()
+                       if name not in ignore and a[dn].get(name) != b[dn].get(name))
+        if names:
+            found.append(f"{dn}: {', '.join(names)}")
+    return found
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Compare two directory exports without printing values.")
+    parser.add_argument("--ignore-operational", action="store_true")
+    parser.add_argument("first", type=Path)
+    parser.add_argument("second", type=Path)
+    args = parser.parse_args()
+    try:
+        first, second = (parse(path.read_text()) for path in (args.first, args.second))
+    except (OSError, ValueError) as exc:
+        print(f"grumpylab-ldap-compare: {exc}", file=sys.stderr)
+        return 2
+    ignore = {"contextcsn"} | (OPERATIONAL if args.ignore_operational else set())
+    found = differences(first, second, ignore)
+    hashes = sum("userpassword" in entry for entry in first.values())
+    print(f"{len(first)} and {len(second)} entries, {hashes} with a password hash in the first")
+    for line in found:
+        print(line)
+    print("different" if found else "the same")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

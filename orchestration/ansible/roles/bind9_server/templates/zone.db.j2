@@ -1,0 +1,29 @@
+; Seeded by the bind9_server role from {{ zone.source | default('the octoDNS zone YAML') }}.
+; named owns this file afterwards: change records through octoDNS (RFC2136
+; updates), not by editing it.
+$ORIGIN {{ zone.name }}.
+$TTL {{ zone.default_ttl | default(300) }}
+@ IN SOA {{ bind9_server_soa.mname }} {{ bind9_server_soa.rname }} (
+    {{ now(utc=true, fmt='%Y%m%d') }}01 ; serial
+    {{ bind9_server_soa.refresh }} ; refresh
+    {{ bind9_server_soa.retry }} ; retry
+    {{ bind9_server_soa.expire }} ; expire
+    {{ bind9_server_soa.minimum }} ; negative-cache TTL
+)
+{% for name, entry in zone.records | dictsort %}
+{%   for record in ([entry] if entry is mapping else entry) %}
+{%     set ttl = record.ttl | default(zone.default_ttl | default(300)) %}
+{%     for value in (record['values'] if 'values' in record else [record['value']]) %}
+{%       if record.type == 'MX' %}
+{%         set rdata = value.preference ~ ' ' ~ value.exchange %}
+{%       elif record.type == 'SRV' %}
+{%         set rdata = value.priority ~ ' ' ~ value.weight ~ ' ' ~ value.port ~ ' ' ~ value.target %}
+{%       elif record.type == 'TXT' %}
+{%         set rdata = '"' ~ (value | replace('"', '\\"')) ~ '"' %}
+{%       else %}
+{%         set rdata = value %}
+{%       endif %}
+{{ name if name else '@' }} {{ ttl }} IN {{ record.type }} {{ rdata }}
+{%     endfor %}
+{%   endfor %}
+{% endfor %}

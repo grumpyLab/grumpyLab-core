@@ -1,0 +1,88 @@
+---
+# The native installation, in the account's home: it updates itself and keeps
+# the version a running session uses. The first binary is checked against the
+# release manifest, and the manifest against the pinned release key
+# (https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
+- name: Look for Claude Code
+  ansible.builtin.stat:
+    path: "{{ agent_host_home }}/.local/bin/claude"
+    get_checksum: false
+  register: agent_host_claude
+
+- name: Install Claude Code
+  when:
+    - not agent_host_claude.stat.exists
+    - not ansible_check_mode
+  block:
+    - name: Create a download directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: /var/tmp
+        prefix: claude-code-
+      register: agent_host_claude_tmp
+
+    - name: Let the account run the download
+      ansible.builtin.file:
+        path: "{{ agent_host_claude_tmp.path }}"
+        state: directory
+        mode: "0755"
+
+    - name: Read the channel's version
+      ansible.builtin.uri:
+        url: "{{ agent_host_claude_url }}/{{ agent_host_claude_channel }}"
+        return_content: true
+      register: agent_host_claude_version
+      failed_when: agent_host_claude_version.content | default('') is not match('^[0-9]+[.][0-9]+[.][0-9]+\s*$')
+
+    - name: Download the release manifest and its signature
+      ansible.builtin.get_url:
+        url: "{{ agent_host_claude_url }}/{{ agent_host_claude_version.content | trim }}/{{ item }}"
+        dest: "{{ agent_host_claude_tmp.path }}/{{ item }}"
+        mode: "0644"
+      loop: [manifest.json, manifest.json.sig]
+
+    - name: Copy the pinned release key
+      ansible.builtin.copy:
+        src: claude-code-release.asc
+        dest: "{{ agent_host_claude_tmp.path }}/key.asc"
+        mode: "0644"
+
+    - name: Check the manifest's signature
+      ansible.builtin.command:
+        argv: "{{ item }}"
+        chdir: "{{ agent_host_claude_tmp.path }}"
+      loop:
+        - [gpg, --batch, --dearmor, --output, key.gpg, key.asc]
+        - [gpgv, --keyring, ./key.gpg, manifest.json.sig, manifest.json]
+      loop_control:
+        label: "{{ item.0 }}"
+      changed_when: true
+
+    - name: Read the manifest
+      ansible.builtin.slurp:
+        src: "{{ agent_host_claude_tmp.path }}/manifest.json"
+      register: agent_host_claude_manifest
+
+    - name: Download the binary that the manifest names
+      ansible.builtin.get_url:
+        url: "{{ agent_host_claude_url }}/{{ agent_host_claude_version.content | trim }}/{{ _platform }}/claude"
+        dest: "{{ agent_host_claude_tmp.path }}/claude"
+        checksum: "sha256:{{ (agent_host_claude_manifest.content | b64decode | from_json).platforms[_platform].checksum }}"
+        mode: "0755"
+        timeout: 60
+      vars:
+        _platform: "linux-{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'x64' }}"
+
+    - name: Install Claude Code for the account
+      ansible.builtin.command:
+        argv: ["{{ agent_host_claude_tmp.path }}/claude", install, "{{ agent_host_claude_channel }}"]
+        chdir: "{{ agent_host_home }}"
+        creates: "{{ agent_host_home }}/.local/bin/claude"
+      become: true
+      become_user: "{{ agent_host_user }}"
+  always:
+    - name: Remove the download directory
+      ansible.builtin.file:
+        path: "{{ agent_host_claude_tmp.path }}"
+        state: absent
+      when: agent_host_claude_tmp.path is defined

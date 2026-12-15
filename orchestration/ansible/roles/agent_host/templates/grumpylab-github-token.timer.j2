@@ -1,0 +1,12 @@
+# {{ ansible_managed }} (agent_host role, tasks/credentials.yml)
+[Unit]
+Description=Renew the agent host's GitHub token
+
+[Timer]
+OnBootSec=30s
+# Tokens last an hour, so one renewal can fail without a gap.
+OnUnitActiveSec=20min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

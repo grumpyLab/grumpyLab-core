@@ -1,0 +1,363 @@
+---
+# Validate the private LDAP servers. Runbook:
+# docs/runbooks/converge-identity-server.md.
+#
+#   make ansible-validate-identity [LDAP_LIMIT=infra01]
+#   make sandbox-converge SANDBOX_ARGS='sbx-ldap-a validate-identity-server.yml --group identity_servers \
+#     -e identity_server_peer=<other guest>:<its address>'
+#   make sandbox-converge SANDBOX_ARGS='sbx-ldap-b validate-identity-server.yml --group identity_clients \
+#     -e identity_server_peer=<server to test>:<its address>'
+#
+# On the server: slapd runs and is enabled; the certificate it serves is trusted,
+# has every name, and is valid for long enough; LDAPS and StartTLS work with the
+# CA checked; anonymous access and passwords without encryption are refused; the
+# other server has the same data; the last backup is recent; the host's own
+# logins do not use the directory;
+# and named, if the VM runs it, still answers. In the sandbox only, because it
+# writes: a change on each server reaches the other. Nothing is changed in
+# production. Passwords go to the tools on standard input.
+#
+# From a sandbox client: the account that clients share (bind_dn) finds a person,
+# but reads no password hash and changes nothing, its own password included.
+- name: Add the production LDAP servers to the inventory
+  hosts: localhost
+  gather_facts: false
+  vars:
+    identity_server_vms: "{{ infra_vms | selectattr('roles', 'contains', 'ldap') | list }}"
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  tasks:
+    # An unknown name would match no host and the run would pass without checking anything.
+    - name: Require a known LDAP VM in the limit
+      when: identity_server_limit | default('') | length > 0
+      ansible.builtin.assert:
+        that:
+          - identity_server_limit in (identity_server_vms | map(attribute='name') | list)
+        fail_msg: "LDAP_LIMIT={{ identity_server_limit }} is not a VM with the ldap role in hosts/infra/infra-vms.yaml"
+
+    - name: Add the VMs with the ldap role to identity_servers
+      when: groups['identity_servers'] | default([]) | length == 0
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: identity_servers
+        ansible_host: "{{ item.address }}"
+      loop: "{{ identity_server_vms }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+- name: Validate the LDAP server on the host
+  hosts: "{{ 'identity_servers:&' ~ identity_server_limit if identity_server_limit | default('') else 'identity_servers' }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  vars:
+    identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+    # Verify the certificate, whatever the host's defaults say.
+    identity_server_tls_env:
+      LDAPTLS_CACERT: "{{ identity_server_ca_file }}"
+      LDAPTLS_REQCERT: demand
+  tasks:
+    - name: Load the identity server settings
+      ansible.builtin.import_tasks: tasks/identity-server-settings.yml
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert slapd is running and enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['slapd.service'].state | default('') == 'running'
+          - ansible_facts.services['slapd.service'].status | default('') == 'enabled'
+        fail_msg: slapd.service is not running and enabled.
+
+    # The certificate slapd sends, not the file: slapd reads the file only at start.
+    - name: Check the served certificate for each name, against the trusted CAs
+      ansible.builtin.command:
+        cmd: >-
+          openssl s_client -connect {{ identity_server_address }}:636 -servername {{ item }} -verify_hostname {{ item }}
+          -CAfile {{ identity_server_ca_file }} -verify_return_error
+        stdin: ""
+      register: identity_server_served
+      changed_when: false
+      loop: "{{ identity_server_tls_names }}"
+
+    - name: Check that the served certificate stays valid long enough
+      ansible.builtin.command:
+        cmd: openssl x509 -noout -checkend {{ identity_server.tls_min_days | int * 86400 }}
+        stdin: "{{ identity_server_served.results[0].stdout }}"
+      changed_when: false
+
+    - name: Read the base entry over LDAPS and StartTLS
+      ansible.builtin.command:
+        cmd: >-
+          ldapsearch -x -LLL {{ item }} -D {{ identity_server.reader_dn | quote }} -y /dev/stdin
+          -b {{ ldap.base_dn | quote }} -s base dn
+        stdin: "{{ identity_server_reader_password }}"
+        stdin_add_newline: false
+      environment: "{{ identity_server_tls_env }}"
+      # The module's arguments hold the password, and -vvv would print them.
+      no_log: "{{ identity_server_profile_name == 'production' }}"
+      register: identity_server_base
+      changed_when: false
+      failed_when: "('dn: ' ~ ldap.base_dn) not in identity_server_base.stdout"
+      loop:
+        - "-H ldaps://{{ identity_server_fqdn }}"
+        - "-ZZ -H ldap://{{ identity_server_fqdn }}"
+
+    - name: Refuse an anonymous read
+      ansible.builtin.command: ldapsearch -x -LLL {{ item }} -b {{ ldap.base_dn | quote }} -s base dn
+      environment: "{{ identity_server_tls_env }}"
+      register: identity_server_anonymous
+      changed_when: false
+      # slapd's own refusal; a failed connection must not pass.
+      failed_when: "'anonymous bind disallowed' not in identity_server_anonymous.stderr"
+      loop:
+        - "-H ldaps://{{ identity_server_fqdn }}"
+        - "-ZZ -H ldap://{{ identity_server_fqdn }}"
+        - "-H ldap://{{ identity_server_address }}"
+
+    # A made-up password: the server must refuse before it looks at it.
+    - name: Refuse a password sent without encryption
+      ansible.builtin.command:
+        cmd: ldapwhoami -x -H ldap://{{ identity_server_address }} -D {{ identity_server.reader_dn | quote }} -y /dev/stdin
+        stdin: not-a-real-password
+        stdin_add_newline: false
+      register: identity_server_plain
+      changed_when: false
+      failed_when: "'Confidentiality required' not in identity_server_plain.stderr"
+
+    - name: Compare how far each server has got
+      when: identity_server_peers | length > 0
+      ansible.builtin.command:
+        cmd: >-
+          ldapsearch -x -LLL -o ldif-wrap=no -H ldaps://{{ item }} -D {{ identity_server.reader_dn | quote }}
+          -y /dev/stdin -b {{ ldap.base_dn | quote }} -s base contextCSN
+        stdin: "{{ identity_server_reader_password }}"
+        stdin_add_newline: false
+      environment: "{{ identity_server_tls_env }}"
+      # The module's arguments hold the password, and -vvv would print them.
+      no_log: "{{ identity_server_profile_name == 'production' }}"
+      register: identity_server_csn
+      changed_when: false
+      loop: "{{ [identity_server_fqdn] + (identity_server_peers | map(attribute='name') | list) }}"
+
+    - name: Assert the servers hold the same changes
+      when: identity_server_peers | length > 0
+      ansible.builtin.assert:
+        that:
+          - identity_server_csn.results[0].stdout is search('contextCSN')
+          - identity_server_csn.results | map(attribute='stdout_lines') | map('sort') | list | unique | length == 1
+        fail_msg: "The servers differ: {{ identity_server_csn.results | map(attribute='stdout_lines') | list }}"
+
+    - name: Back up the sandbox directory now
+      when: identity_server_profile_name == 'sandbox'
+      ansible.builtin.systemd_service:
+        name: grumpylab-ldap-backup.service
+        state: started
+
+    - name: Find the last backup
+      ansible.builtin.stat:
+        path: /var/backups/ldap/.git/grumpylab-last-backup
+      register: identity_server_backup
+
+    - name: Assert the last backup is recent and private
+      ansible.builtin.assert:
+        that:
+          - identity_server_backup.stat.exists
+          - ansible_facts.date_time.epoch | int - identity_server_backup.stat.mtime | int < 26 * 3600
+        fail_msg: No backup in the last 26 hours (systemctl status grumpylab-ldap-backup).
+
+    - name: Read how the host looks up its own accounts
+      ansible.builtin.command: grep -E '^(passwd|group|shadow|sudoers):' /etc/nsswitch.conf
+      register: identity_server_nss
+      changed_when: false
+
+    - name: Assert the host's logins do not use the directory
+      ansible.builtin.assert:
+        that:
+          # Two backslashes: in a condition, one makes \b a backspace, which never matches.
+          - identity_server_nss.stdout is not search('\\b(ldap|sss)\\b')
+        fail_msg: "This host looks up accounts in LDAP: {{ identity_server_nss.stdout_lines }}"
+
+    - name: Ask named for a zone it serves
+      when: "'named.service' in ansible_facts.services"
+      ansible.builtin.command: "dig @127.0.0.1 +short {{ identity_server_domain }}. SOA"
+      register: identity_server_named
+      changed_when: false
+      failed_when: identity_server_named.stdout | length == 0
+
+    - name: Change each sandbox server and look for the change on the other
+      when:
+        - identity_server_profile_name == 'sandbox'
+        - identity_server_peers | length > 0
+      ansible.builtin.include_tasks: tasks/identity-server-sandbox-replication.yml
+      loop:
+        - {from: "{{ identity_server_fqdn }}", to: "{{ identity_server_peers[0].name }}"}
+        - {from: "{{ identity_server_peers[0].name }}", to: "{{ identity_server_fqdn }}"}
+      loop_control:
+        loop_var: identity_server_way
+        label: "{{ identity_server_way.from }} to {{ identity_server_way.to }}"
+
+# Sandbox only: from a second guest, through the server's firewall, as an
+# ordinary client with the client bind account.
+- name: Validate the LDAP server from a sandbox client
+  hosts: identity_clients
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  vars:
+    identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+  tasks:
+    - name: Load the identity server settings
+      ansible.builtin.import_tasks: tasks/identity-server-settings.yml
+
+    - name: Run only against a sandbox server
+      ansible.builtin.assert:
+        that:
+          - identity_server_profile_name == 'sandbox'
+          - identity_server_peers | length == 1
+        fail_msg: Pass -e identity_server_peer=<server name>:<its address>.
+
+    - name: Install the LDAP client tools
+      ansible.builtin.apt:
+        name: ldap-utils
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Give the client the CA certificate
+      ansible.builtin.copy:
+        src: "{{ identity_server_sandbox_dir }}/root.pem"
+        dest: "{{ identity_server_ca_file }}"
+        mode: "0644"
+
+    - name: Look up an invented person as an LDAPS and a StartTLS client
+      ansible.builtin.command:
+        cmd: >-
+          ldapsearch -x -LLL {{ item }} -D {{ identity_server.bind_dn | quote }} -y /dev/stdin
+          -b {{ ldap.base_dn | quote }} (uid=sbx2) uidNumber gidNumber userPassword
+        stdin: "{{ identity_server_bind_password }}"
+        stdin_add_newline: false
+      environment:
+        LDAPTLS_CACERT: "{{ identity_server_ca_file }}"
+        LDAPTLS_REQCERT: demand
+      register: identity_server_person
+      changed_when: false
+      failed_when: >-
+        'uidNumber: 80002' not in identity_server_person.stdout
+        or 'userPassword' in identity_server_person.stdout
+      loop:
+        - "-H ldaps://{{ identity_server_peers[0].name }}"
+        - "-ZZ -H ldap://{{ identity_server_peers[0].name }}"
+
+    # As the reader, and without values (-A): if the person had no hash, the
+    # lookups above would prove nothing.
+    - name: Check that the person has a password hash to hide
+      ansible.builtin.command:
+        cmd: >-
+          ldapsearch -x -LLL -A -H ldaps://{{ identity_server_peers[0].name }} -D {{ identity_server.reader_dn | quote }}
+          -y /dev/stdin -b {{ ldap.base_dn | quote }} (uid=sbx2) userPassword
+        stdin: "{{ identity_server_reader_password }}"
+        stdin_add_newline: false
+      environment:
+        LDAPTLS_CACERT: "{{ identity_server_ca_file }}"
+        LDAPTLS_REQCERT: demand
+      register: identity_server_hidden
+      changed_when: false
+      failed_when: "'userPassword:' not in identity_server_hidden.stdout_lines"
+
+    - name: Find no password hash as the client account, its own included
+      ansible.builtin.command:
+        cmd: >-
+          ldapsearch -x -LLL -A -H ldaps://{{ identity_server_peers[0].name }} -D {{ identity_server.bind_dn | quote }}
+          -y /dev/stdin -b {{ item | quote }} (objectClass=*) userPassword
+        stdin: "{{ identity_server_bind_password }}"
+        stdin_add_newline: false
+      environment:
+        LDAPTLS_CACERT: "{{ identity_server_ca_file }}"
+        LDAPTLS_REQCERT: demand
+      register: identity_server_hashes_seen
+      changed_when: false
+      failed_when: >-
+        'dn: ' not in identity_server_hashes_seen.stdout
+        or 'userPassword' in identity_server_hashes_seen.stdout
+      loop:
+        - "cn=admin,{{ ldap.base_dn }}"
+        - "{{ identity_server.reader_dn }}"
+        - "{{ identity_server.bind_dn }}"
+
+    # ldapmodify ends with the server's result code; 50 is "insufficient access".
+    # A failed connection or a malformed change must not pass.
+    - name: Refuse every change by the client account
+      ansible.builtin.shell:
+        cmd: >-
+          exec 3<<<"$CHANGE";
+          ldapmodify -x -H ldaps://{{ identity_server_peers[0].name }} -D {{ identity_server.bind_dn | quote }}
+          -y /dev/stdin -f /dev/fd/3
+        executable: /bin/bash
+        stdin: "{{ identity_server_bind_password }}"
+        stdin_add_newline: false
+      environment:
+        LDAPTLS_CACERT: "{{ identity_server_ca_file }}"
+        LDAPTLS_REQCERT: demand
+        CHANGE: "{{ item.change }}"
+      register: identity_server_refused
+      changed_when: false
+      failed_when: identity_server_refused.rc != 50
+      loop:
+        - name: a person's shell
+          change: |
+            dn: uid=sbx2,ou=People,{{ ldap.base_dn }}
+            changetype: modify
+            replace: loginShell
+            loginShell: /bin/sh
+        - name: a person's password
+          change: |
+            dn: uid=sbx2,ou=People,{{ ldap.base_dn }}
+            changetype: modify
+            replace: userPassword
+            userPassword: not-a-real-password
+        - name: a group's members
+          change: |
+            dn: cn=sbx2,ou=Groups,{{ ldap.base_dn }}
+            changetype: modify
+            add: memberUid
+            memberUid: sbx3
+        - name: a new entry
+          change: |
+            dn: cn=probe,{{ ldap.base_dn }}
+            changetype: add
+            objectClass: organizationalRole
+            cn: probe
+        - name: a deletion
+          change: |
+            dn: uid=sbx3,ou=People,{{ ldap.base_dn }}
+            changetype: delete
+        # Last: every client shares this account, so one could lock out the rest.
+        - name: its own password
+          change: |
+            dn: {{ identity_server.bind_dn }}
+            changetype: modify
+            replace: userPassword
+            userPassword: not-a-real-password
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Refuse the server without its CA
+      ansible.builtin.command:
+        cmd: ldapwhoami -x -H ldaps://{{ identity_server_peers[0].name }} -D {{ identity_server.bind_dn | quote }} -y /dev/stdin
+        stdin: not-a-real-password
+        stdin_add_newline: false
+      environment:
+        LDAPTLS_CACERT: /etc/ssl/certs/ca-certificates.crt
+        LDAPTLS_REQCERT: demand
+      register: identity_server_no_ca
+      changed_when: false
+      failed_when: "\"Can't contact LDAP server\" not in identity_server_no_ca.stderr"

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Write /etc/resolv.conf from the dns-nameservers and dns-search lines in the
+# ifupdown configuration (cloud-init's interfaces.d/50-cloud-init on a clone).
+#
+# Proxmox VE keeps a static /etc/resolv.conf. Once ifupdown2 owns networking
+# nothing else passes cloud-init's resolvers on, so a clone would have an
+# address but no name resolution. Runs on every boot
+# (grumpylab-pve-resolv.service), after cloud-init writes its configuration.
+# Installed by the pve_host Ansible role.
+set -eu
+
+files=/etc/network/interfaces
+for f in /etc/network/interfaces.d/*; do
+  [ -f "$f" ] && files="$files $f"
+done
+# shellcheck disable=SC2086
+servers=$(awk '$1 == "dns-nameservers" { for (i = 2; i <= NF; i++) print $i }' $files | awk '!seen[$0]++' | head -n 3)
+# shellcheck disable=SC2086
+search=$(awk '$1 == "dns-search" { for (i = 2; i <= NF; i++) print $i }' $files | awk '!seen[$0]++' | tr '\n' ' ')
+if [ -z "$servers" ]; then
+  echo "grumpylab-pve-resolv: no dns-nameservers in $files; /etc/resolv.conf unchanged" >&2
+  exit 0
+fi
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+{
+  echo "# Written by grumpylab-pve-resolv from the ifupdown dns-* settings."
+  [ -n "$search" ] && echo "search ${search% }"
+  for s in $servers; do echo "nameserver $s"; done
+} > "$tmp"
+if [ -L /etc/resolv.conf ] || ! cmp -s "$tmp" /etc/resolv.conf; then
+  rm -f /etc/resolv.conf
+  install -m 0644 "$tmp" /etc/resolv.conf
+fi

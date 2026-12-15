@@ -1,0 +1,16 @@
+---
+# Inputs come from the image catalog's `provision` block
+# (virtual-machines/templates/cloud-images.yaml), passed by scripts/pve-template.
+template_provision_package_manager: apt
+template_provision_packages: []
+template_provision_services: []
+template_provision_upgrade: true
+# Default cloud user the build connected as; its authorized_keys is removed.
+template_provision_build_user: ""
+# Remove the build user (UID 1000 on every catalog image), its home, and
+# cloud-init's sudoers entry as the build's last step, so templates carry no
+# login account. Each clone's cloud-init creates its own configured user
+# (ciuser, or the image's default user when none is set).
+template_provision_remove_build_user: true
+# Seconds to wait for first-boot cloud-init before provisioning.
+template_provision_cloud_init_timeout: 900

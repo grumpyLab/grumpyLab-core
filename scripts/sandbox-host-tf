@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Run Terraform for the agent sandbox host with config-derived credentials.
+
+  sandbox-host-tf init|validate|plan|apply [--rebuild] [extra terraform args]
+
+Reads the sandbox node and the terraform identity from
+metadata/config/private/agent-sandbox.yaml and proxmox-access.yaml, then runs
+terraform in iac/terraform/environments/agent-sandbox of the configuration tree
+(scripts/checkout_paths.py; an example configuration is refused) with:
+  TF_VAR_core_dir                  the core checkout relative to that root, for
+                                   the module's source (every command)
+  TF_VAR_proxmox_api_token_secret  from the identity's secret_env
+  TF_VAR_bootstrap_ssh_public_key  from AGENT_RW_SSH_PUBLIC_KEY
+  SSL_CERT_FILE                    the node's pinned API CA (plan/apply)
+
+--rebuild (plan and apply) replaces the VM and its firewall resources. Proxmox VE
+deletes a VM's firewall configuration with the VM, and Terraform would not put it
+back in the same run, so replacing the VM alone leaves the host without its boundary.
+
+`apply` is Tier 3 and is denied to agents by .claude/settings.json.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from proxmox_config import Config, ConfigError, token_secret  # noqa: E402
+except ModuleNotFoundError as exc:  # host Python without the toolbox's packages
+    print(f"sandbox-host-tf: {exc}; run it in the toolbox: scripts/toolbox make sandbox-host-plan", file=sys.stderr)
+    sys.exit(2)
+
+from checkout_paths import ConfigError as LookupFailed, core_dir_from, require_live, tree  # noqa: E402
+
+TF_REL = "iac/terraform/environments/agent-sandbox"
+OFFLINE = {"init", "validate", "fmt"}
+REBUILD = [
+    "module.sandbox_host.proxmox_virtual_environment_vm.vm",
+    "proxmox_virtual_environment_firewall_ipset.blocked",
+    "proxmox_virtual_environment_firewall_ipset.ipfilter_net0",
+    "proxmox_virtual_environment_firewall_rules.sandbox_host",
+    "proxmox_virtual_environment_firewall_options.sandbox_host",
+]
+
+
+def root_dir() -> Path:
+    """The sandbox host's root in the configuration tree; an example configuration is refused."""
+    live = tree()
+    require_live(live)
+    return live / TF_REL
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] not in {"init", "validate", "plan", "apply"}:
+        print(__doc__, file=sys.stderr)
+        return 2
+    command, extra = argv[0], argv[1:]
+    if "--rebuild" in extra:
+        if command not in {"plan", "apply"}:
+            print("sandbox-host-tf: --rebuild goes with plan or apply", file=sys.stderr)
+            return 2
+        extra = [arg for arg in extra if arg != "--rebuild"] + [f"-replace={address}" for address in REBUILD]
+    if not shutil.which("terraform"):
+        print("sandbox-host-tf: terraform is not on PATH; run it in the toolbox: "
+              f"scripts/toolbox make sandbox-host-{command}", file=sys.stderr)
+        return 2
+    env = dict(os.environ)
+    try:
+        tf_dir = root_dir()
+        # Always set, so a value from the caller's environment never reaches the root.
+        env["TF_VAR_core_dir"] = core_dir_from(tf_dir)
+    except LookupFailed as exc:
+        print(f"sandbox-host-tf: {exc.message}", file=sys.stderr)
+        return 2
+    try:
+        if command not in OFFLINE:
+            config = Config()
+            outer = config.sandbox["outer"]
+            target = config.target(outer["target"])
+            identity = config.identity(outer["target"], "terraform")
+            if not target.ca_file or not Path(target.ca_file).exists():
+                raise ConfigError(f"pinned CA missing for {target.name}: {target.ca_file}")
+            if not outer["network"].get("address"):
+                raise ConfigError("agent-sandbox.yaml outer.network.address is not set")
+            env["TF_VAR_proxmox_api_token_secret"] = token_secret(identity)
+            env["SSL_CERT_FILE"] = target.ca_file
+            key = env.get(config.sandbox["inner"]["guest"]["public_key_env"], "").strip()
+            if not key:
+                raise ConfigError("AGENT_RW_SSH_PUBLIC_KEY is not set")
+            env["TF_VAR_bootstrap_ssh_public_key"] = key
+    except ConfigError as exc:
+        print(f"sandbox-host-tf: {exc}", file=sys.stderr)
+        return 2
+    args = ["terraform", f"-chdir={tf_dir}", command, *extra]
+    if command == "init":
+        args += ["-input=false"]
+    os.execvpe("terraform", args, env)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

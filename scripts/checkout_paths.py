@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Where a checkout finds its configuration and its keys: the one lookup rule.
+
+Configuration. GRUMPYLAB_CONFIG_DIR names the configuration tree, an absolute
+path; unset, it is this checkout, as before the repository split. `side` decides
+whether a path belongs to the core or to the configuration, and `tree()` gives
+the two folders. It fails closed: a set value that is empty, relative or wrong,
+or a tree whose grumpylab-config.yaml is missing or unclear, raises ConfigError,
+which is a SystemExit so that no `except Exception` can fall back to another
+tree. `require_live` refuses a tree marked `example: true` for anything that
+reaches a live system (docs/data-specification.md#configuration-tree).
+
+Keys.
+They belong to the configuration: with GRUMPYLAB_CONFIG_DIR set, its main
+checkout's `secrets/runtime`. Unset, the checkout's own, as follows.
+`secrets/runtime` is gitignored and exists only in the main checkout. A git
+worktree always uses the main checkout's folder, even when the worktree has a
+folder of that name: a leftover one is usually empty, and using it looks like a
+missing key. The Makefile, scripts/lib/paths.sh, scripts/operator_env.py and
+scripts/proxmox_config.py (and scripts/env_set.py) all use this file. Explicit settings
+(GRUMPYLAB_SECRETS_DIR, GRUMPYLAB_KEY_DIR, the *_KEY_FILE names) still win.
+
+The agent SSH keys (agent-ro.key, agent-rw.key) are the checkout's when its key
+folder holds either; otherwise, on an agent host, the fetched set's
+(scripts/agent_secrets.py), which the role writes under those names. A set that
+is expired or lacks a key is an error, not a fall back to an empty folder.
+
+  checkout_paths.py main-checkout ROOT       the main checkout, or nothing if ROOT is it
+  checkout_paths.py secrets-dir ROOT         the key folder for ROOT
+  checkout_paths.py agent-keys-dir ROOT      the folder of the agent SSH keys for ROOT
+  checkout_paths.py config-dir               the configuration tree
+  checkout_paths.py offline-config-dir       the same for goals that need none of an installation
+  checkout_paths.py check-config-dir         the configuration make check uses
+  checkout_paths.py own-configuration        yes or no: does this checkout hold one
+  checkout_paths.py live-config-dir          the same, refused for an example
+  checkout_paths.py path RELATIVE            a path of the core or the configuration
+  checkout_paths.py core-dir-from ROOT       the core, relative to a Terraform root
+
+Standard library only: make and the recipe shell run it with the host's python3.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path, PurePosixPath
+import re
+import sys
+from typing import Mapping
+
+WORKTREE_MARKER = "/.claude/worktrees/"
+RUNTIME = Path("secrets/runtime")
+
+CORE = Path(__file__).resolve().parents[1]
+CONFIG_VARIABLE = "GRUMPYLAB_CONFIG_DIR"
+MARKER = "grumpylab-config.yaml"
+# The configuration's paths (docs/data-specification.md#configuration-tree).
+# Everything else is the core's.
+CONFIG_PATHS = (
+    MARKER,
+    "hosts",
+    "iac/terraform/environments",
+    "metadata/config",
+    "metadata/inventory",
+    "metadata/networks",
+    "services/dns/config.yaml",
+    "services/dns/zones",
+    "virtual-machines/definitions",
+)
+CORE_EXCEPTIONS = ("metadata/config/shared/templates",)
+EXAMPLE_LINE = re.compile(r"^example:\s*(\S+?)\s*(#.*)?$")
+
+
+class ConfigError(SystemExit):
+    """The configuration can't be used. Raised, never caught to fall back."""
+
+    def __init__(self, message: str):
+        super().__init__(f"{CONFIG_VARIABLE}: {message}")
+        self.message = message
+
+
+def _within(path: PurePosixPath, prefixes: tuple[str, ...]) -> bool:
+    return any(path == PurePosixPath(prefix) or PurePosixPath(prefix) in path.parents for prefix in prefixes)
+
+
+def side(relative: str | os.PathLike) -> str:
+    """"config" or "core": which tree a repository path belongs to."""
+    path = PurePosixPath(relative)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"not a repository path: {relative}")
+    if any(path in PurePosixPath(prefix).parents for prefix in CONFIG_PATHS):
+        raise ValueError(f"{relative} holds files of both sides; name the file or folder inside it")
+    if _within(path, CORE_EXCEPTIONS):
+        return "core"
+    return "config" if _within(path, CONFIG_PATHS) else "core"
+
+
+def example(config: Path) -> bool:
+    """`example:` from the tree's grumpylab-config.yaml.
+
+    Until the split moves files, a whole checkout (the core's scripts and the
+    configuration's private metadata in one folder) has no such file and is the
+    real configuration, as before. Any other folder without it is not a
+    configuration tree: not a core alone, whose metadata/config holds only the
+    core's shared files, and not a stray folder.
+    """
+    marker = config / MARKER
+    if not marker.is_file():
+        if (config / "scripts/checkout_paths.py").is_file() and (config / "metadata/config/private").is_dir():
+            return False
+        raise ConfigError(f"{config} has no {MARKER}, so it is not a configuration tree")
+    values = [match.group(1) for match in map(EXAMPLE_LINE.match, marker.read_text().splitlines()) if match]
+    if values not in (["true"], ["false"]):
+        raise ConfigError(f"{marker} must say `example: true` or `example: false` once")
+    return values == ["true"]
+
+
+def own_configuration(core: Path = CORE) -> bool:
+    """Whether a checkout holds an installation's configuration of its own.
+
+    The whole checkout before the split has its metadata/config/private; a tree
+    with a grumpylab-config.yaml says so with `example: false`. A core alone has
+    neither. This is the one place that decides it: checks that need a real
+    configuration skip only where this is false, never because a file is missing.
+    """
+    if (core / MARKER).is_file():
+        return not example(core)
+    return (core / "metadata/config/private").is_dir()
+
+
+def check_config_dir(core: Path = CORE) -> Path:
+    """The configuration `make check` uses: the checkout's own, or the core's test data.
+
+    It never reads GRUMPYLAB_CONFIG_DIR, so a real configuration can't reach the
+    log of a public core's CI.
+    """
+    return core if own_configuration(core) else core / "tests/config"
+
+
+def offline_config_dir(environ: Mapping[str, str] | None = None) -> Path:
+    """The configuration for goals that need no installation's configuration (help, checks, linting).
+
+    GRUMPYLAB_CONFIG_DIR when set, checked as always; otherwise the checkout's own
+    configuration, or the core's test data in a core alone, so a newcomer's
+    `make help` works on a fresh clone.
+    """
+    environ = os.environ if environ is None else environ
+    if CONFIG_VARIABLE in environ:
+        return config_dir(environ)
+    return check_config_dir()
+
+
+def config_dir(environ: Mapping[str, str] | None = None) -> Path:
+    """The configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout when unset."""
+    environ = os.environ if environ is None else environ
+    if CONFIG_VARIABLE not in environ:
+        example(CORE)  # this checkout must hold a configuration too
+        return CORE
+    value = environ[CONFIG_VARIABLE]
+    if not value:
+        raise ConfigError("is set but empty; unset it to use this checkout")
+    path = Path(value)
+    if not path.is_absolute():
+        raise ConfigError(f"{value} is relative; it must be an absolute path")
+    if not path.is_dir():
+        raise ConfigError(f"{value} is not a folder")
+    example(path)
+    return path
+
+
+class Tree:
+    """A core and its configuration: `tree / "metadata/..."` picks the side."""
+
+    def __init__(self, core: Path, config: Path):
+        self.core, self.config = Path(core), Path(config)
+
+    def __truediv__(self, relative: str | os.PathLike) -> Path:
+        if Path(relative).is_absolute():
+            return Path(relative)
+        return (self.config if side(relative) == "config" else self.core) / relative
+
+    def __repr__(self) -> str:
+        return f"Tree(core={self.core}, config={self.config})"
+
+
+def tree(core: Path | None = None, config: Path | None = None,
+         environ: Mapping[str, str] | None = None) -> Tree:
+    """This checkout and GRUMPYLAB_CONFIG_DIR, or the folders given.
+
+    Another core (a test fixture) holds its own configuration unless one is given.
+    """
+    core = CORE if core is None else Path(core)
+    if config is None:
+        config = config_dir(environ) if core == CORE else core
+    return Tree(core, config)
+
+
+def path(relative: str | os.PathLike, environ: Mapping[str, str] | None = None) -> Path:
+    """A repository path in the tree it belongs to."""
+    return tree(environ=environ) / relative
+
+
+def require_live(config: Path | Tree | None = None, environ: Mapping[str, str] | None = None) -> Path:
+    """The configuration tree for a step that reaches a live system; an example is refused."""
+    config = config.config if isinstance(config, Tree) else config
+    config = config_dir(environ) if config is None else Path(config)
+    if example(config):
+        raise ConfigError(f"{config} is an example (example: true in {MARKER}); "
+                          "nothing that reaches a live system runs with it")
+    return config
+
+
+def core_dir_from(root: str | os.PathLike, core: str | os.PathLike | None = None) -> str:
+    """The core checkout relative to the Terraform root `root`, for TF_VAR_core_dir.
+
+    A root's module `source` takes it as "${var.core_dir}/iac/terraform/modules/...".
+    Relative, Terraform uses the modules in place; an absolute path would be copied
+    into .terraform/modules at init and go stale. Links are resolved in both folders
+    first, so the path is the one Terraform follows. The result starts with "../",
+    as the roots' validation requires: a core at or inside the root is refused.
+    """
+    root_path = Path(root).resolve()
+    core_path = (CORE if core is None else Path(core)).resolve()
+    if not root_path.is_dir():
+        raise ConfigError(f"the Terraform root {root} is not a folder")
+    relative = os.path.relpath(core_path, root_path)
+    if not relative.startswith("../"):
+        raise ConfigError(f"the core {core_path} is not outside the Terraform root {root_path}")
+    return relative
+
+
+def main_checkout(root: Path) -> Path | None:
+    """The main checkout of the worktree at `root`, or None if `root` is not a worktree."""
+    text = f"{root}/"
+    # By path first: inside the toolbox a worktree's .git file names a host path.
+    if WORKTREE_MARKER in text:
+        return Path(text.split(WORKTREE_MARKER, 1)[0])
+    git = root / ".git"
+    if not git.is_file():
+        return None
+    match = re.search(r"^gitdir: (.+)/\.git/worktrees/[^/]+\s*$", git.read_text(), re.M)
+    if not match:
+        return None  # a submodule, not a worktree
+    named = Path(match.group(1))
+    # The named path may not be usable here (the toolbox): look above the worktree.
+    return next((path for path in (named, *root.parents) if (path / RUNTIME).is_dir()), named)
+
+
+def secrets_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path:
+    """The key folder: the configuration's, where its keys and .env live.
+
+    With GRUMPYLAB_CONFIG_DIR naming another tree than this core, the folder of
+    that configuration's main checkout, also when the variable names one of its
+    worktrees; a wrong value is refused (ConfigError), never replaced by another
+    tree. Unset, or naming this core (as Make exports it by default), the
+    checkout's own, or its main checkout's for a worktree, exactly as before the
+    split; a core alone then gets its own path, which holds no keys.
+    """
+    environ = os.environ if environ is None else environ
+    base = root
+    if CONFIG_VARIABLE in environ:
+        config = config_dir(environ)
+        # Make exports the core's own checkout when no other tree is given: today's folder.
+        if config.resolve() != CORE.resolve():
+            base = config
+    return (main_checkout(base) or base) / RUNTIME
+
+
+def agent_keys_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path:
+    """The folder of the agent SSH keys: the checkout's key folder, or an agent host's fetched set.
+
+    Raises agent_secrets.SetError (a ValueError) for a set that can't be used.
+    """
+    from agent_secrets import SSH_KEYS, FetchedSet
+
+    own = secrets_dir(root, environ)
+    if any((own / name).is_file() for name in SSH_KEYS):
+        return own
+    fetched = FetchedSet.here(environ)
+    return fetched.ssh_keys() if fetched.exists() else own
+
+
+def redirect(value: str, root: Path) -> str:
+    """A configured key path, moved to the main checkout if it names a worktree's own key folder.
+
+    `.env` may hold `secrets/runtime` as a relative path, which means the main
+    checkout's folder. Every other path is returned unchanged.
+    """
+    if main_checkout(root) is None:
+        return value
+    try:
+        inside = (root / value).relative_to(root / RUNTIME)
+    except ValueError:
+        return value
+    return str(secrets_dir(root) / inside)
+
+
+USAGE = ("usage: checkout_paths.py main-checkout|secrets-dir|agent-keys-dir|core-dir-from ROOT | config-dir"
+         " | live-config-dir | offline-config-dir | check-config-dir | own-configuration | path RELATIVE")
+
+
+def main(argv: list[str]) -> int:
+    command, args = (argv[0], argv[1:]) if argv else ("", [])
+    if command in ("main-checkout", "secrets-dir") and len(args) == 1:
+        root = Path(args[0])
+        print((main_checkout(root) or "") if command == "main-checkout" else secrets_dir(root))
+    elif command == "agent-keys-dir" and len(args) == 1:
+        try:
+            print(agent_keys_dir(Path(args[0])))
+        except ValueError as exc:
+            print(f"agent keys: {exc}", file=sys.stderr)
+            return 1
+    elif command == "check-config-dir" and not args:
+        print(check_config_dir())
+    elif command == "offline-config-dir" and not args:
+        print(offline_config_dir())
+    elif command == "own-configuration" and not args:
+        print("yes" if own_configuration() else "no")
+    elif command in ("config-dir", "live-config-dir") and not args:
+        print(require_live() if command == "live-config-dir" else config_dir())
+    elif command == "core-dir-from" and len(args) == 1:
+        print(core_dir_from(args[0]))
+    elif command == "path" and len(args) == 1:
+        print(path(args[0]))
+    else:
+        print(USAGE, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

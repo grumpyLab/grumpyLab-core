@@ -1,0 +1,24 @@
+#!/bin/bash
+# Managed by Ansible (openldap_server role).
+#
+# Back up the directory: one commit of directory.ldif in a local Git repository
+# whenever something changed, so that each day's state stays recoverable. The
+# file holds password hashes; the repository is readable by root only and has
+# no remote. Restore with `grumpylab-ldap-load --backup COMMIT --replace`.
+set -euo pipefail
+umask 077
+
+repo=/var/backups/ldap
+mkdir -p "$repo"
+cd "$repo"
+[[ -d .git ]] || git init --quiet --initial-branch=main
+
+slapcat -n 1 -l directory.ldif.new
+count=$(grep -c '^dn:' directory.ldif.new) || { echo "the directory is empty; not backing up" >&2; exit 1; }
+mv directory.ldif.new directory.ldif
+git add directory.ldif
+if ! git diff --cached --quiet; then
+  git -c user.name=grumpylab-ldap-backup -c user.email=root@localhost commit --quiet -m "$count entries"
+fi
+touch .git/grumpylab-last-backup
+echo "$count entries saved at $(git log -1 --format=%h)"

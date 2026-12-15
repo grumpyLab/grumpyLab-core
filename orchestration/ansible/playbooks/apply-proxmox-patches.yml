@@ -1,0 +1,59 @@
+---
+# Installs exactly the versions of a tested patch set on one Proxmox VE node. Run it only
+# through scripts/proxmox-patch-apply, which chooses the set and the versions
+# (docs/runbooks/test-proxmox-patches.md). On a real node it is Tier 3.
+#
+# Variables, from the script:
+#   proxmox_patch_install  name:architecture=version, one for each package to install
+#   proxmox_patch_out      a local file that gets the installed packages afterwards
+#   proxmox_patch_sandbox  true: the sandbox host instead of a real node
+- name: Add the sandbox host
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+  tasks:
+    - name: Add the sandbox host
+      when: proxmox_patch_sandbox | default(false) | bool
+      ansible.builtin.import_tasks: tasks/sandbox-host-connection.yml
+
+- name: Install a tested patch set
+  hosts: "{{ 'agent_sandbox' if proxmox_patch_sandbox | default(false) | bool else 'proxmox' }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Patch one node at a time, with something to install
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - proxmox_patch_install | length > 0
+        fail_msg: Limit the run to one node, and give it the versions to install
+      run_once: true
+
+    # Exact versions only. --no-remove stops apt before it removes anything, and
+    # without --allow-downgrades it refuses to go back to an older version.
+    - name: Install the tested versions
+      ansible.builtin.command:
+        argv: >-
+          {{ ['apt-get', 'install', '--yes', '--no-remove',
+              '-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold']
+             + proxmox_patch_install }}
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      changed_when: true
+
+    - name: Read the installed packages again
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, -f, "${db:Status-Abbrev} ${Package}:${Architecture} ${Version}\\n"]
+      register: proxmox_patch_after
+      changed_when: false
+
+    - name: Hand the result to the script, which compares it with the set
+      ansible.builtin.copy:
+        dest: "{{ proxmox_patch_out }}"
+        mode: "0600"
+        content: "{{ {'node': inventory_hostname, 'installed': proxmox_patch_after.stdout_lines} | to_nice_json }}"
+      delegate_to: localhost
+      become: false

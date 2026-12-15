@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Match LDAP placeholder uidNumber/gidNumber to the repo's managed accounts.
+
+  ldap-ids plan                       show the LDIF that would change LDAP (reader bind)
+  ldap-ids apply --yes [--as bind|admin]
+                                      apply it (Tier 3: operator-authorized per change)
+
+Credentials come from LDAP_* in the environment (the root .env through Make).
+See scripts/ldap_ids.py and docs/data-specification.md#account-uid-and-gid-allocation.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from ldap_ids import Ldap, LdapError, lookup, managed_accounts, plan_ldif  # noqa: E402
+except ModuleNotFoundError as exc:  # host Python without the toolbox's packages
+    print(f"ldap-ids: {exc}; run it in the toolbox: scripts/toolbox make ldap-ids-plan", file=sys.stderr)
+    sys.exit(2)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="ldap-ids", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    plan = sub.add_parser("plan")
+    apply = sub.add_parser("apply")
+    for p in (plan, apply):
+        p.add_argument("--no-verify-tls", action="store_true",
+                       help="encrypt with StartTLS but skip certificate verification (operator decision)")
+    apply.add_argument("--yes", action="store_true", help="required: apply the planned LDIF")
+    apply.add_argument("--as", dest="identity", choices=["bind", "admin"], default="bind",
+                       help="credentials that write (default: bind, the scoped account)")
+    args = parser.parse_args(argv)
+    try:
+        accounts = managed_accounts()
+        ldap = Ldap(verify_tls=not args.no_verify_tls)
+        if args.no_verify_tls:
+            print("# warning: LDAP TLS certificate is not verified (--no-verify-tls)", file=sys.stderr)
+        users, groups = lookup(ldap, accounts)
+        ldif, notes = plan_ldif(accounts, users, groups)
+        for note in notes:
+            print(f"# {note}")
+        if not ldif:
+            print("# LDAP already matches the managed accounts; nothing to change")
+            return 0
+        print(ldif)
+        if args.command == "plan":
+            print("# plan only; apply with: make ldap-ids-apply LDAP_IDS_ARGS='--yes'")
+            return 0
+        if not args.yes:
+            print("ldap-ids: apply needs --yes", file=sys.stderr)
+            return 2
+        print(ldap.modify(ldif, args.identity))
+        users, groups = lookup(ldap, accounts)
+        ldif, _ = plan_ldif(accounts, users, groups)
+        if ldif:
+            print("ldap-ids: entries still differ after apply:\n" + ldif, file=sys.stderr)
+            return 1
+        print("# applied; LDAP now matches the managed accounts")
+        return 0
+    except (LdapError, OSError) as exc:
+        print(f"ldap-ids: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

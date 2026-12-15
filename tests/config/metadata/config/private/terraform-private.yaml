@@ -1,0 +1,4 @@
+# Test data: invented, written for the tests (core#10). Only what a test reads.
+---
+provider_node: node01
+identity: terraform

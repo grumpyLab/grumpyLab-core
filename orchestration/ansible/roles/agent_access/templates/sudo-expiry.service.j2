@@ -1,0 +1,7 @@
+# Managed by Ansible role agent_access
+[Unit]
+Description=Remove temporary grumpyLab sudo grant for {{ agent_access_user }}
+
+[Service]
+Type=oneshot
+ExecStart=/bin/rm -f {{ agent_access_sudoers_file }}

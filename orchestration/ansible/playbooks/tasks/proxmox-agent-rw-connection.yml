@@ -1,0 +1,40 @@
+---
+# Reach the real Proxmox nodes as the agent's read-write account, through the jump
+# host, with each node's host key checked strictly: the way bootstrap-proxmox-access.yml
+# connects. Run on localhost before the plays for the nodes, and then
+# validate-proxmox-connection.yml, which stops a run that skipped this; the account has root only
+# while an elevated-access grant is open, so each converge stays Tier 3
+# (docs/access-specification.md#elevated-access). A sandbox guest keeps the
+# connection that `make sandbox-converge` gave it.
+#
+# Needs the agent-access settings (vars_files) and AGENT_RW_SSH_PRIVATE_KEY_FILE.
+- name: Require the read-write account's key
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') | length > 0
+    fail_msg: Set AGENT_RW_SSH_PRIVATE_KEY_FILE (the make targets set it).
+    quiet: true
+  loop: "{{ groups['proxmox'] | default([]) }}"
+  when: not (hostvars[item].sandbox_guest | default(false) | bool)
+
+- name: Connect to each node as the read-write account through the jump host
+  ansible.builtin.add_host:
+    name: "{{ item }}"
+    ansible_user: "{{ _rw_user }}"
+    ansible_ssh_private_key_file: "{{ _key }}"
+    ansible_host_key_checking: true
+    # validate-proxmox-connection.yml connects to no node without it.
+    proxmox_agent_rw_connection: true
+    ansible_ssh_common_args: >-
+      -o IdentitiesOnly=yes
+      -o StrictHostKeyChecking=yes
+      -o UserKnownHostsFile={{ _known_hosts }}
+      -o GlobalKnownHostsFile=/dev/null
+      -o ProxyCommand="{{ lookup('grumpylab_path', 'scripts/agent-jump') }} --identity {{ _key }}
+      --known-hosts {{ _known_hosts }} %h %p {{ _rw_user }}"
+  loop: "{{ groups['proxmox'] | default([]) }}"
+  when: not (hostvars[item].sandbox_guest | default(false) | bool)
+  changed_when: false
+  vars:
+    _key: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
+    _rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
+    _known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"

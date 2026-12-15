@@ -1,0 +1,32 @@
+#cloud-config
+# Cloud-init vendor data for template build and test VMs, installed as a
+# Proxmox snippet by the proxmox_access role (proxmox-access.yaml `snippets`).
+# It only makes the guest agent able to answer, so the builder can read the
+# new VM's SSH host key out of band before connecting. Everything else is done
+# by the template_provision role.
+package_update: true
+packages:
+  - qemu-guest-agent
+write_files:
+  # RHEL-family qemu-guest-agent ships with file operations disabled
+  # (FILTER_RPC_ARGS in /etc/sysconfig/qemu-ga), so guest-file-open fails.
+  # This later EnvironmentFile replaces that list: file reads are allowed,
+  # while exec, file writes, and password changes stay blocked. The Proxmox
+  # privileges (VM.GuestAgent.*) still decide which callers may use any of it.
+  # Debian-family agents read /etc/default/qemu-guest-agent and ignore this.
+  - path: /etc/systemd/system/qemu-guest-agent.service.d/grumpylab-rpcs.conf
+    permissions: "0644"
+    content: |
+      [Service]
+      EnvironmentFile=-/etc/qemu-ga/grumpylab-rpcs.env
+  - path: /etc/qemu-ga/grumpylab-rpcs.env
+    permissions: "0644"
+    content: |
+      FILTER_RPC_ARGS="--block-rpcs=guest-exec,guest-exec-status,guest-file-write,guest-set-user-password"
+runcmd:
+  # SELinux confines the RHEL agent; this boolean lets it read ordinary files
+  # such as /etc/ssh/ssh_host_ed25519_key.pub (not private keys or shadow).
+  - [sh, -c, 'if command -v setsebool >/dev/null && [ -f /etc/sysconfig/qemu-ga ]; then setsebool -P virt_qemu_ga_read_nonsecurity_files on; fi']
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, qemu-guest-agent]
+  - [systemctl, restart, qemu-guest-agent]

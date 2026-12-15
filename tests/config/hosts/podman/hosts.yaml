@@ -1,0 +1,8 @@
+# Test data: invented, written for the tests (core#10). Only what a test reads.
+---
+podman_hosts:
+  - name: app01
+    fqdn: app01.lab.example.net
+    segment: private-lab
+    address: 203.0.113.42
+    size_class: medium

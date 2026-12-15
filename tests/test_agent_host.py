@@ -1,0 +1,161 @@
+"""The agent hosts: the role's templates, what a real host requires, and the
+sandbox stand-in for Claude Code's managed settings."""
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import jinja2
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+import configuration  # noqa: E402  (the configuration the tests are given)
+PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
+ROLE = ROOT / "orchestration/ansible/roles/agent_host"
+CONFIG = configuration.path("metadata/config/private/agent-hosts.yaml")
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample operator"
+
+
+
+# Some targets here reach live systems: run them on a live copy, with fakes only.
+_LIVE = contextlib.ExitStack()
+
+
+def setUpModule():
+    configuration.live_copy(_LIVE)
+
+
+def tearDownModule():
+    _LIVE.close()
+
+
+def render(template: str, **values) -> str:
+    environment = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True, keep_trailing_newline=True)
+    return environment.from_string((ROLE / "templates" / template).read_text()).render(**values)
+
+
+def validate_config():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("validate_config", ROOT / "scripts/validate-config.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TemplateTests(unittest.TestCase):
+    def test_keys_never_allow_agent_forwarding(self):
+        text = render("authorized_keys.j2", agent_host_authorized_keys=[KEY], agent_host_key_sources=[])
+        self.assertIn(f"\nno-agent-forwarding,no-X11-forwarding {KEY}\n", text)
+
+    def test_key_sources_limit_where_a_key_works(self):
+        text = render("authorized_keys.j2", agent_host_authorized_keys=[KEY],
+                      agent_host_key_sources=["192.0.2.1", "192.0.2.2"])
+        self.assertIn(f'\nfrom="192.0.2.1,192.0.2.2",no-agent-forwarding,no-X11-forwarding {KEY}\n', text)
+
+    def test_ssh_server_settings(self):
+        text = render("sshd.conf.j2", agent_host_user="agent", agent_host_ssh_users=["agent", "deploy"])
+        general, match = text.split("Match User agent\n")
+        for line in ("PasswordAuthentication no", "PermitRootLogin no", "AllowAgentForwarding no",
+                     "AllowUsers agent deploy"):
+            self.assertIn(line, general.splitlines())
+        self.assertIn("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u", match)
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = yaml.safe_load(CONFIG.read_text())
+
+    def test_account_and_logins(self):
+        # This installation's own configuration: the logins guard the Ansible login and
+        # the agents' rights, so they stay checked here until the configuration has
+        # checks of its own.
+        # The agent account's UID: an ordinary account's, and none of the agent logins'.
+        uid = self.settings["agent_host_uid"]
+        shared = yaml.safe_load(configuration.path("metadata/config/shared/defaults/agent-access.yaml").read_text())
+        self.assertIsInstance(uid, int)
+        self.assertGreaterEqual(uid, 1000)
+        self.assertNotIn(uid, {account["uid"] for account in shared["agent_access_accounts"]})
+        hosts = yaml.safe_load((configuration.path("metadata/config/shared/defaults/hosts.yaml")).read_text())
+        ansible_login = hosts["host_defaults"]["ansible_user"]
+        # Without Ansible's login, AllowUsers would lock Ansible out, and without
+        # agent-ro, the agents' reads. agent-rw must not be here: agents would change
+        # their own hosts.
+        self.assertEqual(set(self.settings["agent_host_ssh_users"]), {"agent", ansible_login, "agent-ro"})
+
+    def test_empty_values_are_pending(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "metadata/config/private/agent-hosts.yaml"
+            path.parent.mkdir(parents=True)
+            managed = root / self.settings["agent_host_managed_settings"]
+            self.settings["agent_host_authorized_keys"] = []
+            path.write_text(yaml.safe_dump(self.settings))
+            pending = validate_config().pending_agent_hosts
+            self.assertEqual(len(pending(root)), 2)
+            self.settings["agent_host_authorized_keys"] = [KEY]
+            path.write_text(yaml.safe_dump(self.settings))
+            managed.parent.mkdir(parents=True)
+            managed.write_text("{}")
+            self.assertEqual(pending(root), [])
+
+
+class PlaybookTests(unittest.TestCase):
+    def test_make_targets_run_the_playbooks(self):
+        for target, playbook in (("agent-host-converge", "converge-agent-host.yml"),
+                                 ("ansible-validate-agent-host", "validate-agent-host.yml")):
+            output = subprocess.run(["make", "-n", target, "AGENT_HOST_LIMIT=workbench01"], cwd=ROOT,
+                                    capture_output=True, text=True, check=True).stdout
+            self.assertIn(playbook, output)
+            self.assertIn('--limit "workbench01"', output)
+            self.assertIn("ANSIBLE_HOST_KEY_CHECKING=True", output)
+            self.assertIn("-o StrictHostKeyChecking=yes", output)
+            self.assertIn(f"UserKnownHostsFile={os.environ['GRUMPYLAB_CONFIG_DIR']}/metadata/config/private/ssh/known_hosts", output)
+
+    def test_playbooks_use_only_the_agent_hosts_group(self):
+        for name in ("converge-agent-host.yml", "validate-agent-host.yml"):
+            plays = yaml.safe_load((PLAYBOOKS / name).read_text())
+            hosts = {play.get("hosts") or play["vars"]["base_hosts"] for play in plays}
+            self.assertEqual(hosts, {"agent_hosts"})
+
+    def test_guardrails_are_installed_before_claude(self):
+        tasks = [task["ansible.builtin.import_tasks"] for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+                 if "ansible.builtin.import_tasks" in task]
+        self.assertLess(tasks.index("guardrails.yml"), tasks.index("claude.yml"))
+
+    def test_sandbox_settings_run_the_installed_guard(self):
+        settings = json.loads((PLAYBOOKS / "files/agent-host-sandbox-settings.json").read_text())
+        directory = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["agent_host_guard_dir"]
+        hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertEqual(hook["command"], f"/usr/bin/python3 -I {directory}/agent-guard")
+        self.assertEqual(hook["onFailure"], "block")
+        self.assertTrue(settings["allowManagedHooksOnly"])
+
+    def test_managed_settings_name_sessions_and_keep_the_guard(self):
+        directory = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["agent_host_guard_dir"]
+        managed = configuration.path(yaml.safe_load(CONFIG.read_text())["agent_host_managed_settings"])
+        for path in (managed, PLAYBOOKS / "files/agent-host-sandbox-settings.json"):
+            with self.subTest(path=path.name):
+                hooks = json.loads(path.read_text())["hooks"]
+                self.assertEqual(set(hooks), {"PreToolUse", "SessionStart", "UserPromptSubmit"})
+                self.assertIn("agent-guard", hooks["PreToolUse"][0]["hooks"][0]["command"])
+                # No onFailure: a hook that fails must not stop a prompt.
+                hook = {"type": "command", "command": f"/usr/bin/python3 -I {directory}/session-title", "timeout": 5}
+                self.assertEqual(hooks["SessionStart"], [{"matcher": "startup|resume|fork", "hooks": [hook]}])
+                self.assertEqual(hooks["UserPromptSubmit"], [{"hooks": [hook]}])
+
+    def test_every_installed_file_must_be_the_one_on_main(self):
+        tasks = yaml.safe_load((PLAYBOOKS / "tasks/agent-host-settings.yml").read_text())
+        here, main = next(task["loop"] for block in tasks for task in block["block"]
+                          if task["name"] == "Read the guardrail files in this checkout and on main")
+        self.assertEqual([f"origin/main:{path}" for path in here[4:]], main[4:])
+        self.assertEqual(here[4:], ["scripts/agent-guard", "scripts/session-title", "{{ agent_host_managed_settings }}"])
+
+
+if __name__ == "__main__":
+    unittest.main()

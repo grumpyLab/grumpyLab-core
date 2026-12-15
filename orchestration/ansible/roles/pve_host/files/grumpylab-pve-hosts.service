@@ -1,0 +1,13 @@
+# Installed by the pve_host Ansible role; see /usr/local/sbin/grumpylab-pve-hosts.
+[Unit]
+Description=Map the Proxmox VE node name to its primary address
+After=network-online.target cloud-init-network.service cloud-init.service
+Wants=network-online.target
+Before=pve-cluster.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/grumpylab-pve-hosts
+
+[Install]
+WantedBy=multi-user.target pve-cluster.service

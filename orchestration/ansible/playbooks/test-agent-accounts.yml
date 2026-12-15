@@ -1,0 +1,138 @@
+---
+# Sandbox rehearsal of the agent_accounts role: what agent-ro can and cannot
+# read, a running agent-rw sudo grant that an ordinary converge must leave
+# alone, and a key change with two keys in between. Runs only on a disposable
+# sandbox guest, and ends with the repository's keys and no grant:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-agent-accounts.yml'
+- name: Rehearse the agent accounts on a sandbox guest
+  hosts: sandbox_guests
+  become: true
+  gather_facts: false
+  vars:
+    agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
+    rehearsal_grant: [bash, -c, "{{ lookup('ansible.builtin.file', lookup('grumpylab_path', 'scripts/agent-access-sudo-grant.sh')) }}", grant]
+    rehearsal_grant_state:
+      - bash
+      - -ec
+      - >-
+        cat /etc/sudoers.d/90-grumpylab-agent-rw /etc/systemd/system/grumpylab-agent-rw-sudo-expiry.*;
+        systemctl is-active grumpylab-agent-rw-sudo-expiry.timer
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Create the accounts as a converge does
+      ansible.builtin.include_role:
+        name: agent_accounts
+
+    - name: Check them
+      ansible.builtin.include_role:
+        name: agent_accounts
+        tasks_from: validate
+
+    - name: Write a message to the journal as root
+      ansible.builtin.command: logger -t rehearsal hello
+      changed_when: true
+
+    - name: Read it as agent-ro
+      ansible.builtin.command: runuser -u agent-ro -- journalctl -q --no-pager -t rehearsal
+      register: rehearsal_journal
+      changed_when: false
+      retries: 5
+      delay: 1
+      until: "'hello' in rehearsal_journal.stdout"
+
+    # The groups must open logs only. Compared with an account that is in none.
+    - name: List others' files that agent-ro can read and nobody cannot, outside /proc and /sys
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          list() { { runuser -u "$1" -- find / -xdev \( -path /proc -o -path /sys \) -prune -o -type f ! -user agent-ro -readable -print 2>/dev/null || true; } | sort; }
+          list agent-ro >/root/ro
+          list nobody >/root/nobody
+          comm -23 /root/ro /root/nobody
+        executable: /bin/bash
+      register: rehearsal_opened
+      changed_when: false
+
+    - name: Show them
+      ansible.builtin.debug:
+        var: rehearsal_opened.stdout_lines
+
+    - name: Assert that they are logs
+      ansible.builtin.assert:
+        that: rehearsal_opened.stdout_lines | reject('match', '^(/var/log/|/run/log/)') | list | length == 0
+
+    - name: Check that secrets stay closed to agent-ro
+      ansible.builtin.command:
+        argv: [runuser, -u, agent-ro, --, test, "!", -r, "{{ item }}"]
+      loop: [/etc/shadow, /etc/gshadow, /etc/sudoers, /etc/ssh/ssh_host_ed25519_key, /root]
+      changed_when: false
+
+    - name: Grant agent-rw sudo for an hour
+      ansible.builtin.command:
+        argv: "{{ rehearsal_grant + ['--hours', '1'] }}"
+      changed_when: true
+
+    - name: Record the grant
+      ansible.builtin.command:
+        argv: "{{ rehearsal_grant_state }}"
+      register: rehearsal_before
+      changed_when: false
+
+    - name: Converge again over the running grant
+      ansible.builtin.include_role:
+        name: agent_accounts
+
+    - name: Check that the grant is untouched
+      ansible.builtin.command:
+        argv: "{{ rehearsal_grant_state }}"
+      register: rehearsal_after
+      changed_when: false
+      failed_when: rehearsal_after.rc != 0 or rehearsal_after.stdout != rehearsal_before.stdout
+
+    - name: Check that the grant works
+      ansible.builtin.command: runuser -u agent-rw -- sudo -n id -u
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.stdout != '0'
+
+    - name: Create an old and a new throwaway key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ item }}@rehearsal", -f, "/root/rehearsal-{{ item }}"]
+        creates: "/root/rehearsal-{{ item }}"
+      loop: [old, new]
+
+    - name: Read their public halves
+      ansible.builtin.command: "cat /root/rehearsal-{{ item }}.pub"
+      loop: [old, new]
+      register: rehearsal_public
+      changed_when: false
+
+    - name: Change the key in three steps
+      ansible.builtin.include_tasks: tasks/agent-accounts-key-step.yml
+      loop:
+        - [old]
+        - [old, new]
+        - [new]
+      loop_control:
+        loop_var: rehearsal_keys
+
+    - name: End with the repository's keys and without the grant
+      ansible.builtin.include_role:
+        name: agent_accounts
+      vars:
+        agent_accounts_sudo_hours: 0
+
+    - name: Check that sudo is gone
+      ansible.builtin.command: runuser -u agent-rw -- sudo -n id -u
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.rc == 0
+
+    - name: Check the accounts once more
+      ansible.builtin.include_role:
+        name: agent_accounts
+        tasks_from: validate

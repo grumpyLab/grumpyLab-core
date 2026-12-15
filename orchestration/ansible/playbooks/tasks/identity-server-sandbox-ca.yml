@@ -1,0 +1,27 @@
+---
+# Sandbox only: a throwaway root and intermediate CA on the controller, shaped
+# like a public one. Guests get the root only, so a server that does not send
+# its intermediate certificate fails here as it would in production.
+- name: Make the throwaway CAs
+  delegate_to: localhost
+  become: false
+  check_mode: false  # only files on the controller, which the next task reads
+  ansible.builtin.shell:
+    cmd: >-
+      set -eu;
+      openssl req -x509 -newkey rsa:2048 -nodes -days 60 -subj "/CN=grumpyLab sandbox LDAP root"
+      -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout root.key -out root.pem;
+      openssl req -newkey rsa:2048 -nodes -subj "/CN=grumpyLab sandbox LDAP intermediate"
+      -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign"
+      -keyout ca.key -out ca.csr;
+      openssl x509 -req -in ca.csr -CA root.pem -CAkey root.key -days 60 -copy_extensions copy -out ca.pem
+    chdir: "{{ identity_server_sandbox_dir }}"
+    creates: "{{ identity_server_sandbox_dir }}/ca.pem"
+
+- name: Give the guest the root certificate
+  ansible.builtin.copy:
+    src: "{{ identity_server_sandbox_dir }}/root.pem"
+    dest: "{{ identity_server_ca_file }}"
+    owner: root
+    group: root
+    mode: "0644"

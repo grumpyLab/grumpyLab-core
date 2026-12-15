@@ -1,0 +1,45 @@
+---
+# VM size classes: the single source for what each class provides. A VM names
+# its class (`size_class`) in its host data and departs from it only through
+# `size_overrides`, each with a reason. Rules:
+# docs/technical-specification.md#vm-size-classes.
+#
+# Read by the private Terraform root (iac/terraform/environments/private/vms.tf)
+# and checked by `make config-validate` (scripts/vm_size_classes.py).
+#
+# The figures follow the operator's decisions: small root disks, with lasting
+# data on NFS; memory that balloons; 32 GiB disks for small and medium and 64
+# for large and xlarge; a 2 GiB minimum from medium up; xlarge keeps 6 vCPUs;
+# guest swap by size. An installation records its reasons in its own decisions.
+#
+#   cores          vCPUs
+#   memory_mb      maximum RAM in MiB
+#   memory_min_mb  balloon minimum in MiB: what the host may shrink the VM to,
+#                  and what it has at every start
+#   disk_size      root disk in GiB; it can grow later but never shrink
+#   swap_mb        guest swap file in MiB (only the agent_host role applies it so far)
+size_classes:
+  small:
+    cores: 2
+    memory_mb: 2048
+    memory_min_mb: 1024
+    disk_size: 32
+    swap_mb: 1024
+  medium:
+    cores: 2
+    memory_mb: 4096
+    memory_min_mb: 2048
+    disk_size: 32
+    swap_mb: 1024
+  large:
+    cores: 4
+    memory_mb: 8192
+    memory_min_mb: 2048
+    disk_size: 64
+    swap_mb: 2048
+  xlarge:
+    cores: 6
+    memory_mb: 16384
+    memory_min_mb: 2048
+    disk_size: 64
+    swap_mb: 2048

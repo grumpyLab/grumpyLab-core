@@ -1,0 +1,120 @@
+---
+# Shared by converge-dns-server.yml and validate-dns-server.yml: pick the
+# profile from dns-server.yaml (sandbox guests get `sandbox`), work out this
+# host's DNS role and peers (production: the roles in hosts/infra/infra-vms.yaml;
+# sandbox: the roles of the VM named by the infra_vm extra variable, and the
+# peers' NAT addresses in dns_server_peers), load each zone's
+# octoDNS records on the controller, and refuse to go on while a value the
+# production profile needs is still a DISCOVER/DECIDE placeholder.
+- name: Select the DNS server profile
+  ansible.builtin.set_fact:
+    dns_server_profile_name: "{{ 'sandbox' if (sandbox_guest | default(false) | bool) else 'production' }}"
+
+- name: Resolve the DNS server settings
+  ansible.builtin.set_fact:
+    dns_server: "{{ profiles[dns_server_profile_name] }}"
+    dns_server_query_sources: >-
+      {{ [inner.nat.cidr] if dns_server_profile_name == 'sandbox' else profiles.production.query_sources }}
+    dns_server_soa: "{{ soa | combine({'rname': profiles[dns_server_profile_name].soa_rname}) }}"
+
+- name: Resolve production roles and peers from hosts/infra
+  when: dns_server_profile_name == 'production'
+  vars:
+    dns_server_this_roles: "{{ (infra_vms | selectattr('name', 'equalto', inventory_hostname) | map(attribute='roles') | first) | default([]) }}"
+  ansible.builtin.set_fact:
+    dns_server_my_role: >-
+      {{ 'primary' if 'dns-primary' in dns_server_this_roles
+         else ('secondary' if 'dns-secondary' in dns_server_this_roles else 'client') }}
+    dns_server_primaries: "{{ infra_vms | selectattr('roles', 'contains', 'dns-primary') | map(attribute='address') | list }}"
+    dns_server_secondaries: "{{ infra_vms | selectattr('roles', 'contains', 'dns-secondary') | map(attribute='address') | list }}"
+
+# A sandbox guest stands in for one infra VM (-e infra_vm=infra01) and takes
+# its roles; without infra_vm it is a lone primary.
+- name: Resolve sandbox roles and peers from extra variables
+  when: dns_server_profile_name == 'sandbox'
+  vars:
+    dns_server_peer_list: "{{ (dns_server_peers | default('')).split(',') | map('trim') | select | list }}"
+    dns_server_this_roles: >-
+      {{ (infra_vms | selectattr('name', 'equalto', infra_vm) | map(attribute='roles') | list | first | default([]))
+         if infra_vm is defined else ['dns-primary'] }}
+    dns_server_this_role: >-
+      {{ 'primary' if 'dns-primary' in dns_server_this_roles
+         else ('secondary' if 'dns-secondary' in dns_server_this_roles else 'none') }}
+  ansible.builtin.set_fact:
+    dns_server_my_role: "{{ dns_server_this_role }}"
+    dns_server_primaries: "{{ dns_server_peer_list if dns_server_this_role == 'secondary' else [] }}"
+    dns_server_secondaries: "{{ dns_server_peer_list if dns_server_this_role == 'primary' else [] }}"
+
+- name: Require a known infra VM
+  when: dns_server_profile_name == 'sandbox' and infra_vm is defined
+  ansible.builtin.assert:
+    that:
+      - infra_vm in (infra_vms | map(attribute='name') | list)
+      - dns_server_my_role in ['primary', 'secondary']
+    fail_msg: "infra_vm={{ infra_vm }} is not a VM with a DNS role in hosts/infra/infra-vms.yaml"
+
+- name: Refuse pending production values
+  when: dns_server_profile_name == 'production'
+  ansible.builtin.assert:
+    that:
+      - dns_server.soa_rname is not none
+      - dns_server.recursion is not none
+      - dns_server.forwarders is not none
+      - (dns_server_primaries + dns_server_secondaries) | select('none') | list | length == 0
+      - dns_server_primaries | length > 0
+    fail_msg: >-
+      dns-server.yaml or hosts/infra/infra-vms.yaml still has DISCOVER/DECIDE values for
+      production (soa_rname, recursion, forwarders, server addresses); decide or discover them first.
+
+- name: Check the peer addresses
+  ansible.builtin.assert:
+    that:
+      - item is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+    fail_msg: "Peer address {{ item }} is not an IPv4 address."
+    quiet: true
+  loop: "{{ dns_server_primaries + dns_server_secondaries }}"
+
+- name: Load each zone's octoDNS records
+  ansible.builtin.set_fact:
+    dns_server_zones: >-
+      {{ (dns_server_zones | default([])) + [item | combine({'records':
+         lookup('ansible.builtin.file', lookup('grumpylab_path', item.source)) | from_yaml})] }}
+  loop: "{{ zones }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# filter_plugins/dns_reverse.py; forward zones stay first (the sandbox update
+# probe and validate_names use the first zone).
+- name: Build the reverse zones from the forward zone's A records
+  when: reverse_zones.networks | default([]) | length > 0
+  vars:
+    dns_server_forward: "{{ dns_server_zones | selectattr('name', 'equalto', reverse_zones['from']) | first }}"
+  ansible.builtin.set_fact:
+    dns_server_zones: >-
+      {{ dns_server_zones + (dns_server_forward.records
+         | octodns_reverse_zones(dns_server_forward.name, reverse_zones.networks,
+                                 reverse_zones.ptr_names | default({}), dns_server_forward.source)) }}
+
+# "owner TYPE rdata" in lower case, the form `dig +noall +answer +nottlid`
+# prints once the class column is dropped; the validate playbook compares
+# served records with it.
+- name: List the records each zone should serve
+  ansible.builtin.set_fact:
+    dns_server_expected_json: >-
+      {% set ns = namespace(out=[]) %}
+      {%- for zone in dns_server_zones %}
+      {%- for name, entry in zone.records | dictsort %}
+      {%- set owner = ((name ~ '.') if name else '') ~ zone.name ~ '.' %}
+      {%- for record in ([entry] if entry is mapping else entry) %}
+      {%- for value in (record['values'] if 'values' in record else [record['value']]) %}
+      {%- if record.type == 'MX' %}{% set rdata = value.preference ~ ' ' ~ value.exchange %}
+      {%- elif record.type == 'SRV' %}{% set rdata = value.priority ~ ' ' ~ value.weight ~ ' ' ~ value.port ~ ' ' ~ value.target %}
+      {%- elif record.type == 'TXT' %}{% set rdata = '"' ~ value ~ '"' %}
+      {%- else %}{% set rdata = value %}{% endif %}
+      {%- set ns.out = ns.out + [(owner ~ ' ' ~ record.type ~ ' ' ~ rdata) | lower] %}
+      {%- endfor %}{% endfor %}{% endfor %}{% endfor %}
+      {{- ns.out | to_json }}
+
+- name: Parse the expected records
+  ansible.builtin.set_fact:
+    dns_server_expected: "{{ dns_server_expected_json | from_json }}"

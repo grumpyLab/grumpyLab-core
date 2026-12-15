@@ -1,0 +1,11 @@
+# Managed by grumpyLab (roles/sandbox_host).
+[Unit]
+Description=Shut the sandbox host down when nobody uses it
+After=pve-cluster.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/grumpylab-sandbox-idle
+# Also after a crash or a timeout: the ports must not stay closed on a host that stays up.
+ExecStopPost=/usr/local/sbin/grumpylab-sandbox-idle reopen
+TimeoutStartSec=15min

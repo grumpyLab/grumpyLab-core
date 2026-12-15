@@ -1,0 +1,8 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+host_defaults:
+  ansible_user: deploy
+  timezone: Etc/UTC
+  primary_dns: [192.0.2.1]
+  ntp_servers: [192.0.2.1]
+  private_domain: lab.example.net

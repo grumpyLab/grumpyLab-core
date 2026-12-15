@@ -1,0 +1,36 @@
+---
+- name: Validate Podman services managed by quadlet
+  hosts: podman_hosts
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  tasks:
+    - name: Gather systemd service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert quadlet services are running
+      ansible.builtin.assert:
+        that:
+          - "(item.name + '.service') in ansible_facts.services"
+          - "ansible_facts.services[item.name + '.service'].state == 'running'"
+        fail_msg: "Expected {{ item.name }}.service to be running"
+      loop: "{{ podman_quadlet_services }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check Podman reports container status
+      ansible.builtin.command:
+        cmd: podman ps --format '{{ "{{" }}.Names{{ "}}" }}'
+      register: podman_ps_names
+      changed_when: false
+
+    - name: Assert each deployed service container is present
+      ansible.builtin.assert:
+        that:
+          - "item.name in podman_ps_names.stdout_lines"
+        fail_msg: "Container {{ item.name }} is not listed in podman ps"
+      loop: "{{ podman_quadlet_services }}"
+      loop_control:
+        label: "{{ item.name }}"

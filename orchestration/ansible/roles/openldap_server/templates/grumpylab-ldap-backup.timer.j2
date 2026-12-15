@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Back up the LDAP directory every day
+
+[Timer]
+OnCalendar={{ openldap_server_backup_calendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

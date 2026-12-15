@@ -1,0 +1,12 @@
+---
+- name: Restart sshguard
+  ansible.builtin.service:
+    name: sshguard
+    state: restarted
+  # Check mode: sshguard is not installed yet when the converge would install it.
+  when: not ansible_check_mode or 'sshguard' in ansible_facts.packages | default({})
+
+- name: Reload sshd
+  ansible.builtin.service:
+    name: "{{ common_baseline_os.ssh_service }}"
+    state: reloaded

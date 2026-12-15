@@ -1,0 +1,9 @@
+---
+cloud_init_base_disable_on_reboot: false
+cloud_init_base_remove_default_user: false
+cloud_init_base_default_user: ""
+# The installation's Ansible login (host_defaults.ansible_user in the configuration),
+# which is never removed, whichever account this run connects as.
+cloud_init_base_protected_login: >-
+  {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/shared/defaults/hosts.yaml'))
+      | from_yaml).host_defaults.ansible_user }}

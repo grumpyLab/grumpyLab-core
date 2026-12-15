@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Install a tested Proxmox VE patch set on one node (docs/runbooks/test-proxmox-patches.md).
+
+  proxmox-patch-apply NODE --check      read the node and show what it would take
+  proxmox-patch-apply NODE              install it (Tier 3 on a real node)
+  proxmox-patch-apply --sandbox [--check]   the same on the sandbox host (Tier 2)
+
+The set is the newest one with `result: passed` whose `production_from` is over. For
+each package that the node has, it installs exactly the version in the set, never a
+newer one:
+
+  - a package the set lacks is reported, not updated;
+  - a package already newer on the node is reported, never downgraded;
+  - a version the node's package sources no longer offer waits for the next set
+    (Debian keeps only the newest version of each package; no mirror or snapshot
+    source is chosen yet).
+
+Installing on a real node is Tier 3: it asks for the node's name at the terminal
+(/dev/tty), so it runs only with a person there. --check and --sandbox don't ask.
+
+After the install it reads the node again and fails if any package differs from the
+set, including new dependencies. It doesn't reboot: reboot, then run the node's checks,
+one node at a time, as the runbook says.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from checkout_paths import require_live, tree  # noqa: E402
+import patch_sets  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+PLAYBOOKS = "orchestration/ansible/playbooks"
+# The configuration's inventory, as make uses it (the grumpylab_config inventory plugin).
+INVENTORY = "orchestration/ansible/inventory.yml"
+KNOWN_HOSTS = "metadata/config/private/ssh/known_hosts"
+
+
+def playbook(name: str, node: str | None, variables: Path, known_hosts: Path) -> list[str]:
+    """An ansible-playbook command against one node, with its host key checked strictly."""
+    command = ["ansible-playbook", "-i", INVENTORY, f"{PLAYBOOKS}/{name}", "-e", f"@{variables}"]
+    if node:
+        command += ["--limit", node,
+                    "--ssh-common-args", f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={known_hosts} "
+                                         "-o GlobalKnownHostsFile=/dev/null"]
+        key = os.environ.get("ANSIBLE_PRIVATE_KEY_FILE", "")
+        if key:
+            command += ["--private-key", key]
+    return command
+
+
+def run(command: list[str]) -> int:
+    print("+ " + " ".join(command), flush=True)
+    return subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, check=False).returncode
+
+
+def confirm(node: str) -> bool:
+    """The node's name, typed at the terminal: a person approves this node now."""
+    try:
+        with open("/dev/tty", "r+") as terminal:
+            terminal.write(f"Tier 3: install these versions on {node}? Type its name to go on: ")
+            terminal.flush()
+            return terminal.readline().strip() == node
+    except OSError:
+        return False
+
+
+def report(plan: dict, out: Callable[[str], None]) -> None:
+    out(f"install: {len(plan['install'])}, already the tested version: {len(plan['current'])}")
+    for key, what in (("install", "to install"), ("waiting", "waiting (the sources no longer offer the tested version)"),
+                      ("newer_on_node", "newer on the node than in the set (left alone)"),
+                      ("not_in_set", "not in the set (left alone)")):
+        names = plan[key]
+        if names:
+            out(f"{what}: {len(names)}")
+            for name in names:
+                out(f"  {name}" + (f" = {plan['install'][name]}" if key == "install" else ""))
+
+
+def main(argv: list[str], *, runner: Callable[[list[str]], int] = run, root: Path = ROOT,
+         ask: Callable[[str], bool] = confirm,
+         now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc),
+         out: Callable[[str], None] = print) -> int:
+    parser = argparse.ArgumentParser(prog="proxmox-patch-apply", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("node", nargs="?", help="the node, as in the inventory")
+    parser.add_argument("--sandbox", action="store_true", help="the sandbox host instead of a real node")
+    parser.add_argument("--check", action="store_true", help="read and report only; install nothing")
+    args = parser.parse_args(argv)
+    if bool(args.node) == args.sandbox:
+        parser.error("name one node, or --sandbox")
+    config = tree(root)
+    require_live(config)
+
+    record = patch_sets.ready(config, now())
+    if record is None:
+        out("proxmox-patch-apply: no set has passed and reached its production_from yet; nothing to do")
+        return 1
+    tested = record["packages"]
+    out(f"Set tested {record['tested_at']} on {record['tested_on']}, for real nodes from {record['production_from']}")
+
+    node = None if args.sandbox else args.node
+    known_hosts = config / KNOWN_HOSTS
+    sandbox = {"proxmox_patch_sandbox": args.sandbox}
+    with tempfile.TemporaryDirectory(prefix="proxmox-patch-") as directory:
+        work = Path(directory)
+        read_vars, read_out = work / "read.json", work / "read-out.json"
+        names = sorted({name.split(":")[0] for name in tested})
+        read_vars.write_text(json.dumps({**sandbox, "proxmox_patch_names": names, "proxmox_patch_out": str(read_out)}))
+        if runner(playbook("read-proxmox-packages.yml", node, read_vars, known_hosts)) != 0 or not read_out.exists():
+            out("proxmox-patch-apply: could not read the node; nothing was installed")
+            return 1
+        found = json.loads(read_out.read_text())
+        before = patch_sets.parse_packages(found["installed"])
+        plan = patch_sets.plan(tested, before, patch_sets.parse_madison(found["madison"]))
+        out(f"Node {found['node']}:")
+        report(plan, out)
+        if args.check:
+            out("Check only: nothing was installed.")
+            return 0
+        if not plan["install"]:
+            out("Nothing to install.")
+            return 0
+        if node and not ask(found["node"]):
+            out("proxmox-patch-apply: not confirmed at the terminal; nothing was installed")
+            return 1
+
+        apply_vars, apply_out = work / "apply.json", work / "apply-out.json"
+        apply_vars.write_text(json.dumps({**sandbox, "proxmox_patch_install": patch_sets.install_arguments(plan["install"]),
+                                          "proxmox_patch_out": str(apply_out)}))
+        code = runner(playbook("apply-proxmox-patches.yml", node, apply_vars, known_hosts))
+        if not apply_out.exists():
+            out("proxmox-patch-apply: the install did not finish; read the output above, then run --check")
+            return 1
+        after = patch_sets.parse_packages(json.loads(apply_out.read_text())["installed"])
+    problems = patch_sets.not_as_tested(tested, before, after)
+    for problem in problems:
+        out(f"not as tested: {problem}")
+    if code != 0 or problems:
+        out("proxmox-patch-apply: the node differs from the set; don't go on to the next node")
+        return 1
+    out(f"Installed {len(plan['install'])} tested versions. Next: reboot {found['node']}, run its checks "
+        "(make ansible-validate-proxmox), and only then the next node.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

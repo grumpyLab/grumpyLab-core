@@ -1,0 +1,7 @@
+# Test data: invented, written for the tests (core#10). Only what a test reads.
+---
+timezone_name: Etc/UTC
+common_baseline_packages: [curl, git, sudo, software-properties-common, vim]
+common_remove_packages: [telnet]
+managed_local_users: []
+sshguard_whitelist: [127.0.0.1/32, 192.0.2.20/32]

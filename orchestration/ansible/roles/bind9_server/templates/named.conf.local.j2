@@ -1,0 +1,31 @@
+// {{ ansible_managed }} (bind9_server role, metadata/config/private/dns-server.yaml)
+{% if bind9_server_update_key | length > 0 %}
+include "{{ bind9_server_key_dir }}/update.key";
+{% endif %}
+{% for zone in bind9_server_zones %}
+
+zone "{{ zone.name }}" {
+{% if bind9_server_role == 'secondary' %}
+    type secondary;
+    file "{{ bind9_server_cache_dir }}/db.{{ zone.name }}";
+    primaries { {% for address in bind9_server_primaries %}{{ address }}; {% endfor %}};
+    allow-notify { {% for address in bind9_server_primaries %}{{ address }}; {% endfor %}};
+    // Secondaries refuse updates: allow-update is not valid here, and
+    // allow-update-forwarding defaults to none.
+    allow-transfer { localhost; };
+{% else %}
+    type primary;
+    file "{{ bind9_server_zone_dir }}/db.{{ zone.name }}";
+{%   if bind9_server_update_key | length > 0 %}
+    allow-update { key "{{ bind9_server_update_key.name }}"; };
+    allow-transfer { localhost; grumpylab-secondaries; key "{{ bind9_server_update_key.name }}"; };
+{%   else %}
+    allow-update { none; };
+    allow-transfer { localhost; grumpylab-secondaries; };
+{%   endif %}
+{%   if bind9_server_secondaries | length > 0 %}
+    also-notify { {% for address in bind9_server_secondaries %}{{ address }}; {% endfor %}};
+{%   endif %}
+{% endif %}
+};
+{% endfor %}

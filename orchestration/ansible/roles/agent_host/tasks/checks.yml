@@ -1,0 +1,33 @@
+---
+# Read-only; also run by validate-agent-host.yml.
+- name: Read the installed packages
+  ansible.builtin.package_facts:
+
+- name: Look for LDAP in the name service switch
+  ansible.builtin.command:
+    argv: [grep, -E, '^[a-z]+:.*\<(ldap|sss)\>', /etc/nsswitch.conf]
+  register: agent_host_nsswitch
+  changed_when: false
+  check_mode: false
+  failed_when: agent_host_nsswitch.rc not in [0, 1]
+
+- name: Look for NFS mounts, active or configured
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --types, 'nfs,nfs4', "{{ item }}"]
+  loop: [--kernel, --fstab]
+  register: agent_host_nfs
+  changed_when: false
+  check_mode: false
+  failed_when: agent_host_nfs.rc not in [0, 1]
+
+- name: Refuse a host that uses LDAP or NFS
+  ansible.builtin.assert:
+    that:
+      - agent_host_forbidden_packages | intersect(ansible_facts.packages.keys() | list) | length == 0
+      - agent_host_nsswitch.rc == 1
+      - agent_host_nfs.results | map(attribute='stdout') | select | list | length == 0
+    fail_msg: >-
+      An agent host must work while LDAP and NFS are down. Found packages:
+      {{ agent_host_forbidden_packages | intersect(ansible_facts.packages.keys() | list) | join(', ') | default('none', true) }};
+      nsswitch: {{ agent_host_nsswitch.stdout | default('none', true) }};
+      NFS: {{ agent_host_nfs.results | map(attribute='stdout') | select | join('; ') | default('none', true) }}.

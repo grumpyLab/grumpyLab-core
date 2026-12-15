@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Describe a running OpenLDAP server without showing anything secret.
+
+Made for a directory before it moves to new servers. It runs on the LDAP
+host as root, from
+standard input, so that nothing is copied there, and it changes nothing:
+
+  ... root@<host> 'python3 -' < scripts/ldap-live-summary
+
+It reads slapcat and the last week of slapd's journal, and prints:
+- cn=config: schemas, modules, databases, overlays, indexes, access rules and
+  replication. Only the attributes in SHOWN are printed, and passwords in
+  replication settings are masked.
+- the directory: entry counts, password schemes ({SSHA}, never a hash), IDs
+  used twice, contextCSN, and one digest of all entries. Two servers with the
+  same digest hold the same directory.
+- the clients: addresses, and what binds without encryption.
+
+People are never named. In access rules, limits, replication settings and bind
+DNs, the value of a naming attribute (uid=, cn=, mail=, ...) becomes * unless it
+is in NAMED, the service accounts and slapd's own names. A new service account
+shows as cn=* until it is added there. A failure prints its type only, because
+an error message can quote a value.
+"""
+
+from __future__ import annotations
+
+import base64
+from collections import Counter
+import hashlib
+import re
+import subprocess
+
+SHOWN = {
+    "olcaccess", "olcdatabase", "olcdbdirectory", "olcdbindex", "olcdbmaxsize", "olcdisallows", "olclimits",
+    "olcloglevel", "olcmirrormode", "olcmoduleload", "olcmultiprovider", "olcoverlay", "olcpasswordhash",
+    "olcreadonly", "olcrequires", "olcrootdn", "olcsecurity", "olcserverid", "olcsizelimit", "olcspcheckpoint",
+    "olcspsessionlog", "olcsuffix", "olcsyncrepl", "olctlscacertificatefile", "olctlscertificatefile",
+    "olctlsciphersuite", "olctlsprotocolmin", "olctlsverifyclient", "olcmemberofgroupoc", "olcmemberofmemberad",
+    "olcrefintattribute", "olcuniqueuri", "olcppolicydefault",
+}
+CREDENTIALS = re.compile(r'(credentials=)("(?:[^"\\]|\\.)*"|\S+)', re.IGNORECASE)
+
+
+def service_accounts() -> tuple[str, ...]:
+    """The reader and bind accounts that directory.yaml names (their cn), or none if it can't be read."""
+    try:
+        from checkout_paths import path
+
+        text = path("metadata/config/private/ldap/directory.yaml").read_text()
+    except (OSError, SystemExit, ImportError):
+        return ()
+    return tuple(re.findall(r"^\s+(?:reader|bind)_dn:\s*cn=([^,\s]+),", text, re.M))
+
+
+# Service accounts the configuration names, and slapd's built-in entries.
+NAMED = ("admin", *service_accounts(), "config", "schema", "subschema", "monitor", "log", "accesslog",
+         "peercred", "external", "auth")
+# Parts of a DN that say where an entry is, not whose it is.
+BRANCH = {"dc", "ou", "o", "c"}
+NAMING = ("uid", "userid", "cn", "commonname", "sn", "surname", "gn", "givenname", "displayname", "gecos", "mail",
+          "rfc822mailbox", "email", "telephonenumber", "mobile", "employeenumber", "krbprincipalname",
+          "uniqueidentifier", "authcid", "authzid")
+# What may follow a name inside an access rule or a limit: the end of the DN, or the rule's next word.
+END = r"(?=[,+\")]|$|\s+(?:by|read|write|manage|none|search|compare|auth|disclose|break|continue|stop|size|time)\b)"
+NAME_IN_TEXT = re.compile(
+    r"\b(" + "|".join(NAMING) + r")(\s*=\s*)(?:((?:" + "|".join(NAMED) + r")" + END + r")|((?:\\.|[^,+\"\\])*))",
+    re.IGNORECASE)
+# A person's gidNumber repeats their group's, so each ID is counted once, where it is assigned.
+ID_CLASS = {"uidnumber": "posixaccount", "gidnumber": "posixgroup"}
+SCHEME = re.compile(rb"^\{[A-Za-z0-9-]{1,20}\}")
+
+
+def entries(text: str) -> list[list[tuple[str, bytes]]]:
+    """Each entry as (attribute name, value) pairs, unfolded and decoded; dn comes first."""
+    found = []
+    for block in text.replace("\n ", "").split("\n\n"):
+        pairs = []
+        for line in block.splitlines():
+            name, separator, value = line.partition(":")
+            if separator and not line.startswith("#"):
+                raw = base64.b64decode(value[1:].strip()) if value.startswith(":") else value.strip().encode()
+                pairs.append((name, raw))
+        if pairs:
+            found.append(pairs)
+    return found
+
+
+def without_names(text: str) -> str:
+    """A configuration value with every name masked. Masking too much is fine; too little is not."""
+    return NAME_IN_TEXT.sub(lambda match: match[1] + match[2] + (match[3] or "*"), text)
+
+
+def account(dn: str) -> str:
+    """The DN of a service account, or the branch a person is in: uid=*,ou=people,..."""
+    parts = []
+    for part in re.findall(r"(?:\\.|[^,+\\])+", dn.lower()):
+        name, separator, value = (piece.strip() for piece in part.partition("="))
+        if not separator or not re.fullmatch(r"[a-z][a-z0-9-]*|[0-9.]+", name):
+            return "(not a DN)"
+        parts.append(f"{name}={value if name in BRANCH or value in NAMED else '*'}")
+    return ",".join(parts)
+
+
+def describe_config(text: str) -> list[str]:
+    lines = []
+    for entry in entries(text):
+        dn = dict(entry).get("dn", b"").decode()
+        if dn.endswith(",cn=schema,cn=config"):
+            lines.append("schema: " + dn.split(",")[0].removeprefix("cn="))
+            continue
+        lines.append(f"[{dn}]")
+        for name, value in entry:
+            if name.lower() in SHOWN:
+                shown = CREDENTIALS.sub(r"\1***", value.decode(errors="replace"))
+                lines.append(f"  {name}: {without_names(shown)}")
+        if any(name.lower() == "olcrootpw" for name, _ in entry):
+            lines.append("  (has an olcRootPW)")
+    return lines
+
+
+def describe_data(text: str) -> list[str]:
+    found = entries(text)
+    classes: Counter = Counter()
+    schemes: Counter = Counter()
+    attributes: Counter = Counter()
+    ids = {"uidnumber": Counter(), "gidnumber": Counter()}
+    context, parts = [], []
+    for entry in found:
+        kinds = {value.decode().lower() for name, value in entry if name.lower() == "objectclass"}
+        classes.update(kinds)
+        for name, value in entry:
+            name = name.lower()
+            attributes[name] += 1
+            if name == "contextcsn":
+                context.append(value.decode())
+            elif name == "userpassword":
+                scheme = SCHEME.match(value)
+                schemes[scheme.group().decode().upper() if scheme else "no scheme (clear text?)"] += 1
+            elif name in ids and ID_CLASS[name] in kinds:
+                ids[name][int(value)] += 1
+        parts.append(sorted(f"{name.lower()}:".encode() + value for name, value in entry if name.lower() != "contextcsn"))
+    digest = hashlib.sha256()
+    for part in sorted(parts):
+        for value in part + [b""]:
+            digest.update(hashlib.sha256(value).digest())
+    lines = [f"entries: {len(found)}", f"digest: {digest.hexdigest()}"]
+    lines += [f"contextCSN: {value}" for value in sorted(context)]
+    lines.append("object classes: " + ", ".join(f"{name} {count}" for name, count in sorted(classes.items())))
+    lines.append("attributes: " + ", ".join(f"{name} {count}" for name, count in sorted(attributes.items())))
+    lines.append("password schemes: " + (", ".join(f"{name} {count}" for name, count in sorted(schemes.items())) or "none"))
+    for name, counts in ids.items():
+        twice = sum(1 for count in counts.values() if count > 1)
+        outside = sum(1 for number in counts if not 65536 <= number <= 99999)
+        lines.append(f"{name}: {len(counts)} different, {outside} outside 65536-99999, used more than once: {twice}")
+    return lines
+
+
+def describe_log(text: str) -> list[str]:
+    clients = Counter(re.findall(r"ACCEPT from IP=([0-9a-fA-F.:\[\]]+):\d+ ", text))
+    clear: dict[str, list[str]] = {}
+    for dn in re.findall(r'BIND dn="([^"]+)" mech=SIMPLE (?:bind_ssf=0 )?ssf=0\b', text):
+        clear.setdefault(account(dn), []).append(dn.lower())
+    if not clients:
+        return ["no connections in the journal (olcLogLevel may be none); see the open connections below"]
+    return ([f"client {address}: {count} connections" for address, count in sorted(clients.items())]
+            + [f"binds without encryption: {who}: {len(set(dns))} accounts, {len(dns)} binds"
+               for who, dns in sorted(clear.items())]
+            + ([] if clear else ["binds without encryption: none logged"]))
+
+
+def run(*command: str) -> str:
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        # slapcat's messages name files and line numbers, never values.
+        return ""
+    return result.stdout
+
+
+def main() -> None:
+    sections = (
+        ("package", lambda: run("dpkg-query", "-W", "slapd").splitlines()),
+        ("configuration", lambda: describe_config(run("slapcat", "-n", "0"))),
+        ("directory", lambda: describe_data(run("slapcat", "-n", "1"))),
+        ("clients, last 7 days", lambda: describe_log(run("journalctl", "-u", "slapd", "--since", "-7d", "-o", "cat"))),
+        ("open connections", lambda: run("ss", "-Htn", "state", "established",
+                                         "( sport = :389 or sport = :636 )").splitlines()),
+    )
+    for title, read in sections:
+        print(f"== {title}")
+        try:
+            lines = read() or ["(nothing)"]
+        except Exception as exc:  # noqa: BLE001 - the message or a traceback could quote a value
+            lines = [f"(failed: {type(exc).__name__})"]
+        for line in lines:
+            print(line)
+
+
+if __name__ == "__main__":
+    main()

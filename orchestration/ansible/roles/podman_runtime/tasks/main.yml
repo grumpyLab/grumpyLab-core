@@ -1,0 +1,48 @@
+---
+- name: Install Podman runtime packages
+  ansible.builtin.package:
+    name: "{{ podman_runtime_packages }}"
+    state: present
+  register: podman_runtime_install
+
+- name: Ensure Podman quadlet directory exists
+  ansible.builtin.file:
+    path: "{{ podman_runtime_quadlet_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Ensure Podman environment directory exists
+  ansible.builtin.file:
+    path: "{{ podman_runtime_env_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Ensure Podman secret directory exists
+  ansible.builtin.file:
+    path: "{{ podman_runtime_secret_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Check mode only pretends to install Podman, so there is no socket unit yet.
+- name: Ensure Podman socket is enabled
+  ansible.builtin.service:
+    name: podman.socket
+    state: started
+    enabled: true
+  when:
+    - podman_runtime_enable_socket | bool
+    - not (ansible_check_mode and podman_runtime_install is changed)
+
+- name: Enable linger for rootless service user
+  ansible.builtin.command:
+    cmd: "loginctl enable-linger {{ podman_runtime_service_user }}"
+  changed_when: false
+  when:
+    - podman_runtime_enable_linger | bool
+    - podman_runtime_service_user != 'root'

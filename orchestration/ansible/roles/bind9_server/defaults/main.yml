@@ -1,0 +1,65 @@
+---
+# Private authoritative BIND 9 server. All values come from
+# metadata/config/private/dns-server.yaml through converge-dns-server.yml.
+
+# Zones served as primary: [{name, default_ttl, records}], where `records` is
+# the octoDNS YAML mapping of the zone (name -> record or list of records).
+# The zone file is seeded from it only when the file does not exist yet; after
+# that named owns the file and changes arrive as RFC2136 updates.
+bind9_server_zones: []
+
+# SOA for seeded zones: mname and rname are required.
+bind9_server_soa:
+  mname: ""
+  rname: ""
+  refresh: 3600
+  retry: 900
+  expire: 1209600
+  minimum: 300
+
+# CIDRs allowed to query (and, in the firewall, to reach port 53).
+bind9_server_query_sources: []
+# Authoritative only unless set; with recursion on, the query sources (and
+# localhost) may recurse, and every source must be RFC 1918 (no open resolver).
+bind9_server_recursion: false
+bind9_server_forwarders: []
+# primary: serves zones seeded from their octoDNS YAML and takes RFC2136 updates;
+# secondary: transfers each zone from bind9_server_primaries (and takes NOTIFY
+# from them). Transfers are limited by address.
+bind9_server_role: primary
+bind9_server_primaries: []
+# Secondary servers (on a primary): allowed to transfer and sent NOTIFY.
+bind9_server_secondaries: []
+# A secondary waits this many 2-second tries for each zone's first transfer.
+bind9_server_transfer_retries: 30
+
+# TSIG key that may update the zones (RFC2136) and transfer them:
+#   {name, algorithm, secret}             from the controller's environment, or
+#   {name, algorithm, generate: true}     generated on the host (sandbox only).
+# An empty mapping disables updates.
+bind9_server_update_key: {}
+
+# With recursion on: whether named may ask other name servers over IPv6. Keep it
+# false on a host without working IPv6, or while ufw_ipv6 is false: each failed
+# IPv6 attempt counts against max-recursion-queries, so first lookups fail with
+# SERVFAIL (README.md).
+bind9_server_query_ipv6: false
+# With recursion on: the most memory named's cache may use. named's own default is
+# 90% of the host's memory, too much for a host that also runs other services.
+# The role has one view, so this is the whole cache; named itself needs more.
+bind9_server_max_cache_size: 512m
+
+bind9_server_listen_on: [any]
+bind9_server_listen_on_v6: [none]
+
+# Debian layout (the only family the role supports so far).
+bind9_server_packages: [bind9, bind9-utils, bind9-dnsutils]
+bind9_server_service: named
+bind9_server_user: bind
+bind9_server_conf_dir: /etc/bind
+bind9_server_key_dir: /etc/bind/keys
+# Writable by named, as dynamic zones need (journal files live beside them).
+bind9_server_zone_dir: /var/lib/bind
+bind9_server_cache_dir: /var/cache/bind
+# Record types the zone template renders; anything else fails the converge.
+bind9_server_record_types: [A, AAAA, CNAME, MX, NS, PTR, SRV, TXT]

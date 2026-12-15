@@ -1,0 +1,320 @@
+---
+# Validate the private authoritative DNS server against the
+# octoDNS source. Runbook: docs/runbooks/converge-dns-server.md.
+#
+#   make ansible-validate-dns [DNS_LIMIT=infra01]                   (production; see the runbook for its tier)
+#   make sandbox-converge SANDBOX_ARGS='sbx-dns-p validate-dns-server.yml --group dns_servers [-e infra_vm=infra01 -e dns_server_peers=<secondary IP>]'
+#   make sandbox-converge SANDBOX_ARGS='sbx-dns-s validate-dns-server.yml --group dns_servers -e infra_vm=infra02 -e dns_server_peers=<primary IP>'
+#   make sandbox-converge SANDBOX_ARGS='sbx-dns-s validate-dns-server.yml --group dns_clients -e dns_server_validate_address=<primary IP>'
+#
+# On the server: named runs and is enabled, the configuration and zones check,
+# the SOA names the configured primary, a zone transfer to localhost serves
+# every record in the octoDNS YAML, recursion is refused when it is off (when it
+# is on, outside names resolve at the first try and broken DNSSEC is refused), and
+# (sandbox only, because it writes to the zone) an RFC2136 update with the
+# TSIG key is applied and removed on a primary. A secondary must serve each
+# zone with its primaries' SOA serial. From each client: the SOA and the
+# `validate_names` records over UDP and TCP, and the same recursion checks.
+# The checks change nothing, except that sandbox clients get dig installed.
+- name: Add the production servers and clients to the inventory
+  hosts: localhost
+  gather_facts: false
+  vars:
+    dns_server_vms: >-
+      {{ (infra_vms | selectattr('roles', 'contains', 'dns-primary') | list)
+         + (infra_vms | selectattr('roles', 'contains', 'dns-secondary') | list) }}
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  tasks:
+    - name: Require each DNS VM's address
+      ansible.builtin.assert:
+        that:
+          - dns_server_vms | selectattr('address', 'none') | list | length == 0
+        fail_msg: Set every DNS VM's address in hosts/infra/infra-vms.yaml; an empty address is still undecided.
+
+    # An unknown name would match no host and the run would pass without checking
+    # anything, so stop here instead.
+    - name: Require a known DNS VM in the limit
+      when: dns_server_limit | default('') | length > 0
+      ansible.builtin.assert:
+        that:
+          - dns_server_limit in (dns_server_vms | map(attribute='name') | list)
+        fail_msg: "DNS_LIMIT={{ dns_server_limit }} is not a VM with a DNS role in hosts/infra/infra-vms.yaml"
+
+    - name: Add the VMs with a DNS role to dns_servers
+      when: groups['dns_servers'] | default([]) | length == 0
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: dns_servers
+        ansible_host: "{{ item.address }}"
+      loop: "{{ dns_server_vms }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+    - name: Add the validation clients to dns_clients
+      when: groups['dns_clients'] | default([]) | length == 0
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: dns_clients
+      loop: "{{ profiles.production.validate_clients }}"
+      changed_when: false
+
+- name: Validate the DNS server on the host
+  # One VM with DNS_LIMIT (dns_server_limit). --limit cannot do this: it applies
+  # before the play above adds the VMs.
+  hosts: "{{ 'dns_servers:&' ~ dns_server_limit if dns_server_limit | default('') else 'dns_servers' }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  vars:
+    dns_server_probe: _grumpylab-validate
+  tasks:
+    - name: Load the DNS server settings
+      ansible.builtin.import_tasks: tasks/dns-server-settings.yml
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert named is running and enabled
+      ansible.builtin.assert:
+        that:
+          - "'named.service' in ansible_facts.services"
+          - ansible_facts.services['named.service'].state == 'running'
+          - ansible_facts.services['named.service'].status == 'enabled'
+        fail_msg: named.service is not running and enabled.
+
+    - name: Check the configuration and zones
+      ansible.builtin.command: named-checkconf -z
+      changed_when: false
+
+    - name: Query each zone's SOA
+      ansible.builtin.command: dig @127.0.0.1 +short {{ item.name }}. SOA
+      register: dns_server_soa_answer
+      changed_when: false
+      loop: "{{ dns_server_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Assert the SOA names the configured primary
+      ansible.builtin.assert:
+        that:
+          - item.stdout.split() | length == 7
+          - item.stdout.split()[0] | lower == soa.mname | lower
+        fail_msg: "{{ item.item.name }}: unexpected SOA {{ item.stdout }}"
+      loop: "{{ dns_server_soa_answer.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Transfer each zone to localhost
+      ansible.builtin.command: dig @127.0.0.1 +noall +answer +nottlid {{ item.name }}. AXFR
+      register: dns_server_axfr
+      changed_when: false
+      loop: "{{ dns_server_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Compare served records with the octoDNS source
+      vars:
+        dns_server_served: >-
+          {{ dns_server_axfr.results | map(attribute='stdout_lines') | flatten
+             | map('regex_replace', '^(\S+)\s+IN\s+(\S+)\s+(.*)$', '\1 \2 \3')
+             | map('regex_replace', '\s+', ' ') | map('lower') | list }}
+        dns_server_missing: "{{ dns_server_expected | difference(dns_server_served) }}"
+      ansible.builtin.assert:
+        that:
+          - dns_server_expected | length > 0
+          - dns_server_missing | length == 0
+        fail_msg: "Records in the octoDNS source but not served: {{ dns_server_missing }}"
+        success_msg: "All {{ dns_server_expected | length }} source records are served."
+
+    - name: Read each primary's SOA serial
+      when: dns_server_my_role == 'secondary'
+      ansible.builtin.command: dig @{{ item.1 }} +short {{ item.0.name }}. SOA
+      register: dns_server_primary_soa
+      changed_when: false
+      loop: "{{ dns_server_zones | product(dns_server_primaries) | list }}"
+      loop_control:
+        label: "{{ item.0.name }} @{{ item.1 }}"
+
+    - name: Assert the secondary serves its primaries' serial
+      when: dns_server_my_role == 'secondary'
+      vars:
+        dns_server_local_serial: >-
+          {{ (dns_server_soa_answer.results | selectattr('item.name', 'equalto', item.item.0.name)
+              | map(attribute='stdout') | first).split()[2] | default('') }}
+      ansible.builtin.assert:
+        that:
+          - item.stdout.split() | length == 7
+          - item.stdout.split()[2] == dns_server_local_serial
+        fail_msg: "{{ item.item.0.name }}: primary {{ item.item.1 }} has serial {{ item.stdout }}, this secondary {{ dns_server_local_serial }}"
+      loop: "{{ dns_server_primary_soa.results }}"
+      loop_control:
+        label: "{{ item.item.0.name }} @{{ item.item.1 }}"
+
+    - name: Query a name outside the served zones
+      when: not (dns_server.recursion | bool)
+      ansible.builtin.command: dig @127.0.0.1 +noall +comments example.com. A
+      register: dns_server_recursion_answer
+      changed_when: false
+
+    - name: Assert recursion is refused
+      when: not (dns_server.recursion | bool)
+      ansible.builtin.assert:
+        that:
+          - "'status: REFUSED' in dns_server_recursion_answer.stdout"
+        fail_msg: An authoritative-only server answered a recursive query.
+
+    - name: Check outside names and DNSSEC validation
+      when: dns_server.recursion | bool
+      vars:
+        dns_server_query_address: 127.0.0.1
+      ansible.builtin.include_tasks: tasks/dns-outside-names.yml
+
+    # Sandbox only: an update writes to the zone (Tier 3 on a live server).
+    - name: Apply and remove an RFC2136 update with the TSIG key
+      when: dns_server_profile_name == 'sandbox' and dns_server_my_role == 'primary'
+      vars:
+        dns_server_probe_name: "{{ dns_server_probe }}.{{ dns_server_zones[0].name }}."
+        dns_server_update_head: |
+          server 127.0.0.1
+          zone {{ dns_server_zones[0].name }}.
+      block:
+        - name: Add a probe record with the update key
+          ansible.builtin.command:
+            cmd: nsupdate -k /etc/bind/keys/update.key
+            stdin: |
+              {{ dns_server_update_head }}update add {{ dns_server_probe_name }} 60 TXT "probe"
+              send
+          changed_when: true
+
+        - name: Read the probe record
+          ansible.builtin.command: dig @127.0.0.1 +short {{ dns_server_probe_name }} TXT
+          register: dns_server_probe_added
+          changed_when: false
+
+        - name: Remove the probe record
+          ansible.builtin.command:
+            cmd: nsupdate -k /etc/bind/keys/update.key
+            stdin: |
+              {{ dns_server_update_head }}update delete {{ dns_server_probe_name }} TXT
+              send
+          changed_when: true
+
+        - name: Read the probe record again
+          ansible.builtin.command: dig @127.0.0.1 +short {{ dns_server_probe_name }} TXT
+          register: dns_server_probe_removed
+          changed_when: false
+
+        - name: Assert the update round trip
+          ansible.builtin.assert:
+            that:
+              - dns_server_probe_added.stdout == '"probe"'
+              - dns_server_probe_removed.stdout == ''
+            fail_msg: The TSIG-signed update was not applied and removed.
+
+        - name: Refuse an unsigned update
+          ansible.builtin.command:
+            cmd: nsupdate
+            stdin: |
+              {{ dns_server_update_head }}update add {{ dns_server_probe_name }} 60 TXT "unsigned"
+              send
+          register: dns_server_unsigned
+          changed_when: false
+          failed_when: dns_server_unsigned.rc == 0 or 'REFUSED' not in (dns_server_unsigned.stdout ~ dns_server_unsigned.stderr)
+
+- name: Validate the DNS server from clients
+  hosts: dns_clients
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  tasks:
+    - name: Load the DNS server settings
+      ansible.builtin.import_tasks: tasks/dns-server-settings.yml
+
+    - name: Set the server address and the names to check
+      ansible.builtin.set_fact:
+        dns_server_target: "{{ dns_server_validate_address | default(dns_server_primaries | first | default(''), true) }}"
+        dns_server_zone: "{{ dns_server_zones[0].name }}."
+        dns_server_client_names: "{{ validate_names | map('regex_replace', '$', '.' ~ dns_server_zones[0].name ~ '.') | list }}"
+
+    - name: Require the server address
+      ansible.builtin.assert:
+        that:
+          - dns_server_target is ansible.utils.ipv4_address
+        fail_msg: Pass -e dns_server_validate_address=<server IPv4> (sandbox) or set the production address.
+
+    - name: Install dig on sandbox clients
+      when: dns_server_profile_name == 'sandbox'
+      ansible.builtin.apt:
+        name: bind9-dnsutils
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Query the zone SOA over UDP and TCP
+      ansible.builtin.command: dig @{{ dns_server_target }} {{ item }} +short {{ dns_server_zone }} SOA
+      register: dns_server_client_soa
+      changed_when: false
+      loop: [+notcp, +tcp]
+
+    - name: Assert the SOA answers
+      ansible.builtin.assert:
+        that:
+          - item.stdout.split() | length == 7
+          - item.stdout.split()[0] | lower == soa.mname | lower
+        fail_msg: "SOA over {{ item.item }}: got {{ item.stdout }}"
+      loop: "{{ dns_server_client_soa.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Query the validation names over UDP and TCP
+      vars:
+        dns_server_wanted: "{{ dns_server_expected | select('match', (item.0 | lower | regex_escape) ~ ' ') | list }}"
+      ansible.builtin.command: >-
+        dig @{{ dns_server_target }} {{ item.1 }} +noall +answer +nottlid
+        {{ item.0 }} {{ (dns_server_wanted | first | default('- A')).split(' ')[1] }}
+      register: dns_server_client_answers
+      changed_when: false
+      loop: "{{ dns_server_client_names | product(['+notcp', '+tcp']) | list }}"
+
+    - name: Assert each answer matches the octoDNS source
+      vars:
+        dns_server_answer: >-
+          {{ item.stdout_lines | map('regex_replace', '^(\S+)\s+IN\s+(\S+)\s+(.*)$', '\1 \2 \3')
+             | map('regex_replace', '\s+', ' ') | map('lower') | sort }}
+        dns_server_wanted: "{{ dns_server_expected | select('match', (item.item.0 | lower | regex_escape) ~ ' ') | sort }}"
+      ansible.builtin.assert:
+        that:
+          - dns_server_wanted | length > 0
+          - dns_server_answer == dns_server_wanted
+        fail_msg: "{{ item.item.0 }} ({{ item.item.1 }}): got {{ dns_server_answer }}, expected {{ dns_server_wanted }}"
+      loop: "{{ dns_server_client_answers.results }}"
+      loop_control:
+        label: "{{ item.item.0 }} {{ item.item.1 }}"
+
+    - name: Query a name outside the served zones
+      when: not (dns_server.recursion | bool)
+      ansible.builtin.command: dig @{{ dns_server_target }} +noall +comments example.com. A
+      register: dns_server_client_recursion
+      changed_when: false
+
+    - name: Assert recursion is refused
+      when: not (dns_server.recursion | bool)
+      ansible.builtin.assert:
+        that:
+          - "'status: REFUSED' in dns_server_client_recursion.stdout"
+        fail_msg: An authoritative-only server answered a recursive query from a client.
+
+    - name: Check outside names and DNSSEC validation
+      when: dns_server.recursion | bool
+      vars:
+        dns_server_query_address: "{{ dns_server_target }}"
+      ansible.builtin.include_tasks: tasks/dns-outside-names.yml

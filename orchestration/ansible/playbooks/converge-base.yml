@@ -1,0 +1,62 @@
+---
+# The base of every Linux host that grumpyLab manages, and the only list of its
+# roles (docs/technical-specification.md#base-configuration). Platform and
+# service playbooks import this one for their own hosts before their own roles.
+#
+#   make base-converge BASE_LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3; a host, a group, or managed_linux for all)
+#   make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3; only the accounts)
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-base.yml'   (Tier 2)
+#
+# Set by the importing playbook:
+#   base_hosts    the same host pattern as its own play, so that its limit binds here too
+#   base_serial   1 to stop at the first host that fails
+#
+# Tags: baseline, and each role's name.
+- name: Converge the base
+  hosts: "{{ base_hosts | default('managed_linux') }}"
+  serial: "{{ base_serial | default('100%') }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  vars:
+    agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
+    # Every agent login comes from these; sshd must never penalize them.
+    common_baseline_ssh_penalty_exempt: >-
+      {{ (lookup('ansible.builtin.file', agent_accounts_config ~ '/private/agent-access.yaml') | from_yaml).agent_access_key_sources }}
+    # Proxmox nodes are patched in stages by orchestrate-package-maintenance.yml,
+    # so unattended upgrades stay off there.
+    common_baseline_manage_unattended_upgrades: "{{ 'proxmox' not in group_names }}"
+  pre_tasks:
+    # Ansible only warns about an unknown name next to a known one, and passes.
+    - name: Require known names in the limit
+      ansible.builtin.assert:
+        that: _unknown | length == 0
+        fail_msg: "Not in the inventory: {{ _unknown | join(', ') }}"
+        quiet: true
+      vars:
+        _unknown: >-
+          {{ (ansible_limit | default('')).split(',') | map('split', ':') | flatten | map('regex_replace', '^[&!]', '')
+             | select('match', '^[A-Za-z0-9_.-]+$') | difference(groups.keys() | list + groups['all']) }}
+      run_once: true
+      tags: [always]
+
+    - name: Require Proxmox VE on a Proxmox node
+      ansible.builtin.command: pveversion
+      changed_when: false
+      check_mode: false  # read-only; must run in check mode too
+      when: "'proxmox' in group_names"
+      tags: [always]
+  roles:
+    - role: cloud_init_base
+      when: "'proxmox' not in group_names"  # no cloud-init there
+      tags: [baseline, cloud_init_base]
+    # Before anything else that can fail.
+    - role: agent_accounts
+      tags: [baseline, agent_accounts]
+    - role: common_baseline
+      tags: [baseline, common_baseline]
+    - role: local_users
+      tags: [baseline, local_users]
+    - role: qemu_guest_agent  # does nothing on a physical host
+      tags: [baseline, qemu_guest_agent]

@@ -1,0 +1,78 @@
+---
+- name: Validate the agent host inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'Debian'
+      - ansible_facts.architecture in ['x86_64', 'aarch64']
+      - agent_host_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - agent_host_uid | int >= 65536
+      - agent_host_uid | int <= 99999
+      - agent_host_home is match('^/')
+      - agent_host_authorized_keys | length > 0
+      - agent_host_authorized_keys | reject('match', _public_key) | list | length == 0
+      - agent_host_user in agent_host_ssh_users
+      - agent_host_swap_mb | int > 0
+      - agent_host_claude_channel in ['stable', 'latest']
+      - agent_host_guard_src | length > 0
+      - agent_host_session_title_src | length > 0
+      - agent_host_managed_settings_src | length > 0
+    fail_msg: >-
+      Set the account's UID (65536-99999), at least one public key, the SSH users,
+      the swap size, and the sources of the guard, the session title hook and the managed settings; see the role's README.
+  vars:
+    _public_key: '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|ssh-rsa) [A-Za-z0-9+/=]+( .*)?$'
+
+# AllowUsers below would otherwise lock Ansible out of the host.
+- name: Require Ansible's own login among the SSH users
+  ansible.builtin.assert:
+    that: ansible_facts.env.SUDO_USER | default('root') in agent_host_ssh_users
+    fail_msg: "{{ ansible_facts.env.SUDO_USER | default('root') }} is not in agent_host_ssh_users."
+
+- name: Check that the host uses neither LDAP nor NFS
+  ansible.builtin.import_tasks: checks.yml
+
+- name: Install the packages sessions need
+  ansible.builtin.apt:
+    name: "{{ agent_host_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the agent account
+  ansible.builtin.import_tasks: account.yml
+
+- name: Add the swap file
+  ansible.builtin.import_tasks: swap.yml
+
+- name: Configure SSH
+  ansible.builtin.import_tasks: ssh.yml
+
+# Before Claude Code, so that no session can start without them.
+- name: Install the guardrails
+  ansible.builtin.import_tasks: guardrails.yml
+
+- name: Install Claude Code
+  ansible.builtin.import_tasks: claude.yml
+
+- name: Start the toolbox and Remote Control again after a reboot
+  ansible.builtin.import_tasks: autostart.yml
+
+# Before the credentials, which come last; it asks GitHub through the account's
+# gh, which the GitHub part installs. Until then a run is skipped, not failed.
+- name: Report a guardrail that differs from main
+  ansible.builtin.import_tasks: guardrail-check.yml
+  when:
+    - agent_host_github_org | length > 0
+    - agent_host_guardrail_repository | length > 0
+
+# Last: the credentials. The App's key
+# and the Bitwarden token are the operator's to install
+# (playbooks/install-github-app-key.yml, playbooks/install-agent-secrets-token.yml).
+- name: Set up GitHub access
+  ansible.builtin.import_tasks: credentials.yml
+  when: agent_host_github_org | length > 0
+
+# One replaceable step: a local Vault later takes the place of this file alone.
+- name: Set up the secrets fetch
+  ansible.builtin.import_tasks: secrets.yml
+  when: agent_host_secrets_project_id | length > 0

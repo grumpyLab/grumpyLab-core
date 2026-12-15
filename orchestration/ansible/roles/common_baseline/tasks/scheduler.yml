@@ -1,0 +1,22 @@
+---
+# `at` for one-off root jobs (for example the agent account renumbering).
+# Used from common_baseline and, with tasks_from, on hosts that do not run the
+# whole baseline (hypervisors, the sandbox host).
+- name: Gather the package manager fact
+  ansible.builtin.setup:
+    gather_subset: [pkg_mgr]
+  when: ansible_facts.pkg_mgr is not defined
+
+- name: Install at
+  ansible.builtin.package:
+    name: at
+    state: present
+  register: common_baseline_at_package
+
+# Check mode only pretends to install at, so there is no atd yet to look at.
+- name: Enable atd
+  when: not (ansible_check_mode and common_baseline_at_package is changed)
+  ansible.builtin.systemd_service:
+    name: atd
+    state: started
+    enabled: true

@@ -1,0 +1,3 @@
+---
+# Every server whose name must resolve on this host.
+openldap_server_hosts: "{{ [openldap_server_self] + openldap_server_peers }}"

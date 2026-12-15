@@ -1,0 +1,28 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+name: fw01-ha
+role: firewall
+segment: primary
+nodes:
+  - name: fw01a
+    fqdn: fw01a.lab.example.net
+    ansible_endpoint: 192.0.2.2
+    carp_advskew: 0
+  - name: fw01b
+    fqdn: fw01b.lab.example.net
+    ansible_endpoint: 192.0.2.3
+    carp_advskew: 100
+network_segments:
+  primary: 192.0.2.0/24
+  fs: 198.18.2.0/24
+  private: 203.0.113.0/24
+  dmz: 198.51.100.0/24
+  iot: 198.18.168.0/24
+vip:
+  mechanism: carp
+  addresses:
+    - {address: 192.0.2.1, vhid: 1, segment: primary, purpose: gateway, fqdn: fw01-ha.lab.example.net}
+    - {address: 203.0.113.1, vhid: 3, segment: private, purpose: gateway, fqdn: fw01-private.lab.example.net}
+  not_configured: []
+  placeholder:
+    - {segment: fs, address: 198.18.2.1, fqdn: fw01-fs.lab.example.net, implemented: false}

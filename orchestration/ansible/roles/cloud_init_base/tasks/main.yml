@@ -1,0 +1,51 @@
+---
+# rc 2 is "done with recoverable errors" (cloud-init 23.4+), for example a
+# deprecated key in vendor data; the instance is configured, so report it.
+- name: Wait for cloud-init completion
+  ansible.builtin.command: cloud-init status --wait
+  register: cloud_init_wait
+  changed_when: false
+  failed_when: cloud_init_wait.rc not in [0, 2]
+  check_mode: false  # read-only; must run in check mode too
+
+- name: Read cloud-init's recoverable errors
+  ansible.builtin.command: cloud-init status --long
+  register: cloud_init_long
+  changed_when: false
+  failed_when: false
+  check_mode: false  # read-only
+  when: cloud_init_wait.rc == 2
+
+- name: Report cloud-init's recoverable errors
+  ansible.builtin.debug:
+    msg: "{{ cloud_init_long.stdout_lines }}"
+  when: cloud_init_wait.rc == 2
+
+# The marker file records that cloud-init was cleaned and disabled, so a
+# re-run changes nothing.
+- name: Disable cloud-init for subsequent boots when requested
+  ansible.builtin.command: cloud-init clean --logs
+  args:
+    creates: /etc/cloud/cloud-init.disabled
+  when: cloud_init_base_disable_on_reboot
+
+- name: Disable cloud-init services when requested
+  ansible.builtin.file:
+    path: /etc/cloud/cloud-init.disabled
+    state: touch
+    mode: "0644"
+    modification_time: preserve
+    access_time: preserve
+  when: cloud_init_base_disable_on_reboot
+
+# Never the installation's Ansible login, nor the login or sudo user of this run.
+- name: Remove default cloud image user when requested
+  ansible.builtin.user:
+    name: "{{ cloud_init_base_default_user }}"
+    state: absent
+    remove: true
+  when:
+    - cloud_init_base_remove_default_user
+    - cloud_init_base_default_user | length > 0
+    - cloud_init_base_default_user not in [cloud_init_base_protected_login, ansible_user | default(""),
+                                           ansible_facts.env.SUDO_USER | default("")]

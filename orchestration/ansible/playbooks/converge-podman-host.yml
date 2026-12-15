@@ -1,0 +1,17 @@
+---
+# Platform layer: the hosts that run containers with Podman.
+#   make podman-converge [ANSIBLE_LIMIT=app01]
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: podman_hosts
+
+- name: Converge the Podman hosts
+  hosts: podman_hosts
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  roles:
+    - podman_runtime

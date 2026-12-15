@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# Defaults for ldapsearch and the other client tools on this host. No login
+# on this host uses the directory.
+BASE {{ openldap_server_base_dn }}
+URI ldapi:///
+TLS_CACERT {{ openldap_server_ca_file }}
+TLS_REQCERT demand

@@ -1,0 +1,5 @@
+# Test data: invented, written for the tests (core#10). Random keys.
+bastion01.lab.example.net,bastion01,192.0.2.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI8lgSoY6Lj0Tn8SbNicPZsIAsz9eK7v6QkEnbRfYs8Qc
+node01.lab.example.net,node01,192.0.2.11 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIZiHh2/oKeM458m8E4yyI1fIS0xs7MInDhewhDvGI0js
+node02.lab.example.net,node02,192.0.2.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIqdd+KSFxnyQRugHGfP6zsVFqFExY3ohblSUCZhB3hsM
+node03.lab.example.net,node03,192.0.2.13 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpeh/fuhcsCzJOcLkQOwy8KSFENzCOPoOjw1KLlRdFck

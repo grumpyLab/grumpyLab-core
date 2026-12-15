@@ -1,0 +1,76 @@
+#!/usr/bin/python3
+"""Report a guardrail on this agent host that differs from main on GitHub.
+
+grumpylab-guardrail-check.timer runs it as the agent account, after boot and
+every few hours. It compares each installed file (the guard, the hook that names
+sessions, the managed settings) with the file on main, by Git's blob checksum,
+which GitHub gives without the content. It changes nothing.
+
+The settings are in /etc/grumpylab/guardrail-check.json, written by the
+agent_host role (tasks/guardrail-check.yml):
+
+  {"repository": "ORG/REPO", "files": [{"installed": PATH, "path": PATH_IN_REPO}, ...]}
+
+Exit 0: every file is the one on main. 1: a file differs, and each one is named.
+2: the settings, a file or main could not be read. Lines starting "<4>" reach
+the journal as warnings; `systemctl --failed` lists the service until a run passes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Callable
+from urllib.parse import quote
+
+CONFIG = Path("/etc/grumpylab/guardrail-check.json")
+GH = "/usr/local/bin/gh"
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def blob_sha(data: bytes) -> str:
+    """Git's checksum of a file's content, as GitHub reports it for a file on a branch."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def main_sha(repository: str, path: str, run: Callable = subprocess.run) -> str:
+    result = run([GH, "api", f"repos/{repository}/contents/{quote(path)}?ref=main", "--jq", ".sha"],
+                 capture_output=True, text=True, check=False)
+    sha = result.stdout.strip()
+    if result.returncode or not SHA.match(sha):
+        raise RuntimeError(f"main's {path} could not be read from {repository}")
+    return sha
+
+
+def check(config: dict, read: Callable[[str], bytes], ask: Callable[[str, str], str],
+          out: Callable[[str], None]) -> int:
+    stale = 0
+    for entry in config["files"]:
+        here, there = blob_sha(read(entry["installed"])), ask(config["repository"], entry["path"])
+        if here != there:
+            stale += 1
+            out(f"<4>STALE: {entry['installed']} is not main's {entry['path']} ({here[:12]}, main has {there[:12]}). "
+                "Converge the agent host from main: docs/runbooks/converge-agent-host.md")
+    if stale:
+        return 1
+    out(f"Every guardrail is the one on main of {config['repository']} ({len(config['files'])} files).")
+    return 0
+
+
+def main() -> int:
+    try:
+        config = json.loads(CONFIG.read_text())
+        if not config.get("repository") or not config.get("files"):
+            raise ValueError(f"{CONFIG} names no repository or no files")
+        return check(config, lambda path: Path(path).read_bytes(), main_sha, print)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"<4>guardrail-check: {exc}; nothing was compared", flush=True)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

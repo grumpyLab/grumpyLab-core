@@ -1,0 +1,19 @@
+# `synology` role
+
+> See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
+
+## Purpose
+
+Validates Synology DSM NFS export state against repo-declared metadata without requiring Python on the appliance.
+
+## Status
+
+Active validation-oriented role intended for the storage appliance (`nas01` in the [example lab](../../../../docs/example-lab.yaml)) and similar DSM-backed storage appliances.
+
+## What it does
+
+- reads `/etc/exports` with `raw`
+- asserts that each expected export path is present
+- confirms required client hosts and trusted CIDRs are still authorized
+
+This role is intended for the storage appliance and similar DSM-backed NFS appliances where SSH is available but normal fact gathering may not be.

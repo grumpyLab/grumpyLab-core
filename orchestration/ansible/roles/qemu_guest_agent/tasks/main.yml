@@ -1,0 +1,13 @@
+---
+- name: Install QEMU guest agent when running inside KVM/QEMU
+  ansible.builtin.package:
+    name: qemu-guest-agent
+    state: present
+  when: ansible_facts.virtualization_type in ['kvm', 'qemu']
+
+- name: Enable QEMU guest agent service
+  ansible.builtin.service:
+    name: qemu-guest-agent
+    state: started
+    enabled: true
+  when: ansible_facts.virtualization_type in ['kvm', 'qemu']

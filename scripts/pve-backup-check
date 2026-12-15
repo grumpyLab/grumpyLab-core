@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Check the Proxmox backup jobs and backup ages as the Tier 1 identity (see scripts/pve_backup_check.py)."""
+
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pve_backup_check import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

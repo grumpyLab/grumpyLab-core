@@ -1,0 +1,80 @@
+"""make config-check: a configuration tree against the core's layout list (core#10). Invented trees."""
+
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+import configuration  # noqa: E402  (the configuration the tests are given)
+sys.path.insert(0, str(ROOT / "scripts"))
+import config_check  # noqa: E402
+
+LAYOUT = """# comment
+hosts/infra/infra-vms.yaml\trequired
+hosts/storage/*.yaml\toptional
+metadata/config/private/ssh/**\toptional
+**/README.md\toptional
+"""
+
+
+class ConfigCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.tmp / "layout.tsv").write_text(LAYOUT)
+        self.layout = config_check.read_layout(self.tmp / "layout.tsv")
+        self.tree = self.tmp / "tree"
+
+    def add(self, *names):
+        for name in names:
+            (self.tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.tree / name).write_text("x\n")
+
+    def test_a_tree_that_matches_passes(self):
+        self.add("hosts/infra/infra-vms.yaml", "hosts/storage/nas01.yaml", "metadata/config/private/ssh/a/b.conf",
+                 "hosts/README.md")
+        self.assertEqual(config_check.check(self.tree, self.layout), [])
+
+    def test_a_missing_required_path_is_refused(self):
+        self.add("hosts/storage/nas01.yaml")
+        self.assertEqual(config_check.check(self.tree, self.layout),
+                         ["missing required path: hosts/infra/infra-vms.yaml"])
+
+    def test_an_unknown_path_is_refused(self):
+        self.add("hosts/infra/infra-vms.yaml", "hosts/storage/deeper/nas01.yaml", "metadata/networks/x.yaml")
+        self.assertEqual(config_check.check(self.tree, self.layout), [
+            "unknown path (not in metadata/configuration-layout.tsv): hosts/storage/deeper/nas01.yaml",
+            "unknown path (not in metadata/configuration-layout.tsv): metadata/networks/x.yaml"])
+
+    def test_core_files_beside_the_configuration_are_not_looked_at(self):
+        self.add("hosts/infra/infra-vms.yaml", "scripts/x.py", "metadata/config/shared/templates/t.yaml")
+        self.assertEqual(config_check.check(self.tree, self.layout), [])
+
+    def test_the_layout_needs_required_or_optional(self):
+        (self.tmp / "bad.tsv").write_text("hosts/x.yaml\tmaybe\n")
+        with self.assertRaisesRegex(ValueError, "required or optional"):
+            config_check.read_layout(self.tmp / "bad.tsv")
+
+    def test_the_layout_is_sorted_and_this_checkout_matches_it(self):
+        lines = [line for line in config_check.LAYOUT.read_text().splitlines() if line and not line.startswith("#")]
+        self.assertEqual(lines, sorted(lines))
+        # This checkout's own configuration, or its test data in a core alone.
+        run = subprocess.run([sys.executable, str(ROOT / "scripts/config_check.py"), str(configuration.CONFIG)],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+
+    def test_the_tests_own_configuration_matches_it(self):
+        self.assertEqual(config_check.check(ROOT / "tests/config"), [])
+
+    def test_the_tests_own_configuration_validates(self):
+        import os
+
+        run = subprocess.run([sys.executable, str(ROOT / "scripts/validate-config.py")], capture_output=True, text=True,
+                             env={**os.environ, "GRUMPYLAB_CONFIG_DIR": str(ROOT / "tests/config")})
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

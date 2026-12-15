@@ -1,0 +1,18 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+agent_vms:
+  - name: workbench01
+    name_confirmed: true
+    fqdn: workbench01.lab.example.net
+    roles: [agent-host]
+    segment: primary
+    template_image: debian-13
+    pool: agent-hosts
+    protection: true
+    node: node02
+    address: 192.0.2.61
+    vmid: 1061
+    size_class: large
+    size_overrides:
+      memory_min_mb: {value: 6144, reason: The agent tools need room next to the toolbox.}
+    datastore_id: local-lvm

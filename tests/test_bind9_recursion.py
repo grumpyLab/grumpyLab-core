@@ -1,0 +1,76 @@
+"""The bind9_server options template keeps recursion to the query ACL."""
+
+from pathlib import Path
+import re
+import unittest
+
+import jinja2
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ROLE = ROOT / "orchestration/ansible/roles/bind9_server"
+
+
+def render(**overrides) -> str:
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROLE / "templates")), undefined=jinja2.StrictUndefined)
+    env.filters["bool"] = bool  # Ansible's filter; the values here are real booleans.
+    values = {
+        "ansible_managed": "managed",
+        "bind9_server_query_sources": ["192.0.2.0/24", "203.0.113.0/24"],
+        "bind9_server_secondaries": [],
+        "bind9_server_cache_dir": "/var/cache/bind",
+        "bind9_server_listen_on": ["any"],
+        "bind9_server_listen_on_v6": ["none"],
+        "bind9_server_recursion": True,
+        "bind9_server_forwarders": [],
+        "bind9_server_query_ipv6": False,
+        "bind9_server_max_cache_size": "512m",
+    }
+    values.update(overrides)
+    return env.get_template("named.conf.options.j2").render(**values)
+
+
+class Bind9RecursionTests(unittest.TestCase):
+    def test_recursion_only_for_the_query_acl(self):
+        text = render()
+        self.assertIn("recursion yes;", text)
+        self.assertIn("allow-recursion { grumpylab-query; };", text)
+        self.assertIn("allow-query-cache { grumpylab-query; };", text)
+        acl = text.split('acl "grumpylab-query" {', 1)[1].split("};", 1)[0]
+        self.assertEqual(acl.split(), ["localhost;", "192.0.2.0/24;", "203.0.113.0/24;"])
+        self.assertNotIn("forwarders", text)
+
+    def test_forwarders_and_authoritative_only(self):
+        self.assertIn("forwarders { 192.0.2.1; };", render(bind9_server_forwarders=["192.0.2.1"]))
+        text = render(bind9_server_recursion=False)
+        self.assertIn("recursion no;", text)
+        self.assertIn("allow-recursion { none; };", text)
+
+    def test_recursion_asks_over_ipv4_only_unless_the_host_has_ipv6(self):
+        setting = "query-source-v6 none;"
+        self.assertIn(setting, render())
+        self.assertNotIn(setting, render(bind9_server_query_ipv6=True))
+        self.assertNotIn(setting, render(bind9_server_recursion=False))
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertIs(defaults["bind9_server_query_ipv6"], False)
+
+    def test_recursion_limits_the_cache(self):
+        self.assertIn("max-cache-size 512m;", render())
+        self.assertIn("max-cache-size 1g;", render(bind9_server_max_cache_size="1g"))
+        # Without recursion, named's own default is already only 2 MB.
+        self.assertNotIn("max-cache-size", render(bind9_server_recursion=False))
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertEqual(defaults["bind9_server_max_cache_size"], "512m")
+
+    def test_role_refuses_recursion_for_public_sources(self):
+        tasks = (ROLE / "tasks/main.yml").read_text()
+        self.assertIn("never an open resolver", tasks)
+        pattern = re.search(r"reject\('match', '([^']+)'\)", tasks).group(1)
+        for cidr in ("10.10.0.0/24", "172.20.2.0/24", "172.31.0.0/16", "192.168.1.0/24"):
+            self.assertTrue(re.match(pattern, cidr), cidr)
+        for cidr in ("0.0.0.0/0", "8.8.8.0/24", "172.32.0.0/16", "192.169.0.0/16"):
+            self.assertFalse(re.match(pattern, cidr), cidr)
+
+
+if __name__ == "__main__":
+    unittest.main()

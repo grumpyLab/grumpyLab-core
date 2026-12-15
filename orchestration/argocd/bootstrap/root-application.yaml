@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: grumpylab-root
+  namespace: argocd
+spec:
+  project: grumpylab
+  source:
+    repoURL: https://git.example.org/example-lab/cluster-config.git
+    targetRevision: HEAD
+    path: services/kubernetes/clusters/private
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

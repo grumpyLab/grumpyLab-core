@@ -1,0 +1,42 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+network_segments:
+  primary:
+    cidr: 192.0.2.0/24
+    trust: trusted
+    purpose: Management
+  fs:
+    cidr: 198.18.2.0/24
+    trust: trusted
+    purpose: File services
+  private:
+    cidr: 203.0.113.0/24
+    trust: trusted
+    purpose: Private workloads
+  dmz:
+    cidr: 198.51.100.0/24
+    trust: semi-trusted
+    purpose: DMZ
+  iot:
+    cidr: 198.18.168.0/24
+    trust: untrusted
+    purpose: IoT
+firewall_ha:
+  pair: [fw01a, fw01b]
+  shared_gateway:
+    primary: 192.0.2.1
+    private: 203.0.113.1
+    dmz: 198.51.100.1
+  placeholder:
+    fs:
+      address: 198.18.2.1
+      fqdn: fw01-fs.lab.example.net
+      implemented: false
+dns:
+  resolvers: [192.0.2.53, 192.0.2.54]
+  search_domain: lab.example.net
+proxmox_networking:
+  primary_bridge: vmbr0
+  fs_bridge: vmbr1
+  private_bridge: vmbr2
+  dmz_bridge: vmbr3

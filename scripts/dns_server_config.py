@@ -1,0 +1,404 @@
+"""Validate the private DNS settings and the infrastructure VMs that host them:
+metadata/config/private/dns-server.yaml and hosts/infra/infra-vms.yaml.
+
+`validate(root)` returns (errors, pending) for a checkout or a
+checkout_paths.Tree. Errors are malformed values; pending items are values still left empty with a DISCOVER:/DECIDE: comment, which the
+production converge refuses to run without.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from pathlib import Path
+import re
+
+import yaml
+
+from checkout_paths import tree
+
+CONFIG = Path("metadata/config/private/dns-server.yaml")
+VMS = Path("hosts/infra/infra-vms.yaml")
+DOMAIN_DEFAULTS = Path("metadata/config/shared/defaults/services.yaml")
+SEGMENTS = Path("metadata/networks/segments.yaml")
+INFRA_ROLES = ("dns-primary", "dns-secondary", "ldap")
+POOLS = ("foundation", "production")
+# Keys the private Terraform root reads from each VM (vms.tf); protection and
+# size_overrides are optional. Sizes are checked by vm_size_classes.py.
+VM_KEYS = ("name", "name_confirmed", "fqdn", "roles", "segment", "template_image", "pool", "node",
+           "address", "vmid", "size_class", "datastore_id")
+# Record types the bind9_server zone template renders.
+RECORD_TYPES = {"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT"}
+PROFILES = ("production", "sandbox")
+ABSOLUTE_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.$")
+HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# A public name without the trailing dot, as the validate playbook passes to dig.
+PUBLIC_NAME = re.compile(r"^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$")
+KEY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+KEY_ALGORITHM = re.compile(r"^hmac-sha(224|256|384|512)$")
+# The service names that service_names derives from the roles: the n-th DNS VM's
+# and the n-th LDAP VM's, counting from 1. Any installation gets the same ones.
+DERIVED_NAMES = {"dns": "ns{}", "ldap": "ldap{:02d}"}
+DERIVED_MAX = 99  # more servers of one kind than any installation runs
+# With recursion on, every query source must be inside these (no open resolver).
+RFC1918 = tuple(ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def _entries(entry) -> list[dict]:
+    return [entry] if isinstance(entry, dict) else list(entry or [])
+
+
+def _zone_errors(root: Path, zones) -> tuple[list[str], dict[str, dict]]:
+    errors: list[str] = []
+    loaded: dict[str, dict] = {}
+    if not isinstance(zones, list) or not zones:
+        return ["zones: list at least one zone"], loaded
+    for zone in zones:
+        name = zone.get("name") if isinstance(zone, dict) else None
+        if not name or not isinstance(name, str) or name.endswith("."):
+            errors.append(f"zones: invalid zone name {name!r} (no trailing dot)")
+            continue
+        try:
+            source = root / str(zone["source"]) if zone.get("source") else None
+        except ValueError:  # outside the repository, or a folder of both sides
+            source = None
+        if source is None or not source.is_file():
+            errors.append(f"zone {name}: source {zone.get('source')!r} does not exist")
+            continue
+        records = yaml.safe_load(source.read_text()) or {}
+        if not isinstance(records, dict):
+            errors.append(f"zone {name}: source is not a mapping of records")
+            continue
+        for owner, entry in records.items():
+            for record in _entries(entry):
+                rtype = record.get("type") if isinstance(record, dict) else None
+                if rtype not in RECORD_TYPES:
+                    errors.append(f"zone {name}: record {owner!r} has unsupported type {rtype!r}")
+        loaded[name] = records
+    return errors, loaded
+
+
+def _network_errors(label: str, values, kind) -> list[str]:
+    errors = []
+    if not isinstance(values, list):
+        return [f"{label}: expected a list"]
+    for value in values:
+        try:
+            kind(str(value))
+        except ValueError:
+            errors.append(f"{label}: invalid value {value!r}")
+    return errors
+
+
+def _profile(name: str, profile) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    pending: list[str] = []
+    where = f"profiles.{name}"
+    if not isinstance(profile, dict):
+        return [f"{where}: missing"], pending
+    for field in ("name", "fqdn", "address", "secondaries"):
+        if field in profile:
+            errors.append(f"{where}.{field}: servers and peers belong in {VMS}")
+
+    rname = profile.get("soa_rname")
+    if rname is None:
+        pending.append(f"dns-server.yaml {where}.soa_rname is not set (DISCOVER)")
+    elif not ABSOLUTE_NAME.fullmatch(str(rname)):
+        errors.append(f"{where}.soa_rname: must be an absolute name ending in a dot")
+
+    recursion = profile.get("recursion")
+    if recursion is None:
+        pending.append(f"dns-server.yaml {where}.recursion is not set (DECIDE)")
+    elif not isinstance(recursion, bool):
+        errors.append(f"{where}.recursion: must be true or false")
+
+    if "query_sources" in profile:
+        sources = profile["query_sources"]
+        source_errors = _network_errors(f"{where}.query_sources", sources, ipaddress.IPv4Network)
+        errors += source_errors
+        if not sources:
+            errors.append(f"{where}.query_sources: list at least one CIDR")
+        elif recursion is True and not source_errors:
+            # Recursion is for internal clients only, never an open resolver.
+            public = [str(cidr) for cidr in sources
+                      if not any(ipaddress.IPv4Network(str(cidr)).subnet_of(net) for net in RFC1918)]
+            if public:
+                errors.append(f"{where}.query_sources: recursion is on, so every source must be "
+                              f"inside RFC 1918, not {', '.join(public)} (no open resolver)")
+    elif name == "production":
+        errors.append(f"{where}.query_sources: missing")
+    forwarders = profile.get("forwarders", [])
+    if forwarders is None:
+        if recursion is not False:
+            pending.append(f"dns-server.yaml {where}.forwarders is not set; [] means full recursion (DISCOVER)")
+        forwarders = []
+    errors += _network_errors(f"{where}.forwarders", forwarders, ipaddress.IPv4Address)
+    if forwarders and recursion is False:
+        errors.append(f"{where}.forwarders: set only with recursion")
+
+    key = profile.get("update_key")
+    if not isinstance(key, dict):
+        errors.append(f"{where}.update_key: missing")
+    elif key.get("generate"):
+        if name == "production":
+            errors.append(f"{where}.update_key: production keys come from the environment, not generate")
+        if not KEY_NAME.fullmatch(str(key.get("name", ""))):
+            errors.append(f"{where}.update_key.name: invalid key name")
+        if not KEY_ALGORITHM.fullmatch(str(key.get("algorithm", ""))):
+            errors.append(f"{where}.update_key.algorithm: use hmac-sha224/256/384/512")
+    else:
+        for field in ("name_env", "secret_env", "algorithm_env"):
+            if not ENV_NAME.fullmatch(str(key.get(field, ""))):
+                errors.append(f"{where}.update_key.{field}: give an environment variable name")
+        if "secret" in key or "name" in key:
+            errors.append(f"{where}.update_key: name environment variables only, never values")
+
+    if name == "production" and not profile.get("validate_clients"):
+        pending.append(f"dns-server.yaml {where}.validate_clients is empty (DECIDE)")
+    return errors, pending
+
+
+def _reverse_errors(reverse, zones: dict) -> list[str]:
+    if reverse is None:
+        return []
+    if not isinstance(reverse, dict):
+        return ["reverse_zones: expected a mapping"]
+    errors = []
+    if reverse.get("from") not in zones:
+        errors.append(f"reverse_zones.from: {reverse.get('from')!r} is not one of the zones")
+    nets = []
+    for value in reverse.get("networks") or []:
+        try:
+            net = ipaddress.IPv4Network(str(value))
+        except ValueError:
+            errors.append(f"reverse_zones.networks: invalid network {value!r}")
+            continue
+        if net.prefixlen not in (8, 16, 24):
+            errors.append(f"reverse_zones.networks: {value} must be a /8, /16 or /24")
+        if any(net.overlaps(other) for other in nets):
+            errors.append(f"reverse_zones.networks: {value} overlaps another network")
+        nets.append(net)
+    for address, target in (reverse.get("ptr_names") or {}).items():
+        try:
+            ipaddress.IPv4Address(str(address))
+        except ValueError:
+            errors.append(f"reverse_zones.ptr_names: invalid address {address!r}")
+        if not ABSOLUTE_NAME.fullmatch(str(target)):
+            errors.append(f"reverse_zones.ptr_names.{address}: must be an absolute name ending in a dot")
+    return errors
+
+
+def load_vms(root: Path) -> list:
+    path = root / VMS
+    if not path.exists():
+        return []
+    return (yaml.safe_load(path.read_text()) or {}).get("infra_vms") or []
+
+
+def private_domain(root: Path) -> str:
+    """The installation's private domain (defaults.private_domain in the shared services defaults)."""
+    data = yaml.safe_load((root / DOMAIN_DEFAULTS).read_text()) or {}
+    return data["defaults"]["private_domain"]
+
+
+def service_names(vms: list, zone: str) -> dict[str, dict]:
+    """Service names derived from roles: {name: {"type": "A"|"CNAME", "value": ...}}.
+
+    DNS VMs in list order, primaries first, are ns1, ns2, ... as A records on
+    the VM's address (the zone's NS records name them, and an NS target may
+    not be a CNAME); ldap VMs are ldapNN (counting from 01) as CNAMEs to the VM.
+    """
+    names: dict[str, dict] = {}
+    vms = [vm for vm in vms if isinstance(vm, dict)]
+    dns = [vm for vm in vms if "dns-primary" in (vm.get("roles") or [])]
+    dns += [vm for vm in vms if "dns-secondary" in (vm.get("roles") or []) and vm not in dns]
+    for index, vm in enumerate(dns, 1):
+        names[DERIVED_NAMES["dns"].format(index)] = {"type": "A", "value": vm.get("address"), "vm": vm.get("name")}
+    for index, vm in enumerate((vm for vm in vms if "ldap" in (vm.get("roles") or [])), 1):
+        names[DERIVED_NAMES["ldap"].format(index)] = {"type": "CNAME", "value": f"{vm.get('name')}.{zone}.", "vm": vm.get("name")}
+    return names
+
+
+def derived_name(name: str) -> bool:
+    """Whether a short name is one that service_names derives, such as ldap01: a name of the core's, not a lab's."""
+    return any(name == form.format(index) for form in DERIVED_NAMES.values() for index in range(1, DERIVED_MAX + 1))
+
+
+def _vms(root: Path) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    pending: list[str] = []
+    if not (root / VMS).exists():
+        return [f"missing {VMS}"], pending
+    raw = (yaml.safe_load((root / VMS).read_text()) or {}).get("infra_vms", "missing")
+    if not isinstance(raw, list):
+        return [f"{VMS}: infra_vms must be a list (infra_vms: [] when empty)"], pending
+    vms = raw
+    if not vms:
+        return errors, pending
+    domain = private_domain(root)
+    segments = {}
+    if (root / SEGMENTS).exists():
+        segments = (yaml.safe_load((root / SEGMENTS).read_text()) or {}).get("network_segments") or {}
+    seen: dict[str, set] = {"name": set(), "address": set(), "vmid": set()}
+    primary_nodes, secondary_nodes = set(), set()
+    for vm in vms:
+        if not isinstance(vm, dict):
+            errors.append(f"{VMS}: each VM must be a mapping")
+            continue
+        name = str(vm.get("name", ""))
+        where = f"{VMS} {name or '?'}"
+        missing = [key for key in VM_KEYS if key not in vm]
+        if missing:
+            errors.append(f"{where}: missing keys {', '.join(missing)}")
+        if not HOST_NAME.fullmatch(name):
+            errors.append(f"{where}: invalid host name {name!r}")
+        if vm.get("fqdn") != f"{name}.{domain}":
+            errors.append(f"{where}.fqdn: must be {name}.{domain}")
+        if vm.get("name_confirmed") is not True:
+            pending.append(f"{where}.name is a proposal; set name_confirmed: true once decided (DECIDE)")
+        roles = vm.get("roles")
+        if not isinstance(roles, list) or not roles:
+            errors.append(f"{where}.roles: list at least one of {', '.join(INFRA_ROLES)}")
+            roles = []
+        for role in roles:
+            if role not in INFRA_ROLES:
+                errors.append(f"{where}.roles: unknown role {role!r} (use {', '.join(INFRA_ROLES)})")
+        if "dns-primary" in roles and "dns-secondary" in roles:
+            errors.append(f"{where}.roles: a VM is dns-primary or dns-secondary, not both")
+        if vm.get("pool") not in POOLS:
+            errors.append(f"{where}.pool: use {' or '.join(POOLS)}")
+        if not isinstance(vm.get("protection", True), bool):
+            errors.append(f"{where}.protection: must be true or false (default true)")
+        for field in ("node", "address", "vmid"):
+            if vm.get(field) is None:
+                pending.append(f"{where}.{field} is not set (DECIDE)")
+        address = vm.get("address")
+        if address is not None:
+            try:
+                parsed = ipaddress.IPv4Address(str(address))
+            except ValueError:
+                errors.append(f"{where}.address: invalid IPv4 address {address!r}")
+            else:
+                cidr = (segments.get(vm.get("segment")) or {}).get("cidr")
+                if cidr and parsed not in ipaddress.IPv4Network(cidr):
+                    errors.append(f"{where}.address: {address} is outside segment {vm.get('segment')} ({cidr})")
+        if not vm.get("template_image") or not vm.get("datastore_id"):
+            errors.append(f"{where}: set template_image and datastore_id")
+        vmid = vm.get("vmid")
+        if vmid is not None and (not isinstance(vmid, int) or vmid < 100):
+            errors.append(f"{where}.vmid: must be an integer of 100 or more")
+        for field in ("name", "address", "vmid"):
+            value = vm.get(field)
+            if value is not None:
+                if value in seen[field]:
+                    errors.append(f"{where}.{field}: {value!r} is used by another VM")
+                seen[field].add(value)
+        node = vm.get("node")
+        if node is not None:
+            if "dns-primary" in roles:
+                primary_nodes.add(node)
+            elif "dns-secondary" in roles:
+                secondary_nodes.add(node)
+    if not any(isinstance(vm, dict) and "dns-primary" in (vm.get("roles") or []) for vm in vms):
+        errors.append(f"{VMS}: give at least one VM the dns-primary role")
+    if primary_nodes & secondary_nodes:
+        errors.append(f"{VMS}: a DNS secondary shares a Proxmox node with a primary "
+                      f"({', '.join(sorted(primary_nodes & secondary_nodes))})")
+    return errors, pending
+
+
+def _outside_name_errors(data: dict, zones: dict[str, dict]) -> list[str]:
+    """The names the validate playbook resolves when a profile has recursion on."""
+    if not any(isinstance(profile, dict) and profile.get("recursion") is True
+               for profile in (data.get("profiles") or {}).values()):
+        return []
+    errors = []
+    outside = data.get("validate_outside_names")
+    if not isinstance(outside, list) or len(outside) < 2:
+        errors.append("validate_outside_names: recursion is on, so list several public names (one misses partial failures)")
+        outside = []
+    for field, names in (("validate_outside_names", outside),
+                         ("validate_broken_dnssec_name", [data.get("validate_broken_dnssec_name")])):
+        for name in names:
+            if not isinstance(name, str) or not PUBLIC_NAME.fullmatch(name):
+                errors.append(f"{field}: {name!r} must be a public DNS name without a trailing dot")
+            elif any(name == zone or name.endswith(f".{zone}") for zone in zones):
+                errors.append(f"{field}: {name} is in a zone these servers answer themselves")
+    return errors
+
+
+def validate(root: Path) -> tuple[list[str], list[str]]:
+    path = root / CONFIG
+    if not path.exists():
+        return [f"missing {CONFIG}"], []
+    data = yaml.safe_load(path.read_text()) or {}
+    errors, loaded = _zone_errors(root, data.get("zones"))
+    pending: list[str] = []
+
+    soa = data.get("soa") or {}
+    if not ABSOLUTE_NAME.fullmatch(str(soa.get("mname", ""))):
+        errors.append("soa.mname: must be an absolute name ending in a dot")
+    for field in ("refresh", "retry", "expire", "minimum"):
+        if not isinstance(soa.get(field), int) or soa[field] <= 0:
+            errors.append(f"soa.{field}: must be a positive integer")
+
+    names = data.get("validate_names") or []
+    first_zone = next(iter(loaded.values()), None)
+    if not names:
+        errors.append("validate_names: list at least one record name")
+    elif first_zone is not None:
+        for name in names:
+            if name not in first_zone:
+                errors.append(f"validate_names: {name!r} is not a record in the first zone")
+
+    errors += _reverse_errors(data.get("reverse_zones"), loaded)
+    errors += _outside_name_errors(data, loaded)
+
+    profiles = data.get("profiles") or {}
+    for name in PROFILES:
+        profile_errors, profile_pending = _profile(name, profiles.get(name))
+        errors += profile_errors
+        pending += profile_pending
+    for name in profiles:
+        if name not in PROFILES:
+            errors.append(f"profiles.{name}: unknown profile (use {', '.join(PROFILES)})")
+    vm_errors, vm_pending = _vms(root)
+    errors += _address_clashes(loaded, load_vms(root))
+    return errors + vm_errors, pending + vm_pending
+
+
+def _address_clashes(zones: dict[str, dict], vms: list) -> list[str]:
+    """A records of other names on an infra VM's address (a stale or reused address)."""
+    owners = {str(vm["address"]): str(vm.get("name")) for vm in vms
+              if isinstance(vm, dict) and vm.get("address") is not None}
+    errors = []
+    for zone, records in zones.items():
+        for owner, entry in (records or {}).items():
+            for record in _entries(entry):
+                if not isinstance(record, dict) or record.get("type") != "A":
+                    continue
+                for value in [record.get("value")] + list(record.get("values") or []):
+                    if str(value) in owners and owner != owners[str(value)]:
+                        errors.append(f"zone {zone}: {owner!r} A {value} uses the address of infra VM "
+                                      f"{owners[str(value)]} ({VMS})")
+    return errors
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--names", action="store_true",
+                        help="print the service names derived from the infra VMs' roles")
+    args = parser.parse_args()
+    root = tree()  # the configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout
+    if args.names:
+        print(json.dumps(service_names(load_vms(root), private_domain(root)), indent=2))
+    else:
+        found_errors, found_pending = validate(root)
+        for line in found_errors:
+            print(f"error: {line}")
+        for line in found_pending:
+            print(f"pending: {line}")
+        raise SystemExit(1 if found_errors else 0)

@@ -1,0 +1,60 @@
+---
+# Reads one Proxmox VE node's installed packages and the versions its package sources
+# offer, for scripts/proxmox-patch-apply (docs/runbooks/test-proxmox-patches.md). It
+# changes nothing but the package lists, which it refreshes first.
+#
+# Variables, from the script:
+#   proxmox_patch_names    bare package names to look up in the sources
+#   proxmox_patch_out      a local file that gets the result as JSON
+#   proxmox_patch_sandbox  true: the sandbox host instead of a real node
+- name: Add the sandbox host
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+  tasks:
+    - name: Add the sandbox host
+      when: proxmox_patch_sandbox | default(false) | bool
+      ansible.builtin.import_tasks: tasks/sandbox-host-connection.yml
+
+- name: Read a node's packages
+  hosts: "{{ 'agent_sandbox' if proxmox_patch_sandbox | default(false) | bool else 'proxmox' }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read one node at a time
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: "Limit the run to one node, not {{ ansible_play_hosts_all | length }}"
+      run_once: true
+
+    - name: Refresh the package lists
+      ansible.builtin.apt:
+        update_cache: true
+      changed_when: false  # only the lists, which every later read needs fresh
+
+    - name: Read the installed packages
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, -f, "${db:Status-Abbrev} ${Package}:${Architecture} ${Version}\\n"]
+      register: proxmox_patch_installed
+      changed_when: false
+
+    - name: Read the versions the package sources offer
+      ansible.builtin.command:
+        argv: "{{ ['apt-cache', 'madison'] + proxmox_patch_names }}"
+      register: proxmox_patch_madison
+      changed_when: false
+      when: proxmox_patch_names | length > 0
+
+    - name: Hand the result to the script
+      ansible.builtin.copy:
+        dest: "{{ proxmox_patch_out }}"
+        mode: "0600"
+        content: >-
+          {{ {'node': inventory_hostname,
+              'installed': proxmox_patch_installed.stdout_lines,
+              'madison': proxmox_patch_madison.stdout_lines | default([])} | to_nice_json }}
+      delegate_to: localhost
+      become: false

@@ -1,0 +1,249 @@
+#!/usr/bin/python3
+"""Make the agent host's GitHub token from the GitHub App key (root only).
+
+Installed root-owned by the agent_host role and run by
+grumpylab-github-token.service; never the copy in a checkout, which the
+account can edit. The key stays readable by root only. The script signs a
+short JWT with it, asks GitHub for an installation token narrowed to the
+configured permissions (at most one hour), and writes only
+that token where the account can read it.
+
+  grumpylab-github-token                 make a new token (the service)
+  grumpylab-github-token --test KEYFILE  check that KEYFILE is a key of this host's App
+                                         and gets a token; write nothing
+  grumpylab-github-token --revoke        revoke the current token and delete it
+  grumpylab-github-token --fingerprint KEYFILE   the key's SHA-256 fingerprint, as GitHub shows it
+
+On failure the previous token stays until it expires, the status file says
+why, and the exit code is 1. Nothing here prints a token or a key.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import grp
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+from urllib import error, request
+
+CONFIG = Path("/etc/grumpylab/github-app/config.json")
+API_VERSION = "2022-11-28"
+# GitHub accepts a JWT for at most ten minutes. Starting it a minute in the past
+# allows for a clock that is slightly off.
+JWT_BACKDATE = 60
+JWT_LIFETIME = 9 * 60
+TIMEOUT = 30
+
+
+class TokenError(Exception):
+    status = 0  # GitHub's HTTP status, if it answered
+
+
+def load_config(path: Path = CONFIG) -> dict:
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise TokenError(f"cannot read {path}: {exc}") from None
+    missing = [key for key in ("app", "app_id", "installation_id", "api_url", "permissions", "key",
+                               "token_dir", "group") if not config.get(key)]
+    if missing:
+        raise TokenError(f"{path}: not set: {', '.join(missing)}")
+    return config
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _private_key(source: Path | bytes):
+    """The key from a file, or from its PEM text in memory (the coordinator's, which is never written)."""
+    from cryptography.hazmat.primitives import serialization
+
+    where = "the key given" if isinstance(source, bytes) else f"the key at {source}"
+    try:
+        data = source if isinstance(source, bytes) else source.read_bytes()
+        return serialization.load_pem_private_key(data, password=None)
+    except FileNotFoundError:
+        raise TokenError(f"no key installed at {source}") from None
+    except (OSError, ValueError, TypeError) as exc:
+        raise TokenError(f"cannot load {where}: {type(exc).__name__}") from None
+
+
+def fingerprint(path: Path) -> str:
+    """SHA-256 of the public key, base64, as GitHub lists the App's keys."""
+    from cryptography.hazmat.primitives import serialization
+
+    public = _private_key(path).public_key().public_bytes(serialization.Encoding.DER,
+                                                          serialization.PublicFormat.SubjectPublicKeyInfo)
+    return "SHA256:" + base64.b64encode(hashlib.sha256(public).digest()).decode()
+
+
+def jwt(app_id: str, key_path: Path, now: float | None = None) -> str:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    now = int(time.time() if now is None else now)
+    header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    payload = _b64(json.dumps({"iat": now - JWT_BACKDATE, "exp": now + JWT_LIFETIME, "iss": str(app_id)}).encode())
+    signature = _private_key(key_path).sign(f"{header}.{payload}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    return f"{header}.{payload}.{_b64(signature)}"
+
+
+def _call(method: str, url: str, authorization: str, body: dict | None = None) -> tuple[int, dict]:
+    data = json.dumps(body).encode() if body is not None else None
+    req = request.Request(url, data=data, method=method, headers={
+        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": API_VERSION,
+        "Authorization": authorization, "User-Agent": "grumpylab-github-token",
+        **({"Content-Type": "application/json"} if data else {})})
+    try:
+        with request.urlopen(req, timeout=TIMEOUT) as response:
+            text = response.read()
+            return response.status, (json.loads(text) if text else {})
+    except error.HTTPError as exc:
+        try:
+            message = json.loads(exc.read()).get("message", "")
+        except ValueError:
+            message = ""
+        failure = TokenError(f"GitHub answered {exc.code} {exc.reason}{': ' + message if message else ''}")
+        failure.status = exc.code
+        raise failure from None
+    except (error.URLError, OSError, ValueError) as exc:
+        raise TokenError(f"cannot reach {url.split('/app/')[0].split('/installation')[0]}: {exc}") from None
+
+
+def check_app(config: dict, key_path: Path) -> None:
+    """Refuse a key that is not one of this host's own App, such as another host's."""
+    name, app_id = config["app"], config["app_id"]
+    try:
+        _, answer = _call("GET", f"{config['api_url'].rstrip('/')}/app", f"Bearer {jwt(app_id, key_path)}")
+    except TokenError as exc:
+        if exc.status != 401:
+            raise
+        raise TokenError(f"this is not a key of {name} (App id {app_id}), the App of this host; "
+                         f"is it another App's? {exc}") from None
+    if answer.get("slug") != name:
+        raise TokenError(f"App id {app_id} is {answer.get('slug')!r} on GitHub, but this host's App is {name}; "
+                         "check the ids in the configuration")
+
+
+def request_token(config: dict, key_path: Path) -> tuple[str, str]:
+    """A new installation token and its expiry, narrowed to the configured permissions.
+
+    It names no repositories, so the token reaches all that the App is installed on.
+    """
+    url = f"{config['api_url'].rstrip('/')}/app/installations/{config['installation_id']}/access_tokens"
+    status, answer = _call("POST", url, f"Bearer {jwt(config['app_id'], key_path)}",
+                           {"permissions": dict(config["permissions"])})
+    token, expires = answer.get("token"), answer.get("expires_at")
+    if status != 201 or not isinstance(token, str) or not token or not isinstance(expires, str):
+        raise TokenError(f"GitHub's answer has no token (status {status})")
+    granted = answer.get("permissions") or {}
+    wider = sorted(name for name, level in granted.items()
+                   if config["permissions"].get(name) not in (level, "write"))
+    if wider:
+        raise TokenError(f"GitHub granted permissions that were not asked for: {', '.join(wider)}")
+    return token, expires
+
+
+def _write(path: Path, text: str, mode: int, gid: int) -> None:
+    """Replace a file as a whole, never leaving a partly written one."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w") as stream:
+            stream.write(text)
+        os.chmod(temporary, mode)
+        os.chown(temporary, 0, gid)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def _paths(config: dict) -> tuple[Path, Path, Path]:
+    folder = Path(config["token_dir"])
+    return folder, folder / "token", folder / "status.json"
+
+
+def _status(config: dict) -> dict:
+    try:
+        return json.loads(_paths(config)[2].read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def refresh(config: dict) -> int:
+    folder, token_file, status_file = _paths(config)
+    gid = grp.getgrnam(config["group"]).gr_gid
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o750)
+    os.chown(folder, 0, gid)
+    status = _status(config)
+    status["last_attempt"] = _now()
+    try:
+        token, expires = request_token(config, Path(config["key"]))
+    except TokenError as exc:
+        status["last_error"] = str(exc)
+        _write(status_file, json.dumps(status, indent=2) + "\n", 0o640, gid)
+        print(f"grumpylab-github-token: {exc}", file=sys.stderr)
+        return 1
+    _write(token_file, token, 0o440, gid)
+    status.update(last_success=status["last_attempt"], expires_at=expires, last_error="")
+    _write(status_file, json.dumps(status, indent=2) + "\n", 0o640, gid)
+    print(f"grumpylab-github-token: new token, valid until {expires}")
+    return 0
+
+
+def revoke(config: dict) -> int:
+    _, token_file, status_file = _paths(config)
+    code = 0
+    if token_file.exists():
+        try:
+            _call("DELETE", f"{config['api_url'].rstrip('/')}/installation/token",
+                  f"token {token_file.read_text().strip()}")
+            print("grumpylab-github-token: the token is revoked")
+        except TokenError as exc:
+            print(f"grumpylab-github-token: could not revoke the token ({exc}); it expires on its own "
+                  f"at {_status(config).get('expires_at', 'its expiry time')}", file=sys.stderr)
+            code = 1
+    for path in (token_file, status_file):
+        path.unlink(missing_ok=True)
+    return code
+
+
+def main(argv: list[str], config_path: Path = CONFIG) -> int:
+    parser = argparse.ArgumentParser(prog="grumpylab-github-token", description=__doc__.splitlines()[0])
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--test", type=Path, metavar="KEYFILE")
+    action.add_argument("--revoke", action="store_true")
+    action.add_argument("--fingerprint", type=Path, metavar="KEYFILE")
+    args = parser.parse_args(argv)
+    try:
+        if args.fingerprint:
+            print(fingerprint(args.fingerprint))
+            return 0
+        config = load_config(config_path)
+        if args.test:
+            check_app(config, args.test)
+            _, expires = request_token(config, args.test)
+            print(f"grumpylab-github-token: the key works ({fingerprint(args.test)}); "
+                  f"a token would be valid until {expires}")
+            return 0
+        return revoke(config) if args.revoke else refresh(config)
+    except TokenError as exc:
+        print(f"grumpylab-github-token: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

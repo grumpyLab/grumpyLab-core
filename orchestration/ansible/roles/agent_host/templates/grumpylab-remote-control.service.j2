@@ -1,0 +1,15 @@
+# {{ ansible_managed }} (agent_host role, tasks/autostart.yml)
+[Unit]
+Description=Remote Control for this host's sessions
+After=grumpylab-toolbox.service
+
+[Service]
+WorkingDirectory=%h/{{ agent_host_remote_control_dir }}
+# Server mode: claude.ai opens sessions here. Its first use asks for a
+# confirmation in a terminal; until then it fails and is tried again.
+ExecStart=%h/.local/bin/claude remote-control
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target

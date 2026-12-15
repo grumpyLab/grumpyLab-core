@@ -1,0 +1,8 @@
+---
+# The patch test records exactly which versions passed (docs/runbooks/test-proxmox-patches.md),
+# so nothing else may update the host. The Debian image has automatic updates on.
+- name: Switch automatic updates off
+  ansible.builtin.systemd_service:
+    name: apt-daily-upgrade.timer
+    enabled: false
+    state: stopped

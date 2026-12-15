@@ -1,0 +1,214 @@
+---
+- name: Set agent access derived values
+  ansible.builtin.set_fact:
+    agent_access_effective_gid: "{{ agent_access_gid if agent_access_gid is not none else agent_access_uid }}"
+    agent_access_home: "{{ agent_access_home_base | regex_replace('/$', '') }}/{{ agent_access_user }}"
+    agent_access_sudoers_file: "/etc/sudoers.d/90-grumpylab-{{ agent_access_user }}"
+    agent_access_expiry_unit: "grumpylab-{{ agent_access_user }}-sudo-expiry"
+
+- name: Validate agent access inputs
+  ansible.builtin.assert:
+    that:
+      - agent_access_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - agent_access_role in ['ro', 'rw']
+      - agent_access_uid is not none
+      - agent_access_uid | int >= 1000
+      - agent_access_effective_gid | int >= 1000
+      - agent_access_home_base is match('^/')
+      - agent_access_public_keys | length in [1, 2]
+      - agent_access_public_keys | reject('match', _public_key) | list | length == 0
+      - agent_access_key_sources | length > 0
+      - agent_access_key_expiry | length == 0 or agent_access_key_expiry is match('^[0-9]{8}$')
+      - agent_access_sudo_hours | string is match('^[0-9]*$')
+      - agent_access_sudo_hours | int <= 72
+      - agent_access_role == 'rw' or agent_access_sudo_hours | int == 0
+      - agent_access_groups | difference(['systemd-journal', 'adm'] if agent_access_role == 'ro' else []) | length == 0
+    fail_msg: >-
+      Set the account's uid to its LDAP placeholder UID, provide one or two public
+      keys, and list the allowed key sources. Only rw accounts may receive sudo,
+      and only ro accounts may join groups, those for reading logs.
+  vars:
+    _public_key: '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+( .*)?$'
+
+- name: Look up the agent UID owner
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ agent_access_uid }}"]
+  register: agent_access_uid_owner
+  changed_when: false
+  check_mode: false  # read-only lookup; must run in check mode too
+  failed_when: agent_access_uid_owner.rc not in [0, 2]
+
+- name: Look up the agent GID owner
+  ansible.builtin.command:
+    argv: [getent, group, "{{ agent_access_effective_gid }}"]
+  register: agent_access_gid_owner
+  changed_when: false
+  check_mode: false  # read-only lookup; must run in check mode too
+  failed_when: agent_access_gid_owner.rc not in [0, 2]
+
+- name: Refuse UID or GID collisions
+  ansible.builtin.assert:
+    that:
+      - agent_access_uid_owner.rc == 2 or agent_access_uid_owner.stdout.split(':')[0] == agent_access_user
+      - agent_access_gid_owner.rc == 2 or agent_access_gid_owner.stdout.split(':')[0] == agent_access_user
+    fail_msg: >-
+      UID {{ agent_access_uid }} or GID {{ agent_access_effective_gid }} already belongs to another
+      account or group on {{ inventory_hostname }}.
+
+- name: Ensure the agent group exists
+  ansible.builtin.group:
+    name: "{{ agent_access_user }}"
+    gid: "{{ agent_access_effective_gid }}"
+    state: present
+
+- name: Ensure the local home base exists
+  ansible.builtin.file:
+    path: "{{ agent_access_home_base }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Under SELinux (Rocky), sshd may not read keys below a directory of an unknown
+# type, so the login fails although every file is right. Label the homes like /home.
+- name: Look up whether the host uses SELinux
+  ansible.builtin.stat:
+    path: /sys/fs/selinux/enforce
+  register: agent_access_selinux
+
+- name: Label the homes for SELinux
+  when: agent_access_selinux.stat.exists
+  block:
+    - name: Ensure the SELinux policy tools are installed
+      ansible.builtin.package:
+        name: policycoreutils-python-utils
+        state: present
+      register: agent_access_selinux_tools
+
+    - name: Label the local home base like /home
+      community.general.sefcontext:
+        target: "{{ agent_access_home_base | regex_replace('/$', '') }}"
+        substitute: /home
+        state: present
+      register: agent_access_selinux_rule
+      # Check mode has not installed the tools that this needs.
+      when: not (ansible_check_mode and agent_access_selinux_tools is changed)
+
+    - name: Apply the label to what is already there
+      ansible.builtin.command:
+        argv: [restorecon, -R, "{{ agent_access_home_base }}"]
+      when: agent_access_selinux_rule is changed
+      changed_when: true
+
+- name: Look up which supplementary groups the host has
+  ansible.builtin.command:
+    argv: "{{ ['getent', 'group'] + agent_access_groups }}"
+  register: agent_access_host_groups
+  changed_when: false
+  check_mode: false  # read-only lookup; must run in check mode too
+  failed_when: agent_access_host_groups.rc not in [0, 2]
+  when: agent_access_groups | length > 0
+
+- name: Ensure the agent account exists
+  ansible.builtin.user:
+    name: "{{ agent_access_user }}"
+    uid: "{{ agent_access_uid }}"
+    group: "{{ agent_access_user }}"
+    groups: "{{ _groups | join(',') if _groups | length > 0 else omit }}"
+    # The module refuses append without groups.
+    append: "{{ true if _groups | length > 0 else omit }}"
+    home: "{{ agent_access_home }}"
+    shell: "{{ agent_access_shell }}"
+    comment: "grumpyLab automation agent ({{ agent_access_role }})"
+    create_home: true
+    state: present
+  vars:
+    _groups: "{{ agent_access_host_groups.stdout_lines | default([]) | map('split', ':') | map('first') | list }}"
+
+- name: Restrict the agent home directory
+  ansible.builtin.file:
+    path: "{{ agent_access_home }}"
+    state: directory
+    owner: "{{ agent_access_user }}"
+    group: "{{ agent_access_user }}"
+    mode: "0750"
+
+- name: Install the agent keys, accepted only from the allowed sources
+  ansible.posix.authorized_key:
+    user: "{{ agent_access_user }}"
+    # Check mode cannot look up the home of an account it would create.
+    path: "{{ agent_access_home }}/.ssh/authorized_keys"
+    # All in one value: exclusive removes every key that is not in it.
+    key: "{{ agent_access_public_keys | join('\n') }}"
+    key_options: >-
+      {{ (['from="' ~ (agent_access_key_sources | join(',')) ~ '"']
+          + (['expiry-time="' ~ agent_access_key_expiry ~ '"'] if agent_access_key_expiry | length > 0 else [])
+          + ['no-agent-forwarding', 'no-X11-forwarding']) | join(',') }}
+    exclusive: true
+    state: present
+
+- name: Grant time-boxed sudo
+  when: agent_access_sudo_hours | int > 0
+  block:
+    - name: Ensure sudo is installed
+      ansible.builtin.package:
+        name: sudo
+        state: present
+
+    - name: Compute the sudo expiry time
+      ansible.builtin.command:
+        argv: [date, -d, "+{{ agent_access_sudo_hours }} hours", "+%Y-%m-%d %H:%M:%S"]
+      register: agent_access_expiry_time
+      changed_when: false
+      check_mode: false
+
+    - name: Record the sudo expiry time
+      ansible.builtin.set_fact:
+        agent_access_sudo_expires: "{{ agent_access_expiry_time.stdout }}"
+
+    - name: Install the sudo expiry service
+      ansible.builtin.template:
+        src: sudo-expiry.service.j2
+        dest: "/etc/systemd/system/{{ agent_access_expiry_unit }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the sudo expiry timer
+      ansible.builtin.template:
+        src: sudo-expiry.timer.j2
+        dest: "/etc/systemd/system/{{ agent_access_expiry_unit }}.timer"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # The grant is installed only after its expiry timer is active.
+    - name: Enable the sudo expiry timer
+      ansible.builtin.systemd_service:
+        name: "{{ agent_access_expiry_unit }}.timer"
+        enabled: true
+        state: restarted
+        daemon_reload: true
+
+    - name: Install the sudo grant
+      ansible.builtin.template:
+        src: sudoers.j2
+        dest: "{{ agent_access_sudoers_file }}"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: visudo -cf %s
+
+- name: Remove sudo when asked to
+  when: agent_access_sudo_hours | string == '0'
+  block:
+    - name: Remove the sudo grant
+      ansible.builtin.file:
+        path: "{{ agent_access_sudoers_file }}"
+        state: absent
+
+    - name: Remove the sudo expiry units
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ agent_access_expiry_unit }}.{{ item }}"
+        state: absent
+      loop: [timer, service]

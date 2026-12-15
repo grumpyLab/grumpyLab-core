@@ -1,0 +1,28 @@
+---
+# One step of the key change in test-agent-accounts.yml: install the keys in
+# rehearsal_keys, then log in over SSH on the guest itself with each key.
+- name: "Install these keys: {{ rehearsal_keys | join(', ') }}"
+  ansible.builtin.include_role:
+    name: agent_accounts
+  vars:
+    agent_accounts_key_sources: [127.0.0.1]
+    _keys: "{{ rehearsal_public.results | selectattr('item', 'in', rehearsal_keys) | map(attribute='stdout') | map('community.general.dict_kv', 'key') | list }}"
+    agent_accounts_public_keys: {agent-ro: "{{ _keys }}", agent-rw: "{{ _keys }}"}
+
+- name: Pin the guest's own host key
+  ansible.builtin.shell: echo "127.0.0.1 $(cat /etc/ssh/ssh_host_ed25519_key.pub)" >/root/rehearsal-known-hosts
+  changed_when: false
+
+- name: Log in with each key; only an installed one may work
+  ansible.builtin.command:
+    argv: [ssh, -i, "/root/rehearsal-{{ item.1 }}", -o, IdentitiesOnly=yes, -o, BatchMode=yes, -o, StrictHostKeyChecking=yes,
+           -o, UserKnownHostsFile=/root/rehearsal-known-hosts, "{{ item.0 }}@127.0.0.1", id, -un]
+  loop: "{{ ['agent-ro', 'agent-rw'] | product(['old', 'new']) | list }}"
+  loop_control:
+    label: "{{ item.0 }} with the {{ item.1 }} key"
+  register: rehearsal_login
+  changed_when: false
+  # A refusal must be about the key, not about the host key or the network.
+  failed_when: >-
+    (rehearsal_login.stdout != item.0) if item.1 in rehearsal_keys
+    else ('Permission denied' not in rehearsal_login.stderr)

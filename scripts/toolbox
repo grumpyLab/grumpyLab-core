@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Run a command inside the running grumpyLab bootstrap toolbox container.
+#
+# Usage: scripts/toolbox <command> [args...]
+#        scripts/toolbox            (interactive login shell)
+#
+# The command runs in the checkout this script belongs to: the main checkout,
+# or a git worktree under it (.claude/worktrees/<name>), which the toolbox
+# already sees through its repo mount. A worktree's .git file names its gitdir
+# by host path, so the script also makes that host path's .git resolve to the
+# mounted .git inside the container; git (and gitleaks) then work there.
+#
+# A configuration tree beside the core (docs/technical-specification.md#the-core-and-a-configuration)
+# is the toolbox's second mount, /workspace/config. GRUMPYLAB_CONFIG_DIR, a host
+# path, is translated into the container: under either mount, or refused. Unset,
+# nothing changes: the configuration is the checkout, as before the second mount.
+#
+# The toolbox reads the repo root .env when Make recipes run, so only runtime
+# inputs that must never be stored in .env are forwarded from the caller's
+# environment, by name only (values never appear in process arguments).
+set -euo pipefail
+
+CONTAINER="${GRUMPYLAB_TOOLBOX_CONTAINER:-grumpylab-bootstrap-toolbox}"
+IMAGE="${GRUMPYLAB_TOOLBOX_IMAGE:-localhost/grumpylab-bootstrap-toolbox:latest}"
+MOUNT_DEST="/workspace/grumpyLab"
+CONFIG_DEST="/workspace/config"
+CHECKOUT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FORWARD_VARS=(BWS_ACCESS_TOKEN BWS_PROJECT_ID BWS_PROJECT_ID_AGENTS ANSIBLE_LIMIT)
+
+die() {
+  printf 'toolbox: %s\n' "$*" >&2
+  exit 1
+}
+
+command -v podman >/dev/null 2>&1 || die "podman is not installed or not on PATH"
+
+state="$(podman inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)"
+[[ "$state" == "true" ]] || die "container $CONTAINER is not running; run: make bootstrap-quickstart"
+
+running_image="$(podman inspect --format '{{.Image}}' "$CONTAINER")"
+latest_image="$(podman image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
+if [[ -n "$latest_image" && "$running_image" != "$latest_image" ]]; then
+  printf 'toolbox: warning: %s runs an older image than %s; run: make bootstrap-recreate\n' \
+    "$CONTAINER" "$IMAGE" >&2
+fi
+
+# On an agent host the fetched secrets live in a folder under /run (the
+# agent_host role). The container sees each new set only through a read-only
+# mount of that folder, made when it was created (compose.yaml, from
+# GRUMPYLAB_AGENT_SECRETS_ROOT, which the role sets for login shells).
+agent_secrets_root="${GRUMPYLAB_AGENT_SECRETS_ROOT:-/run/grumpylab-agent}"
+if [[ -d "$agent_secrets_root" ]]; then
+  agent_secrets_mount="$(podman inspect --format \
+    "{{range .Mounts}}{{if eq .Destination \"$agent_secrets_root\"}}{{.Source}}{{end}}{{end}}" \
+    "$CONTAINER" 2>/dev/null || true)"
+  if [[ "$agent_secrets_mount" != "$agent_secrets_root" ]]; then
+    printf 'toolbox: warning: %s does not see the fetched secrets in %s; from a login shell, run: make bootstrap-recreate\n' \
+      "$CONTAINER" "$agent_secrets_root" >&2
+  fi
+fi
+
+# The host path mounted at a destination, resolved; empty without that mount.
+mount_of() {
+  local source
+  source="$(podman inspect --format \
+    "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Source}}{{end}}{{end}}" \
+    "$CONTAINER" 2>/dev/null || true)"
+  [[ -d "$source" ]] && source="$(cd -P "$source" && pwd)"
+  printf '%s' "$source"
+}
+
+# A worktree's .git names its gitdir by host path; make that path resolve in the
+# container to the mounted .git of its main checkout. $1 checkout, $2 mount source, $3 destination.
+link_gitdir() {
+  local gitdir
+  gitdir="$(sed -n 's/^gitdir: //p' "$1/.git" 2>/dev/null || true)"
+  if [[ "$gitdir" == "$2/.git/"* ]]; then
+    podman exec "$CONTAINER" sh -c \
+      '[ -e "$1/.git" ] || { mkdir -p "$1" && ln -s "$2/.git" "$1/.git"; }' \
+      sh "$2" "$3" ||
+      die "cannot link $2/.git in $CONTAINER"
+  fi
+}
+
+# Host path of the repo mount; without one, keep the mount root.
+mount_source="$(mount_of "$MOUNT_DEST")"
+
+workdir="$MOUNT_DEST"
+if [[ -n "$mount_source" && "$CHECKOUT" != "$mount_source" ]]; then
+  [[ "$CHECKOUT/" == "$mount_source/"* ]] ||
+    die "$CHECKOUT is outside the toolbox mount $mount_source"
+  workdir="$MOUNT_DEST/${CHECKOUT#"$mount_source/"}"
+  # Alias only the repo's .git at its host path; it is already mounted.
+  link_gitdir "$CHECKOUT" "$mount_source" "$MOUNT_DEST"
+fi
+
+# The configuration: a host path, translated into one of the two mounts.
+config_in_container=""
+if [[ -n "${GRUMPYLAB_CONFIG_DIR:-}" ]]; then
+  [[ "$GRUMPYLAB_CONFIG_DIR" == /* ]] || die "GRUMPYLAB_CONFIG_DIR must be an absolute path: $GRUMPYLAB_CONFIG_DIR"
+  [[ -d "$GRUMPYLAB_CONFIG_DIR" ]] || die "GRUMPYLAB_CONFIG_DIR is not a folder: $GRUMPYLAB_CONFIG_DIR"
+  config_host="$(cd -P "$GRUMPYLAB_CONFIG_DIR" && pwd)"
+  config_source="$(mount_of "$CONFIG_DEST")"
+  if [[ -n "$config_source" && ( "$config_host" == "$config_source" || "$config_host/" == "$config_source/"* ) &&
+        "$config_source" != "$mount_source" ]]; then
+    config_in_container="$CONFIG_DEST${config_host#"$config_source"}"
+    link_gitdir "$config_host" "$config_source" "$CONFIG_DEST"
+  elif [[ -n "$mount_source" && ( "$config_host" == "$mount_source" || "$config_host/" == "$mount_source/"* ) ]]; then
+    config_in_container="$MOUNT_DEST${config_host#"$mount_source"}"
+  else
+    die "the configuration $config_host is outside the toolbox mounts (${mount_source:-?} and ${config_source:-none}). Use a configuration under one of them, or recreate the toolbox with it as the second mount: GRUMPYLAB_CONFIG_HOST_DIR=<the configuration's main checkout> make bootstrap-recreate"
+  fi
+fi
+
+exec_args=(exec -i -w "$workdir")
+[[ -t 0 && -t 1 ]] && exec_args+=(-t)
+for name in "${FORWARD_VARS[@]}"; do
+  [[ -n "${!name:-}" ]] && exec_args+=(-e "$name")
+done
+# A path, not a secret, so its value may be in the arguments.
+[[ -n "$config_in_container" ]] && exec_args+=(-e "GRUMPYLAB_CONFIG_DIR=$config_in_container")
+
+if [[ $# -eq 0 ]]; then
+  exec podman "${exec_args[@]}" "$CONTAINER" bash -l
+fi
+exec podman "${exec_args[@]}" "$CONTAINER" "$@"

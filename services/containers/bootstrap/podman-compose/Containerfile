@@ -1,0 +1,80 @@
+FROM docker.io/library/python:3.13-slim
+
+ARG TERRAFORM_VERSION=1.17.2
+ARG ARGOCD_VERSION=v3.6.2
+ARG GITLEAKS_VERSION=8.30.1
+ARG BWS_VERSION=1.0.0
+
+# Ansible is installed only from pip (requirements.txt) so a single
+# ansible-core and its bundled collections are on PATH; do not add the
+# Debian ansible package here.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    gnupg \
+    gpgv \
+    make \
+    openssh-client \
+    curl \
+    unzip \
+    ca-certificates \
+    jq \
+    rsync \
+    bash-completion \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+         amd64) bin_arch=amd64 ;; \
+         arm64) bin_arch=arm64 ;; \
+         *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+       esac \
+    && tf_base="https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}" \
+    && tf_zip="terraform_${TERRAFORM_VERSION}_linux_${bin_arch}.zip" \
+    && curl -fsSL "${tf_base}/${tf_zip}" -o "/tmp/${tf_zip}" \
+    && curl -fsSL "${tf_base}/terraform_${TERRAFORM_VERSION}_SHA256SUMS" -o /tmp/terraform.sha256 \
+    && (cd /tmp && grep " ${tf_zip}\$" terraform.sha256 | sha256sum -c -) \
+    && unzip "/tmp/${tf_zip}" terraform -d /usr/local/bin \
+    && rm "/tmp/${tf_zip}" /tmp/terraform.sha256 \
+    && curl -fsSL "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-${bin_arch}" -o /usr/local/bin/argocd \
+    && chmod +x /usr/local/bin/argocd
+
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+         amd64) bin_arch=x64 ;; \
+         arm64) bin_arch=arm64 ;; \
+         *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+       esac \
+    && gl_base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}" \
+    && gl_tar="gitleaks_${GITLEAKS_VERSION}_linux_${bin_arch}.tar.gz" \
+    && curl -fsSL "${gl_base}/${gl_tar}" -o "/tmp/${gl_tar}" \
+    && curl -fsSL "${gl_base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o /tmp/gitleaks.sha256 \
+    && (cd /tmp && grep " ${gl_tar}\$" gitleaks.sha256 | sha256sum -c -) \
+    && tar -xzf "/tmp/${gl_tar}" -C /usr/local/bin gitleaks \
+    && chmod +x /usr/local/bin/gitleaks \
+    && rm "/tmp/${gl_tar}" /tmp/gitleaks.sha256
+
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in \
+         amd64) bws_arch=x86_64; bws_sha256=9077fb7b336a62abc8194728fea8753afad8b0baa3a18723fc05fc02fdb53568 ;; \
+         arm64) bws_arch=aarch64; bws_sha256=20a3dcb9e3ce7716a1dc3c0e1c76cea9d5e2bf75094cbb5aad54ced4304929cb ;; \
+         *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+       esac \
+    && test "$BWS_VERSION" = 1.0.0 \
+    && curl -fsSL "https://github.com/bitwarden/sdk-sm/releases/download/bws-v${BWS_VERSION}/bws-${bws_arch}-unknown-linux-gnu-${BWS_VERSION}.zip" -o /tmp/bws.zip \
+    && echo "${bws_sha256}  /tmp/bws.zip" | sha256sum -c - \
+    && unzip -j /tmp/bws.zip bws -d /usr/local/bin \
+    && chmod +x /usr/local/bin/bws \
+    && rm /tmp/bws.zip
+
+COPY requirements.txt /tmp/bootstrap-requirements.txt
+RUN python -m pip install --no-cache-dir --upgrade pip \
+    && python -m pip install --no-cache-dir -r /tmp/bootstrap-requirements.txt \
+    && rm /tmp/bootstrap-requirements.txt \
+    && test "$(command -v ansible)" = /usr/local/bin/ansible \
+    && ansible-doc -t module community.general.ufw >/dev/null
+
+# Tells Make and repo scripts to use this image's Python, not the host's .venv.
+ENV GRUMPYLAB_TOOLBOX=1
+
+WORKDIR /workspace/grumpyLab
+CMD ["sleep", "infinity"]

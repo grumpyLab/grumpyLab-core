@@ -1,0 +1,10 @@
+---
+- name: Reload the SSH server
+  ansible.builtin.service:
+    name: ssh
+    state: reloaded
+
+- name: Create the agent secrets folder
+  ansible.builtin.command:
+    argv: [systemd-tmpfiles, --create, /etc/tmpfiles.d/grumpylab-agent-secrets.conf]
+  changed_when: true

@@ -1,0 +1,8 @@
+---
+- name: Coordinate package maintenance across Linux hosts
+  hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
+  become: true
+  gather_facts: true
+  serial: 1
+  roles:
+    - package_updates

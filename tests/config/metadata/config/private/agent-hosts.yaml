@@ -1,0 +1,35 @@
+# Test data: invented, written for the tests (core#10). Only what a test reads.
+---
+agent_host_user: agent
+agent_host_uid: 1500
+agent_host_home: /home/agent
+agent_host_claude_channel: stable
+agent_host_ssh_users: [agent, deploy, agent-ro]
+agent_host_authorized_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkpozLcczB9S1uxjykkMipg3JBzKb9aHpg8y9BKU7OQY operator@example
+agent_host_key_sources: []
+agent_host_managed_settings: metadata/config/private/claude/managed-settings.json
+agent_host_autostart_toolbox: true
+agent_host_autostart_remote_control: true
+agent_host_guardrail_repository: example-org/lab-config
+agent_host_guardrail_settings_path: "{{ agent_host_managed_settings }}"
+agent_host_github_org: example-org
+agent_host_github_apps:
+  workbench01: {name: example-agent-a, app_id: 1000001, installation_id: 2000001}
+  workbench02: {name: example-agent-b, app_id: 1000002, installation_id: 2000002}
+coordinator_github_app: {name: example-coordinator, app_id: 1000003, installation_id: 2000003, key_file: example-coordinator.pem}
+agent_host_github_permissions:
+  metadata: read
+  contents: write
+  pull_requests: write
+  issues: write
+  checks: read
+  statuses: read
+  actions: read
+  organization_projects: write
+agent_host_git_identities:
+  # Each agent's GitHub App noreply address: <bot id>+<app>[bot]@users.noreply.github.com.
+  workbench01: {name: Agent A, email: "3000001+example-agent-a[bot]@users.noreply.github.com"}
+  workbench02: {name: Agent B, email: "3000002+example-agent-b[bot]@users.noreply.github.com"}
+agent_host_github_checkouts:
+  - {path: src/example-org/lab-config, repository: lab-config}

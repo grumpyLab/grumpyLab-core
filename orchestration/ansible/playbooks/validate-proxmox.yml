@@ -1,0 +1,143 @@
+---
+# Read-only checks of the standalone Proxmox VE hypervisors against
+# hosts/hypervisors/proxmox-standalone-nodes.yaml:
+#   - the management address matches the inventory and the metadata;
+#   - each bridge in the metadata exists, with its address where one is set;
+#   - each storage in the metadata is active, and the shared NFS datastore is
+#     mounted;
+#   - the Proxmox VE major version matches the metadata.
+#   make ansible-validate-proxmox [PROXMOX_LIMIT=node01]
+# A sandbox guest (sandbox_guest, set by `make sandbox-converge`) and the sandbox
+# host have no metadata entry; proxmox_validate_sandbox_node stands in for it.
+- name: Reach the Proxmox nodes as the agent's read-write account
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+  tasks:
+    # Only for the real nodes: validate-sandbox-host.yml points this playbook at the sandbox host.
+    - name: Connect through the jump host
+      ansible.builtin.import_tasks: tasks/proxmox-agent-rw-connection.yml
+      when: proxmox_validate_hosts | default('proxmox') == 'proxmox'
+
+- name: Stop unless each node has that connection
+  ansible.builtin.import_playbook: validate-proxmox-connection.yml
+
+- name: Validate the Proxmox VE hypervisors
+  hosts: "{{ proxmox_validate_hosts | default('proxmox') }}"
+  become: true  # pvesm needs root
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/hypervisors/proxmox-standalone-nodes.yaml') }}"
+  vars:
+    proxmox_validate_nfs_storage: nfs-ds01_proxmox_01
+    proxmox_validate_sandbox_node:
+      name: "{{ inventory_hostname }}"
+      proxmox_version: "9"
+      addresses: {}
+      bridges: {}
+      storage: [local]
+    proxmox_validate_node: >-
+      {{ (hypervisors | selectattr('name', 'equalto', inventory_hostname) | first)
+         if inventory_hostname in (hypervisors | map(attribute='name'))
+         else (proxmox_validate_sandbox_node if sandbox_guest | default(false) or 'agent_sandbox' in group_names | default([]) else {}) }}
+  tasks:
+    - name: Require a metadata entry for the node
+      ansible.builtin.assert:
+        that: proxmox_validate_node | length > 0
+        fail_msg: "{{ inventory_hostname }} is not in hosts/hypervisors/proxmox-standalone-nodes.yaml"
+        quiet: true
+
+    - name: Check the management address against the inventory and metadata
+      ansible.builtin.assert:
+        that:
+          - proxmox_validate_node.ansible_endpoint == ansible_host
+          - proxmox_validate_node.addresses.primary == ansible_host
+        fail_msg: >-
+          {{ inventory_hostname }}: inventory ansible_host {{ ansible_host }}, metadata
+          ansible_endpoint {{ proxmox_validate_node.ansible_endpoint }} and primary
+          {{ proxmox_validate_node.addresses.primary }} must agree
+        quiet: true
+      when: proxmox_validate_node.addresses.primary is defined
+
+    - name: Check the node holds its metadata addresses
+      ansible.builtin.assert:
+        that: item.value in ansible_facts.all_ipv4_addresses
+        fail_msg: "{{ inventory_hostname }}: {{ item.key }} address {{ item.value }} is not configured"
+        quiet: true
+      loop: "{{ proxmox_validate_node.addresses | dict2items }}"
+      loop_control:
+        label: "{{ item.key }} {{ item.value }}"
+
+    - name: Check the bridges
+      ansible.builtin.assert:
+        that:
+          - item.key in ansible_facts.interfaces
+          - ansible_facts[item.key].type | default('') == 'bridge'
+          - >-
+            item.value.address is not defined or
+            (ansible_facts[item.key].ipv4.address | default('') ~ '/' ~
+             ansible_facts[item.key].ipv4.prefix | default('')) == item.value.address
+        fail_msg: >-
+          {{ inventory_hostname }}: bridge {{ item.key }} is missing, not a bridge, or does not
+          carry {{ item.value.address | default('its address') }}
+        quiet: true
+      loop: "{{ proxmox_validate_node.bridges | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Read the storage status
+      ansible.builtin.command: pvesm status
+      register: proxmox_validate_pvesm
+      changed_when: false
+      check_mode: false  # read-only; must run in check mode too
+
+    - name: Index the storage status
+      ansible.builtin.set_fact:
+        # pvesm status columns: Name Type Status Total Used Available %
+        # No regex back-references: '\1' does not survive templating in a play.
+        proxmox_validate_storage: >-
+          {%- set index = namespace(status={}) -%}
+          {%- for line in proxmox_validate_pvesm.stdout_lines[1:] if line.split() | length > 2 -%}
+          {%- set index.status = index.status | combine({line.split()[0]: line.split()[2]}) -%}
+          {%- endfor -%}
+          {{- index.status -}}
+
+    - name: Check each storage is active
+      ansible.builtin.assert:
+        that: proxmox_validate_storage[item] | default('missing') == 'active'
+        fail_msg: "{{ inventory_hostname }}: storage {{ item }} is {{ proxmox_validate_storage[item] | default('missing') }}"
+        quiet: true
+      loop: "{{ proxmox_validate_node.storage }}"
+
+    - name: Check the shared NFS datastore is mounted
+      ansible.builtin.assert:
+        that: >-
+          ansible_facts.mounts | selectattr('mount', 'equalto', '/mnt/pve/' ~ proxmox_validate_nfs_storage)
+          | selectattr('fstype', 'match', '^nfs') | list | length == 1
+        fail_msg: "{{ inventory_hostname }}: /mnt/pve/{{ proxmox_validate_nfs_storage }} is not an NFS mount"
+        quiet: true
+      when: proxmox_validate_nfs_storage in proxmox_validate_node.storage
+
+    - name: Read the Proxmox VE version
+      ansible.builtin.command: pveversion
+      register: proxmox_validate_pveversion
+      changed_when: false
+      check_mode: false  # read-only; must run in check mode too
+
+    - name: Check the Proxmox VE major version
+      ansible.builtin.assert:
+        that: >-
+          ((proxmox_validate_pveversion.stdout | regex_search('pve-manager/[0-9]+') | default('', true)).split('/') | last)
+          == (proxmox_validate_node.proxmox_version | string).split('.') | first
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ proxmox_validate_pveversion.stdout }} does not match metadata
+          proxmox_version {{ proxmox_validate_node.proxmox_version }}
+        quiet: true
+
+    - name: Report the version against the metadata
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: {{ proxmox_validate_pveversion.stdout }}
+          (metadata {{ proxmox_validate_node.proxmox_version }})

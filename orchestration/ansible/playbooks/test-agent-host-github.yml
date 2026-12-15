@@ -1,0 +1,300 @@
+---
+# Sandbox test of the agent host's GitHub access, without GitHub and without a
+# real key. After converge-agent-host.yml on the same disposable guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-agent-host-github.yml -e agent_host_size_class=large'
+#
+# A key made for the test, and a stand-in for GitHub's token API on the guest
+# (files/github-api-stand-in.py), go through the same role tasks and the same
+# key playbook as a real host. It shows: the account gets the token but not the
+# key; a key of another App is refused; Git and gh use it for the one organization only; a failure keeps the old
+# token and retries every minute; a reboot starts from no token; removing the
+# key ends access. The comparison of two hosts needs two in one run, which the
+# sandbox does not do; it is part of the operator's validation.
+- name: Give a sandbox guest GitHub access against a stand-in
+  hosts: agent_hosts
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'virtual-machines/size-classes.yaml') }}"
+  vars:
+    agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
+    github_test:
+      org: example-org
+      app: example-agent-t
+      app_id: "1001"
+      installation_id: "2002"
+      port: 8765
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+
+    - name: Load the agent host settings (the guest's stand-ins)
+      ansible.builtin.import_tasks: tasks/agent-host-settings.yml
+
+  tasks:
+    - name: Make a folder for the test's key on the controller
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: github-test
+      delegate_to: localhost
+      become: false
+      register: github_test_dir
+
+    - name: Make the test App's key on the controller
+      ansible.builtin.command:
+        argv: [openssl, genpkey, -algorithm, RSA, -pkeyopt, "rsa_keygen_bits:2048", -out, "{{ github_test_dir.path }}/key.pem"]
+        creates: "{{ github_test_dir.path }}/key.pem"
+      delegate_to: localhost
+      become: false
+
+    - name: Derive its public key
+      ansible.builtin.command:
+        argv: [openssl, pkey, -in, "{{ github_test_dir.path }}/key.pem", -pubout, -out, "{{ github_test_dir.path }}/key.pub"]
+        creates: "{{ github_test_dir.path }}/key.pub"
+      delegate_to: localhost
+      become: false
+
+    - name: Remember the key's path for the key playbook
+      ansible.builtin.set_fact:
+        github_test_key: "{{ github_test_dir.path }}/key.pem"
+
+    - name: Install the stand-in and the App's public key on the guest
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0755"
+      loop:
+        - {src: files/github-api-stand-in.py, dest: /usr/local/libexec/github-api-stand-in.py}
+        - {src: "{{ github_test_dir.path }}/key.pub", dest: /root/github-stand-in.pub}
+
+    - name: Start the stand-in
+      ansible.builtin.command:
+        argv: [systemd-run, --unit=github-api-stand-in, --collect, python3, /usr/local/libexec/github-api-stand-in.py,
+               "{{ github_test.port }}", /root/github-stand-in.pub, "{{ github_test.app_id }}", "{{ github_test.installation_id }}",
+               "{{ github_test.app }}"]
+      changed_when: true
+
+    - name: Set up GitHub access against the stand-in
+      ansible.builtin.include_role:
+        name: agent_host
+        tasks_from: credentials
+      vars:
+        agent_host_github_org: "{{ github_test.org }}"
+        agent_host_github_apps: >-
+          {{ {inventory_hostname: {'name': github_test.app, 'app_id': github_test.app_id,
+                                   'installation_id': github_test.installation_id}} }}
+        agent_host_github_api_url: "http://127.0.0.1:{{ github_test.port }}"
+        agent_host_github_permissions: {metadata: read, contents: write}
+        agent_host_git_identities: "{{ {inventory_hostname: {'name': 'Agent T', 'email': 'agent-t@lab.example.com'}} }}"
+        agent_host_github_checkouts: []
+
+- name: Install the test key as the operator would
+  ansible.builtin.import_playbook: install-github-app-key.yml
+  vars:
+    github_key_file: "{{ hostvars[groups['agent_hosts'][0]].github_test_key }}"
+
+- name: Check the GitHub access against the stand-in
+  hosts: agent_hosts
+  become: true
+  gather_facts: false
+  vars:
+    _user: "{{ hostvars[inventory_hostname].agent_host_user }}"
+    _org: example-org
+  tasks:
+    - name: Check what the account can do
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+        stdin: "{{ item.stdin | default(omit) }}"
+      become: true
+      become_user: "{{ _user }}"
+      loop:
+        - {argv: [test, -r, /etc/grumpylab/github-app-key/key.pem]}
+        - {argv: [git, credential, fill], stdin: "url=https://github.com/{{ _org }}/lab-core.git\n\n"}
+        - {argv: [git, credential, fill], stdin: "url=https://github.com/other-org/lab-core.git\n\n"}
+        - {argv: [gh, auth, token]}
+        - {argv: [gh, --version]}
+        - {argv: [bash, -c, "echo change > /run/grumpylab-agent/github/token"]}
+        - {argv: [gh, auth, status]}
+      loop_control:
+        label: "{{ item.argv | join(' ') }}"
+      register: github_test_asked
+      changed_when: false
+      failed_when: false
+      no_log: true  # the stand-in's token is made up, but the rule is the rule
+
+    - name: Assert the account's limits
+      ansible.builtin.assert:
+        that:
+          - github_test_asked.results[0].rc != 0
+          - "'password=ghs_standin' in github_test_asked.results[1].stdout"
+          - github_test_asked.results[2].rc != 0 and 'organization is served' in github_test_asked.results[2].stderr
+          - github_test_asked.results[3].rc == 2 and 'refused on this host' in github_test_asked.results[3].stderr
+          - github_test_asked.results[4].rc == 0
+          - github_test_asked.results[5].rc != 0
+          - github_test_asked.results[6].rc == 0 and 'example-agent-t' in github_test_asked.results[6].stdout
+          - "'ghs_' not in github_test_asked.results[6].stdout ~ github_test_asked.results[6].stderr"
+        fail_msg: >-
+          The account must read the token, not the key; get it from Git for the organization only; never print it
+          with gh; and never write it.
+
+    - name: Check the files as tasks/credentials.yml sets them, on this one guest
+      ansible.builtin.include_role:
+        name: agent_host
+        tasks_from: credentials-check
+      vars:
+        agent_host_github_compare: false
+        agent_host_github_apps: >-
+          {{ {inventory_hostname: {'name': 'example-agent-t', 'app_id': '1001', 'installation_id': '2002'}} }}
+        agent_host_github_permissions: {metadata: read, contents: write}
+
+    - name: Make a key of another App, such as another host's
+      ansible.builtin.command:
+        argv: [openssl, genpkey, -algorithm, RSA, -pkeyopt, "rsa_keygen_bits:2048", -out, /root/other-app.pem]
+        creates: /root/other-app.pem
+
+    # The same call with which the key playbook tries a candidate.
+    - name: Try the other App's key; it must be refused
+      ansible.builtin.command:
+        argv: [python3, /usr/local/libexec/grumpylab/grumpylab-github-token, --test, /root/other-app.pem]
+      register: github_test_other
+      changed_when: false
+      failed_when: github_test_other.rc != 1 or 'not a key of example-agent-t' not in github_test_other.stderr
+
+    - name: Read when the timer renews next
+      ansible.builtin.command:
+        argv: [systemctl, show, grumpylab-github-token.timer, -p, NextElapseUSecMonotonic, --value]
+      register: github_test_next
+      changed_when: false
+
+    - name: Assert that the timer renews after the key playbook's start
+      ansible.builtin.assert:
+        that: github_test_next.stdout not in ['', '0', 'infinity']
+        fail_msg: "The timer has no next renewal: {{ github_test_next.stdout }}"
+
+    - name: Read the token's status
+      ansible.builtin.slurp:
+        src: /run/grumpylab-agent/github/status.json
+      register: github_test_before
+
+    - name: Stop the stand-in, as if GitHub were down
+      ansible.builtin.command:
+        argv: [systemctl, stop, github-api-stand-in]
+      changed_when: true
+
+    - name: Renew now; it must fail and keep the old token
+      ansible.builtin.command:
+        argv: [/usr/local/libexec/grumpylab/grumpylab-github-token]
+      register: github_test_failed
+      changed_when: false
+      failed_when: github_test_failed.rc != 1
+
+    - name: Read the status after the failure
+      ansible.builtin.slurp:
+        src: /run/grumpylab-agent/github/status.json
+      register: github_test_after
+
+    - name: Assert that the failure is recorded and the old token kept
+      ansible.builtin.assert:
+        that:
+          - _after.last_error is search('cannot reach')
+          - _after.expires_at == _before.expires_at
+      vars:
+        _before: "{{ github_test_before.content | b64decode | from_json }}"
+        _after: "{{ github_test_after.content | b64decode | from_json }}"
+
+    - name: Reboot; a token must not survive it
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+
+    - name: Read the status right after the reboot
+      ansible.builtin.slurp:
+        src: /run/grumpylab-agent/github/status.json
+      register: github_test_boot
+      failed_when: false
+
+    - name: Assert that no token came back from before the reboot
+      ansible.builtin.assert:
+        that: >-
+          github_test_boot.content is not defined
+          or (github_test_boot.content | b64decode | from_json).last_success | default('') == ''
+        fail_msg: A token or its status survived the reboot.
+
+    # Otherwise the first attempt after the boot may find the stand-in, and no retry is tested.
+    - name: Wait until the first attempt after the reboot has failed
+      ansible.builtin.command:
+        argv: [systemctl, show, grumpylab-github-token.service, -p, Result, --value]
+      register: github_test_first
+      changed_when: false
+      retries: 30
+      delay: 5
+      until: github_test_first.stdout == 'exit-code'
+
+    - name: Start the stand-in again, as if GitHub came back
+      ansible.builtin.command:
+        argv: [systemd-run, --unit=github-api-stand-in, --collect, python3, /usr/local/libexec/github-api-stand-in.py,
+               "8765", /root/github-stand-in.pub, "1001", "2002", example-agent-t]
+      changed_when: true
+
+    - name: Wait for the service's next retry to make a token
+      ansible.builtin.wait_for:
+        path: /run/grumpylab-agent/github/token
+        timeout: 150
+
+- name: Remove the test key as the operator would
+  ansible.builtin.import_playbook: install-github-app-key.yml
+  vars:
+    github_key_action: remove
+
+- name: Check that access has ended, and clean up
+  hosts: agent_hosts
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read what is left
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: [/etc/grumpylab/github-app-key/key.pem, /run/grumpylab-agent/github/token]
+      register: github_test_left
+
+    - name: Assert that neither the key nor a token is left
+      ansible.builtin.assert:
+        that: github_test_left.results | selectattr('stat.exists') | list | length == 0
+
+    - name: Wait longer than one retry
+      ansible.builtin.pause:
+        seconds: 90
+
+    - name: Read the token's place again
+      ansible.builtin.stat:
+        path: /run/grumpylab-agent/github/token
+      register: github_test_later
+
+    - name: Read the service's state
+      ansible.builtin.command:
+        argv: [systemctl, is-failed, grumpylab-github-token.service]
+      register: github_test_failed_state
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that no token came back and nothing reports a failure
+      ansible.builtin.assert:
+        that:
+          - not github_test_later.stat.exists
+          - github_test_failed_state.stdout != 'failed'
+        fail_msg: Without a key, no token may appear and the service must not fail.
+
+    - name: Stop the stand-in
+      ansible.builtin.command:
+        argv: [systemctl, stop, github-api-stand-in]
+      changed_when: true
+      failed_when: false
+
+    - name: Delete the test key's folder on the controller
+      ansible.builtin.file:
+        path: "{{ hostvars[inventory_hostname].github_test_dir.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false

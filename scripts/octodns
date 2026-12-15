@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" != "--operator-env-loaded" ]]; then
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  exec python3 "$script_dir/operator_env.py" /bin/bash "$script_dir/octodns" --operator-env-loaded "$@"
+fi
+shift
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/octodns <validate|plan|apply|force> [config-file] [extra args...]
+
+Actions:
+  validate  Run octodns-validate
+  plan      Run octodns-sync (dry run)
+  apply     Run octodns-sync --doit
+  force     Run octodns-sync --doit --force
+
+Aliases:
+  sync -> plan
+  doit -> apply
+EOF
+}
+
+action="${1:-plan}"
+if [[ "$action" == "-h" || "$action" == "--help" ]]; then
+  usage
+  exit 0
+fi
+shift || true
+
+core_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The configuration tree (scripts/checkout_paths.py); only validate may use an example.
+lookup=live-config-dir
+[[ "$action" == "validate" ]] && lookup=config-dir
+config_dir="$(python3 "$core_dir/scripts/checkout_paths.py" "$lookup")"
+config_file="$config_dir/services/dns/config.yaml"
+if (( $# > 0 )) && [[ "$1" != -* ]]; then
+  config_file="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+  shift
+fi
+# The config file's zone directories are relative to the configuration tree.
+cd "$config_dir"
+
+case "$action" in
+  validate)
+    tool="octodns-validate"
+    args=(--config-file "$config_file")
+    ;;
+  plan|sync)
+    tool="octodns-sync"
+    args=(--config-file "$config_file")
+    ;;
+  apply|doit)
+    tool="octodns-sync"
+    args=(--config-file "$config_file" --doit)
+    ;;
+  force)
+    tool="octodns-sync"
+    args=(--config-file "$config_file" --doit --force)
+    ;;
+  *)
+    echo "Unknown action: $action" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+if [[ -z "${GRUMPYLAB_TOOLBOX:-}" && -x "$core_dir/.venv/bin/$tool" ]]; then
+  exec "$core_dir/.venv/bin/$tool" "${args[@]}" "$@"
+elif command -v "$tool" >/dev/null 2>&1; then
+  exec "$tool" "${args[@]}" "$@"
+else
+  echo "OctoDNS is not installed. Install dependencies from services/dns/requirements.txt first." >&2
+  exit 1
+fi

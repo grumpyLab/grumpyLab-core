@@ -1,0 +1,105 @@
+---
+- name: Validate Podman secret definitions
+  ansible.builtin.assert:
+    that:
+      - item.key is defined
+      - item.key is match('^[A-Za-z_][A-Za-z0-9_]*$')
+      - item.key != 'BWS_ACCESS_TOKEN'
+      - item.filename is defined
+      - item.filename is match('^[A-Za-z0-9_.-]+$')
+      - item.filename not in ['.', '..']
+    fail_msg: "Each Podman secret needs a valid key and a safe filename."
+  loop: "{{ podman_bitwarden_secret_entries }}"
+  when: podman_bitwarden_enabled | bool
+
+- name: Reject duplicate Podman secret filenames
+  ansible.builtin.assert:
+    that:
+      - podman_bitwarden_secret_entries | map(attribute='filename') | list | unique | length == podman_bitwarden_secret_entries | length
+    fail_msg: "Podman secret filenames must be unique."
+  when: podman_bitwarden_enabled | bool
+
+- name: Reset Podman secret validation state
+  ansible.builtin.set_fact:
+    podman_secrets_missing: []
+    podman_invalid_secret_keys: []
+  when: podman_bitwarden_enabled | bool
+
+- name: Identify Podman secrets requiring retrieval
+  ansible.builtin.set_fact:
+    podman_secrets_missing: "{{ (podman_secrets_missing | default([])) + [item.key] }}"
+  loop: "{{ podman_bitwarden_secret_entries }}"
+  when:
+    - podman_bitwarden_enabled | bool
+    - lookup('ansible.builtin.env', item.key) | trim | lower in ['', 'replace-me', 'changeme', 'you@example.com', 'your-token-here', 'replace-with-project-id']
+  no_log: true
+
+- name: Require controller Secrets Manager configuration
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', 'BWS_ACCESS_TOKEN') | trim | lower not in ['', 'replace-me', 'changeme', 'you@example.com', 'your-token-here', 'replace-with-project-id']
+      - lookup('ansible.builtin.env', 'BWS_PROJECT_ID') | trim | lower not in ['', 'replace-me', 'changeme', 'you@example.com', 'your-token-here', 'replace-with-project-id']
+    fail_msg: "BWS_ACCESS_TOKEN and BWS_PROJECT_ID are required on the controller."
+  when:
+    - podman_bitwarden_enabled | bool
+    - podman_secrets_missing | default([]) | length > 0
+
+- name: Retrieve project secrets on the Ansible controller
+  ansible.builtin.command:
+    argv:
+      - bws
+      - secret
+      - list
+      - "{{ lookup('ansible.builtin.env', 'BWS_PROJECT_ID') }}"
+  delegate_to: localhost
+  become: false
+  register: podman_project_secrets
+  changed_when: false
+  check_mode: false
+  no_log: true
+  when:
+    - podman_bitwarden_enabled | bool
+    - podman_secrets_missing | default([]) | length > 0
+
+- name: Check missing Podman secret values
+  ansible.builtin.set_fact:
+    podman_invalid_secret_keys: "{{ (podman_invalid_secret_keys | default([])) + [item] }}"
+  vars:
+    matches: "{{ podman_project_secrets.stdout | from_json | selectattr('key', 'equalto', item) | list }}"
+  loop: "{{ podman_secrets_missing | default([]) }}"
+  when:
+    - podman_bitwarden_enabled | bool
+    - matches | length != 1 or (matches | map(attribute='value') | first | default('') | trim | lower in ['', 'replace-me', 'changeme', 'you@example.com', 'your-token-here', 'replace-with-project-id'])
+  no_log: true
+
+- name: Reject missing or ambiguous Podman secret keys
+  ansible.builtin.assert:
+    that:
+      - podman_invalid_secret_keys | default([]) | length == 0
+    fail_msg: "Missing, empty, or ambiguous Secrets Manager keys: {{ podman_invalid_secret_keys | default([]) | join(', ') }}"
+  when: podman_bitwarden_enabled | bool
+
+- name: Ensure Podman secret directory exists
+  ansible.builtin.file:
+    path: "{{ podman_bitwarden_secret_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: podman_bitwarden_enabled | bool
+
+- name: Deliver Podman secrets to host files
+  ansible.builtin.copy:
+    content: "{{ secret_value }}\n"
+    dest: "{{ podman_bitwarden_secret_dir }}/{{ item.filename }}"
+    owner: root
+    group: root
+    mode: "0600"
+  vars:
+    direct_value: "{{ lookup('ansible.builtin.env', item.key) }}"
+    secret_value: >-
+      {{ direct_value if direct_value | trim | lower not in ['', 'replace-me', 'changeme', 'you@example.com', 'your-token-here', 'replace-with-project-id'] else
+         (podman_project_secrets.stdout | from_json | selectattr('key', 'equalto', item.key) | first).value }}
+  loop: "{{ podman_bitwarden_secret_entries }}"
+  no_log: true
+  when: podman_bitwarden_enabled | bool

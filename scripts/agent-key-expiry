@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Warn when an agent SSH key is about to expire.
+
+  agent-key-expiry
+
+The dates are in metadata/config/private/agent-access.yaml; no host is read.
+`make check` runs this. It exits 0 whatever the dates are, so that a key that is
+due never fails an unrelated change. The warning gives the command the renewal
+starts with, which the core has; the steps after it are the installation's.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import yaml
+
+from checkout_paths import tree
+
+CONFIG = tree() / "metadata/config/private/agent-access.yaml"
+RENEW = "make env-set ENV_SET_ARGS='agent-keys new'"
+WARN_DAYS = 14
+
+
+def warnings(config: dict, today: date) -> list[str]:
+    """One line per key that expires within WARN_DAYS or has expired."""
+    lines = []
+    for user, keys in config["agent_access_public_keys"].items():
+        for entry in keys:
+            expires = date.fromisoformat(entry["expires"])
+            days = (expires - today).days
+            if days > WARN_DAYS:
+                continue
+            when = f"stops working on {expires} (in {days} days)" if days > 0 else f"stopped working on {expires}"
+            lines.append(f"WARNING: the {user} SSH key {when}. Renew it, starting with: {RENEW}")
+    return lines
+
+
+if __name__ == "__main__":
+    for line in warnings(yaml.safe_load(CONFIG.read_text()), date.today()):
+        print(line)

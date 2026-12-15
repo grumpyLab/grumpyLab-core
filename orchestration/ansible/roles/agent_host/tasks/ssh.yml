@@ -1,0 +1,28 @@
+---
+# Root-owned, so that a session cannot add a key of its own.
+- name: Create the directory for root-owned authorized keys
+  ansible.builtin.file:
+    path: /etc/ssh/authorized_keys.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the keys that may log in as the agent account
+  ansible.builtin.template:
+    src: authorized_keys.j2
+    dest: "/etc/ssh/authorized_keys.d/{{ agent_host_user }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# sshd uses the first value it reads, so 10- comes before cloud-init's 50-.
+- name: Configure the SSH server
+  ansible.builtin.template:
+    src: sshd.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-grumpylab-agent-host.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload the SSH server

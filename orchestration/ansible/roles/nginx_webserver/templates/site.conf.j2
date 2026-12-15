@@ -1,0 +1,16 @@
+server {
+    listen {{ item.listen | default(80) }};
+    server_name {{ item.server_name | default('localhost') }};
+    root {{ item.root | default('/var/www/html') }};
+    index {{ item.index | default('index.html') }};
+
+{% if item.extra_parameters is defined %}
+{% for line in item.extra_parameters %}
+    {{ line }}
+{% endfor %}
+{% else %}
+    location / {
+        try_files $uri $uri/ =404;
+    }
+{% endif %}
+}

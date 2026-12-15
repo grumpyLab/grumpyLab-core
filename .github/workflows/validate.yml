@@ -1,0 +1,89 @@
+name: Validate
+
+# A pull request runs this once per commit. `push` on every branch would run it twice.
+# The secret scan keeps both (docs/access-specification.md#leakage-prevention).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer commit replaces the run of a pull request. Runs on main all finish.
+concurrency:
+  group: validate-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The toolbox image is built again only when its build context changes, and
+      # at least once a week for base-image, apt and pip updates. Only a push to
+      # main saves it. A pull request reads main's copy; its own cache writes stay
+      # in the pull request's scope, so it cannot change the image main uses.
+      - name: Toolbox image cache key
+        id: image
+        run: |
+          echo "key=toolbox-image-$(date -u +%G-W%V)-${{ hashFiles('services/containers/bootstrap/podman-compose/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore bootstrap toolbox image
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/toolbox-image.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Load bootstrap toolbox image
+        if: steps.restore.outputs.cache-hit == 'true'
+        run: docker load -i "$RUNNER_TEMP/toolbox-image.tar"
+
+      - name: Build bootstrap toolbox image
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          docker build \
+            -t grumpylab-bootstrap-toolbox:ci \
+            -f services/containers/bootstrap/podman-compose/Containerfile \
+            services/containers/bootstrap/podman-compose
+
+      # docs/ai-pdlc-specification.md#identity. The branch name is another person's
+      # text: it reaches the script through the environment, never through the shell.
+      - name: Check the identity of the branch and its commits
+        if: github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace/grumpyLab" \
+            -w /workspace/grumpyLab \
+            grumpylab-bootstrap-toolbox:ci \
+            python3 scripts/commit_identity.py \
+              --branch="$BRANCH" --head="$HEAD_SHA" --base="$BASE_SHA" --base=origin/main
+
+      - name: Run local validation gates in the toolbox
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace/grumpyLab" \
+            -w /workspace/grumpyLab \
+            -e ANSIBLE_HOME=/tmp/ansible-home \
+            grumpylab-bootstrap-toolbox:ci \
+            make check
+
+      - name: Export bootstrap toolbox image for the cache
+        if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+        run: docker save -o "$RUNNER_TEMP/toolbox-image.tar" grumpylab-bootstrap-toolbox:ci
+
+      - name: Save bootstrap toolbox image
+        if: github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/toolbox-image.tar
+          key: ${{ steps.image.outputs.key }}

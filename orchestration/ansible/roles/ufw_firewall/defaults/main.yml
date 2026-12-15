@@ -1,0 +1,24 @@
+---
+ufw_packages:
+  - ufw
+ufw_firewall_enabled: true
+ufw_ipv6: false
+ufw_logging: low
+ufw_manage_sysctl: true
+ufw_default_policies:
+  incoming: deny
+  outgoing: allow
+  routed: deny
+ufw_sysctl:
+  net/ipv4/ip_forward: 0
+  net/ipv4/conf/default/rp_filter: 1
+  net/ipv4/conf/all/accept_redirects: 0
+  net/ipv4/conf/all/accept_source_route: 0
+  net/ipv4/icmp_echo_ignore_broadcasts: 1
+  net/ipv4/icmp_ignore_bogus_error_responses: 1
+ufw_application_rules: []
+ufw_rules: []
+# When set, port rules carrying exactly this comment that are no longer in
+# ufw_rules are deleted, so changed sources do not leave old rules behind.
+# Give every rule in ufw_rules this comment. Empty (the default) never deletes.
+ufw_prune_comment: ""

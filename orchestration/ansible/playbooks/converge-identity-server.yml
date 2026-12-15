@@ -1,0 +1,160 @@
+---
+# Service layer: converge the private LDAP servers from
+# metadata/config/private/ldap/directory.yaml. Runbook:
+# docs/runbooks/converge-identity-server.md.
+#
+#   make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3)
+#   make sandbox-converge SANDBOX_ARGS='sbx-ldap-a converge-identity-server.yml --group identity_servers \
+#     -e identity_server_peer=<other guest>:<its address> [-e identity_server_seed=true]'   (Tier 2)
+#
+# The same VMs run BIND (converge-dns-server.yml). This playbook applies the same
+# base, adds only its own firewall rules, and never touches named.
+#
+# The certificate comes from cert_get_put, not from here: a new server has a
+# temporary one that nothing trusts until that has run.
+#
+# It configures an empty server. The directory itself comes from the other
+# server by replication, or from an export with grumpylab-ldap-load; only the
+# sandbox creates entries here (identity_server_seed).
+#
+# Tags: those of converge-base.yml (baseline and each role's name), firewall, ldap.
+- name: Add the production LDAP servers to the inventory
+  hosts: localhost
+  gather_facts: false
+  vars:
+    identity_server_vms: "{{ infra_vms | selectattr('roles', 'contains', 'ldap') | list }}"
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  tasks:
+    - name: Require each LDAP VM's address
+      ansible.builtin.assert:
+        that:
+          - identity_server_vms | selectattr('address', 'none') | list | length == 0
+        fail_msg: Set every LDAP VM's address in hosts/infra/infra-vms.yaml.
+
+    # An unknown name would match no host and the run would pass without doing anything.
+    - name: Require a known LDAP VM in the limit
+      when: identity_server_limit | default('') | length > 0
+      ansible.builtin.assert:
+        that:
+          - identity_server_limit in (identity_server_vms | map(attribute='name') | list)
+        fail_msg: "LDAP_LIMIT={{ identity_server_limit }} is not a VM with the ldap role in hosts/infra/infra-vms.yaml"
+
+    - name: Add the VMs with the ldap role to identity_servers
+      when: groups['identity_servers'] | default([]) | length == 0
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: identity_servers
+        ansible_host: "{{ item.address }}"
+      loop: "{{ identity_server_vms }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+- name: Check the LDAP server settings
+  # One VM with LDAP_LIMIT (identity_server_limit). --limit cannot do this: it
+  # applies before the play above adds the VMs.
+  hosts: "{{ 'identity_servers:&' ~ identity_server_limit if identity_server_limit | default('') else 'identity_servers' }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  vars:
+    identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+  pre_tasks:
+    - name: Load the identity server settings
+      ansible.builtin.import_tasks: tasks/identity-server-settings.yml
+      tags: [always]
+
+    - name: Allow LDAP from each client subnet, and LDAPS from the other server
+      ansible.builtin.set_fact:
+        identity_server_ufw_rules: >-
+          {{ (identity_server_ufw_rules | default([])) + [{'rule': 'allow', 'port': item.1, 'proto': 'tcp',
+             'from_ip': item.0, 'comment': 'LDAP (directory.yaml)'}] }}
+      loop: >-
+        {{ (identity_server_sources | product(['389', '636']) | list)
+           + (identity_server_peers | map(attribute='address') | map('regex_replace', '$', '/32') | product(['636']) | list) }}
+      tags: [always]
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: "{{ 'identity_servers:&' ~ identity_server_limit if identity_server_limit | default('') else 'identity_servers' }}"
+    base_serial: 1
+
+# The settings above are facts of the host, so they still apply here.
+- name: Converge the LDAP server
+  hosts: "{{ 'identity_servers:&' ~ identity_server_limit if identity_server_limit | default('') else 'identity_servers' }}"
+  # One at a time, so that a bad change stops at the first server.
+  serial: 1
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  vars:
+    identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+  roles:
+    # Role parameters override the example UFW rules in legacy-baseline.yaml.
+    - role: ufw_firewall
+      tags: [firewall]
+      ufw_application_rules:
+        - name: OpenSSH
+          rule: allow
+      ufw_rules: "{{ identity_server_ufw_rules }}"
+      # Changed subnets or peers remove their old rules; BIND's rules carry
+      # another comment and stay.
+      ufw_prune_comment: LDAP (directory.yaml)
+
+  tasks:
+    - name: Make the sandbox's throwaway CA
+      when: identity_server_profile_name == 'sandbox'
+      ansible.builtin.include_tasks:
+        file: tasks/identity-server-sandbox-ca.yml
+        apply:
+          tags: [ldap]
+      tags: [ldap]
+
+    - name: Configure OpenLDAP
+      ansible.builtin.include_role:
+        name: openldap_server
+        apply:
+          tags: [ldap]
+      vars:
+        openldap_server_base_dn: "{{ ldap.base_dn }}"
+        openldap_server_id: "{{ identity_server_id }}"
+        openldap_server_self: {name: "{{ identity_server_fqdn }}", address: "{{ identity_server_address }}"}
+        openldap_server_peers: "{{ identity_server_peers }}"
+        openldap_server_reader_dn: "{{ identity_server.reader_dn }}"
+        openldap_server_bind_dn: "{{ identity_server.bind_dn }}"
+        openldap_server_reader_password: "{{ identity_server_reader_password }}"
+        openldap_server_ca_file: "{{ identity_server_ca_file }}"
+        openldap_server_schemas: "{{ identity_server_schemas }}"
+      tags: [ldap]
+
+    # What cert_get_put does in production, from the throwaway CA.
+    - name: Put the sandbox certificate on the guest
+      when:
+        - identity_server_profile_name == 'sandbox'
+        - not openldap_server_preview_ended | default(false)
+      ansible.builtin.include_tasks:
+        file: tasks/identity-server-sandbox-certificate.yml
+        apply:
+          tags: [ldap]
+      tags: [ldap]
+
+    - name: Load the sandbox's invented directory
+      when:
+        - identity_server_profile_name == 'sandbox'
+        - identity_server_seed | default(false) | bool
+        - not openldap_server_preview_ended | default(false)
+      ansible.builtin.include_tasks:
+        file: tasks/identity-server-sandbox-seed.yml
+        apply:
+          tags: [ldap]
+      tags: [ldap]

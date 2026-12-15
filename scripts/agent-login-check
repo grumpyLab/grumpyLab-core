@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Check that agent-ro can log in to a host, the last step of every build.
+
+  agent-login-check HOST...      for example app03.lab.example.net
+
+It logs in as agent-ro through the jump host (scripts/agent-ssh), accepting only
+host keys pinned in metadata/config/private/ssh/known_hosts, and needs no admin
+login. A Tier 1 read: it changes nothing. It passes when the login works and the
+account is in no admin group, and says whether the system logs can be read.
+
+Only the standard library is used, so it runs on the operator's machine and in
+the toolbox alike.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+import sys
+
+from checkout_paths import tree
+
+TREE = tree()
+KNOWN_HOSTS = TREE / "metadata/config/private/ssh/known_hosts"
+AGENT_SSH = TREE / "scripts/agent-ssh"
+USER = "agent-ro"
+ADMIN_GROUPS = {"root", "sudo", "wheel", "admin"}
+# No sudo, not even to see it refused: that would be logged as an incident.
+COMMAND = (
+    'echo "user=$(id -un)"; echo "groups=$(id -nG)"; '
+    'if [ -n "$(journalctl -q --no-pager -n 1 _UID=0 2>/dev/null)" ]; then echo logs=yes; else echo logs=no; fi'
+)
+
+
+def pinned_name(name: str, path: Path = KNOWN_HOSTS) -> str | None:
+    """The first name on the pinned line that lists `name`: the FQDN, so a short name works too."""
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and not fields[0].startswith(("#", "@")) and name in fields[0].split(","):
+            return fields[0].split(",")[0]
+    return None
+
+
+def judge(output: str) -> tuple[bool, str]:
+    values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    if values.get("user") != USER:
+        return False, f"logged in as {values.get('user', 'nobody known')}, not {USER}"
+    admin = sorted(ADMIN_GROUPS & set(values.get("groups", "").split()))
+    if admin:
+        return False, f"{USER} is in {', '.join(admin)}; it must have no admin rights"
+    return True, "login works; system logs " + ("readable" if values.get("logs") == "yes" else "NOT readable")
+
+
+def check(host: str) -> tuple[bool, str]:
+    target = pinned_name(host)
+    if target is None:
+        return False, f"no pinned host key in {KNOWN_HOSTS.relative_to(TREE.config)}; pin it first (make pve-host-key)"
+    result = subprocess.run([str(AGENT_SSH), "-o", "ConnectTimeout=15", f"{USER}@{target}", COMMAND],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        lines = result.stderr.strip().splitlines()
+        return False, lines[-1] if lines else f"ssh exited {result.returncode}"
+    return judge(result.stdout)
+
+
+def main(hosts: list[str]) -> int:
+    if not hosts or any(host.startswith("-") for host in hosts):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    failed = False
+    for host in hosts:
+        passed, detail = check(host)
+        failed |= not passed
+        print(f"{'PASS' if passed else 'FAIL'} {host}: {detail}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

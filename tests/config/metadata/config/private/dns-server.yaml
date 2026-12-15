@@ -1,0 +1,42 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+zones:
+  - name: lab.example.net
+    source: services/dns/zones/lab.example.net.yaml
+    default_ttl: 300
+reverse_zones:
+  from: lab.example.net
+  networks: [192.0.2.0/24, 198.18.2.0/24, 203.0.113.0/24, 198.51.100.0/24]
+  ptr_names:
+    192.0.2.31: ns1.lab.example.net.
+    192.0.2.32: ns2.lab.example.net.
+    198.51.100.53: ns3.lab.example.net.
+soa:
+  mname: ns1.lab.example.net.
+  refresh: 3600
+  retry: 900
+  expire: 1209600
+  minimum: 300
+validate_names: [ns1, old-dns-a, ldap01]
+validate_outside_names: [www.example.com, example.org, iana.org, debian.org]
+validate_broken_dnssec_name: dnssec-failed.org
+profiles:
+  production:
+    soa_rname: hostmaster.example.net.
+    # With recursion on, the validation requires RFC 1918 here: a private network no lab of ours uses.
+    query_sources: [10.20.30.0/24]
+    recursion: true
+    forwarders: []
+    update_key:
+      name_env: INTERNAL_DNS_KEY_NAME
+      secret_env: INTERNAL_DNS_KEY_SECRET
+      algorithm_env: INTERNAL_DNS_KEY_ALGORITHM
+    validate_clients: []
+  sandbox:
+    soa_rname: hostmaster.sandbox.invalid.
+    recursion: false
+    forwarders: []
+    update_key:
+      generate: true
+      name: grumpylab-sandbox-update
+      algorithm: hmac-sha256

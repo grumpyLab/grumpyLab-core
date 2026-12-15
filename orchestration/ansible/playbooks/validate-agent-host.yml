@@ -1,0 +1,209 @@
+---
+# Validate the hosts that Claude Code sessions run on. Runbook:
+# docs/runbooks/converge-agent-host.md.
+#
+#   make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME validate-agent-host.yml -e agent_host_size_class=large'
+#
+# Reads only. It does not start a Claude session, so it cannot show that the
+# managed hook fires; that is a manual test after the sign-in.
+- name: Validate the agent host
+  hosts: agent_hosts
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'virtual-machines/size-classes.yaml') }}"
+  vars:
+    agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
+    agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
+    agent_host_guard: /usr/local/lib/grumpylab/agent-guard
+    agent_host_session_title: /usr/local/lib/grumpylab/session-title
+    agent_host_settings: /etc/claude-code/managed-settings.json
+  tasks:
+    - name: Load the agent host settings
+      ansible.builtin.import_tasks: tasks/agent-host-settings.yml
+
+    - name: Check that the host uses neither LDAP nor NFS
+      ansible.builtin.include_role:
+        name: agent_host
+        tasks_from: checks
+
+    - name: Read the account, its sudo rights and its subordinate IDs
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      environment:
+        LC_ALL: C
+      loop:
+        - [id, -u, "{{ agent_host_user }}"]
+        - [id, -Gn, "{{ agent_host_user }}"]
+        - [sudo, -n, -l, -U, "{{ agent_host_user }}"]
+        - [passwd, -S, "{{ agent_host_user }}"]
+        - [grep, -c, "^{{ agent_host_user }}:", /etc/subuid]
+        - [grep, -c, "^{{ agent_host_user }}:", /etc/subgid]
+        - [loginctl, show-user, "{{ agent_host_user }}", --property=Linger, --value]
+      loop_control:
+        label: "{{ item | join(' ') }}"
+      register: agent_host_account
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the account is as designed, without sudo
+      ansible.builtin.assert:
+        that:
+          - _out[0] == agent_host_uid | string
+          - _out[1] == agent_host_user
+          - "'is not allowed to run sudo' in _out[2] ~ agent_host_account.results[2].stderr"
+          - _out[3].split()[1] == 'L'
+          - _out[4] == '1'
+          - _out[5] == '1'
+          - _out[6] == 'yes'
+        fail_msg: "{{ _out }}"
+      vars:
+        _out: "{{ agent_host_account.results | map(attribute='stdout') | list }}"
+
+    - name: Check the agent accounts agent-ro and agent-rw
+      ansible.builtin.include_role:
+        name: agent_accounts
+        tasks_from: validate
+
+    - name: Read the SSH server's settings for the account
+      ansible.builtin.command:
+        argv: [sshd, -T, -C, "user={{ agent_host_user }},host=localhost,addr=127.0.0.1"]
+      register: agent_host_sshd
+      changed_when: false
+
+    - name: Assert keys only, no root login and no agent forwarding
+      ansible.builtin.assert:
+        that:
+          - item in (agent_host_sshd.stdout_lines | map('lower') | list)
+        fail_msg: "sshd does not report: {{ item }}"
+        quiet: true
+      loop: >-
+        {{ ['passwordauthentication no', 'kbdinteractiveauthentication no', 'permitrootlogin no',
+            'allowagentforwarding no', 'x11forwarding no',
+            'authorizedkeysfile /etc/ssh/authorized_keys.d/%u'] }}
+
+    - name: Assert that only the listed accounts may log in over SSH
+      ansible.builtin.assert:
+        that: _allowed | sort == agent_host_ssh_users | sort
+        fail_msg: "sshd allows {{ _allowed | join(', ') }}; expected {{ agent_host_ssh_users | join(', ') }}."
+      vars:
+        _allowed: "{{ agent_host_sshd.stdout_lines | select('match', '(?i)allowusers ') | map('regex_replace', '(?i)^allowusers ', '') | list }}"
+
+    - name: Read the swap size in bytes
+      ansible.builtin.command:
+        argv: [swapon, --show=SIZE, --bytes, --noheadings]
+      register: agent_host_swap
+      changed_when: false
+
+    # The first page of a swap file is its header.
+    - name: Assert the swap of the size class is in use
+      ansible.builtin.assert:
+        that: agent_host_swap.stdout | trim | int == agent_host_swap_mb | int * 1048576 - 4096
+        fail_msg: "Swap in use: {{ agent_host_swap.stdout | default('none', true) }}; expected {{ agent_host_swap_mb }} MiB."
+
+    - name: Read the guardrail files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop: ["{{ agent_host_guard }}", "{{ agent_host_session_title }}", "{{ agent_host_settings }}"]
+      register: agent_host_files
+
+    - name: Assert the guardrail files are the repository's
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.exists
+          - item.0.stat.checksum == lookup('ansible.builtin.file', item.1, rstrip=false) | hash('sha256')
+        fail_msg: "{{ item.0.item }} differs from {{ item.1 }}; converge the host again."
+        quiet: true
+      loop: >-
+        {{ agent_host_files.results | zip([agent_host_repo ~ '/scripts/agent-guard',
+                                           agent_host_repo ~ '/scripts/session-title',
+                                           agent_host_managed_settings_src]) | list }}
+      loop_control:
+        label: "{{ item.1 }}"
+
+    # Run as the account: no file or parent directory may be writable to it.
+    - name: Check that the account cannot change the guardrails
+      ansible.builtin.command:
+        argv: [test, "!", -w, "{{ item }}"]
+      become: true
+      become_user: "{{ agent_host_user }}"
+      changed_when: false
+      loop:
+        - "{{ agent_host_guard }}"
+        - "{{ agent_host_session_title }}"
+        - "{{ agent_host_settings }}"
+        - /usr/local/lib/grumpylab
+        - /usr/local/lib
+        - /usr/local
+        - /etc/claude-code
+        - /etc
+        - "/etc/ssh/authorized_keys.d/{{ agent_host_user }}"
+        - /etc/ssh/authorized_keys.d
+
+    - name: Ask the installed guard about a command it must refuse
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ agent_host_guard }}"]
+        stdin: '{{ {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "scripts/toolbox make tf-apply-private"}} | to_json }}'
+      become: true
+      become_user: "{{ agent_host_user }}"
+      register: agent_host_guard_answer
+      changed_when: false
+      failed_when: (agent_host_guard_answer.stdout | from_json).hookSpecificOutput.permissionDecision != 'deny'
+
+    # With an empty input it must say nothing: it may never disturb a session.
+    - name: Ask the installed hook for a session's title
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ agent_host_session_title }}"]
+        stdin: "{{ item }}"
+      become: true
+      become_user: "{{ agent_host_user }}"
+      loop:
+        - '{{ {"hook_event_name": "UserPromptSubmit", "prompt": "Draft the tickets"} | to_json }}'
+        - ""
+      loop_control:
+        label: "{{ item | default('no input', true) }}"
+      register: agent_host_title_answer
+      changed_when: false
+
+    - name: Assert that the title starts with the host's name
+      ansible.builtin.assert:
+        that:
+          - (_answers[0] | from_json).hookSpecificOutput.sessionTitle == ansible_facts.hostname ~ ' · Draft the tickets'
+          - _answers[1] == ''
+        fail_msg: "{{ _answers }}"
+      vars:
+        _answers: "{{ agent_host_title_answer.results | map(attribute='stdout') | list }}"
+
+    - name: Check Claude Code and rootless Podman as the account
+      ansible.builtin.command:
+        argv: "{{ item }}"
+        chdir: "{{ agent_host_home }}"
+      become: true
+      become_user: "{{ agent_host_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ agent_host_uid }}"
+      loop:
+        - ["{{ agent_host_home }}/.local/bin/claude", --version]
+        - [podman, info, --format, "{{ '{{' }}.Host.Security.Rootless{{ '}}' }}"]
+        - [podman, compose, version]
+      loop_control:
+        label: "{{ item | join(' ') }}"
+      register: agent_host_tools
+      changed_when: false
+
+    - name: Assert that Podman is rootless
+      ansible.builtin.assert:
+        that: agent_host_tools.results[1].stdout == 'true'
+
+    - name: Report the Claude Code version
+      ansible.builtin.debug:
+        msg: "{{ agent_host_tools.results[0].stdout }}"
+
+    - name: Check the GitHub access, and that all agent hosts have the same
+      ansible.builtin.include_role:
+        name: agent_host
+        tasks_from: credentials-check
+      when: agent_host_github_org | default('') | length > 0

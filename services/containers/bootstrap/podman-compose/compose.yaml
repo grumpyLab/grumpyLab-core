@@ -1,0 +1,36 @@
+services:
+  toolbox:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: grumpylab-bootstrap-toolbox:latest
+    container_name: grumpylab-bootstrap-toolbox
+    command: ["sleep", "infinity"]
+    # Without an init process, finished children of `podman exec` pile up.
+    init: true
+    # Leaves memory for Claude Code on an agent VM. Podman allows as much swap on
+    # top, and podman-compose ignores memswap_limit.
+    mem_limit: 2g
+    working_dir: /workspace/grumpyLab
+    stdin_open: true
+    tty: true
+    env_file:
+      - ../../../../.env
+    environment:
+      PYTHONUNBUFFERED: "1"
+      ANSIBLE_CONFIG: /workspace/grumpyLab/orchestration/ansible/ansible.cfg
+      GRUMPYLAB_AGENT_SECRETS: ${GRUMPYLAB_AGENT_SECRETS:-/run/grumpylab-agent/secrets}
+    volumes:
+      - ../../../../:/workspace/grumpyLab
+      # The configuration tree beside the core: GRUMPYLAB_CONFIG_HOST_DIR, its
+      # main checkout, when the toolbox is created. Without it, the core checkout
+      # again, so nothing changes (docs/technical-specification.md#the-core-and-a-configuration).
+      - ${GRUMPYLAB_CONFIG_HOST_DIR:-../../../../}:/workspace/config
+      - grumpylab-bootstrap-home:/root
+      # An agent host's fetched secrets (scripts/agent_secrets.py): the folder
+      # that holds the set, read-only, so each new set shows without a recreate.
+      # The agent_host role sets both variables; elsewhere an empty folder.
+      - ${GRUMPYLAB_AGENT_SECRETS_ROOT:-./no-agent-secrets}:${GRUMPYLAB_AGENT_SECRETS_ROOT:-/run/grumpylab-agent}:ro
+
+volumes:
+  grumpylab-bootstrap-home: {}

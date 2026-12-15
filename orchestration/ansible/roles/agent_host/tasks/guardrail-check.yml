@@ -1,0 +1,50 @@
+---
+# A scheduled report of a guardrail that differs from main: the guard, the hook
+# that names sessions and the managed settings, as guardrails.yml installed them.
+# It runs as the account, through the account's gh, and changes nothing.
+- name: Validate the guardrail check's settings
+  ansible.builtin.assert:
+    that:
+      - agent_host_guardrail_repository is match('^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$')
+      - agent_host_guardrail_settings_path | length > 0
+    fail_msg: >-
+      Set agent_host_guardrail_repository (ORG/REPO, whose main holds the guardrails) and
+      agent_host_guardrail_settings_path (the managed settings' path in it).
+
+- name: Install the check
+  ansible.builtin.copy:
+    src: grumpylab-guardrail-check
+    dest: "{{ agent_host_libexec_dir }}/grumpylab-guardrail-check"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Name the repository and the files to compare
+  ansible.builtin.copy:
+    dest: /etc/grumpylab/guardrail-check.json
+    owner: root
+    group: root
+    mode: "0644"
+    content: >-
+      {{ {'repository': agent_host_guardrail_repository,
+          'files': [{'installed': agent_host_guard_dir ~ '/agent-guard', 'path': 'scripts/agent-guard'},
+                    {'installed': agent_host_guard_dir ~ '/session-title', 'path': 'scripts/session-title'},
+                    {'installed': agent_host_settings_dir ~ '/managed-settings.json',
+                     'path': agent_host_guardrail_settings_path}]} | to_nice_json }}
+
+- name: Install the service and its timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [grumpylab-guardrail-check.service, grumpylab-guardrail-check.timer]
+  register: agent_host_guardrail_units
+
+- name: Start the timer
+  ansible.builtin.systemd_service:
+    name: grumpylab-guardrail-check.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ agent_host_guardrail_units is changed }}"

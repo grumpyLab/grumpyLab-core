@@ -1,0 +1,47 @@
+# The paths a configuration tree has (docs/data-specification.md#configuration-tree), for make config-check.
+# path<TAB>required|optional. A path may be a pattern: * within one folder, ** across folders.
+# A file in the tree that matches no line is unknown, and a required path that is missing is refused.
+# Kept sorted by path. Names here are the core's, never an installation's.
+**/README.md	optional
+grumpylab-config.yaml	optional
+hosts/agents/agent-vms.yaml	optional
+hosts/firewalls/*.yaml	optional
+hosts/hypervisors/proxmox-standalone-nodes.yaml	required
+hosts/infra/infra-vms.yaml	required
+hosts/kubernetes/*.yaml	optional
+hosts/podman/hosts.yaml	optional
+hosts/public/**	optional
+hosts/storage/*.yaml	optional
+iac/terraform/environments/**	optional
+iac/terraform/environments/private/*.tf	optional
+metadata/config/hybrid/**	optional
+metadata/config/private/*.mk	optional
+metadata/config/private/*.yaml	optional
+metadata/config/private/README.md	optional
+metadata/config/private/agent-access.yaml	required
+metadata/config/private/agent-sandbox.yaml	required
+metadata/config/private/agent-secrets.yaml	optional
+metadata/config/private/claude/*.json	optional
+metadata/config/private/dns-server.yaml	required
+metadata/config/private/dns/*.yaml	optional
+metadata/config/private/ldap/directory.yaml	required
+metadata/config/private/opnsense/ca/*	optional
+metadata/config/private/podman/*.yaml	optional
+metadata/config/private/proxmox-access.yaml	required
+metadata/config/private/proxmox-templates.yaml	required
+metadata/config/private/proxmox/*.yaml	optional
+metadata/config/private/proxmox/ca/*	optional
+metadata/config/private/ssh/**	optional
+metadata/config/public/**	optional
+metadata/config/shared/*.yaml	optional
+metadata/config/shared/defaults/*.yaml	optional
+metadata/config/shared/defaults/hosts.yaml	required
+metadata/config/shared/defaults/services.yaml	required
+metadata/config/shared/secrets-manager-catalog.yaml	required
+metadata/config/shared/services.yaml	required
+metadata/inventory/**	optional
+metadata/inventory/private/hosts.yml	required
+metadata/networks/segments.yaml	required
+services/dns/config.yaml	optional
+services/dns/zones/*.yaml	required
+virtual-machines/definitions/*.yaml	optional

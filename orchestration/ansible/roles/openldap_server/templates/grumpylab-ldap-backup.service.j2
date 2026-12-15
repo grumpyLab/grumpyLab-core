@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Back up the LDAP directory to a local Git repository
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/grumpylab-ldap-backup

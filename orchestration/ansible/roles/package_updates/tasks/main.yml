@@ -1,0 +1,19 @@
+---
+- name: Refresh package metadata and upgrade packages on Debian-family hosts
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    autoremove: false
+    autoclean: false
+  when: ansible_facts.os_family == 'Debian'
+
+- name: Remove unused packages on Debian-family hosts
+  ansible.builtin.apt:
+    autoremove: true
+    purge: true
+  when: ansible_facts.os_family == 'Debian'
+
+- name: Trim filesystems after package maintenance
+  ansible.builtin.command: fstrim -av
+  changed_when: false
+  when: ansible_facts.os_family == 'Debian'

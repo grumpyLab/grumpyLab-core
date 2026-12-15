@@ -1,0 +1,125 @@
+#!/usr/bin/python3
+"""gh on an agent host: the host's GitHub token for one call, never stored.
+
+Installed as /usr/local/bin/gh, ahead of the packaged /usr/bin/gh, so a
+command keeps its usual form. It hands gh the token that
+grumpylab-github-token.service made, in GH_TOKEN for this call only, after the
+same checks as the Git credential helper. It refuses the `auth` subcommands
+that would print a token into a session's transcript or store a credential.
+
+`gh auth status` is answered here, from the host's settings, and gh never
+starts for it: gh masks only what follows the token's last underscore, and
+GitHub's newer tokens have underscores of their own, so it printed most of it.
+
+This stops accidents, not intent: the account can read the token.
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+
+CONFIG = Path("/etc/grumpylab/github-app/config.json")
+HELPER = Path("/usr/local/libexec/grumpylab/git-credential-grumpylab")
+GH = "/usr/bin/gh"
+# GIT_TRACE_REDACT=0 would make a git that gh starts trace the token.
+DROPPED_VARIABLES = ("GIT_TRACE_REDACT",)
+TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+NO_TOKEN_NEEDED = ({"--version"}, {"--help"}, {"-h"}, {"help"}, {"version"})
+
+
+def words(argv: list[str]) -> list[str]:
+    return [arg for arg in argv if not arg.startswith("-")]
+
+
+def shows_token(arg: str) -> bool:
+    """--show-token in any form (--show-token=true), or -t in a group of short flags (-at)."""
+    if arg.startswith("--"):
+        return arg.startswith("--show-token")
+    return arg.startswith("-") and "t" in arg[1:]
+
+
+def subcommand(argv: list[str], command: str) -> str | None:
+    """The word after `command` ("" if there is none), or None if it is another command."""
+    names = words(argv)
+    # A value of a flag given before the command (--hostname H auth ...) can come first.
+    if command not in names[:2]:
+        return None
+    return (names[names.index(command) + 1:] or [""])[0]
+
+
+def refusal(argv: list[str]) -> str | None:
+    """Why the command is refused, or None."""
+    if subcommand(argv, "alias") in ("set", "import"):
+        return ("gh alias set and import are refused on this host: an alias can run `gh auth token`, "
+                "or a shell that has the token.")
+    sub = subcommand(argv, "auth")
+    if sub is None:
+        return None
+    if sub == "status":
+        if any(shows_token(arg) for arg in argv):
+            return "gh auth status --show-token is refused on this host: it would print the token."
+        if any(arg.split("=")[0] in ("--json", "--jq", "-q", "--template") for arg in argv):
+            return "gh auth status has no JSON output on this host; without options it shows the App and the expiry."
+        return None
+    return (f"gh auth {sub}".rstrip() + " is refused on this host: it would print the token or store a credential. "
+            "gh already has the host's token; `gh auth status` shows the App and when the token expires.")
+
+
+def status(config_path: Path, helper_path: Path) -> str:
+    """The answer to `gh auth status`, without the token or any part of it. Raises Refused without a usable one."""
+    config = json.loads(config_path.read_text())
+    helper(helper_path).usable_token(config)  # only whether there is one
+    expires = json.loads((Path(config["token_dir"]) / "status.json").read_text())["expires_at"]
+    return (f"github.com\n  App: {config['app']}, for the organization {config['org']}\n"
+            f"  Token: valid until {expires}, renewed by grumpylab-github-token.service\n"
+            "  Read from this host's settings; GitHub was not asked.\n")
+
+
+def helper(path: Path = HELPER):
+    loader = importlib.machinery.SourceFileLoader("git_credential_grumpylab", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def environment(argv: list[str], environ: dict, config_path: Path = CONFIG, helper_path: Path = HELPER) -> dict:
+    env = {key: value for key, value in environ.items() if key not in TOKEN_VARIABLES + DROPPED_VARIABLES}
+    env.update(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1")
+    if not argv or set(argv) in NO_TOKEN_NEEDED:
+        return env
+    module = helper(helper_path)
+    config = json.loads(config_path.read_text())
+    env["GH_TOKEN"] = module.usable_token(config)
+    return env
+
+
+def main(argv: list[str], environ=os.environ, execute=os.execve, config_path: Path = CONFIG,
+         helper_path: Path = HELPER, gh: str = GH) -> int:
+    reason = refusal(argv)
+    if reason:
+        print(f"gh: {reason}", file=sys.stderr)
+        return 2
+    try:
+        if subcommand(argv, "auth") == "status":
+            print(status(config_path, helper_path), end="")
+            return 0
+        env = environment(argv, dict(environ), config_path, helper_path)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"gh: cannot read the host's GitHub settings: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # the helper's Refused
+        if type(exc).__name__ != "Refused":
+            raise
+        print(f"gh: {exc}", file=sys.stderr)
+        return 1
+    execute(gh, [gh, *argv], env)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

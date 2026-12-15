@@ -1,0 +1,15 @@
+# Test data: invented, written for the tests (core#10).
+---
+defaults:
+  ttl: 300
+  public_domain: example.net
+  private_domain: lab.example.net
+  dns_provider_public: cloudflare_public
+  dns_provider_private: private_yaml
+  ingress_public_alias: ingress01.example.net.
+  ingress_private_alias: ingress.lab.example.net.
+  exposure_values:
+  - private
+  - public
+  - hybrid
+  - both

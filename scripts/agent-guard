@@ -1,0 +1,2235 @@
+#!/usr/bin/env python3
+"""Pre-tool guardrail: refuse Tier 3 commands and merges, ask before live access.
+
+The answer depends on what a command runs, not on the words in it:
+
+- deny: Tier 3 changes, protected files, merging a PR, pushing to main, a plain force push;
+- ask: SSH, Ansible, Make targets and scripts that reach a live host or the operator's access,
+  and anything whose real command or target cannot be seen here;
+- no answer: everything else, sandbox guests (sbx-*) included.
+
+It stops mistakes, not a determined program: code that is run from a file it
+cannot read as shell is not checked. Credential scope is the security boundary.
+"""
+
+import fnmatch
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+from typing import NamedTuple
+
+
+# THE TIER 1 SWITCH. False: reads as agent-ro pass, whatever they run on the host, because
+# the account has no sudo, so a read can't change the host, and discovery should cost no
+# prompt. True: each of them asks.
+ASK_FOR_TIER1_READS = False
+
+MAX_DEPTH = 10
+MAX_VARIANTS = 64
+MAX_SCRIPT_BYTES = 200_000
+PROTECTED_BRANCH = "main"
+MAKE_TIER3_TARGETS = {
+    "tf-apply-private",
+    "dns-apply",
+    "dns-force",
+    "bws-push",
+    "bws-push-force",
+    "ldap-ids-apply",
+    "sandbox-host-apply",
+}
+
+# Make targets that log in to a live host, read or change it with the operator's
+# credentials, or replace the shared toolbox. A target in none of these lists is judged by
+# its name and its recipe (see _is_live_recipe), so a new one needs no change here.
+MAKE_ASK_TARGETS = {
+    "ansible-ping-private", "ansible-check", "vm-converge", "proxmox-converge",
+    "ansible-validate-proxmox", "ansible-validate-opnsense",
+    "podman-converge", "podman-deploy", "podman-validate", "podman-logs",
+    "dns-server-converge", "ansible-validate-dns",
+    "identity-server-converge", "ansible-validate-identity",
+    "agent-host-converge", "ansible-validate-agent-host",
+    "agent-access-seed", "agent-access-unseed", "agent-access-bootstrap",
+    "agent-access-sudo-grant", "agent-access-sudo-revoke",
+    "proxmox-access-bootstrap",
+    "template-promote", "template-rollback",
+    "tf-init-private", "tf-plan-private", "dns-plan", "ldap-ids-plan",
+    "env-set", "bootstrap-recreate",
+}
+MAKE_TIER1_TARGETS = {"pve-read", "agent-access-sudo-report"}
+# Tier 2 work, which has the operator's standing approval.
+MAKE_TIER2_TARGETS = {
+    "sandbox-up", "sandbox-down", "sandbox-exec", "sandbox-copy", "sandbox-converge",
+    "sandbox-list", "sandbox-create", "sandbox-extend", "sandbox-destroy", "sandbox-gc",
+    "sandbox-ssh-config", "sandbox-host-init", "sandbox-host-plan",
+    # The disposable sandbox host itself. Replacing it (sandbox-host-apply) is Tier 3.
+    "sandbox-host-rebuild", "sandbox-host-check", "sandbox-host-converge", "sandbox-host-key",
+    "sandbox-baseline", "sandbox-reset",
+    "template-pending", "template-plan", "template-refresh", "template-list", "template-build",
+    "template-test", "template-prune", "template-replicate", "pve-host-key",
+}
+# These targets hand SANDBOX_ARGS on as literal text; the others let Make and a shell expand it.
+MAKE_LITERAL_ARGS_TARGETS = {
+    "sandbox-up", "sandbox-down", "sandbox-exec", "sandbox-copy", "sandbox-converge",
+    "sandbox-list", "sandbox-create", "sandbox-extend", "sandbox-destroy", "sandbox-gc", "sandbox-ssh-config",
+}
+MAKE_TIER2_VARIABLES = {
+    "SANDBOX_ARGS", "TEMPLATE_TARGET", "TEMPLATE_IMAGE", "TEMPLATE_ARGS", "HOST_KEY_ARGS",
+}
+# Make expands these into a command line, so only these exact values pass without a question.
+MAKE_TIER2_VALUES = {
+    "SANDBOX_REBUILD_FROM": r"[a-z-]+", "SANDBOX_CONNECT_USER": r"agent-rw|debian",
+    "AGENT_SUDO_HOURS": r"\d{0,2}", "ANSIBLE_CHECK": r"1?",
+}
+MAKE_TIER1_VARIABLES = {"PVE_READ_ARGS", "AGENT_SUDO_HOSTS"}
+# In a recipe, these reach a live host. Only a Makefile with PRIVATE_INVENTORY is this repository's.
+LIVE_RECIPE = re.compile(
+    r"\$\(PRIVATE_INVENTORY\)|ansible-playbook\s|\bansible\s+-|\bansible\s+\w+\s+-|agent-ssh|(?<![\w./-])(?:ssh|scp|rsync)\s"
+    r"|private-tf\s+(?:plan|init)|agent-access|octodns\s+plan"
+)
+MAKE_ASK_NAMES = re.compile(r"converge|agent-access|access-bootstrap|promote|rollback")
+
+SHELL_TOOLS = {"bash", "shell", "run_in_terminal"}
+FILE_TOOLS = {"view", "read", "edit", "create", "write", "Read", "Edit", "Write"}
+INTERPRETERS = {"python", "python3", "bash", "sh"}
+SHELLS = {"bash", "sh", "zsh", "dash"}
+SHELL_RESERVED_WORDS = {
+    "{", "}", "!", "if", "then", "elif", "else", "fi", "do", "done",
+    "while", "until", "in", "esac",
+}
+SSH_PROGRAMS = {"ssh", "autossh", "agent-ssh"}
+# Each of these opens a connection to another host.
+REMOTE_PROGRAMS = {
+    "ssh", "slogin", "autossh", "scp", "sftp", "mosh", "sshfs", "sshpass", "ssh-copy-id", "ssh-keyscan",
+}
+ANSIBLE_PROGRAMS = {"ansible", "ansible-playbook", "ansible-pull", "ansible-console"}
+ANSIBLE_LOCAL_OPTIONS = {
+    "--version", "-h", "--help", "--syntax-check", "--list-hosts", "--list-tasks", "--list-tags",
+}
+CODE_PROGRAMS = re.compile(r"python[\d.]*|node|perl|ruby|osascript")
+# Programs that never run their arguments, beyond TEXT_ONLY: their arguments cause no question.
+NAMES_ONLY = {
+    "cd", "pushd", "mkdir", "rmdir", "ln", "which", "type", "whereis", "man", "apropos", "brew",
+    "pgrep", "pkill", "ps", "sort", "uniq", "cut", "tr", "comm", "cmp", "column", "open", "date",
+    "sleep", "tar", "zip", "unzip", "read", "unset", "set", "shopt", "setopt", "return", "exit",
+    "true", "false", "wait", "yamllint", "gitleaks", "ansible-lint", "ansible-doc",
+    "ansible-galaxy", "ansible-inventory", "ansible-config", "markdownlint", "codespell",
+}
+
+# SSH options that change neither the host, the login, the keys nor what runs locally.
+SAFE_SSH_FLAGS = set("TtqvnxaC46")
+SAFE_SSH_OPTIONS = {
+    "batchmode", "connecttimeout", "connectionattempts", "loglevel", "requesttty",
+    "serveraliveinterval", "serveralivecountmax",
+}
+SSH_VALUE_FLAGS = set("BbcDEeFIiJLlmOoPpQRSWw")
+SANDBOX_HOST = re.compile(r"(?:[a-z_][a-z0-9_-]*@)?sbx-[a-z0-9][a-z0-9-]{0,62}")
+# The account is fixed here; the host may be a variable, because only hosts that have the
+# account accept its key.
+TIER1_HOST = re.compile(r"agent-ro@(?:[\w.-]|\$\w+|\$\{\w+\})+")
+# Set beside a sandbox command, these could send it somewhere else. A file transfer
+# program for agent-ssh is harmless.
+REDIRECTING_ENVIRONMENT = re.compile(
+    r"(?<![\w$-])(AGENT_SSH_COMMAND(?!=(?:ssh|scp|sftp)(?:\s|$))|GRUMPYLAB_\w+|SANDBOX_ARGV|PYTHON"
+    r"|MAKEFLAGS|GNUMAKEFLAGS|MAKEFILES|AGENT_R[OW]_SSH_\w+)\+?="
+)
+
+# Writing one of these through GitHub's API merges, or moves a branch.
+GITHUB_MERGE_PATH = re.compile(
+    r"/pulls/[^/\s]+/merge\b|/merges\b|/merge-upstream\b"
+    r"|/git/refs/heads/" + PROTECTED_BRANCH + r"(?![\w./-])"
+)
+GITHUB_MERGE_MUTATION = re.compile(
+    r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch"
+    r"|createCommitOnBranch|updateRefs?|deleteRef)\b"
+)
+
+SHELL_VARIABLE = re.compile(r"\$(?:([A-Za-z_]\w*|[1-9])|\{([A-Za-z_]\w*|[1-9])\})")
+CURRENT_BRANCH_COMMAND = re.compile(
+    r"\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*"
+)
+
+# Programs whose arguments are text or file names, so naming a guarded command
+# is harmless. The pattern marks the arguments that make the program run a command.
+TEXT_ONLY = {
+    **dict.fromkeys((
+        "echo", "printf", "cat", "head", "tail", "wc", "ls", "diff", "jq", "grep", "egrep",
+        "fgrep", "test", "[", "[[", "export", "cp", "mv", "rm", "chmod", "find",
+        "tee", "touch", "stat", "file", "du", "shasum", "shellcheck",
+    )),
+    "git": r"^(config|bisect|rebase|submodule|filter-branch|difftool|mergetool)$"
+           r"|^[\w-]+\.[\w.-]+=.*[\s/!]",
+    "gh": r"^(alias|extension|codespace|cs)$",
+    "rg": r"^--pre\b",
+    "sed": r"(^|[\s;{}\d$/|#,])[gpIiMm\d]*e([\s;}]|$)",
+    "awk": r"system|\|",
+}
+
+# Guarded commands as plain text, for text that cannot be parsed as shell.
+GUARDED_TEXT = re.compile(
+    r"\b(terraform|tofu)\b[^;&|\n]*\s"
+    r"(apply|destroy|import|state|output|show|taint|untaint|force-unlock)\b"
+    r"|\b(private-tf|sandbox-host-tf)\s+apply\b"
+    r"|\boctodns[^;&|\n]*\s(apply|force|doit|--doit)\b"
+    r"|\bg?make\b[^;&|\n]*\s(" + "|".join(sorted(MAKE_TIER3_TARGETS)) + r")\b"
+    r"|\bbws\b[^;&|\n]*\s(create|edit|delete)\b"
+    r"|\bpush-secrets-manager\.py\b"
+    r"|\bpr\s+merge\b"
+    r"|\bgit\b[^;&|\n]*\spush\b[^;&|\n]*[\s:/]" + PROTECTED_BRANCH + r"(?![\w./-])"
+)
+# Commands that ask, as plain text.
+LIVE_TEXT = re.compile(
+    r"(?<![\w.-])(" + "|".join(sorted(REMOTE_PROGRAMS | ANSIBLE_PROGRAMS | {"agent-ssh", "rsync"}, reverse=True))
+    + r")\s+\S"
+    r"|\bg?make\b[^;&|\n]*\s(" + "|".join(sorted(MAKE_ASK_TARGETS | MAKE_TIER1_TARGETS, reverse=True)) + r")\b"
+    r"|\b(seed-agent-root-key|bootstrap-agent-jump-host|agent-access-sudo-grant)\.sh\b"
+    r"|\bagent-access-sudo\s+(grant|revoke|report)\b"
+)
+# A program written in another language that starts one of the commands above.
+CODE_RUNS = re.compile(
+    r"(?:\bdo shell script\b|(?:subprocess\.\w+|\bPopen|\bcheck_(?:call|output)|\bos\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)"
+    r"|\bpty\.spawn|\bexecSync|\bexecFile(?:Sync)?|\bspawn(?:Sync)?|\bsystem)\s*\()"
+    r"[^\n]{0,300}?"
+    r"(?:['\"/\s](?:ssh|scp|sftp|rsync|agent-ssh|ansible|ansible-playbook|agent-access-sudo)['\"\s]"
+    r"|\bpr['\",\s]+merge\b|\bpush['\",\s][^\n]*\b" + PROTECTED_BRANCH + r"\b"
+    r"|\b(?:terraform|tofu)['\",\s]+(?:apply|destroy))"
+)
+
+
+class Decision(NamedTuple):
+    permission: str
+    rule_id: str
+    detail: str
+
+
+class ParseError(ValueError):
+    pass
+
+
+class NestingError(ParseError):
+    pass
+
+
+def _deny(rule_id, detail):
+    return Decision("deny", rule_id, detail)
+
+
+class _Run:
+    """What one command text has shown so far. A refusal returns at once; questions
+    collect here, so that a refusal later in the text still wins."""
+
+    def __init__(self, text="", cwd=None):
+        self.text = text
+        self.questions = []
+        self.quiet = 0             # above 0 while reading text that runs on a sandbox guest
+        self.remote = 0            # above 0 while reading text that agent-ro runs on a live host
+        self.guessing = 0          # above 0 while reading an argument that may not be a command
+        self.values = {}           # shell variable -> its possible values, or None if unknown
+        self.sources = {}          # shell variable -> the raw text it was set from
+        self.substitutions = {}    # placeholder variable -> the command it stands for
+        self.written = {}          # file name -> a here-document written to it
+        self.scripts = set()
+        self.directories = [cwd]   # the working directory, then each `cd`
+        self.open_ended = False    # arguments come from xargs
+        self.branches = []         # branches this text switches to
+
+
+_run = _Run()
+
+
+def _ask(rule_id, detail):
+    if _run.remote and rule_id not in ("live-login", "ansible-run", "code", "guarded-text"):
+        return  # agent-ro may run anything on the host itself, but not go on from there
+    if not _run.quiet:
+        _run.questions.append(Decision("ask", rule_id, re.sub(r"\$\{__sub\d+\}", "$(...)", detail)))
+
+
+class _Quiet:
+    def __init__(self, active=True):
+        self.active = active
+
+    def __enter__(self):
+        self.directories = len(_run.directories)
+        _run.quiet += self.active
+
+    def __exit__(self, *_):
+        _run.quiet -= self.active
+        if self.active:
+            del _run.directories[self.directories:]  # a `cd` there is not one here
+
+
+class _Remote(_Quiet):
+    """Text that agent-ro runs on a live host: only going on to another host matters."""
+
+    def __enter__(self):
+        self.directories = len(_run.directories)
+        _run.remote += self.active
+
+    def __exit__(self, *_):
+        _run.remote -= self.active
+        if self.active:
+            del _run.directories[self.directories:]
+
+
+def _basename(value):
+    # zsh runs `=ssh` as ssh, and macOS finds SSH as ssh.
+    return value.replace("\\", "/").rsplit("/", 1)[-1].removeprefix("=").lower()
+
+
+def _is_protected_path(value):
+    if not isinstance(value, str):
+        return False
+    parts = [part for part in value.replace("\\", "/").split("/") if part not in ("", ".")]
+    if not parts:
+        return False
+    name = parts[-1]
+    return (
+        name == ".env"
+        or name == "terraform.tfvars"
+        or name.endswith(".tfstate")
+        or ".tfstate." in name
+        or (not value.startswith("-") and name.endswith(".tfplan"))
+        or any(parts[index:index + 2] == ["secrets", "runtime"] for index in range(len(parts) - 1))
+    )
+
+
+def _heredoc_specs(line):
+    specs = []
+    quote = None
+    escaped = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            index += 1
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            index += 1
+            continue
+        if char == "#" and (index == 0 or line[index - 1].isspace() or line[index - 1] in ";&|()"):
+            break
+        if line.startswith("<<<", index):
+            index += 3
+            continue
+        if line.startswith("<<", index):
+            start = index
+            index += 2
+            strip_tabs = index < len(line) and line[index] == "-"
+            if strip_tabs:
+                index += 1
+            while index < len(line) and line[index].isspace() and line[index] not in "\r\n":
+                index += 1
+            if index >= len(line) or line[index] in "\r\n;&|()":
+                raise ParseError("missing here-document delimiter")
+            quoted = line[index] in ("'", '"', "\\")
+            if line[index] in ("'", '"'):
+                delimiter_quote = line[index]
+                index += 1
+                delimiter_start = index
+                while index < len(line) and line[index] != delimiter_quote:
+                    index += 1
+                if index >= len(line):
+                    raise ParseError("unterminated here-document delimiter")
+                delimiter = line[delimiter_start:index]
+                index += 1
+            else:
+                delimiter_start = index
+                while index < len(line) and not line[index].isspace() and line[index] not in ";&|()":
+                    index += 1
+                delimiter = line[delimiter_start:index].replace("\\", "")
+            if not delimiter:
+                raise ParseError("missing here-document delimiter")
+            specs.append((start, index, delimiter, strip_tabs, quoted))
+            continue
+        index += 1
+    return specs
+
+
+def _redirect_targets(argv):
+    return [argv[index + 1] for index, token in enumerate(argv[:-1]) if token in (">", ">>", ">|")]
+
+
+def _strip_heredocs(text):
+    """The text without its here-documents, and (kind, body) for each one that matters.
+
+    Kinds: "shell" is run as commands by the readers named with it, "code" is run by
+    another language, and "expanded" is text in which the shell runs $(...).
+    """
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        return text, []
+    clean = []
+    bodies = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        specs = _heredoc_specs(line)
+        if not specs:
+            clean.append(line)
+            index += 1
+            continue
+
+        receiver_line = list(line)
+        for start, end, *_ in specs:
+            receiver_line[start:end] = " " * (end - start)
+        clean.append("".join(receiver_line))
+        receiver = "".join(receiver_line)
+        commands = _simple_commands(receiver)
+        readers = [argv for argv in commands if _reads_commands_from_stdin(argv)]
+        parse_body = _is_shell_command(receiver) or bool(readers)
+        runs_code = any(_reads_code_from_stdin(argv) for argv in commands)
+        targets = [target for argv in commands for target in _redirect_targets(argv)]
+        index += 1
+        for _, _, delimiter, strip_tabs, quoted in specs:
+            body = []
+            while index < len(lines):
+                body_line = lines[index]
+                comparison = body_line.rstrip("\r\n")
+                if strip_tabs:
+                    comparison = comparison.lstrip("\t")
+                index += 1
+                if comparison == delimiter:
+                    break
+                body.append(body_line)
+            else:
+                raise ParseError("unterminated here-document")
+            body = "".join(body)
+            if parse_body:
+                bodies.append(("shell", body, readers))
+            elif runs_code:
+                bodies.append(("code", body, []))
+            if not quoted:
+                bodies.append(("expanded", body, []))
+            for target in targets:
+                _run.written[target] = body
+    return "".join(clean), bodies
+
+
+def _matching_substitution_end(text, start):
+    depth = 1
+    quote = None
+    escaped = False
+    index = start
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            index += 1
+            continue
+        if quote == "'":
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = None
+                index += 1
+                continue
+            if text.startswith("$(", index):  # quotes start afresh inside it
+                index = _matching_substitution_end(text, index + 2) + 1
+                continue
+            index += 1
+            continue
+        if char == "#" and (index == 0 or text[index - 1].isspace() or text[index - 1] in ";&|()"):
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline + 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            index += 1
+            continue
+        if text.startswith("$(", index):
+            depth += 1
+            index += 2
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    raise ParseError("unterminated command substitution")
+
+
+def _command_substitutions(text):
+    """(start, end, command) for each $(...) and `...` that the shell runs."""
+    substitutions = []
+    quote = None
+    escaped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            index += 1
+            continue
+        if quote == "'":
+            if char == "'":
+                quote = None
+            index += 1
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = None
+                index += 1
+                continue
+        elif char in ("'", '"'):
+            quote = char
+            index += 1
+            continue
+        if quote is None and char == "#" and (
+            index == 0 or text[index - 1].isspace() or text[index - 1] in ";&|()"
+        ):
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline + 1
+            continue
+
+        if text.startswith("$(", index):
+            end = _matching_substitution_end(text, index + 2)
+            substitutions.append((index, end + 1, text[index + 2:end]))
+            index = end + 1
+            continue
+        if char == "`":
+            end = index + 1
+            backtick_escaped = False
+            while end < len(text):
+                if backtick_escaped:
+                    backtick_escaped = False
+                elif text[end] == "\\":
+                    backtick_escaped = True
+                elif text[end] == "`":
+                    break
+                end += 1
+            if end >= len(text):
+                raise ParseError("unterminated backtick substitution")
+            substitutions.append((index, end + 1, text[index + 1:end]))
+            index = end + 1
+            continue
+        index += 1
+    return substitutions
+
+
+def _mask_substitutions(text, substitutions):
+    """Put a variable in place of each substitution, so that it stays one word."""
+    output, position = [], 0
+    for start, end, command in substitutions:
+        name = f"__sub{len(_run.substitutions)}"
+        _run.substitutions[name] = command
+        output += [text[position:start], "${", name, "}"]
+        position = end
+    return "".join(output) + text[position:]
+
+
+def _expanded_substitutions(body):
+    """The commands in an unquoted here-document, where quotes mean nothing."""
+    commands = []
+    for match in re.finditer(r"(?<!\\)\$\((?!\()", body):
+        try:
+            commands.append(body[match.end():_matching_substitution_end(body, match.end())])
+        except ParseError:
+            commands.append(body[match.end():])
+    return commands + re.findall(r"(?<!\\)`([^`]+)`", body)
+
+
+def _decode_dollar_quotes(text):
+    """Write $'\x73sh' as 'ssh' and $"text" as "text", so that the words can be compared."""
+    def character(match):
+        code = match[1]
+        if code[0] in "xuU":
+            return chr(int(code[1:], 16)) if len(code) > 1 else match[0]
+        if code[0] in "01234567":
+            return chr(int(code, 8) & 255)
+        return {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}.get(
+            code, code)
+
+    def word(match):
+        if match[1] is not None:
+            value = re.sub(r"(?s)\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)", character, match[1])
+            return "'" + value.replace("'", "'\\''") + "'"
+        return match[0][1:] if match[0].startswith('$"') else match[0]
+
+    double = r'"(?:[^"\\]|\\.)*"'
+    return re.sub(rf"(?s)\\.|\$'((?:[^'\\]|\\.)*)'|'[^']*'|\$?{double}", word, text)
+
+
+def _commands_with_separators(text):
+    lexer = shlex.shlex(_separate_newlines(text), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # _separate_newlines removed the comments; `a#b` is one word
+    commands = []
+    current = []
+    for token in lexer:
+        if token in ("<(", ">(") or token and all(char in ";&|()" for char in token):
+            if current:
+                commands.append((current, token))
+                current = []
+        else:
+            current.append(token)
+    if current:
+        commands.append((current, ""))
+    return commands
+
+
+def _simple_commands(text):
+    return [argv for argv, _ in _commands_with_separators(text)]
+
+
+def _separate_newlines(text):
+    output = []
+    quote = None
+    comment = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if comment:
+            if char == "\n":
+                output.append(" ; ")
+                comment = False
+            index += 1
+            continue
+        if char == "\\" and quote != "'" and index + 1 < len(text):
+            if text[index + 1] == "\n":
+                index += 2
+                continue
+            if text[index + 1] == "\r" and index + 2 < len(text) and text[index + 2] == "\n":
+                index += 3
+                continue
+            output.extend(text[index:index + 2])
+            index += 2
+            continue
+        if quote == "'":
+            output.append(char)
+            if char == "'":
+                quote = None
+        elif quote == '"':
+            output.append(char)
+            if char == '"':
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+            output.append(char)
+        elif char == "#" and (
+            index == 0 or text[index - 1].isspace() or text[index - 1] in ";&|()"
+        ):
+            comment = True
+        elif char == "\n":
+            output.append(" ; ")
+        else:
+            output.append(char)
+        index += 1
+    return "".join(output)
+
+
+def _skip_options(argv, start, value_options=()):
+    index = start
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            return index + 1
+        if not token.startswith("-") or token == "-":
+            break
+        if token in value_options:
+            index += 2
+        else:
+            index += 1
+    return index
+
+
+def _unwrap(argv):
+    argv = list(argv)
+    while argv:
+        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            argv.pop(0)
+        if not argv:
+            return []
+        program = _basename(argv[0])
+        if program == "env":
+            index = 1
+            while index < len(argv):
+                token = argv[index]
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
+                    index += 1
+                elif token in ("-S", "--split-string") or token.startswith(("-S", "--split-string=")):
+                    text = re.sub(r"^(-S|--split-string)=?", "", token)
+                    rest = argv[index + 1:] if text else argv[index + 2:]
+                    argv = ["env", *shlex.split(text or " ".join(argv[index + 1:index + 2])), *rest]
+                    index = 1
+                elif token in ("-i", "--ignore-environment", "-0"):
+                    index += 1
+                elif token in ("-u", "--unset", "-C", "--chdir"):
+                    index += 2
+                elif token.startswith("--unset=") or token.startswith("--chdir="):
+                    index += 1
+                elif token == "--":
+                    index += 1
+                    break
+                elif token.startswith("-"):
+                    index += 1
+                else:
+                    break
+            argv = argv[index:]
+            continue
+        if program in ("command", "exec", "builtin", "nohup", "time", "nice", "timeout",
+                       "stdbuf", "sudo", "xargs", "caffeinate", "noglob", "nocorrect", "setsid"):
+            if program == "command" and len(argv) > 1 and argv[1] in ("-v", "-V"):
+                return []
+            valued = {
+                "nice": {"-n", "--adjustment"},
+                "timeout": {"-k", "--kill-after", "-s", "--signal"},
+                "stdbuf": {"-i", "-o", "-e"},
+                "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+                         "-C", "--close-from", "-D", "--chdir", "-R", "--chroot",
+                         "-T", "--command-timeout", "-r", "--role", "-t", "--type"},
+                "xargs": {"-a", "--arg-file", "-d", "--delimiter", "-E", "--eof",
+                          "-I", "--replace", "-L", "--max-lines", "-n", "--max-args",
+                          "-P", "--max-procs", "-s", "--max-chars"},
+                "caffeinate": {"-t", "-w"},
+                "time": {"-f", "--format", "-o", "--output"},
+                "exec": {"-a", "--argv0"},
+            }.get(program, set())
+            index = _skip_options(argv, 1, valued)
+            if program == "timeout" and index < len(argv) and not argv[index].startswith("-"):
+                index += 1
+            argv = argv[index:]
+            continue
+        return argv
+    return []
+
+
+def _is_shell_command(text):
+    commands = _simple_commands(text)
+    if not commands:
+        return False
+    argv = _unwrap(commands[-1])
+    return bool(argv) and _basename(argv[0]) in SHELLS
+
+
+def _reads_commands_from_stdin(argv):
+    """True for `bash`, `sudo sh -s`, `podman exec -i c bash`, `ssh host` and the like."""
+    if argv[0] == "xargs" and any(_basename(arg) in SHELLS for arg in argv):
+        return True
+    argv = _unwrap(_strip_reserved_words(argv))
+    if not argv or _basename(argv[0]) in TEXT_ONLY:
+        return False
+    if argv[0] in ("source", ".") and (len(argv) == 1 or "/dev/stdin" in argv):
+        return True
+    if _basename(argv[0]) in SSH_PROGRAMS and _wrapped_command(["ssh", *argv[1:]]) is None:
+        return True
+    words = " ".join(argv).split()
+    for index, word in enumerate(words):
+        if _basename(word) in SHELLS:
+            rest = list(itertools.takewhile(lambda arg: not set(arg) & set("<>"), words[index + 1:]))
+            if "-s" in rest or all(arg.startswith("-") or arg.isdigit() for arg in rest):
+                return True
+    return False
+
+
+def _reads_code_from_stdin(argv):
+    argv = _unwrap(_strip_reserved_words(argv))
+    argv = _unwrap(argv[1:]) if argv and _basename(argv[0]) == "toolbox" else argv
+    if not argv or not CODE_PROGRAMS.fullmatch(_basename(argv[0])):
+        return False
+    words = [arg for arg in _without_redirects(argv[1:]) if not re.fullmatch(r"-[A-Za-z]+", arg)]
+    return not words or words[0] == "-"
+
+
+def _make_targets(args):
+    targets = []
+    value_options = {
+        "-C", "--directory", "-f", "--file", "-I", "--include-dir",
+        "-j", "--jobs", "-l", "--load-average", "-o", "--old-file",
+        "-W", "--what-if",
+    }
+    index = 0
+    options = True
+    while index < len(args):
+        token = args[index]
+        if options and token == "--":
+            options = False
+            index += 1
+            continue
+        if options and token.startswith("-") and token != "-":
+            if token in value_options:
+                index += 2
+            else:
+                index += 1
+            continue
+        if "=" not in token:
+            targets.append(token)
+        index += 1
+    return targets
+
+
+def _terraform_decision(args):
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token in ("-help", "-version"):
+            return None
+        if token == "-chdir":
+            index += 2
+            continue
+        if token.startswith("-chdir="):
+            index += 1
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    if index >= len(args):
+        return None
+    subcommand = args[index]
+    if subcommand in {"apply", "destroy", "import", "taint", "untaint", "force-unlock"}:
+        return _deny("tf-mutate", f"terraform {subcommand}")
+    if subcommand == "state":
+        return _deny("tf-state", "terraform state")
+    if subcommand == "output":
+        return _deny("tf-output", "terraform output")
+    if subcommand == "show" and not any(not arg.startswith("-") for arg in args[index + 1:]):
+        return _deny("tf-show-state", "terraform show without a plan file")
+    return None
+
+
+def _interpreter_programs(argv):
+    if not argv:
+        return []
+    programs = [(_basename(argv[0]), argv[1:])]
+    first = _basename(argv[0])
+    variable = bool(re.fullmatch(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})", argv[0]))
+    if first in INTERPRETERS or re.fullmatch(r"python\d+\.\d+(?:\.\d+)*", first) or variable:
+        args = argv[1:]
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token in ("-c", "-e", "-m", "-command"):
+                return programs
+            if token == "--":
+                index += 1
+                break
+            if token.startswith("-"):
+                if token in ("-W", "-X", "-Q"):
+                    index += 2
+                else:
+                    index += 1
+                continue
+            break
+        if index < len(args):
+            programs.append((_basename(args[index]), args[index + 1:]))
+    return programs
+
+
+def _without_redirects(argv):
+    """Drop `> file`, `2>&1` and the like, which the shell takes out of the arguments."""
+    kept, index = [], 0
+    while index < len(argv):
+        token = argv[index]
+        if token and set(token) <= set("<>&|") and set(token) & set("<>"):
+            if kept and kept[-1].isdigit():
+                kept.pop()
+            index += 2
+            continue
+        kept.append(token)
+        index += 1
+    return kept
+
+
+# --- Shell variables -------------------------------------------------------------------
+# A variable counts as known only if every place that could set it is a plain text value.
+
+def _value_of(name):
+    if name not in _run.values:
+        if name in ("HOME", "TMPDIR") and not re.search(rf"\b{name}\b\+?=", _run.text):
+            value = os.environ.get(name)
+            return [value] if value else None
+        return None
+    if not name.isdigit():
+        written = len(re.findall(rf"(?<![\w$-]){name}(?:\[[^\]]*\])?\+?=", _run.text))
+        if written > len(_run.sources.get(name, ())):
+            return None
+    return _run.values[name]
+
+
+def _expansions(token):
+    """The token with known variables filled in, once per possible value."""
+    results = [token]
+    for name in {first or second for first, second in SHELL_VARIABLE.findall(token)}:
+        values = _value_of(name)
+        if values is None:
+            continue
+        pattern = re.compile(r"\$(?:" + name + r"(?!\w)|\{" + name + r"\})")
+        results = [pattern.sub(lambda _: value, result) for result in results for value in values]
+        if len(results) > MAX_VARIANTS:
+            return [token]
+    return results
+
+
+def _set_variable(name, raws):
+    _run.sources.setdefault(name, []).append(" ".join(raw or "" for raw in raws))
+    values = _run.values.get(name, [])
+    for raw in raws:
+        known = [] if raw is None else _expansions(raw)
+        if values is None or not known or any(re.search(r"[$*?{}\[\]]|^~", value) for value in known):
+            values = None
+            break
+        values = values + [value for value in known if value not in values]
+    _run.values[name] = values
+
+
+def _note_assignments(commands):
+    for argv, separator in commands:
+        while argv and argv[0] in SHELL_RESERVED_WORDS:
+            argv = argv[1:]
+        if not argv:
+            continue
+        if argv[0] == "for" and len(argv) > 1:
+            _set_variable(argv[1], argv[3:] if argv[2:3] == ["in"] and len(argv) > 3 else [None])
+            continue
+        program = argv[0]
+        if program in ("read", "mapfile", "readarray", "getopts", "vared", "unset", "printf", "select"):
+            for name in argv[1:]:
+                if re.fullmatch(r"[A-Za-z_]\w*", name) and (program != "printf" or "-v" in argv):
+                    _set_variable(name, [None])
+            continue
+        declares = program in ("export", "declare", "local", "typeset", "readonly")
+        for index, token in enumerate(argv[1:] if declares else argv):
+            match = re.match(r"([A-Za-z_]\w*)(\+?)=(.*)", token, re.DOTALL)
+            if not match:
+                if declares:
+                    continue
+                break
+            array = not match[3] and separator.startswith("(") and index == len(argv) - 1
+            _set_variable(match[1], [None if match[2] or array else match[3]])
+
+
+def _note_function_arguments(commands):
+    """Fill $1 to $9 from the calls, if every use of each function is a plain call here."""
+    if re.search(r"\bset\s+--|\bshift\b|\beval\b|\bxargs\b|\bsource\b|(?:^|[;&|\n{])\s*\.\s"
+                 r"|\b(?:ba|z|da)?sh\b\s+-?\w", _run.text):
+        return
+    functions = {argv[-1] for argv, separator in commands if separator.startswith("()")}
+    calls = [call for argv, separator in commands if not separator.startswith("()")
+             for call in [_unwrap(_strip_reserved_words(argv))] if call and call[0] in functions]
+    for name in functions:
+        uses = len(re.findall(rf"(?<![\w-]){re.escape(name)}(?![\w-])", _run.text))
+        if uses != 1 + sum(call[0] == name for call in calls):
+            return
+    for call in calls:
+        for position, value in enumerate(_without_redirects(call)[1:10], 1):
+            _set_variable(str(position), [value])
+
+
+def _variants(argv):
+    choices = [_expansions(token) for token in argv]
+    total = 1
+    for choice in choices:
+        total *= len(choice)
+    if total > MAX_VARIANTS:
+        return [argv]
+    variants = []
+    for combination in itertools.product(*choices):
+        variants.append(list(combination))
+        # Unquoted, a value with spaces becomes several words in bash.
+        split = [word for raw, value in zip(argv, combination)
+                 for word in (value.split() if SHELL_VARIABLE.fullmatch(raw) and raw != value else [value])]
+        if split != variants[-1]:
+            variants.append(split)
+    return variants
+
+
+def _is_unclear(value):
+    return bool(re.search(r"[$`]|\{[^}]*,", value))
+
+
+# --- Git and GitHub --------------------------------------------------------------------
+
+def _directory(option=None):
+    base = _run.directories[-1]
+    if option is None:
+        return base
+    if _is_unclear(option) or base is None and not option.startswith(("/", "~")):
+        return None
+    return os.path.normpath(os.path.join(base or "/", os.path.expanduser(option)))
+
+
+def _git(directory, *args):
+    if directory is None:
+        return None
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    try:
+        result = subprocess.run(["git", "-C", directory, *args], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _note_branch(directory, names):
+    _run.branches.append((directory, names))
+
+
+def _current_branches(directory):
+    """The branches that may be checked out when the command gets there, or None."""
+    for where, names in reversed(_run.branches):
+        if where == directory:
+            return names
+    branch = _git(directory, "symbolic-ref", "--short", "-q", "HEAD")
+    return [branch] if branch else None
+
+
+def _note_checkout(args, directory):
+    args = _without_redirects(args)
+    for index, token in enumerate(args):
+        if token in ("-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create") and index + 1 < len(args):
+            name = args[index + 1]
+            _note_branch(directory, None if _is_unclear(name) else [name])
+            return
+    names = [token for token in args if not token.startswith("-") or token == "-"]
+    if "--" in args or len(names) != 1:
+        return  # files, not a branch
+    name = names[0].removeprefix("refs/heads/")
+    if name in ("-", "@{-1}") or _is_unclear(name):
+        _note_branch(directory, None)
+    elif any(token in ("-t", "--track") for token in args):
+        _note_branch(directory, [name.partition("/")[2]])
+    else:  # `git checkout NAME` may also restore a file
+        _note_branch(directory, [name, *(_current_branches(directory) or [])])
+
+
+def _reaches_protected_branch(name):
+    name = re.sub(r"^(refs/)?heads/", "", name)
+    return fnmatch.fnmatchcase(PROTECTED_BRANCH, name) or fnmatch.fnmatchcase(f"refs/heads/{PROTECTED_BRANCH}", name)
+
+
+PUSH_LONG_OPTIONS = (
+    "all", "branches", "mirror", "delete", "tags", "dry-run", "porcelain", "force", "force-with-lease",
+    "force-if-includes", "repo", "receive-pack", "exec", "push-option", "recurse-submodules", "set-upstream",
+    "thin", "progress", "prune", "verify", "follow-tags", "signed", "atomic", "verbose", "quiet", "ipv4", "ipv6",
+)
+
+
+def _push_decision(args, directory):
+    """Refuse a push that forces or can reach main; ask when the target cannot be seen."""
+    delete = False
+    names = []
+    index = 0
+    args = _without_redirects(args)
+    while index < len(args):
+        token = args[index]
+        index += 1
+        if token == "--":
+            names += args[index:]
+            break
+        if token.startswith("--"):
+            option, _, value = token[2:].partition("=")
+            # Git accepts any unique beginning of an option.
+            meant = {option} if option in PUSH_LONG_OPTIONS else {
+                name for name in PUSH_LONG_OPTIONS if name.startswith(option)}
+            if meant & {"all", "branches", "mirror"}:
+                return _deny("push-main", f"git push {token} also pushes {PROTECTED_BRANCH}")
+            if "force" in meant:
+                return _deny("push-force", f"git push {token}; use --force-with-lease on your own branch")
+            if meant & {"receive-pack", "exec"}:
+                _ask("push-unclear", f"git push {token}")
+            delete |= "delete" in meant
+            if meant & {"repo", "receive-pack", "exec", "push-option"} and "=" not in token:
+                index += 1
+        elif token.startswith("-") and len(token) > 1:
+            letters = token[1:].partition("o")[0]
+            if "f" in letters:
+                return _deny("push-force", f"git push {token}; use --force-with-lease on your own branch")
+            delete |= "d" in letters
+            if "o" in token[1:] and token.endswith("o"):
+                index += 1
+        else:
+            names.append(token)
+
+    if _run.open_ended:
+        _ask("push-unclear", "git push with arguments from xargs")
+    if names and (_is_unclear(names[0]) or "::" in names[0]):
+        _ask("push-unclear", f"git push to {names[0]}")
+    refspecs = names[1:]
+    for position, refspec in enumerate(refspecs):
+        placeholder = re.fullmatch(r"(.*:)?\$\{(__sub\d+)\}", refspec)
+        if placeholder and CURRENT_BRANCH_COMMAND.fullmatch(_run.substitutions.get(placeholder[2], "")):
+            refspec = (placeholder[1] or "") + "HEAD"
+        if refspec.startswith("+"):
+            return _deny("push-force", f"git push {refspec}; use --force-with-lease on your own branch")
+        if refspec == ":":
+            return _deny("push-main", f"git push : also pushes {PROTECTED_BRANCH}")
+        if refspec == "tag" or position and refspecs[position - 1] == "tag":
+            continue
+        source, colon, target = refspec.rpartition(":")
+        if not colon or delete:
+            source = target = refspec
+        if not colon and target in ("HEAD", "@"):
+            branches = _current_branches(directory)
+            if branches is None:
+                _ask("push-unclear", "git push HEAD, and the current branch is not known")
+            elif PROTECTED_BRANCH in branches:
+                return _deny("push-main", f"git push HEAD while on {PROTECTED_BRANCH}")
+        elif _is_unclear(target) or not target:
+            _ask("push-unclear", f"git push to {refspec}")
+        elif _reaches_protected_branch(target):
+            return _deny("push-main", f"git push to {target}")
+    if refspecs:
+        return None
+
+    branches = _current_branches(directory)
+    settings = _git(directory, "config", "--get-regexp", r"^(push\.default|remote\..*\.(push|mirror)|branch\..*\.merge)$")
+    settings = [line.partition(" ")[::2] for line in (settings or "").splitlines()]
+    default = next((value for name, value in reversed(settings) if name == "push.default"), "simple")
+    if default == "matching" or any(name.endswith(".mirror") and value == "true" for name, value in settings):
+        return _deny("push-main", f"git push, set to push {PROTECTED_BRANCH} too (push.default or mirror)")
+    if branches is None:
+        _ask("push-unclear", "git push, and the current branch is not known")
+        return None
+    if PROTECTED_BRANCH in branches:
+        return _deny("push-main", f"git push while on {PROTECTED_BRANCH}")
+    if "(" in _run.text and any(PROTECTED_BRANCH in (_current_branches(where) or [])
+                                for where in _run.directories if where):
+        _ask("push-unclear", f"git push, and one of the directories used is on {PROTECTED_BRANCH}")
+    if any(re.fullmatch(r"remote\..*\.push", name) for name, _ in settings):
+        _ask("push-unclear", "git push, with push refspecs in the Git configuration")
+    if default in ("upstream", "tracking"):
+        for name, value in settings:
+            if value == f"refs/heads/{PROTECTED_BRANCH}" and name in {f"branch.{b}.merge" for b in branches}:
+                return _deny("push-main", f"git push, whose upstream is {PROTECTED_BRANCH}")
+    return None
+
+
+def _git_decision(args):
+    overrides, location, index = [], None, 0
+    while index < len(args) and args[index].startswith("-"):
+        option, equals, value = args[index].partition("=")
+        if option in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"):
+            if option in ("-C", "-c") or not equals:
+                index += 1
+                value = args[index] if index < len(args) else ""
+            if option == "-C":
+                location = os.path.join(location or "", value)
+            elif option != "--work-tree":
+                overrides.append(value if option in ("-c", "--config-env") else option)
+        elif option == "--exec-path" and equals:
+            overrides.append(option)
+        index += 1
+    if index >= len(args):
+        if _run.open_ended:
+            _ask("push-unclear", "git with a subcommand from xargs")
+        return None
+    subcommand, rest = args[index], args[index + 1:]
+    directory = _directory(location)
+    if _is_unclear(subcommand):
+        _ask("unclear-command", f"git {subcommand}")
+    if any(re.match(r"alias\.", value, re.IGNORECASE) for value in overrides):
+        _ask("unclear-command", "git with an alias set on the command line")
+    if (any(arg.startswith(("ssh://", "git+ssh://")) for arg in rest) and subcommand != "config"
+            or any(value.lower().startswith("core.sshcommand") for value in overrides)
+            or re.search(r"(?<![\w$-])GIT_SSH(_COMMAND)?=", _run.text)):
+        _ask("live-login", f"git {subcommand} over SSH")
+    if subcommand in ("push", "send-pack"):
+        if (any(re.match(r"(remote|push|url|branch|include\w*|core\.sshcommand|--)", value, re.IGNORECASE)
+                for value in overrides)
+                or re.search(r"(?<![\w$-])GIT_(CONFIG\w*|DIR|SSH\w*|EXEC_PATH)\+?=", _run.text)):
+            _ask("push-unclear", "git push with Git settings changed on the command line")
+        return _push_decision(rest, directory)
+    if subcommand == "subtree" and rest[:1] == ["push"] and _reaches_protected_branch(_without_redirects(rest)[-1]):
+        return _deny("push-main", f"git subtree push to {PROTECTED_BRANCH}")
+    if subcommand in ("checkout", "switch"):
+        _note_checkout(rest, directory)
+    elif subcommand == "branch" and any(re.fullmatch(r"-[mM]|--move", token) for token in rest):
+        _note_branch(directory, None if _is_unclear(rest[-1]) else [rest[-1]])
+    elif subcommand == "symbolic-ref" and len([token for token in rest if not token.startswith("-")]) > 1:
+        _note_branch(directory, None)
+    elif subcommand == "config":
+        names = [token for token in _without_redirects(rest) if not token.startswith("-")]
+        names = names[1:] if names[:1] == ["set"] else names
+        if len(names) > 1 and re.match(r"(remote\..*\.(push|mirror)|push\.default|url\.|branch\..*\.merge)", names[0]):
+            _ask("push-unclear", f"git config {names[0]} changes where a push goes")
+        if len(names) > 1 and names[0].startswith("alias.") and re.search(r"^!|\bpush\b", names[1]):
+            _ask("unclear-command", f"git alias {names[0]}")
+    return None
+
+
+def _gh_decision(args):
+    args = _without_redirects(args)
+    names, index = [], 0
+    while index < len(args) and len(names) < 2:
+        token = args[index]
+        if token in ("-R", "--repo", "--hostname"):
+            index += 1
+        elif not token.startswith("-"):
+            names.append(token)
+            if token == "api":
+                break
+        index += 1
+    if names[:1] == ["api"]:
+        return _gh_api_decision(args[index + 1:])
+    if any(_is_unclear(name) for name in names[:1] + (names[1:] if names[:1] in (["pr"], ["repo"]) else [])):
+        _ask("unclear-command", "gh " + " ".join(names))
+    if _run.open_ended and len(names) < 2:
+        _ask("unclear-command", "gh with a subcommand from xargs")
+    if names == ["pr", "merge"] and not {"-h", "--help"} & set(args):
+        return _deny("pr-merge", "gh pr merge")
+    if names in (["pr", "create"], ["pr", "new"]) and not any(
+            re.fullmatch(r"--draft(=true)?|--help|--dry-run|-[a-zA-Z]*[dh]", token) for token in args):
+        return _deny("pr-not-draft", f"gh pr {names[1]} without --draft")
+    if names == ["pr", "checkout"]:
+        _note_branch(_directory(), None)
+    if names == ["repo", "edit"] and {"--enable-auto-merge", "--enable-auto-merge=true"} & set(args):
+        return _deny("pr-merge", "gh repo edit --enable-auto-merge")
+    if names == ["repo", "sync"]:
+        _ask("push-unclear", "gh repo sync can move a branch on GitHub")
+    if names == ["alias", "import"]:
+        _ask("unclear-command", "gh alias import")
+    return None
+
+
+def _gh_api_decision(args):
+    valued = {"-X": "method", "--method": "method", "-f": "field", "--raw-field": "field", "-F": "field",
+              "--field": "field", "--input": "input", "-H": "", "--header": "", "-q": "", "--jq": "", "-t": "",
+              "--template": "", "--hostname": "", "--cache": "", "-p": "", "--preview": ""}
+    found = {"method": [], "field": [], "input": [], "": []}
+    endpoint = None
+    index = 0
+    while index < len(args):
+        token = args[index]
+        option, equals, value = token.partition("=")
+        if token in valued:
+            index += 1
+            found[valued[token]].append(args[index] if index < len(args) else "")
+        elif token.startswith("--") and equals and option in valued:
+            found[valued[option]].append(value)
+        elif not token.startswith("--") and token[:2] in valued:
+            found[valued[token[:2]]].append(token[2:].removeprefix("="))
+        elif not token.startswith("-") and endpoint is None:
+            endpoint = token
+        index += 1
+    if endpoint is None:
+        return None
+    fields = found["field"]
+    method = found["method"][-1].upper() if found["method"] else "POST" if fields or found["input"] else "GET"
+    path = "/" + re.sub(r"^https?://[^/]+/", "", endpoint).partition("?")[0].strip("/")
+    opaque = bool(found["input"]) or any(re.search(r"=@|\$\{__sub|=\$\{?\w+\}?$", field) for field in fields)
+    if path.lower() in ("/graphql", "/api/graphql"):
+        mutation = GITHUB_MERGE_MUTATION.search(" ".join(fields))
+        if mutation:
+            return _deny("pr-merge", f"gh api graphql {mutation.group()}")
+        if opaque and not any(re.match(r"query=\s*(query\b|mutation\b|\{)", field) for field in fields):
+            _ask("github-unclear", "gh api graphql with a query that cannot be seen here")
+        return None
+    if method == "GET":
+        return None
+    if GITHUB_MERGE_PATH.search(path):
+        return _deny("pr-merge" if "merge" in path else "push-main", f"gh api {method} {path}")
+    branch = next((field.partition("=")[2] for field in fields if field.startswith("branch=")), None)
+    if "/contents/" in path and method in ("PUT", "DELETE"):
+        if not found["input"] and (branch is None or _reaches_protected_branch(branch)):
+            return _deny("push-main", f"gh api {method} {path} commits to {PROTECTED_BRANCH}")
+        if found["input"] or _is_unclear(branch or ""):
+            _ask("github-unclear", f"gh api {method} {path}")
+    elif path.endswith("/git/refs"):
+        if any(field == f"ref=refs/heads/{PROTECTED_BRANCH}" for field in fields):
+            return _deny("push-main", f"gh api {method} {path}")
+        if opaque:
+            _ask("github-unclear", f"gh api {method} {path}")
+    elif (_is_unclear(path.rpartition("/")[2]) or re.search(r"/git/refs/.*\$", path)
+          or re.fullmatch(r"/repos/[^/]+/[^/]+", path) or f"/branches/{PROTECTED_BRANCH}" in path
+          or path.startswith("/$")):
+        _ask("github-unclear", f"gh api {method} {path}")
+    return None
+
+
+def _http_decision(program, args):
+    text = " ".join(args)
+    writes = any(re.match(r"-X|--request|-d|--data|--json|-T|--upload-file|--method|--post|PUT$|POST$|PATCH$|DELETE$", arg)
+                 for arg in args)
+    if writes and "github" in text:
+        match = GITHUB_MERGE_PATH.search(text) or GITHUB_MERGE_MUTATION.search(text)
+        if match:
+            return _deny("pr-merge", f"{program} {match.group()}")
+        if "graphql" in text:
+            _ask("github-unclear", f"{program} sends a GraphQL request")
+    return None
+
+
+# --- Live hosts ------------------------------------------------------------------------
+
+def _login_target(args):
+    """("sandbox" | "tier1" | "live", host, remote command) for the arguments of scripts/agent-ssh.
+
+    ssh reads options after the host name too, so those count as well. An option such as
+    `-l` or `-i` before the host would change the account, so only harmless ones are safe.
+    """
+    if re.search(r"(?<![\w$-])AGENT_SSH_COMMAND=scp\b", _run.text):
+        hosts = [arg.partition(":")[0] for arg in args if re.match(r"[^/]+:", arg)]
+        safe = bool(hosts) and all(re.fullmatch(r"-[rpqCv]+|[^-].*", arg) for arg in args)
+        if safe and all(SANDBOX_HOST.fullmatch(host) for host in hosts):
+            return "sandbox", " ".join(hosts), []
+        if safe and all(TIER1_HOST.fullmatch(host) for host in hosts) and not re.match(r"[^/]+:", args[-1]):
+            return "tier1", " ".join(hosts), []  # copies from the host, not to it
+        return "live", " ".join(hosts), []
+    host, safe, index = None, True, 0
+    while index < len(args):
+        token = args[index]
+        if token == "--":
+            if host is not None:
+                index += 1
+                break
+            index += 1
+            continue
+        if token.startswith("-") and len(token) > 1:
+            if token[1] == "o":
+                value = token[2:] or (args[index + 1] if index + 1 < len(args) else "")
+                safe &= re.split(r"[=\s]", value.strip())[0].lower() in SAFE_SSH_OPTIONS
+                index += 1 if token[2:] else 2
+                continue
+            safe &= set(token[1:]) <= SAFE_SSH_FLAGS
+            index += 2 if len(token) == 2 and token[1] in SSH_VALUE_FLAGS else 1
+            continue
+        if host is not None:
+            break
+        host = token
+        index += 1
+    remote = args[index:]
+    if host is None or not safe:
+        return "live", host or "", remote
+    if SANDBOX_HOST.fullmatch(host):
+        return "sandbox", host, remote
+    if TIER1_HOST.fullmatch(host) and not re.search(r"(?<![\w$-])AGENT_SSH_COMMAND=sftp\b", _run.text):
+        return "tier1", host, remote
+    return "live", host, remote
+
+
+def _redirected():
+    return REDIRECTING_ENVIRONMENT.search(_run.text)
+
+
+def _is_sandbox_login(argv):
+    argv = _unwrap(_strip_reserved_words(argv))
+    return (bool(argv) and _basename(argv[0]) == "agent-ssh" and not _redirected()
+            and all(_login_target(_without_redirects(variant[1:]))[0] == "sandbox" for variant in _variants(argv)))
+
+
+def _tier1_command(argv):
+    """The words agent-ro runs on a live host, or None if this is no such login."""
+    if _basename(argv[0]) != "agent-ssh" or _redirected():
+        return None
+    kind, _, remote = _login_target(_without_redirects(argv[1:]))
+    return remote if kind == "tier1" else None
+
+
+def _ask_tier1(detail):
+    if ASK_FOR_TIER1_READS:
+        _ask("tier1-read", detail)
+
+
+def _question_login(program, args):
+    if program == "agent-ssh":
+        kind, host, _ = _login_target(args)
+        if kind == "tier1" and not _redirected():
+            _ask_tier1(f"agent-ssh {host}")
+        elif kind != "sandbox":
+            _ask("live-login", f"agent-ssh {host}".strip())
+        elif _redirected():
+            _ask("live-login", f"agent-ssh {host} with {_redirected().group(1)} set")
+        return
+    if program == "rsync":
+        remote = next((arg for arg in args if re.match(r"[^/\s:=-][^/\s:=]*:|rsync://", arg)), None)
+        if remote:
+            _ask("live-login", f"rsync {remote}")
+        return
+    if program in ("ssh", "slogin"):
+        for token in itertools.takewhile(lambda arg: arg.startswith("-"), args):
+            if re.match(r"-[46AaCfgKkMNnqsTtvXxYy]*[VGQ]", token):
+                return  # prints a version or the configuration, and does not connect
+    _ask("live-login", " ".join([program, *args[:1]]))
+
+
+def _is_local_ansible(args):
+    """`ansible localhost ...` with nothing that could move it to another host."""
+    names, index = [], 0
+    while index < len(args):
+        token = args[index]
+        option, equals, value = token.partition("=")
+        if token.startswith("-"):
+            flag = token in ("-b", "--become", "-C", "--check", "-D", "--diff", "-o", "--one-line") or re.fullmatch("-v+", token)
+            if not flag and not equals:
+                index += 1
+                value = args[index] if index < len(args) else ""
+            if option in ("-i", "--inventory", "--inventory-file", "-l", "--limit") and value not in ("localhost", "localhost,"):
+                return False
+            if option in ("-c", "--connection") and value != "local":
+                return False
+            if not flag and option not in ("-i", "--inventory", "--inventory-file", "-l", "--limit", "-c", "--connection",
+                                           "-m", "--module-name", "-a", "--args", "-e", "--extra-vars"):
+                return False
+            if option in ("-e", "--extra-vars"):
+                text = _read_file(value[1:]) if value.startswith("@") else value
+                if _is_unclear(value) or text is None or "ansible_" in text:
+                    return False
+        else:
+            names.append(token)
+        index += 1
+    return names == ["localhost"]
+
+
+def _question_ansible(program, args):
+    options = list(itertools.takewhile(lambda arg: arg != "--", args))
+    if ANSIBLE_LOCAL_OPTIONS & set(options) or program == "ansible" and _is_local_ansible(options):
+        return
+    _ask("ansible-run", " ".join([program, *[arg for arg in args if not arg.startswith("-")][-1:]]))
+
+
+def _make_call(args):
+    """(options, targets, variables) of a make command line."""
+    options, targets, variables = [], [], []
+    index = 0
+    literal = False
+    while index < len(args):
+        token = args[index]
+        index += 1
+        if token == "--" and not literal:
+            literal = True
+        elif token.startswith("-") and len(token) > 1 and not literal:
+            name, equals, _ = token.partition("=")
+            if name in ("--directory", "--file", "--makefile", "--eval", "--include-dir", "--old-file", "--what-if",
+                        "--assume-new", "--assume-old", "--new-file") and not equals:
+                index += 1
+            elif re.fullmatch(r"-[A-Za-z]*[CfIEWo]", token):
+                index += 1
+            options.append(token)
+        elif re.match(r"[^\s=]+=", token):
+            variables.append(token)
+        else:
+            targets.append(token)
+    return options, targets, variables
+
+
+def _make_flag(options, letter, *names):
+    return any(option.partition("=")[0] in names or re.match(rf"-[A-DF-HJ-NP-VX-Za-eg-np-z]*{letter}", option)
+               for option in options)
+
+
+def _question_make(args, depth):
+    options, targets, variables = _make_call(args)
+    if _run.open_ended:
+        _ask("make-unclear", "make with targets from xargs")
+    if any(option.startswith(("--eval", "-E")) for option in options):
+        _ask("make-unclear", "make --eval runs rules that are not in the Makefile")
+    files = re.findall(r"(?:^|\s)(?:-f|--file|--makefile)[=\s]?(\S+)", " ".join(args))
+    if any(_basename(name) != "makefile" for name in files):
+        _ask("make-unclear", f"make with another file: {files[0]}")
+    for target in targets:
+        if _is_unclear(target):
+            _ask("make-unclear", f"make target {target}")
+
+    values = {token.partition("=")[0].rstrip(":?+"): token.partition("=")[2] for token in variables}
+    for name, value in values.items():
+        if name == "CMD" or name == "SANDBOX_ARGS" and set(targets) <= MAKE_LITERAL_ARGS_TARGETS:
+            continue
+        if name.endswith("!") or re.search(r"\$\(shell\b|`", value):
+            _ask("make-unclear", f"make variable {name} runs a command")
+        elif name == "PYTHON" and not re.fullmatch(r"(\S*/)?python[\d.]*", value) or name in (
+                "SHELL", ".SHELLFLAGS", "MAKEFLAGS", "MAKE", "PIP"):
+            _ask("make-unclear", f"make variable {name}={value}")
+        else:
+            decision = _inspect_embedded(value, depth + 1)
+            if decision:
+                _ask("make-unclear", f"make variable {name}: {decision.detail}")
+
+    # make -n prints the recipes and runs none.
+    if _make_flag(options, "n", "--dry-run", "--just-print", "--recon"):
+        return
+    for target in targets:
+        if target in MAKE_ASK_TARGETS:
+            _ask("make-live", f"make {target}")
+        elif target in MAKE_TIER1_TARGETS:
+            _ask_tier1(f"make {target}")
+        elif target not in MAKE_TIER2_TARGETS and MAKE_ASK_NAMES.search(target):
+            _ask("make-live", f"make {target} (by its name)")
+        elif target not in MAKE_TIER2_TARGETS and target != "tb" and _is_live_recipe(target, args):
+            _ask("make-live", f"make {target} (by its recipe)")
+    if set(targets) & (MAKE_TIER2_TARGETS | MAKE_TIER1_TARGETS):
+        _question_tier2_make(options, targets, values)
+
+
+def _is_live_recipe(target, args):
+    """Whether this repository's Makefile lets the target, or one it needs, reach a live host."""
+    place = next((args[index + 1] for index, arg in enumerate(args[:-1]) if arg in ("-C", "--directory")), ".")
+    text = _read_file(os.path.join(place, "Makefile"))
+    if text is None or "PRIVATE_INVENTORY" not in text:
+        return False
+    text = text.replace("\\\n", " ")
+    variables = dict(re.findall(r"(?m)^([A-Z_]+)\s*[:?]?=\s*(.*)$", text))
+    seen, waiting = set(), [target]
+    while waiting:
+        name = waiting.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for needs, recipe in re.findall(
+                rf"(?m)^(?:[^\s:#=]+ +)*{re.escape(name)}(?: +[^\s:=]+)*\s*:(?![=:])([^\n]*)\n((?:\t[^\n]*\n?)*)", text):
+            waiting += needs.split("#")[0].split()
+            for line in recipe.splitlines():
+                line = re.sub(r"\$[({]([A-Z_]+)[)}]", lambda match: match[0] + " " + variables.get(match[1], ""), line)
+                if not re.match(r"\s*@?(echo|printf)\b", line) and "--syntax-check" not in line and LIVE_RECIPE.search(line):
+                    return True
+    return False
+
+
+def _question_tier2_make(options, targets, values):
+    """Tier 1 and 2 targets run without a prompt, so nothing may ride along with them."""
+    extra = [target for target in targets if target not in MAKE_TIER2_TARGETS | MAKE_TIER1_TARGETS]
+    extra += [option for option in options
+              if not re.fullmatch(r"-[sk]+|-j\d*|--silent|--quiet|--no-print-directory|--keep-going", option)]
+    extra += [name for name in values if name not in MAKE_TIER2_VARIABLES | MAKE_TIER1_VARIABLES and not
+              (name in MAKE_TIER2_VALUES and re.fullmatch(MAKE_TIER2_VALUES[name], values[name])) and not
+              (name == "PYTHON" and re.fullmatch(r"python3?|(\S*/)?\.venv/bin/python3?", values[name]))]
+    if extra:
+        _ask("make-tier2-extra", f"make {targets[0]} together with {extra[0]}")
+    elif _redirected():
+        _ask("make-tier2-extra", f"make {targets[0]} with {_redirected().group(1)} set")
+    for name, value in values.items():
+        if "sandbox-converge" in targets and re.search(r"\{\{|\{%", value):
+            _ask("make-tier2-extra", "Ansible evaluates a template in an extra variable on this machine")
+        if name == "SANDBOX_ARGS" and set(targets) <= MAKE_LITERAL_ARGS_TARGETS:
+            continue  # scripts/sandbox reads it as text and refuses anything but sbx-* guests
+        if re.search(r"[;&|<>`\n\\()$]", value):
+            _ask("make-tier2-extra", f"{name} holds shell syntax or an unknown value")
+
+
+def _question_script(program, args):
+    """Scripts of this repository that use a live host or the operator's access."""
+    first = args[0] if args else ""
+    if program in ("terraform", "tofu", "bws") and any(_is_unclear(arg) for arg in args[:1]):
+        _ask("unclear-command", f"{program} {first}")
+    if {"-h", "--help"} & set(args):
+        return
+    if program == "agent-access-sudo" and first == "report":
+        _ask_tier1("agent-access-sudo report")
+    elif program in ("seed-agent-root-key.sh", "bootstrap-agent-jump-host.sh", "agent-access-sudo-grant.sh"):
+        _ask("access-script", program)
+    elif program == "agent-access-sudo" and first in ("grant", "revoke"):
+        _ask("access-script", f"{program} {first}")
+    elif program == "pve-read":
+        _ask_tier1("pve-read")
+    elif (program == "private-tf" and first in ("plan", "init")
+          or program == "ldap-ids" and first == "plan"
+          or program == "sandbox" and first in ("reset", "baseline", "host-key")
+          or program == "pve-template" and (first == "rollback" or first == "promote" and "--dry-run" not in args)
+          or program == "octodns" and "plan" in args[:2]
+          or program == "env-set" and "--dry-run" not in args):
+        _ask("live-script", f"{program} {first}".strip())
+    elif program == "octodns-sync":
+        _ask("live-script", program)
+
+
+def _question_program(program, args, depth, scanning=False):
+    """Record a question if this program, run with these arguments, needs the operator's yes."""
+    args = _without_redirects(args)
+    if scanning and not args:
+        return  # the last word of an unknown command is more likely a name
+    if program == "agent-ssh" or program == "rsync" or program in REMOTE_PROGRAMS:
+        _question_login(program, args)
+    elif program in ANSIBLE_PROGRAMS:
+        _question_ansible(program, args)
+    elif program in ("make", "gmake"):
+        _question_make(args, depth)
+    else:
+        _question_script(program, args)
+
+
+# --- Commands inside files and text ----------------------------------------------------
+
+def _read_file(name):
+    path = _directory(name)
+    try:
+        if path is None or _is_protected_path(path) or os.path.getsize(path) > MAX_SCRIPT_BYTES:
+            return None
+        return Path(path).read_text(errors="replace")
+    except (OSError, ValueError):
+        return None
+
+
+def _inspect_script(name, args, depth):
+    """Read a shell script that the command runs; whatever it would do becomes a question."""
+    if name in ("-", "/dev/stdin") or name.startswith("/dev/fd/"):
+        return
+    if _is_unclear(name) or "{}" in name:
+        _ask("unclear-command", f"cannot see which script runs: {name}")
+        return
+    if (name, *args) in _run.scripts:
+        return
+    _run.scripts.add((name, *args))
+    text = next((body for target, body in _run.written.items() if name in _expansions(target)), None)
+    if text is None:
+        text = _read_file(name)
+    if text is None:
+        if _run.text.count(_basename(name)) > 1:
+            _ask("unclear-command", f"cannot read the script {name}")
+        return
+    # $1 is this call's argument, unless a function or `shift` gives it another meaning.
+    simple = not re.search(r"\(\s*\)|\bfunction\b|\bshift\b|\bset\s+--", text)
+    outer = _run.values
+    _run.values = {name: values for name, values in outer.items() if not name.isdigit()}
+    if simple:
+        _run.values.update({str(position + 1): [value] for position, value in enumerate([*args, *[""] * 9][:9])})
+    _run.text += "\n" + text
+    try:
+        decision = _inspect_text(text, depth + 1)
+    except ValueError:
+        _question_text(text)
+        decision = _guarded_text(text)
+    _run.values.update({position: outer.get(position) for position in "123456789"})
+    if decision:
+        _ask("script", f"{_basename(name)} runs {decision.detail}")
+
+
+def _question_code(text):
+    match = CODE_RUNS.search(text)
+    if match:
+        _ask("code", "a script in another language runs " + re.sub(r"\s+", " ", match.group())[-60:])
+
+
+def _question_text(text):
+    match = LIVE_TEXT.search(text)
+    if match:
+        _ask("guarded-text", match.group())
+
+
+def _check_program(program, args, depth, scanning=False):
+    if program in ("terraform", "tofu"):
+        decision = _terraform_decision(args)
+        if decision:
+            return decision
+    if program == "private-tf" and args and args[0] == "apply":
+        return _deny("private-tf-apply", "private-tf apply")
+    if program == "sandbox-host-tf" and args and args[0] == "apply":
+        return _deny("sandbox-host-apply", "sandbox-host-tf apply")
+    if program in ("make", "gmake"):
+        targets = _make_targets(args)
+        for target in targets:
+            if target in MAKE_TIER3_TARGETS:
+                return _deny("make-tier3", f"make target {target}")
+        for arg in args:
+            if arg.startswith("SANDBOX_ARGS="):
+                text = arg.partition("=")[2]
+                if "sandbox-exec" in targets:
+                    text = text.split(" -- ")[0]  # the guest's own command follows
+                for word in text.split():
+                    if _is_protected_path(word.strip("'\"@")):
+                        return _deny("protected-path", word)
+        if "tb" in targets:
+            for arg in args:
+                if arg.startswith("CMD=") and arg[4:]:
+                    decision = _inspect_text(arg[4:], depth + 1)
+                    if decision:
+                        return decision
+    if program == "ldap-ids" and args[:1] == ["apply"]:
+        return _deny("ldap-ids-apply", "ldap-ids apply")
+    if program == "octodns":
+        octodns_args = args[1:] if args and args[0] == "--operator-env-loaded" else args
+        if (octodns_args and octodns_args[0] in ("apply", "force", "doit")) or "--doit" in octodns_args:
+            return _deny("octodns-doit", "octodns apply")
+    if program.startswith("octodns-") and "--doit" in args:
+        return _deny("octodns-doit", f"{program} --doit")
+    if program == "bws":
+        # Look past options and their values, such as `--access-token x`.
+        group = next((i for i, arg in enumerate(args) if arg in ("secret", "project")), len(args))
+        for arg in args[group + 1:]:
+            if arg in ("create", "edit", "delete"):
+                return _deny("bws-write", f"bws {args[group]} {arg}")
+    if program == "push-secrets-manager.py":
+        return _deny("secrets-push", "push-secrets-manager.py")
+    decision = None
+    if program == "git":
+        decision = _git_decision(args)
+    elif program == "gh":
+        decision = _gh_decision(args)
+    elif program in ("curl", "wget", "http", "https", "xh"):
+        decision = _http_decision(program, args)
+    if decision:
+        return decision
+    _question_program(program, args, depth, scanning)
+    return None
+
+
+def _strip_reserved_words(argv):
+    argv = list(argv)
+    if argv and argv[0] in ("for", "case"):
+        return []
+    while argv and argv[0] in SHELL_RESERVED_WORDS:
+        argv.pop(0)
+    return argv
+
+
+def _wrapped_command(argv):
+    program = _basename(argv[0])
+    if program in ("podman-compose", "docker-compose"):
+        program = "podman"
+        argv = ["podman", "compose", *argv[1:]]
+    if program in ("podman", "docker"):
+        index = _skip_options(
+            argv, 1, {"-c", "--context", "--config", "-H", "--host", "-l", "--log-level",
+                      "--connection", "--url", "--identity", "--storage-driver", "--root", "--runroot"},
+        )
+        if index < len(argv) and argv[index] == "compose":
+            index = _skip_options(
+                argv, index + 1,
+                {"-f", "--file", "-p", "--project-name", "--project-directory", "--profile",
+                 "--env-file", "--parallel", "--ansi", "--progress"},
+            )
+        elif index < len(argv) and argv[index] == "container":
+            index += 1
+        elif argv[index:index + 2] == ["machine", "ssh"]:
+            # The toolbox's own VM on this computer, so not a live host. What runs in it is inspected.
+            return " ".join(argv[index + 2:]) or None
+        if index >= len(argv) or argv[index] not in ("exec", "run"):
+            return None
+        operation = argv[index]
+        index += 1
+        valued = {
+            "-a", "--attach", "--add-host", "--annotation", "--arch", "--authfile",
+            "--blkio-weight", "--blkio-weight-device", "--cap-add", "--cap-drop", "--cgroup-conf",
+            "--cgroup-parent", "--cgroupns", "--cgroups", "--chrootdirs", "--cidfile", "-c",
+            "--cpu-shares", "--cpu-period", "--cpu-quota", "--cpus", "--cpuset-cpus",
+            "--cpuset-mems", "--creds", "--detach-keys", "--device", "--device-cgroup-rule",
+            "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops",
+            "--dns", "--dns-option", "--dns-search", "-e", "--env", "--env-file", "--env-merge",
+            "--entrypoint", "--expose", "--gidmap", "--gpus", "--group-add", "--group-entry",
+            "-h", "--hostname", "--health-cmd", "--health-interval", "--health-log-destination",
+            "--health-max-log-count", "--health-max-log-size", "--health-on-failure",
+            "--health-retries", "--health-start-interval", "--health-start-period",
+            "--health-startup-cmd", "--health-startup-interval", "--health-startup-retries",
+            "--health-startup-success", "--health-startup-timeout", "--health-timeout",
+            "--hosts-file", "--hostuser", "--image-volume", "--index", "--init-path",
+            "--ip", "--ip6", "--ipc", "--isolation", "-l", "--label", "--label-file",
+            "--log-driver", "--log-opt", "--mac-address", "-m", "--memory", "--memory-reservation",
+            "--memory-swap", "--memory-swappiness", "--mount", "--name", "--network",
+            "--network-alias", "--oom-score-adj", "--os", "--passwd-entry", "--personality",
+            "--pid", "--pids-limit", "--platform", "--pod", "--pod-id-file", "--preserve-fd",
+            "--preserve-fds", "-p", "--publish", "--pull", "--rdt-class", "--requires",
+            "--restart", "--retry", "--retry-delay", "--runtime", "--sdnotify", "--seccomp-policy",
+            "--secret", "--security-opt", "--shm-size", "--shm-size-systemd", "--stop-signal",
+            "--stop-timeout", "--subgidname", "--subuidname", "--sysctl", "--systemd",
+            "--timeout", "--tmpfs", "--tz", "--uidmap", "--ulimit", "--umask", "--unsetenv",
+            "-u", "--user", "--userns", "--uts", "--variant", "-v", "--volume",
+            "--volumes-from", "-w", "--workdir",
+        }
+        entrypoint = None
+        while index < len(argv):
+            token = argv[index]
+            if token == "--":
+                index += 1
+                break
+            if not token.startswith("-") or token == "-":
+                break
+            if token in valued:
+                if index + 1 >= len(argv):
+                    raise ParseError("missing wrapper option value")
+                if token == "--entrypoint":
+                    entrypoint = argv[index + 1]
+                index += 2
+            else:
+                if token.startswith("--entrypoint="):
+                    entrypoint = token.partition("=")[2]
+                index += 1
+        command = argv[index + 1:]
+        if operation == "run" and entrypoint:
+            command = [entrypoint, *command]
+        return shlex.join(command) if command else None
+
+    if program == "script":
+        index = 1
+        valued = {"-t", "-T", "-I", "-O", "-B", "-m", "--log-timing", "--log-in",
+                  "--log-out", "--log-io", "--logging-format", "--output-limit"}
+        while index < len(argv):
+            token = argv[index]
+            if token == "--":
+                index += 1
+                break
+            if not token.startswith("-") or token == "-":
+                break
+            if token == "--command" or re.fullmatch(r"-[A-Za-z]*c", token):
+                if index + 1 >= len(argv):
+                    raise ParseError("missing script command")
+                return argv[index + 1]
+            if token.startswith("--command="):
+                return token.partition("=")[2]
+            if token.startswith("-c") and not token.startswith("--"):
+                return token[2:]
+            index += 2 if token in valued else 1
+        command = argv[index + 1:]
+        return shlex.join(command) if command else None
+
+    if program == "uv":
+        valued = {
+            "--allow-insecure-host", "--cache-dir", "--color", "-C", "--config-setting",
+            "--config-settings-package", "--config-file", "--directory", "--project", "-p",
+            "--python", "--python-platform", "--index", "--default-index", "--extra-index-url",
+            "-i", "--index-url", "-f", "--find-links", "--index-strategy", "--keyring-provider",
+            "-P", "--upgrade-package", "--upgrade-group", "--resolution", "--prerelease",
+            "--prerelease-package", "--fork-strategy", "--exclude-newer", "--exclude-newer-package",
+            "--no-sources-package", "--reinstall-package", "--link-mode", "--no-build-isolation-package",
+            "--no-build-package", "--no-binary-package", "--refresh-package", "-w", "--with",
+            "--with-editable", "--with-requirements", "--env-file", "--package", "--group",
+            "--no-group", "--only-group", "--extra", "--no-extra", "--no-editable-package",
+        }
+        index = _skip_options(argv, 1, valued)
+        if index < len(argv) and argv[index] == "run":
+            index = _skip_options(argv, index + 1, valued)
+            return shlex.join(argv[index:]) if index < len(argv) else None
+        return None
+
+    if program == "ssh":
+        index = _skip_options(
+            argv, 1, {"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L",
+                      "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"},
+        )
+        return " ".join(argv[index + 1:]) if index + 1 < len(argv) else None
+    return None
+
+
+def _guarded_text(text):
+    words = re.split(r"[\s;&|()<>'\"`=]+", text)
+    protected = next((word for word in words if _is_protected_path(word)), None)
+    if protected:
+        return _deny("protected-path", protected)
+    match = GUARDED_TEXT.search(text.replace("\\\n", " "))
+    return _deny("guarded-text", match.group()) if match else None
+
+
+def _inspect_embedded(text, depth):
+    """Inspect text that another program may run; if it is not valid shell, search it."""
+    try:
+        return _inspect_text(text, depth)
+    except NestingError:
+        raise
+    except ValueError:
+        _question_text(text)
+        return _guarded_text(text)
+
+
+def _inspect_unknown(argv, depth):
+    """Any argument of an unknown program may start a command, or hold one as text."""
+    program = _basename(argv[0]) if argv else ""
+    code = CODE_PROGRAMS.fullmatch(program)
+    if code:
+        _question_code(" ".join(argv[1:]))
+        module = argv[argv.index("-m") + 1:] if "-m" in argv else []
+        if module and module[0].partition(".")[0] == "ansible" and not ANSIBLE_LOCAL_OPTIONS & set(module):
+            _ask("ansible-run", f"{program} -m {module[0]}")
+    with _Quiet(bool(code or _run.remote) or program in NAMES_ONLY):
+        for index, arg in enumerate(argv):
+            decision = _check_program(_basename(arg), argv[index + 1:], depth, scanning=True) if index else None
+            if not decision and re.search(r"\s", arg):
+                # Also covers --command='...', CMD='...' and -c'...'.
+                text = re.sub(r"^([\w.-]+=|-[A-Za-z])", "", arg)
+                _run.guessing += 1
+                decision = _inspect_embedded(text, depth + 1)
+                _run.guessing -= 1
+            if decision:
+                return decision
+    return None
+
+
+def _question_computed(token):
+    """The program's name is only known at run time."""
+    names = [first or second for first, second in SHELL_VARIABLE.findall(token)]
+    for name in names:
+        command = _run.substitutions.get(name)
+        if command is None:
+            command = " ".join(_run.sources.get(name, ()))
+            if not command:  # set outside this command
+                _ask("unclear-command", f"the program is computed: {token}")
+                return
+            if "${__sub" not in command and not re.search(r"\b(ssh|scp|sftp|rsync|agent-ssh|ansible|git|gh)\b", command):
+                continue
+            command = re.sub(r"\$\{(__sub\d+)\}", lambda match: _run.substitutions.get(match[1], ""), command)
+        found = re.fullmatch(r"\s*(?:command -v|which|type -p)\s+([\w.-]+)(\s.*)?", command)
+        if not found or found[1] in REMOTE_PROGRAMS | ANSIBLE_PROGRAMS | {"git", "gh", "make", "rsync"}:
+            _ask("unclear-command", f"the program is computed: {token}")
+            return
+    if not names and _is_unclear(token):
+        _ask("unclear-command", f"the program is computed: {token}")
+
+
+def _script_call(argv):
+    """The script that `bash FILE`, `source FILE` or `./FILE.sh` runs, and its arguments."""
+    program = _basename(argv[0])
+    if argv[0] in ("source", "."):
+        return _without_redirects(argv[1:])
+    if program in SHELLS:
+        index = _skip_options(argv, 1, {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+        words = _without_redirects(argv[index:])
+        stdin = [argv[i + 1] for i, token in enumerate(argv[:-1]) if token == "<"]
+        if "-s" in argv[1:index]:
+            return [*stdin[:1], *words] if stdin else []
+        return words or stdin[:1]
+    return _without_redirects(argv) if "/" in argv[0] and program.endswith((".sh", ".bash", ".zsh")) else []
+
+
+def _question_unknown_text(text):
+    """`bash -c "$x"` and `eval "$(...)"`, where the commands cannot be seen."""
+    names = [first or second for first, second in SHELL_VARIABLE.findall(text)]
+    if re.fullmatch(r"\s*\$\{?\w+\}?\s*", text) and names and not names[0].isdigit():
+        _ask("unclear-command", f"cannot see the commands in {text.strip()}")
+
+
+def _inspect_argv(argv, depth, feeds_shell=False):
+    words = _strip_reserved_words(argv)
+    argv = _unwrap(words)
+    if not argv:
+        return None
+    _run.open_ended = any(_basename(word) == "xargs" for word in words[:len(words) - len(argv)])
+
+    program = _basename(argv[0])
+    # A wrapper's own "$@" is inspected where the wrapper is called.
+    if _is_unclear(program) and program not in ("$@", "$*", "${@}") and not _run.guessing:
+        _question_computed(argv[0])
+    if program in ("cd", "pushd", "popd"):
+        names = [arg for arg in _without_redirects(argv[1:]) if not re.fullmatch(r"-[LPe@]+|--", arg)]
+        _run.directories.append(_directory(names[0]) if names and names[0] != "-" else None)
+    if program == "alias":
+        for arg in argv[1:]:
+            value = _unwrap(arg.partition("=")[2].split())
+            if value and _basename(value[0]) in REMOTE_PROGRAMS | ANSIBLE_PROGRAMS | {"agent-ssh", "git", "gh", "make"}:
+                _ask("unclear-command", f"alias {arg}")
+    if program in SHELLS and any(re.fullmatch(r"-[a-z]*n[a-z]*", arg)
+                                 for arg in itertools.takewhile(lambda arg: arg.startswith("-"), argv[1:])):
+        return None  # reads the script and runs nothing
+    script = None if _run.remote else _script_call(argv)
+    if script and not any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg) for arg in argv[1:] if arg.startswith("-")):
+        _inspect_script(script[0], script[1:], depth)
+    if program in SHELLS:
+        for index, token in enumerate(argv[1:], 1):
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token) and index + 1 < len(argv):
+                _question_unknown_text(argv[index + 1])
+                return (_inspect_text(argv[index + 1], depth + 1)
+                        or _inspect_unknown(["sh", *argv[index + 2:]], depth))
+            if token == "--command" and index + 1 < len(argv):
+                _question_unknown_text(argv[index + 1])
+                return (_inspect_text(argv[index + 1], depth + 1)
+                        or _inspect_unknown(["sh", *argv[index + 2:]], depth))
+            if token == "<<<" and index + 1 < len(argv):
+                return _inspect_text(" ".join(argv[index + 1:]), depth + 1)
+
+    if program == "eval":
+        text = " ".join(argv[1:])
+        _question_unknown_text(text)
+        source = re.sub(r"\$\{(__sub\d+)\}", lambda match: _run.substitutions.get(match[1], ""), text)
+        return _inspect_text(text, depth + 1) or _guarded_text(source)
+    if program == "toolbox":
+        return _inspect_text(shlex.join(argv[1:]), depth + 1) if len(argv) > 1 else None
+
+    if program == "find":
+        for index, token in enumerate(argv):
+            if token in ("-exec", "-execdir", "-ok", "-okdir"):
+                child = []
+                for arg in argv[index + 1:]:
+                    if arg in (";", "+"):
+                        break
+                    child.append(arg)
+                if child:
+                    decision = _inspect_text(shlex.join(child), depth + 1)
+                    if decision:
+                        return decision
+
+    if program == "watch":
+        index = _skip_options(
+            argv,
+            1,
+            {"-n", "--interval", "-d", "--differences", "-p", "--precise"},
+        )
+        command = argv[index:]
+        if command:
+            command_text = command[0] if len(command) == 1 else shlex.join(command)
+            decision = _inspect_text(command_text, depth + 1)
+            if decision:
+                return decision
+
+    for arg in argv[1:]:
+        if _is_protected_path(arg):
+            return _deny("protected-path", arg)
+
+    for candidate, candidate_args in _interpreter_programs(argv):
+        decision = _check_program(candidate, candidate_args, depth)
+        if decision:
+            return decision
+    if program in ("podman", "docker") and any("ssh://" in arg for arg in argv):
+        _ask("live-login", f"{program} on another host")
+
+    wrapped = _wrapped_command(argv)
+    if wrapped is not None:
+        decision = _inspect_embedded(wrapped, depth + 1)
+        return decision or (_guarded_text(wrapped) if feeds_shell else None)
+
+    if program in ("make", "gmake"):
+        return None
+    if program in TEXT_ONLY:
+        runs = TEXT_ONLY[program]
+        if feeds_shell or runs and any(re.search(runs, arg) for arg in argv[1:]):
+            _question_text(" ".join(argv[1:]))
+            return _guarded_text(" ".join(argv[1:]))
+        return None
+    remote = _tier1_command(argv)
+    if remote is not None:
+        with _Remote():
+            if "<" in argv[:-1] and any(_basename(word) in SHELLS for word in " ".join(remote).split()):
+                _inspect_script(argv[argv.index("<") + 1], [], depth)
+            return _inspect_embedded(" ".join(remote), depth + 1)
+    # What a sandbox guest runs is Tier 2: refusals still apply, questions do not.
+    with _Quiet(program == "sandbox" or _is_sandbox_login(argv)):
+        return _inspect_unknown(argv, depth)
+
+
+def _inspect_text(text, depth=0):
+    if depth > MAX_DEPTH:
+        raise NestingError("command nesting limit exceeded")
+    if not isinstance(text, str):
+        raise ParseError("command is not text")
+
+    clean, heredoc_bodies = _strip_heredocs(text)
+    clean = _decode_dollar_quotes(clean)
+    if depth == 0:  # here-documents that are only data set no variables
+        _run.text = "\n".join([clean, *(body for kind, body, _ in heredoc_bodies if kind == "shell")])
+    substitutions = _command_substitutions(clean)
+    commands = _commands_with_separators(_mask_substitutions(clean, substitutions))
+    _note_assignments(commands)
+    if depth == 0:
+        _note_function_arguments(commands)
+    for _, _, substitution in substitutions:
+        decision = _inspect_text(substitution, depth + 1)
+        if decision:
+            return decision
+    for kind, body, readers in heredoc_bodies:
+        if kind == "code":
+            _question_code(body)
+            continue
+        if kind == "expanded":
+            for substitution in _expanded_substitutions(body):
+                decision = _inspect_embedded(substitution, depth + 1)
+                if decision:
+                    return decision
+            continue
+        with _Quiet(bool(readers) and all(_is_sandbox_login(argv) for argv in readers)), \
+                _Remote(bool(readers) and all(_tier1_command(_unwrap(_strip_reserved_words(argv)) or [""]) is not None
+                                              for argv in readers)):
+            decision = _inspect_embedded(body, depth + 1)
+        if decision:
+            return decision
+    readers = [argv for argv, _ in commands if _reads_commands_from_stdin(argv)]
+    to_guest = bool(readers) and all(_is_sandbox_login(argv) for argv in readers)
+    for index, (argv, separator) in enumerate(commands):
+        if separator.strip("()") in ("|", "|&") and index + 1 < len(commands):
+            _question_pipe(argv, commands[index + 1][0])
+        for variant in _variants(argv):
+            with _Quiet(to_guest and _basename(argv[0]) in TEXT_ONLY):
+                decision = _inspect_argv(variant, depth, bool(readers))
+            if decision:
+                return decision
+    return None
+
+
+def _question_pipe(producer, reader):
+    """`something | bash`: the commands are only known if they are written out here."""
+    producer, shell = _unwrap(_strip_reserved_words(producer)), _unwrap(_strip_reserved_words(reader))
+    if not shell or not _reads_commands_from_stdin(reader) or _basename(shell[0]) in SSH_PROGRAMS:
+        return
+    if not producer or _basename(producer[0]) not in ("echo", "printf") or any(_is_unclear(arg) for arg in producer[1:]):
+        _ask("unclear-command", "commands piped into a shell: " + " ".join(producer[:2]))
+
+
+def decide(command, cwd=None):
+    global _run
+    _run = _Run(command, cwd or os.getcwd())
+    try:
+        return _inspect_text(command) or next(iter(_run.questions), None)
+    except Exception:
+        return _deny("parse", "could not parse the command; simplify it or run it yourself")
+
+
+def _parse_tool_args(value):
+    if isinstance(value, str):
+        value = json.loads(value)
+    return value if isinstance(value, dict) else {}
+
+
+def _file_decision(tool_name, args):
+    if tool_name not in FILE_TOOLS:
+        return None
+    for key in ("path", "file_path", "filePath", "uri"):
+        path = args.get(key)
+        if isinstance(path, str) and _is_protected_path(path):
+            return _deny("protected-path", path)
+    return None
+
+
+def _detect_format(payload):
+    if "hook_event_name" in payload and "tool_input" in payload:
+        return "claude"
+    if "toolName" in payload or "toolArgs" in payload:
+        return "copilot"
+    if "tool_name" in payload and "tool_input" in payload:
+        return "claude"
+    raise ParseError("unrecognized hook payload")
+
+
+def _working_directory(payload):
+    cwd = payload.get("cwd")
+    return cwd if isinstance(cwd, str) and cwd.startswith("/") else None
+
+
+def process_payload(payload, forced_format=None):
+    if not isinstance(payload, dict):
+        raise ParseError("hook payload is not an object")
+    format_name = forced_format or _detect_format(payload)
+    if format_name == "claude":
+        tool_name = payload.get("tool_name")
+        tool_input = payload.get("tool_input")
+        if isinstance(tool_name, str) and tool_name.lower() == "bash":
+            if not isinstance(tool_input, dict) or not isinstance(tool_input.get("command"), str):
+                keys = ", ".join(sorted(str(key) for key in payload))
+                return format_name, _deny("command-missing", f"command string missing (top-level keys: {keys})")
+            return format_name, decide(tool_input["command"], _working_directory(payload))
+        return format_name, _file_decision(tool_name, tool_input if isinstance(tool_input, dict) else {})
+
+    if format_name != "copilot":
+        raise ParseError("unsupported hook format")
+    tool_name = payload.get("toolName")
+    tool_args = _parse_tool_args(payload.get("toolArgs"))
+    normalized_name = tool_name.lower() if isinstance(tool_name, str) else ""
+    if normalized_name == "powershell":
+        return format_name, _deny("unsupported-shell", "not a supported shell in this repo")
+    if normalized_name in SHELL_TOOLS:
+        command = next((tool_args.get(key) for key in ("command", "cmd", "script")
+                        if isinstance(tool_args.get(key), str)), None)
+        if command is None:
+            keys = ", ".join(sorted(str(key) for key in payload))
+            return format_name, _deny("command-missing", f"command string missing (top-level keys: {keys})")
+        return format_name, decide(command, _working_directory(payload))
+    return format_name, _file_decision(tool_name, tool_args)
+
+
+def _reason(decision):
+    if decision.rule_id == "parse":
+        return "agent-guard: could not parse the command; simplify it or run it yourself"
+    reason = f"agent-guard: {decision.rule_id}: {decision.detail}"
+    if decision.rule_id in ("pr-merge", "push-main", "push-force"):
+        return reason + " (the operator merges; see docs/ai-pdlc-specification.md#hand-off)"
+    if decision.rule_id == "pr-not-draft":
+        return reason + (" (a new pull request starts as a draft on hold, until it has been read;"
+                         " see docs/ai-pdlc-specification.md#pull-requests)")
+    if decision.permission == "ask":
+        return reason + " (needs the operator's approval; see docs/access-specification.md#grants)"
+    if decision.rule_id not in ("unsupported-shell", "command-missing"):
+        reason += " (Tier 3; see docs/technical-specification.md#access-tiers)"
+    return reason
+
+
+def _emit(format_name, decision):
+    if not decision:
+        return
+    reason = _reason(decision)
+    if format_name == "copilot":
+        # A question becomes a refusal: Copilot's cloud agent has nobody to ask, and VS Code
+        # documents no pause for it. https://docs.github.com/en/copilot/reference/hooks-configuration
+        output = {"permissionDecision": "deny", "permissionDecisionReason": reason}
+    else:
+        output = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": decision.permission,
+                "permissionDecisionReason": reason,
+            }
+        }
+    print(json.dumps(output, separators=(",", ":")))
+
+
+def _log_payload(payload):
+    if not isinstance(payload, dict):
+        raise ParseError("hook payload is not an object")
+    args = payload.get("toolArgs", payload.get("tool_input", {}))
+    try:
+        args = _parse_tool_args(args)
+    except json.JSONDecodeError:
+        args = {}
+    entry = {
+        "toolName": payload.get("toolName", payload.get("tool_name")),
+        "toolArgsKeys": sorted(str(key) for key in args),
+    }
+    log_dir = Path.home() / ".copilot"
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(log_dir / "agent-guard.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(descriptor, "a", encoding="utf-8") as log:
+        log.write(json.dumps(entry, separators=(",", ":")) + "\n")
+
+
+def _arguments(argv):
+    format_name = None
+    log_only = False
+    index = 0
+    while index < len(argv):
+        if argv[index] == "--format":
+            index += 1
+            if index >= len(argv) or argv[index] not in ("claude", "copilot"):
+                raise ParseError("invalid format option")
+            format_name = argv[index]
+        elif argv[index] == "--log-only":
+            log_only = True
+        else:
+            raise ParseError("unknown command-line option")
+        index += 1
+    return format_name, log_only
+
+
+def main(argv=None):
+    forced_format = None
+    format_name = "claude"
+    command_line = sys.argv[1:] if argv is None else argv
+    log_only = "--log-only" in command_line
+    try:
+        forced_format, parsed_log_only = _arguments(command_line)
+        log_only = log_only or parsed_log_only
+        payload = json.load(sys.stdin)
+        format_name = forced_format or _detect_format(payload)
+        if log_only:
+            _log_payload(payload)
+            return 0
+        format_name, decision = process_payload(payload, forced_format)
+    except Exception:
+        if log_only:
+            return 0
+        decision = _deny("parse", "could not parse the command; simplify it or run it yourself")
+        format_name = forced_format or format_name
+    _emit(format_name, decision)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

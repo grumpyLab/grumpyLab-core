@@ -1,0 +1,62 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+'':
+  - ttl: 3600
+    type: NS
+    values: [ns1.lab.example.net., ns2.lab.example.net., ns3.lab.example.net.]
+app01:
+  ttl: 3600
+  type: A
+  value: 203.0.113.42
+bastion01:
+  ttl: 3600
+  type: A
+  value: 192.0.2.20
+infra01:
+  ttl: 3600
+  type: A
+  value: 192.0.2.53
+infra02:
+  ttl: 3600
+  type: A
+  value: 192.0.2.54
+node01:
+  ttl: 3600
+  type: A
+  value: 192.0.2.11
+node02:
+  ttl: 3600
+  type: A
+  value: 192.0.2.12
+node03:
+  ttl: 3600
+  type: A
+  value: 192.0.2.13
+ns1:
+  ttl: 3600
+  type: A
+  value: 192.0.2.31
+ns2:
+  ttl: 3600
+  type: A
+  value: 192.0.2.32
+ns3:
+  ttl: 3600
+  type: A
+  value: 198.51.100.53
+old-dns-a:
+  ttl: 3600
+  type: A
+  value: 192.0.2.31
+old-dns-b:
+  ttl: 3600
+  type: A
+  value: 192.0.2.32
+ldap01:
+  ttl: 3600
+  type: CNAME
+  value: infra01.lab.example.net.
+ldap02:
+  ttl: 3600
+  type: CNAME
+  value: infra02.lab.example.net.

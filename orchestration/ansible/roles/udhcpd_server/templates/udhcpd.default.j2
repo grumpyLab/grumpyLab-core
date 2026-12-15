@@ -1,0 +1,3 @@
+# Managed by Ansible
+DHCPD_ENABLED="{{ 'yes' if udhcpd_effective_config.enabled | bool else 'no' }}"
+DHCPD_OPTS="{{ udhcpd_effective_config.opts | default('-S') }}"

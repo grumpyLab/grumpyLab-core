@@ -1,0 +1,45 @@
+---
+# Sandbox only, on one guest of a pair: load an invented directory with
+# throwaway passwords, the way an export from the live directory is loaded.
+- name: Count the entries in the directory
+  ansible.builtin.shell:
+    cmd: "set -o pipefail; { slapcat -n 1 2>/dev/null || true; } | grep -c '^dn:' || true"
+    executable: /bin/bash
+  register: identity_server_entries
+  changed_when: false
+  check_mode: false  # read-only; must run in check mode too
+
+- name: Load the invented directory into the empty server
+  when: identity_server_entries.stdout | int == 0
+  block:
+    - name: Hash the throwaway passwords
+      ansible.builtin.command:
+        cmd: slappasswd -n -T /dev/stdin
+        stdin: "{{ item }}"
+        stdin_add_newline: false
+      loop:
+        - "{{ identity_server_admin_password }}"
+        - "{{ identity_server_reader_password }}"
+        - "{{ identity_server_bind_password }}"
+      register: identity_server_hashes
+      changed_when: false
+      no_log: true
+
+    - name: Write the invented directory
+      ansible.builtin.template:
+        src: identity-server-sandbox.ldif.j2
+        dest: /root/identity-server-sandbox.ldif
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+
+    - name: Load it
+      ansible.builtin.command: grumpylab-ldap-load /root/identity-server-sandbox.ldif
+      changed_when: true
+
+    - name: Remove the file
+      ansible.builtin.file:
+        path: /root/identity-server-sandbox.ldif
+        state: absent

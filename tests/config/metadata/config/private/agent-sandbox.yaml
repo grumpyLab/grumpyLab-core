@@ -1,0 +1,82 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml;
+# the host's VM ID is 1000 + the last number of its address.
+---
+outer:
+  target: node01
+  name: testbed01
+  fqdn: testbed01.lab.example.net
+  vmid: 1070
+  pool: agent-sandbox
+  image: pve-9
+  bootstrap_user: debian
+  sizing:
+    cores: 8
+    memory_mib: 12288
+    disk_gib: 100
+    storage: local-lvm
+  agent_rw_standing_sudo: true
+  lifetime:
+    warn_days: 25
+    max_days: 30
+  idle:
+    shutdown_minutes: 60
+    check_minutes: 5
+  network:
+    bridge: vmbr0
+    address: 192.0.2.70/24
+    gateway: 192.0.2.1
+    dns_servers:
+    - 192.0.2.53
+    - 192.0.2.54
+    search_domain: lab.example.net
+  firewall:
+    input_policy: DROP
+    output_policy: DROP
+    inbound_tcp_ports:
+    - 22
+    - 8006
+    outbound_internet:
+    - proto: tcp
+      dport: '80'
+    - proto: tcp
+      dport: '443'
+    - proto: udp
+      dport: '123'
+    blocked_destinations:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 100.64.0.0/10
+    - 169.254.0.0/16
+  baseline_snapshot: clean-baseline
+inner:
+  api_port: 8006
+  ca_file: metadata/config/private/proxmox/ca/sandbox.pem
+  storage: local
+  pool: sandbox
+  vmid_range:
+    start: 6000
+    end: 6999
+  nat:
+    bridge: vmbr10
+    cidr: 10.200.0.0/24
+    gateway: 10.200.0.1
+    dhcp_range:
+      start: 10.200.0.100
+      end: 10.200.0.199
+    static_range:
+      start: 10.200.0.10
+      end: 10.200.0.49
+  ttl:
+    default_hours: 8
+    max_hours: 72
+  quotas:
+    max_vms: 4
+    max_memory_mib: 8192
+    max_disk_gib: 64
+  guest:
+    user: agent
+    public_key_env: AGENT_RW_SSH_PUBLIC_KEY
+    default_image: debian-13
+  ssh_config: metadata/config/private/ssh/generated/sandbox.conf
+  known_hosts: metadata/config/private/ssh/generated/sandbox_known_hosts

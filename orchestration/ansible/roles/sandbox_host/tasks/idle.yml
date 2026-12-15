@@ -1,0 +1,57 @@
+---
+# Shut the host down when nobody uses it (docs/technical-specification.md#agent-sandbox).
+- name: Validate the idle settings
+  ansible.builtin.assert:
+    that:
+      - sandbox_host_idle.shutdown_minutes | int > 0
+      - sandbox_host_idle.check_minutes | int > 0
+      - sandbox_host_vmid_range.start | int > 0
+      - sandbox_host_vmid_range.end | int >= sandbox_host_vmid_range.start | int
+    fail_msg: Pass outer.idle and inner.vmid_range from agent-sandbox.yaml.
+
+- name: Ensure the settings directory exists
+  ansible.builtin.file:
+    path: /etc/grumpylab
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the idle settings
+  ansible.builtin.copy:
+    dest: /etc/grumpylab/sandbox-idle.json
+    content: "{{ _settings | to_nice_json(sort_keys=true) }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    _settings:
+      shutdown_minutes: "{{ sandbox_host_idle.shutdown_minutes | int }}"
+      vmid_start: "{{ sandbox_host_vmid_range.start | int }}"
+      vmid_end: "{{ sandbox_host_vmid_range.end | int }}"
+      leftover_hours: "{{ sandbox_host_leftover_hours | int }}"
+
+- name: Install the idle check
+  ansible.builtin.copy:
+    src: grumpylab-sandbox-idle
+    dest: /usr/local/sbin/grumpylab-sandbox-idle
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the idle check's units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [grumpylab-sandbox-idle.service, grumpylab-sandbox-idle.timer]
+  register: sandbox_host_idle_units
+
+- name: Start the idle check's timer
+  ansible.builtin.systemd_service:
+    name: grumpylab-sandbox-idle.timer
+    enabled: true
+    state: "{{ 'restarted' if sandbox_host_idle_units is changed else 'started' }}"
+    daemon_reload: "{{ sandbox_host_idle_units is changed }}"

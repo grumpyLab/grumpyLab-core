@@ -1,0 +1,92 @@
+# Test data: invented, written for the tests (core#10).
+---
+services:
+  status:
+    description: Public status landing page
+    exposure: public
+    protocol: https
+    dns:
+      public:
+        hostname: status
+        type: CNAME
+        value: ingress01.example.net.
+        proxied: true
+  ldap:
+    description: Directory
+    exposure: private
+    runtime: vm
+    owner: platform
+    fqdn: ldap01.lab.example.net
+    protocol: ldaps
+    health_check:
+      type: ldaps
+      target: ldaps://ldap01.lab.example.net
+    logging:
+      destination: journald
+    metrics:
+      path: none
+    backup:
+      posture: replica-and-daily-local-export
+    runbook: docs/runbooks/converge-identity-server.md
+    dns:
+      private:
+        hostname: ldap01
+        type: CNAME
+        value: infra01.lab.example.net.
+  grafana:
+    description: Monitoring dashboard
+    exposure: hybrid
+    protocol: https
+    dns:
+      public:
+        hostname: grafana
+        type: CNAME
+        value: monitor01.example.net.
+        proxied: true
+      private:
+        hostname: grafana
+        type: CNAME
+        value: ingress.lab.example.net.
+  argocd:
+    description: GitOps UI
+    exposure: private
+    runtime: kubernetes
+    owner: platform
+    fqdn: argocd.lab.example.net
+    health_check:
+      type: https
+      target: https://argocd.lab.example.net/healthz
+    logging:
+      destination: loki
+    metrics:
+      path: /metrics
+    backup:
+      posture: etcd-and-git-recovery
+    runbook: docs/technical-specification.md
+    dns:
+      private:
+        hostname: argocd
+        type: CNAME
+        value: ingress.lab.example.net.
+  whoami:
+    description: Example container
+    exposure: private
+    runtime: podman
+    owner: platform
+    fqdn: whoami.lab.example.net
+    health_check:
+      type: http
+      target: http://whoami.lab.example.net/health
+    logging:
+      destination: journald
+    metrics:
+      path: /metrics
+    backup:
+      posture: stateless-redeploy
+    runbook: docs/podman-vm-workflow.md
+    protocol: http
+    dns:
+      private:
+        hostname: whoami
+        type: A
+        value: 203.0.113.42

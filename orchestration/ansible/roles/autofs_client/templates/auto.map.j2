@@ -1,0 +1,8 @@
+# Managed by Ansible
+{% for item in autofs_mounts %}
+{% set host_allowed = item.hosts is not defined or inventory_hostname in item.hosts %}
+{% set group_allowed = item.groups is not defined or (item.groups | intersect(group_names) | length > 0) %}
+{% if host_allowed and group_allowed %}
+{{ item.mountpoint }} {{ item.options | default(autofs_default_options) }} {{ item.source }}
+{% endif %}
+{% endfor %}

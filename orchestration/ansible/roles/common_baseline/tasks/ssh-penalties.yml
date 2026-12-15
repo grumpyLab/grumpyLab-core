@@ -1,0 +1,26 @@
+---
+# OpenSSH 9.8 and later refuse a source for a while after failed logins
+# (PerSourcePenalties). Every agent login comes from a jump host, so a penalty
+# there locks out every agent: the jump hosts are exempt. An older sshd
+# doesn't know the setting and has no penalties, so it is left alone.
+- name: Ask sshd whether it has per-source penalties
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T, -C, "user=nobody,host=localhost,addr=127.0.0.1"]
+  register: common_baseline_sshd_settings
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: common_baseline_sshd_settings.rc != 0
+
+- name: Exempt the jump hosts from sshd's per-source penalties
+  ansible.builtin.copy:
+    dest: "{{ common_baseline_ssh_penalty_exempt_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (common_baseline): agents log in only from these.
+      PerSourcePenaltyExemptList {{ common_baseline_ssh_penalty_exempt | join(',') }}
+    # The file alone is a complete sshd configuration, so sshd can check it.
+    validate: /usr/sbin/sshd -t -f %s
+  when: "'persourcepenaltyexemptlist ' in common_baseline_sshd_settings.stdout"
+  notify: Reload sshd

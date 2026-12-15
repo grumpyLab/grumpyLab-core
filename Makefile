@@ -1,0 +1,860 @@
+SHELL := /bin/bash
+
+WORKDIR := $(CURDIR)
+VENVDIR ?= $(WORKDIR)/.venv
+REQUIREMENTS_TXT := requirements.txt services/dns/requirements.txt
+# Plan paths are relative to the private root (PRIVATE_TF_DIR) because private-tf uses Terraform -chdir.
+PRIVATE_TF_PLAN ?= private.tfplan
+# The configuration's inventory, through the grumpylab_config inventory plugin.
+PRIVATE_INVENTORY := orchestration/ansible/inventory.yml
+ANSIBLE_PLAYBOOK_DIR := orchestration/ansible/playbooks
+# Always this checkout's config (and so its roles): the toolbox exports
+# ANSIBLE_CONFIG for the main checkout, which from a git worktree would run the
+# main checkout's roles against the worktree's playbooks.
+override ANSIBLE_CONFIG := $(WORKDIR)/orchestration/ansible/ansible.cfg
+export ANSIBLE_CONFIG
+# The bootstrap toolbox image installs every Python dependency, so the toolbox
+# uses its own python3 and never the workspace .venv: that venv belongs to the
+# host and is built against the host's Python. Detected from the image's
+# GRUMPYLAB_TOOLBOX=1, or from the container runtime's marker file.
+GRUMPYLAB_TOOLBOX ?= $(if $(wildcard /run/.containerenv /.dockerenv),1)
+export GRUMPYLAB_TOOLBOX
+ifeq ($(GRUMPYLAB_TOOLBOX),1)
+PYTHON := python3
+PIP := python3 -m pip
+else
+PYTHON ?= $(VENV)/python
+PIP ?= $(VENV)/pip
+endif
+DNS_CONFIG = $(CONFIG_DIR)/services/dns/config.yaml
+# Cloud templates and the agent sandbox: everything else comes from
+# virtual-machines/templates/cloud-images.yaml and metadata/config/private/
+# (proxmox-templates.yaml, proxmox-access.yaml, agent-sandbox.yaml).
+TEMPLATE_TARGET ?=
+TEMPLATE_IMAGE ?=
+TEMPLATE_ARGS ?=
+TEMPLATE_FLAGS = $(if $(TEMPLATE_TARGET),--target $(TEMPLATE_TARGET)) $(foreach image,$(TEMPLATE_IMAGE),--image $(image)) $(TEMPLATE_ARGS)
+SANDBOX_ARGS ?=
+# Not exported, and said before the first $(shell): make would expand the value
+# to export it, and so run any $(shell ...) in a command meant for a guest.
+unexport SANDBOX_ARGS
+# The same for the texts of work-claim, work-block and work-release.
+unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR
+# The configuration tree (docs/data-specification.md#configuration-tree), asked
+# once and exported. Unset, it is this checkout. A wrong value stops make, and so
+# does an example for any goal not in OFFLINE_TARGETS: a new target counts as one
+# that reaches a live system until it is listed here.
+OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox tf-check \
+	test ansible-syntax ansible-lint yaml-lint secret-scan check bootstrap-order config-validate config-check dns-install \
+	venv show-venv clean-venv
+# Goals that need no installation's configuration: in a core alone they use its
+# test data, so `make help` works on a fresh clone. Every other goal stops there.
+NO_CONFIG_TARGETS := help venv show-venv clean-venv tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox \
+	tf-check test ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check check
+# make check, the validation gate, has its own lookup: the checkout's own
+# configuration, or the core's test data. It ignores GRUMPYLAB_CONFIG_DIR, so a
+# real configuration can't reach the log of a public core's CI. Its parts, run
+# alone, still follow the variable, so a configuration can validate its own roots.
+# With another goal next to it, the variable would decide after all: refused.
+ifneq ($(and $(filter check,$(MAKECMDGOALS)),$(filter-out check,$(MAKECMDGOALS)),$(filter-out undefined,$(origin GRUMPYLAB_CONFIG_DIR))),)
+$(error make check runs alone while GRUMPYLAB_CONFIG_DIR is set: it ignores the variable, another goal would not)
+endif
+GOALS := $(or $(MAKECMDGOALS),help)
+CONFIG_LOOKUP := $(if $(filter-out check,$(GOALS)),$(if $(filter-out $(NO_CONFIG_TARGETS),$(GOALS)),$(if \
+	$(filter-out $(OFFLINE_TARGETS),$(GOALS)),live-config-dir,config-dir),offline-config-dir),check-config-dir)
+CONFIG_DIR := $(shell $(if $(filter undefined,$(origin GRUMPYLAB_CONFIG_DIR)),,GRUMPYLAB_CONFIG_DIR='$(value GRUMPYLAB_CONFIG_DIR)') \
+	python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" $(CONFIG_LOOKUP))
+ifeq ($(CONFIG_DIR),)
+$(error The configuration lookup failed (see above); nothing falls back to another tree)
+endif
+override GRUMPYLAB_CONFIG_DIR := $(CONFIG_DIR)
+export GRUMPYLAB_CONFIG_DIR
+# yes in a checkout with an installation's configuration of its own, no in a core
+# alone (checkout_paths.own_configuration): only there may a check skip.
+OWN_CONFIGURATION := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" own-configuration)
+# This installation's own defaults, if it has any: a make file in the configuration
+# tree, read before the core's defaults (?=) below, so its values win over them and
+# the command line wins over both.
+-include $(CONFIG_DIR)/metadata/config/private/make-defaults.mk
+HOST_KEY_ARGS ?=
+# The Terraform roots are in the configuration tree; their modules stay in the
+# core, which each root finds through TF_VAR_core_dir, relative to the root
+# (docs/technical-specification.md#terraform-roots-and-modules).
+PRIVATE_TF_DIR := $(CONFIG_DIR)/iac/terraform/environments/private
+SANDBOX_TF_DIR := $(CONFIG_DIR)/iac/terraform/environments/agent-sandbox
+# terraform in the root $(1), with TF_VAR_core_dir; a failed lookup stops the recipe.
+tf_in_root = core_dir="$$(python3 scripts/checkout_paths.py core-dir-from '$(1)')" && \
+	TF_VAR_core_dir="$$core_dir" terraform -chdir='$(1)'
+PROXMOX_ACCESS_LIMIT ?=
+SANDBOX_CONNECT_USER ?=
+ANSIBLE_CHECK ?=
+ANSIBLE_CHECK_ARGS = $(if $(ANSIBLE_CHECK),--check --diff)
+AGENT_RW_PUBLIC_KEY_ENV = AGENT_RW_SSH_PUBLIC_KEY="$${AGENT_RW_SSH_PUBLIC_KEY:-$$(cat "$(AGENT_RW_SSH_PRIVATE_KEY_FILE).pub")}"
+ANSIBLE_LIMIT ?= podman_hosts
+PROXMOX_LIMIT ?=
+# localhost too: its play sets the checked connection to the nodes
+# (tasks/proxmox-agent-rw-connection.yml); without it the playbooks stop.
+PROXMOX_LIMIT_COMMA := ,
+PROXMOX_LIMIT_ARGS = $(if $(PROXMOX_LIMIT),--limit "localhost$(PROXMOX_LIMIT_COMMA)$(PROXMOX_LIMIT)")
+VM_LIMIT ?=
+VM_LIMIT_ARGS = $(if $(VM_LIMIT),--limit "$(VM_LIMIT)")
+# One DNS VM by name. Not --limit: the playbooks add the DNS VMs while they run,
+# after --limit has been applied.
+DNS_LIMIT ?=
+DNS_LIMIT_ARGS = $(if $(DNS_LIMIT),-e "dns_server_limit=$(DNS_LIMIT)")
+# One LDAP VM by name, for the same reason.
+LDAP_LIMIT ?=
+LDAP_LIMIT_ARGS = $(if $(LDAP_LIMIT),-e "identity_server_limit=$(LDAP_LIMIT)")
+AGENT_HOST_LIMIT ?=
+AGENT_HOST_LIMIT_ARGS = $(if $(AGENT_HOST_LIMIT),--limit "$(AGENT_HOST_LIMIT)")
+# main's commit on GitHub, for a run in the toolbox, which cannot ask GitHub.
+AGENT_HOST_MAIN ?=
+AGENT_HOST_MAIN_ARGS = $(if $(AGENT_HOST_MAIN),-e "agent_host_main=$(AGENT_HOST_MAIN)")
+# ansible.cfg does not check host keys; these runs accept only pinned ones.
+PINNED_PLAYBOOK = ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) \
+	--ssh-common-args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$(abspath $(AGENT_KNOWN_HOSTS)) -o GlobalKnownHostsFile=/dev/null"
+PODMAN_SERVICE ?= whoami
+# Agent keys live in the gitignored secrets/runtime; a git worktree always uses
+# the main checkout's (the rule is in scripts/checkout_paths.py).
+KEY_CHECKOUT := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" main-checkout "$(WORKDIR)")
+# The agent keys follow the configuration's checkout, like scripts/checkout_paths.py secrets-dir (Agent A, #309).
+AGENT_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
+AGENT_RO_SSH_PRIVATE_KEY_FILE ?= $(AGENT_KEY_DIR)/agent-ro.key
+AGENT_RW_SSH_PRIVATE_KEY_FILE ?= $(AGENT_KEY_DIR)/agent-rw.key
+# From the configuration tree: the first jump host and its address (agent-access.yaml),
+# and every standalone node's address (hosts/hypervisors/), read only when used.
+AGENT_ACCESS_JUMP ?= agent-rw@$(shell python3 scripts/agent_access_config.py jump-host)
+AGENT_ACCESS_JUMP_ADDRESS ?= $(shell python3 scripts/agent_access_config.py jump-address)
+AGENT_KNOWN_HOSTS ?= $(CONFIG_DIR)/metadata/config/private/ssh/known_hosts
+AGENT_ACCESS_SEED_HOSTS ?= $(shell python3 scripts/agent_access_config.py node-addresses)
+AGENT_ACCESS_LIMIT ?= proxmox
+AGENT_ACCESS_HOSTS ?=
+BASE_LIMIT ?=
+comma := ,
+AGENT_ACCESS_CONNECT_USER ?= root
+AGENT_SUDO_HOURS ?= 8
+BOOTSTRAP_COMPOSE_DIR := services/containers/bootstrap/podman-compose
+BOOTSTRAP_COMPOSE_FILE := $(BOOTSTRAP_COMPOSE_DIR)/compose.yaml
+# container_name in that file; scripts/toolbox uses the same name.
+TOOLBOX_CONTAINER := grumpylab-bootstrap-toolbox
+# The toolbox's minimum on macOS: what an agent VM guarantees
+# (hosts/agents/agent-vms.yaml).
+PODMAN_MACHINE_CPUS := 4
+PODMAN_MACHINE_MEMORY_MIB := 4096
+ROOT_ENV_FILE := $(WORKDIR)/.env
+ROOT_ENV_EXAMPLE := $(WORKDIR)/.env.example
+LEGACY_BOOTSTRAP_ENV_FILE := $(BOOTSTRAP_COMPOSE_DIR)/.env
+
+ANSIBLE_PRIVATE_KEY_ARG = --private-key "$${ANSIBLE_PRIVATE_KEY_FILE}"
+# A git worktree under .claude/worktrees has no .env (it is gitignored), so
+# recipes load the main checkout's. A worktree's own .env still wins. Found from the path, not git, so it also
+# works where the worktree's host gitdir is not visible.
+WORKTREE_MARKER := /.claude/worktrees/
+MAIN_CHECKOUT := $(if $(findstring $(WORKTREE_MARKER),$(WORKDIR)),$(firstword $(subst $(WORKTREE_MARKER), ,$(WORKDIR))))
+OPERATOR_ENV_FILE := $(if $(or $(wildcard $(ROOT_ENV_FILE)),$(if $(MAIN_CHECKOUT),,none)),$(ROOT_ENV_FILE),$(MAIN_CHECKOUT)/.env)
+GRUMPYLAB_ENV_FILE ?= $(OPERATOR_ENV_FILE)
+export GRUMPYLAB_ENV_FILE
+
+# Names that repeat per node (type first, node last): every node in the
+# caller's environment is kept, so a new node needs no change here.
+OPERATOR_ENV_PER_NODE := PROXMOX_API_URL_% AGENT_RO_TOKEN_ID_% AGENT_RO_TOKEN_SECRET_% \
+	HOST_KEY_READER_TOKEN_SECRET_% SANDBOX_OPERATOR_TOKEN_SECRET_% \
+	TEMPLATE_BUILDER_TOKEN_SECRET_% TERRAFORM_TOKEN_SECRET_%
+OPERATOR_ENV_VARS := CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN \
+	INTERNAL_DNS_HOST INTERNAL_DNS_PORT INTERNAL_DNS_KEY_NAME INTERNAL_DNS_KEY_SECRET INTERNAL_DNS_KEY_ALGORITHM \
+	TF_VAR_ssh_public_key \
+	OPNSENSE_API_URL OPNSENSE_API_KEY OPNSENSE_API_SECRET ARGOCD_SERVER ARGOCD_AUTH_TOKEN RD_URL RD_TOKEN \
+	GRUMPYLAB_KEY_DIR ANSIBLE_PRIVATE_KEY_FILE ANSIBLE_PRIVATE_KEY_B64 \
+	ANSIBLE_PUBLIC_KEY ANSIBLE_PUBLIC_KEY_FILE TEMPLATE_SSHKEY BWS_PROJECT_ID BWS_PROJECT_ID_AGENTS \
+	GRUMPYLAB_AGENT_SOURCE_CIDR AGENT_RO_SSH_USER AGENT_RO_SSH_PUBLIC_KEY AGENT_RO_SSH_PRIVATE_KEY_B64 \
+	AGENT_RW_SSH_USER AGENT_RW_SSH_PUBLIC_KEY AGENT_RW_SSH_PRIVATE_KEY_B64 AGENT_SSH_JUMP_HOST \
+	$(filter $(OPERATOR_ENV_PER_NODE),$(.VARIABLES)) \
+	SANDBOX_TOKEN_SECRET \
+	LDAP_URI LDAP_BASE_DN LDAP_BIND_METHOD LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD LDAP_READER_DN LDAP_READER_PASSWORD \
+	LDAP_BIND_DN LDAP_BIND_PASSWORD \
+	PROXMOX_BOOTSTRAP_SSH_USER PROXMOX_BOOTSTRAP_HOSTS
+
+define save_operator_environment
+ifneq ($$(filter environment environment override,$$(origin $(1))),)
+ifneq ($$(strip $$(value $(1))),)
+ifeq ($$(filter replace-me changeme you@example.com your-token-here replace-with-project-id,$$(strip $$(value $(1)))),)
+_operator_saved_$(1) := $$(value $(1))
+_operator_present_$(1) := yes
+endif
+endif
+endif
+endef
+$(foreach name,$(OPERATOR_ENV_VARS),$(eval $(call save_operator_environment,$(name))))
+define restore_operator_environment
+ifeq ($$(_operator_present_$(1)),yes)
+override $(1) := $$(value _operator_saved_$(1))
+endif
+endef
+$(foreach name,$(OPERATOR_ENV_VARS),$(eval $(call restore_operator_environment,$(name))))
+$(eval $(call save_operator_environment,BWS_ACCESS_TOKEN))
+$(eval $(call restore_operator_environment,BWS_ACCESS_TOKEN))
+
+# The secrets each target needs, other than the Proxmox tokens, which the tools
+# fetch themselves. Whatever neither the environment nor .env holds is fetched
+# from Secrets Manager with the read token before each recipe line
+# (scripts/operator_env.py, secrets/README.md#runtime-retrieval). KEY@FILEVAR:
+# only when the file in FILEVAR is missing. `private` keeps prerequisites from
+# inheriting them; make 3.81 (macOS) lacks it, so there the targets read .env only.
+ifeq ($(filter 3.80 3.81,$(MAKE_VERSION)),)
+ansible-keys-prepare: private export GRUMPYLAB_SECRETS = ANSIBLE_PRIVATE_KEY_B64@ANSIBLE_PRIVATE_KEY_FILE
+dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN
+dns-server-converge: private export GRUMPYLAB_SECRETS = INTERNAL_DNS_KEY_SECRET
+identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
+ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD
+ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
+	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
+ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY OPNSENSE_API_SECRET
+endif
+
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next check bws-push bws-push-force env-set dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check
+
+help:
+	@echo "Available targets:"
+	@echo "  make show-tree"
+	@echo "  make show-venv"
+	@echo "  make clean-venv"
+	@echo "  make check                 (all local validation gates; no live infrastructure)"
+	@echo "  make test"
+	@echo "  make tf-fmt"
+	@echo "  make tf-check              (tf-fmt-check + tf-validate-private + tf-validate-sandbox)"
+	@echo "  make ansible-syntax"
+	@echo "  make ansible-lint"
+	@echo "  make yaml-lint"
+	@echo "  make secret-scan"
+	@echo "  make publication-check       (every file has a side; lab values in public-side files only fall)"
+	@echo "  make work-next [WORK_ARGS='--who agent|operator --limit N --json | --ticket REPO#N']   (on the host: the next tickets, read-only through gh)"
+	@echo "  make work-claim|work-block|work-release TICKET=REPO#N [NEED_FILE=.ticket-text/NAME.txt | NEED='question' | BY=REPO#M] [NOTE_FILE=... | NOTE=...] [BRANCH=...]   (on the host: docs/work-priority.md)"
+	@echo "  make publication-list [PUBLICATION_ARGS=<path>...] | publication-baseline"
+	@echo "  make example-names           (write the page example-names.yaml names: which machine each example name stands for)"
+	@echo "  make tf-init-private"
+	@echo "  make tf-plan-private"
+	@echo "  make tf-apply-private"
+	@echo "  make ansible-ping-private"
+	@echo "  make base-converge BASE_LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3: the base of every host; managed_linux for all)"
+	@echo "  make vm-converge [VM_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3 on production VMs)"
+	@echo "  make ansible-check [VM_LIMIT=app01]   (VM and Podman baselines in check mode; Tier 1 live read, not in make check)"
+	@echo "  make proxmox-converge [PROXMOX_LIMIT=node01] [ANSIBLE_CHECK=1] | ansible-validate-proxmox [PROXMOX_LIMIT=...]"
+	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
+	@echo "  make podman-converge [ANSIBLE_LIMIT=app01]"
+	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
+	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
+	@echo "  make podman-logs PODMAN_SERVICE=whoami [ANSIBLE_LIMIT=app01]"
+	@echo "  make dns-server-converge [DNS_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the DNS VMs from dns-server.yaml)"
+	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
+	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
+	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
+	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
+	@echo "  make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]   (agent host checks)"
+	@echo "  make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem | agent-github-key-remove AGENT_VM=NAME   (operator)"
+	@echo "  make agent-secrets-token AGENT_VM=NAME   (operator; asks for the Bitwarden token)"
+	@echo "  make coordinator-github-check | coordinator-github-token   (the coordinator's GitHub App: its key works; a new token)"
+	@echo "  make agent-access-seed     (temporary root key on hypervisors via the jump host)"
+	@echo "  make agent-access-bootstrap [AGENT_ACCESS_LIMIT=node01] [AGENT_ACCESS_CONNECT_USER=agent-rw]"
+	@echo "  make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the agent accounts, on running VMs)"
+	@echo "  make agent-access-unseed   (remove the temporary root key)"
+	@echo "  make agent-access-sudo-grant AGENT_SUDO_HOSTS='HOST ...' HOURS=N [AGENT_SUDO_OPERATOR=NAME] [DRY_RUN=1]   (Tier 3; agent-rw sudo for 1-72 h: operator login on the nodes and jump host, Ansible on VMs)"
+	@echo "  make agent-access-sudo-revoke AGENT_SUDO_HOSTS='HOST ...' | agent-access-sudo-report [AGENT_SUDO_HOSTS='HOST ...']   (report: Tier 1)"
+	@echo "  make template-refresh [TEMPLATE_IMAGE=...] [TEMPLATE_TARGET=...|TEMPLATE_ARGS=--all-targets]   (build + test what changed)"
+	@echo "  make template-pending   (what template-promote would move) | template-promote (Tier 3, the whole batch)"
+	@echo "  make template-rollback TEMPLATE_IMAGE=debian-13 (Tier 3) | template-prune [TEMPLATE_ARGS=--dry-run]"
+	@echo "  make template-plan|template-build|template-test|template-list [TEMPLATE_IMAGE=debian-13] [TEMPLATE_TARGET=node01]"
+	@echo "  make template-replicate TEMPLATE_TARGET=<node> [TEMPLATE_IMAGE=<id>]   (Tier 2: copy the source's current template, boot-check, promote)"
+	@echo "  make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]   (Tier 3)"
+	@echo "  make sandbox-host-plan | sandbox-host-apply (Tier 3) [SANDBOX_HOST_REBUILD=1] | sandbox-host-converge [SANDBOX_CONNECT_USER=agent-rw]"
+	@echo "  make sandbox-host-check [SANDBOX_ARGS='--empty --boundary'] | sandbox-host-rebuild [SANDBOX_REBUILD_FROM=STEP] (the operator's, in a terminal)"
+	@echo "  make sandbox-host-patch-test [PATCH_TEST_ARGS=--urgent]   (Tier 2, weekly: update the sandbox host, check it, record the versions)"
+	@echo "  make sandbox-up SANDBOX_ARGS='NAME [--image I] [--ttl H]' | sandbox-down SANDBOX_ARGS='NAME'   (one session's guest)"
+	@echo "  make sandbox-exec SANDBOX_ARGS='sbx-NAME -- COMMAND' | sandbox-exec SANDBOX_ARGS='sbx-NAME --script FILE [-- ARGS]'"
+	@echo "  make sandbox-copy SANDBOX_ARGS='sbx-NAME push FILE GUEST_PATH' | SANDBOX_ARGS='sbx-NAME pull GUEST_PATH'"
+	@echo "  make sandbox-list | sandbox-create SANDBOX_ARGS='NAME [--ttl H]' | sandbox-extend | sandbox-destroy | sandbox-gc"
+	@echo "  make ldap-ids-plan | ldap-ids-apply LDAP_IDS_ARGS='--yes [--as admin]'   (match LDAP placeholder UIDs/GIDs to managed accounts)"
+	@echo "  make pve-host-key HOST_KEY_ARGS='app01.lab.example.net [--write]'   (pin a VM's SSH host key via the guest agent)"
+	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
+	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
+	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset (operator)"
+	@echo "  make bootstrap-preflight"
+	@echo "  make bootstrap-machine-up"
+	@echo "  make bootstrap-env-init"
+	@echo "  make bootstrap-compose-up"
+	@echo "  make bootstrap-quickstart"
+	@echo "  make bootstrap-recreate    (rebuild image and recreate toolbox container)"
+	@echo "  make bootstrap-order"
+	@echo "  make tb CMD='make check'   (run a command in the running toolbox)"
+	@echo "  make bws-push"
+	@echo "  make bws-push-force"
+	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...'   (operator .env changes; see scripts/env-set --help)"
+	@echo "  make dns-install"
+	@echo "  make config-validate"
+	@echo "  make dns-validate"
+	@echo "  make dns-plan"
+	@echo "  make dns-apply"
+	@echo "  make dns-force"
+	@echo "  make dns-migrate"
+
+show-tree:
+	@find . -maxdepth 5 | sort
+
+ansible-keys-prepare:
+	@set -euo pipefail; \
+	key_dir="$${GRUMPYLAB_KEY_DIR}"; \
+	if [[ "$$key_dir" != /* ]]; then key_dir="$(WORKDIR)/$$key_dir"; fi; \
+	resolved_key_dir="$$(cd "$$(dirname "$$key_dir")" && pwd)/$$(basename "$$key_dir")"; \
+	if [[ "$$resolved_key_dir" == "$$HOME" || "$$resolved_key_dir" == "$$HOME/"* || "$$resolved_key_dir" == "/root" || "$$resolved_key_dir" == "/root/"* ]]; then \
+		echo "Refusing to use home-directory key path: $$resolved_key_dir" >&2; exit 1; \
+	fi; \
+	mkdir -p "$$resolved_key_dir"; \
+	chmod 700 "$$resolved_key_dir"; \
+	private_key_file="$${ANSIBLE_PRIVATE_KEY_FILE}"; \
+	if [[ "$$private_key_file" != /* ]]; then private_key_file="$(WORKDIR)/$$private_key_file"; fi; \
+	public_key_file="$${ANSIBLE_PUBLIC_KEY_FILE}"; \
+	if [[ "$$public_key_file" != /* ]]; then public_key_file="$(WORKDIR)/$$public_key_file"; fi; \
+	if [[ ! -s "$$private_key_file" ]]; then \
+		if [[ -n "$${ANSIBLE_PRIVATE_KEY_B64:-}" ]]; then \
+			if printf '%s' "$${ANSIBLE_PRIVATE_KEY_B64}" | base64 --decode > "$$private_key_file" 2>/dev/null; then :; else printf '%s' "$${ANSIBLE_PRIVATE_KEY_B64}" | base64 -D > "$$private_key_file"; fi; \
+		else \
+			echo "Missing key material. Set ANSIBLE_PRIVATE_KEY_FILE or ANSIBLE_PRIVATE_KEY_B64." >&2; exit 1; \
+		fi; \
+	fi; \
+	chmod 600 "$$private_key_file"; \
+	if [[ ! -s "$$public_key_file" ]]; then \
+		if [[ -z "$${ANSIBLE_PUBLIC_KEY:-}" ]]; then \
+			echo "Missing ANSIBLE_PUBLIC_KEY and public key file not present: $$public_key_file" >&2; exit 1; \
+		fi; \
+		printf '%s\n' "$${ANSIBLE_PUBLIC_KEY}" > "$$public_key_file"; \
+	fi; \
+	chmod 644 "$$public_key_file"; \
+	if [[ -z "$${TF_VAR_ssh_public_key:-}" && -n "$${ANSIBLE_PUBLIC_KEY:-}" ]]; then \
+		echo "Notice: export TF_VAR_ssh_public_key from ANSIBLE_PUBLIC_KEY for Terraform workflows."; \
+	fi
+
+ansible-keys-check: ansible-keys-prepare
+	@set -euo pipefail; \
+	private_key_file="$${ANSIBLE_PRIVATE_KEY_FILE}"; \
+	if [[ "$$private_key_file" != /* ]]; then private_key_file="$(WORKDIR)/$$private_key_file"; fi; \
+	public_key_file="$${ANSIBLE_PUBLIC_KEY_FILE}"; \
+	if [[ "$$public_key_file" != /* ]]; then public_key_file="$(WORKDIR)/$$public_key_file"; fi; \
+	[[ -s "$$private_key_file" ]] || { echo "Missing private key file: $$private_key_file" >&2; exit 1; }; \
+	[[ -s "$$public_key_file" ]] || { echo "Missing public key file: $$public_key_file" >&2; exit 1; }; \
+	file_mode() { stat -c %a "$$1" 2>/dev/null || stat -f %Lp "$$1"; }; \
+	[[ "$$(file_mode "$$private_key_file")" == "600" ]] || { echo "Invalid private key mode: $$private_key_file" >&2; exit 1; }; \
+	[[ "$$(file_mode "$$public_key_file")" == "644" ]] || { echo "Invalid public key mode: $$public_key_file" >&2; exit 1; }; \
+	[[ -n "$${ANSIBLE_PRIVATE_KEY_FILE}" ]] || { echo "ANSIBLE_PRIVATE_KEY_FILE must be explicit." >&2; exit 1; }; \
+	[[ -n "$${TEMPLATE_SSHKEY}" ]] || { echo "TEMPLATE_SSHKEY must be explicit." >&2; exit 1; }
+
+# A worktree uses the main checkout's key files (see KEY_CHECKOUT); only there may they go.
+ansible-keys-clean:
+	@[[ -z "$(KEY_CHECKOUT)" ]] || { echo "Refusing in a worktree: the key files belong to the main checkout $(KEY_CHECKOUT); run make ansible-keys-clean there." >&2; exit 1; }
+	@rm -f "$${ANSIBLE_PRIVATE_KEY_FILE}" "$${ANSIBLE_PUBLIC_KEY_FILE}"
+
+tf-fmt:
+	terraform fmt -recursive iac/terraform/modules
+	terraform fmt -recursive '$(CONFIG_DIR)/iac/terraform/environments'
+
+tf-fmt-check:
+	terraform fmt -check -recursive iac/terraform/modules
+	terraform fmt -check -recursive '$(CONFIG_DIR)/iac/terraform/environments'
+
+tf-validate-private:
+	$(call tf_in_root,$(PRIVATE_TF_DIR)) init -backend=false -input=false -lockfile=readonly >/dev/null
+	$(call tf_in_root,$(PRIVATE_TF_DIR)) validate
+
+tf-validate-sandbox:
+	$(call tf_in_root,$(SANDBOX_TF_DIR)) init -backend=false -input=false -lockfile=readonly >/dev/null
+	$(call tf_in_root,$(SANDBOX_TF_DIR)) validate
+
+tf-check: tf-fmt-check tf-validate-private tf-validate-sandbox
+
+# Token from TERRAFORM_TOKEN_SECRET_<NODE>, TLS against the pinned node CA
+# (scripts/private-tf; settings in metadata/config/private/terraform-private.yaml).
+tf-init-private:
+	$(PYTHON) scripts/private-tf init
+
+tf-plan-private: venv
+	$(PYTHON) scripts/private-tf plan -out=$(PRIVATE_TF_PLAN)
+
+tf-apply-private: venv
+	$(PYTHON) scripts/private-tf apply $(PRIVATE_TF_PLAN)
+
+ansible-ping-private: ansible-keys-prepare
+	ansible all -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) -m ping
+
+# The base alone (docs/technical-specification.md#base-configuration), on one
+# host, a group, or managed_linux for all. Tier 3: run with ANSIBLE_CHECK=1 first.
+base-converge: ansible-keys-prepare
+	@[[ -n "$(BASE_LIMIT)" ]] || { echo "Usage: make base-converge BASE_LIMIT=<host, group, or managed_linux for all> [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
+		--limit "$(BASE_LIMIT)" -e base_serial=1 $(ANSIBLE_CHECK_ARGS)
+
+# The base on the cloud VMs. Tier 3 on production VMs: run with ANSIBLE_CHECK=1 first.
+vm-converge: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
+		-e base_hosts=cloud_vms $(VM_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Check mode (--check --diff) against the primary converge playbooks. A live read: Tier 3 until it connects as agent-ro (Tier 1 catalog in
+# docs/technical-specification.md). Not a validation gate and
+# not part of `make check`. converge-dns-server.yml is left out until the first
+# production DNS converge, because check mode can't model a first install; use
+# `make dns-server-converge ANSIBLE_CHECK=1` for the DNS servers.
+ansible-check: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
+		-e base_hosts=cloud_vms --check --diff $(VM_LIMIT_ARGS)
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-podman-host.yml \
+		--check --diff $(VM_LIMIT_ARGS)
+
+# Tier 3 on the production hypervisors: run with ANSIBLE_CHECK=1 first.
+# As the agent's read-write account through the jump host (tasks/proxmox-agent-rw-connection.yml):
+# each run needs an elevated-access grant on the nodes it converges.
+proxmox-converge:
+	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-proxmox-node.yml \
+		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+ansible-validate-proxmox:
+	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/validate-proxmox.yml \
+		$(PROXMOX_LIMIT_ARGS)
+
+# Read-only OPNsense API checks. Tier 1: a live
+# read with OPNSENSE_API_KEY / OPNSENSE_API_SECRET (a read-only API user). Runs on the
+# controller, so it needs no SSH key.
+.PHONY: ansible-validate-opnsense
+OPNSENSE_LIMIT ?=
+ansible-validate-opnsense:
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/validate-opnsense.yml \
+		$(if $(OPNSENSE_LIMIT),--limit "$(OPNSENSE_LIMIT)")
+
+podman-converge: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)"
+
+podman-deploy: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
+
+podman-validate: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
+
+podman-logs: ansible-keys-prepare
+	ansible -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) podman_hosts --limit "$(ANSIBLE_LIMIT)" -b -m ansible.builtin.command -a "journalctl -u $(PODMAN_SERVICE).service -n 100 --no-pager"
+
+# Private authoritative DNS servers from
+# metadata/config/private/dns-server.yaml; docs/runbooks/converge-dns-server.md.
+# Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
+# playbooks. The converge reads the update key from INTERNAL_DNS_KEY_*.
+.PHONY: dns-server-converge ansible-validate-dns
+dns-server-converge: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-dns-server.yml \
+		$(DNS_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Read-only checks on the DNS servers and their validation clients (uses become
+# on the servers).
+ansible-validate-dns: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/validate-dns-server.yml $(DNS_LIMIT_ARGS)
+
+# The ldap role of the same VMs (metadata/config/private/ldap/directory.yaml).
+# Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
+# playbooks.
+.PHONY: identity-server-converge ansible-validate-identity
+identity-server-converge: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-identity-server.yml \
+		$(LDAP_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Read-only checks on the LDAP servers (uses become on them).
+ansible-validate-identity: ansible-keys-prepare
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/validate-identity-server.yml $(LDAP_LIMIT_ARGS)
+
+# The hosts Claude Code sessions run on (metadata/config/private/agent-hosts.yaml);
+# docs/runbooks/converge-agent-host.md. Tier 3 (live host); sandbox guests use
+# `make sandbox-converge` with the same playbooks.
+.PHONY: agent-host-converge ansible-validate-agent-host
+agent-host-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-agent-host.yml \
+		$(AGENT_HOST_LIMIT_ARGS) $(AGENT_HOST_MAIN_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Read-only checks on the agent hosts (uses become on them).
+ansible-validate-agent-host: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-agent-host.yml $(AGENT_HOST_LIMIT_ARGS) $(AGENT_HOST_MAIN_ARGS)
+
+# The operator's: one agent host's GitHub App key, which only root on that host can read.
+# KEY_FILE lies in the checkout's gitignored secrets/runtime/, which the toolbox sees.
+.PHONY: agent-github-key agent-github-key-remove agent-secrets-token
+agent-github-key: ansible-keys-prepare
+	@[[ -n "$(AGENT_VM)" && -n "$(KEY_FILE)" ]] || { echo "Usage: make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/install-github-app-key.yml --limit "$(AGENT_VM)" -e github_key_file="$(abspath $(KEY_FILE))"
+
+agent-github-key-remove: ansible-keys-prepare
+	@[[ -n "$(AGENT_VM)" ]] || { echo "Usage: make agent-github-key-remove AGENT_VM=NAME" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/install-github-app-key.yml --limit "$(AGENT_VM)" -e github_key_action=remove
+
+# The operator's: one agent host's Bitwarden token, at a hidden prompt; agents never handle it.
+agent-secrets-token: ansible-keys-prepare
+	@[[ -n "$(AGENT_VM)" ]] || { echo "Usage: make agent-secrets-token AGENT_VM=NAME" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/install-agent-secrets-token.yml --limit "$(AGENT_VM)"
+
+# The coordinator's GitHub App (scripts/coordinator_github.py). Only these two read
+# its key, from the key folder. gh and Git in the coordinator's sessions call
+# coordinator-github-token through the toolbox when the token runs out.
+.PHONY: coordinator-github-token coordinator-github-check
+coordinator-github-token:
+	python3 scripts/coordinator_github.py mint
+
+coordinator-github-check:
+	python3 scripts/coordinator_github.py check
+
+agent-access-seed:
+	bash scripts/seed-agent-root-key.sh --key "$(AGENT_RW_SSH_PRIVATE_KEY_FILE)" --jump "$(AGENT_ACCESS_JUMP)" \
+		--known-hosts "$(AGENT_KNOWN_HOSTS)" \
+		--jump-address "$(AGENT_ACCESS_JUMP_ADDRESS)" $(foreach h,$(AGENT_ACCESS_SEED_HOSTS),--host $(h))
+
+agent-access-unseed:
+	bash scripts/seed-agent-root-key.sh --remove --key "$(AGENT_RW_SSH_PRIVATE_KEY_FILE)" --jump "$(AGENT_ACCESS_JUMP)" \
+		--known-hosts "$(AGENT_KNOWN_HOSTS)" \
+		--jump-address "$(AGENT_ACCESS_JUMP_ADDRESS)" $(foreach h,$(AGENT_ACCESS_SEED_HOSTS),--host $(h))
+
+agent-access-bootstrap:
+	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-agent-access.yml \
+		--limit "$(AGENT_ACCESS_LIMIT)" -e agent_access_connect_user=$(AGENT_ACCESS_CONNECT_USER) \
+		-e agent_sudo_hours=$(AGENT_SUDO_HOURS) $(AGENT_ACCESS_ARGS)
+
+# Only the agent accounts, on running VMs, as Ansible's login: for a VM built
+# before its converge created them, and for a key change. Tier 3; the Proxmox
+# nodes use agent-access-bootstrap.
+agent-access-converge: ansible-keys-prepare
+	@[[ -n "$(AGENT_ACCESS_HOSTS)" ]] || { echo "Usage: make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
+		--tags agent_accounts --limit "$(subst $(subst ,, ),$(comma),$(strip $(AGENT_ACCESS_HOSTS)))" -e base_serial=1 $(ANSIBLE_CHECK_ARGS)
+
+# Time-limited agent-rw sudo (Tier 3, each run approved): over the operator's
+# own login on the Proxmox nodes and the jump host, so a lapsed grant never
+# blocks its own renewal, and through Ansible on VMs. HOURS counts only on the
+# command line, never from the environment. Run on the operator's machine; the
+# script hands the VMs to the toolbox, where this prepares Ansible's key.
+AGENT_SUDO_FLAGS = --hosts "$(AGENT_SUDO_HOSTS)" $(if $(AGENT_SUDO_OPERATOR),--operator "$(AGENT_SUDO_OPERATOR)") $(if $(DRY_RUN),--dry-run)
+AGENT_SUDO_PREREQUISITES = $(if $(filter 1,$(GRUMPYLAB_TOOLBOX)),ansible-keys-prepare)
+
+agent-access-sudo-grant: $(AGENT_SUDO_PREREQUISITES)
+	python3 scripts/agent-access-sudo grant $(AGENT_SUDO_FLAGS) --hours "$(if $(filter command,$(origin HOURS)),$(HOURS))"
+
+agent-access-sudo-revoke: $(AGENT_SUDO_PREREQUISITES)
+	python3 scripts/agent-access-sudo revoke $(AGENT_SUDO_FLAGS)
+
+# When each host's grant ends: a Tier 1 read as agent-ro.
+agent-access-sudo-report:
+	python3 scripts/agent-access-sudo report --hosts "$(AGENT_SUDO_HOSTS)"
+
+template-refresh: venv
+	$(PYTHON) scripts/pve-template refresh $(TEMPLATE_FLAGS)
+
+# Read-only preview of template-promote (named so it does not match the
+# template-promote approval rule).
+template-pending: venv
+	$(PYTHON) scripts/pve-template promote --dry-run $(TEMPLATE_FLAGS)
+
+template-rollback: venv
+	$(PYTHON) scripts/pve-template rollback $(TEMPLATE_FLAGS)
+
+template-plan: venv
+	$(PYTHON) scripts/pve-template plan $(TEMPLATE_FLAGS)
+
+template-build: venv
+	$(PYTHON) scripts/pve-template build $(TEMPLATE_FLAGS)
+
+template-test: venv
+	$(PYTHON) scripts/pve-template test $(TEMPLATE_FLAGS)
+
+template-promote: venv
+	$(PYTHON) scripts/pve-template promote $(TEMPLATE_FLAGS)
+
+template-prune: venv
+	$(PYTHON) scripts/pve-template prune $(TEMPLATE_FLAGS)
+
+template-list: venv
+	$(PYTHON) scripts/pve-template list $(TEMPLATE_FLAGS)
+
+# Replicated targets (those with a source): copy the source's current
+# template by dump and restore; the source comes from proxmox-templates.yaml.
+template-replicate: venv
+	$(PYTHON) scripts/pve-template replicate $(TEMPLATE_FLAGS)
+
+# TLS is verified unless LDAP_IDS_TLS=--no-verify-tls, which an installation sets in its
+# make-defaults.mk only while its directory's certificate can't be verified.
+LDAP_IDS_TLS ?=
+
+ldap-ids-plan: venv
+	$(PYTHON) scripts/ldap-ids plan $(LDAP_IDS_TLS)
+
+ldap-ids-apply: venv
+	$(PYTHON) scripts/ldap-ids apply $(LDAP_IDS_TLS) $(LDAP_IDS_ARGS)
+
+pve-host-key: venv
+	@[[ -n "$(HOST_KEY_ARGS)" ]] || { echo "Usage: make pve-host-key HOST_KEY_ARGS='HOST [--write]' (see scripts/pve-host-key --help)" >&2; exit 1; }
+	$(PYTHON) scripts/pve-host-key $(HOST_KEY_ARGS)
+
+# Tier 1 Proxmox reads: one API GET as the node's agent-ro token (PVEAuditor).
+pve-read: venv
+	@[[ -n "$(PVE_READ_ARGS)" ]] || { echo "Usage: make pve-read PVE_READ_ARGS='NODE /api/path [--param K=V]' (see scripts/pve-read --help)" >&2; exit 1; }
+	$(PYTHON) scripts/pve-read $(PVE_READ_ARGS)
+
+proxmox-access-bootstrap:
+	@[[ -n "$(PROXMOX_ACCESS_LIMIT)" ]] || { echo "Usage: make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-proxmox-access.yml \
+		--limit "$(PROXMOX_ACCESS_LIMIT)" $(ANSIBLE_CHECK_ARGS)
+
+# SANDBOX_ARGS goes to scripts/sandbox through the environment as literal text,
+# so neither make nor a local shell expands it; in `sandbox-exec`, everything
+# after ` -- ` is read by the guest's shell only.
+SANDBOX_TARGETS := list gc ssh-config host-check reset host-key baseline create extend destroy converge up down exec copy
+$(SANDBOX_TARGETS:%=sandbox-%): export SANDBOX_ARGV := $(value SANDBOX_ARGS)
+
+sandbox-list sandbox-gc sandbox-ssh-config sandbox-host-check sandbox-reset sandbox-host-key sandbox-baseline: venv
+	@$(PYTHON) scripts/sandbox args-from-env $(patsubst sandbox-%,%,$@)
+
+sandbox-create sandbox-extend sandbox-destroy: venv
+	@[[ -n "$$SANDBOX_ARGV" ]] || { echo "Usage: make $@ SANDBOX_ARGS='...' (see scripts/sandbox --help)" >&2; exit 1; }
+	@$(AGENT_RW_PUBLIC_KEY_ENV) $(PYTHON) scripts/sandbox args-from-env $(patsubst sandbox-%,%,$@)
+
+# Tier 2: one playbook against one sandbox guest (sbx-* in the generated SSH
+# config, address inside the nested NAT subnet); scripts/sandbox refuses the rest.
+sandbox-converge: venv
+	@[[ -n "$$SANDBOX_ARGV" ]] || { echo "Usage: make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'" >&2; exit 1; }
+	@$(PYTHON) scripts/sandbox args-from-env converge
+
+# Tier 2, unattended: one session's guest from start to end.
+sandbox-up: venv
+	@$(AGENT_RW_PUBLIC_KEY_ENV) $(PYTHON) scripts/sandbox args-from-env up
+
+sandbox-down sandbox-exec sandbox-copy: venv
+	@$(PYTHON) scripts/sandbox args-from-env $(patsubst sandbox-%,%,$@)
+
+sandbox-host-init:
+	$(PYTHON) scripts/sandbox-host-tf init
+
+sandbox-host-plan: venv
+	$(AGENT_RW_PUBLIC_KEY_ENV) $(PYTHON) scripts/sandbox-host-tf plan $(if $(SANDBOX_HOST_REBUILD),--rebuild)
+
+sandbox-host-apply: venv
+	$(AGENT_RW_PUBLIC_KEY_ENV) $(PYTHON) scripts/sandbox-host-tf apply $(if $(SANDBOX_HOST_REBUILD),--rebuild)
+
+# The rebuild's steps in order, in the main checkout on the host, not in the
+# toolbox. It stops at the operator's steps unless it runs in a terminal.
+SANDBOX_REBUILD_FROM ?=
+sandbox-host-rebuild:
+	@python3 scripts/sandbox-rebuild $(if $(SANDBOX_REBUILD_FROM),--from "$(SANDBOX_REBUILD_FROM)")
+
+# Updates and reboots the sandbox host; docs/runbooks/test-proxmox-patches.md.
+sandbox-host-patch-test: venv
+	@$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	$(PYTHON) scripts/sandbox-patch-test $(PATCH_TEST_ARGS)
+
+sandbox-host-converge:
+	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-sandbox-host.yml \
+		$(if $(SANDBOX_CONNECT_USER),-e sandbox_connect_user=$(SANDBOX_CONNECT_USER)) \
+		$(if $(SANDBOX_NEW_TOKEN),-e proxmox_access_stored_secrets=false) \
+		-e agent_sudo_hours=$(AGENT_SUDO_HOURS) $(ANSIBLE_CHECK_ARGS)
+
+# On macOS `podman compose` fails while the Podman machine is stopped (podman
+# 6.2.1), also with a provider installed. Preflight then leaves this check to
+# bootstrap-machine-up, which makes it once the machine runs.
+COMPOSE_PROVIDER_CHECK = podman compose version >/dev/null 2>&1 || \
+	{ echo "Podman compose provider is unavailable. Install podman-compose or Docker Compose plugin." >&2; exit 1; }
+
+bootstrap-preflight:
+	@command -v podman >/dev/null 2>&1 || { echo "Podman is not installed or not in PATH." >&2; exit 1; }
+	@if [[ "$$(uname -s)" == Darwin ]]; then \
+		memory="$$(podman machine inspect --format '{{.Resources.Memory}}' 2>/dev/null)" || \
+			{ echo "Podman machine is not initialized. Run: podman machine init --cpus $(PODMAN_MACHINE_CPUS) --memory $(PODMAN_MACHINE_MEMORY_MIB)" >&2; exit 1; }; \
+		if (( memory < $(PODMAN_MACHINE_MEMORY_MIB) )); then \
+			echo "Warning: the Podman machine has $$memory MiB of memory; the toolbox needs $(PODMAN_MACHINE_MEMORY_MIB) MiB." >&2; \
+			echo "To resize it (this stops every container on it): podman machine stop && podman machine set --cpus $(PODMAN_MACHINE_CPUS) --memory $(PODMAN_MACHINE_MEMORY_MIB) && podman machine start" >&2; \
+		fi; \
+	fi
+	@if [[ "$$(uname -s)" == Darwin && "$$(podman machine inspect --format '{{.State}}' 2>/dev/null)" != running ]]; then \
+		echo "The Podman machine is not running; make bootstrap-machine-up starts it and then checks the compose provider."; \
+	else \
+		$(COMPOSE_PROVIDER_CHECK); \
+	fi
+	@[[ -f "$(ROOT_ENV_EXAMPLE)" ]] || { echo "Missing required env template: $(ROOT_ENV_EXAMPLE)" >&2; exit 1; }
+	@[[ -f "$(BOOTSTRAP_COMPOSE_FILE)" ]] || { echo "Missing compose file: $(BOOTSTRAP_COMPOSE_FILE)" >&2; exit 1; }
+	@if [[ -f "$(LEGACY_BOOTSTRAP_ENV_FILE)" ]]; then \
+		echo "Notice: legacy toolbox-local .env is ignored. Use $(ROOT_ENV_FILE) as the canonical env file."; \
+	fi
+	@echo "Bootstrap preflight passed."
+
+bootstrap-machine-up: bootstrap-preflight
+	@if [[ "$$(uname -s)" == Darwin ]]; then podman machine start >/dev/null 2>&1 || true; fi
+	@podman info >/dev/null 2>&1 || { echo "Podman is not ready. Check 'podman info' (on macOS, 'podman machine list' too) and retry." >&2; exit 1; }
+	@$(COMPOSE_PROVIDER_CHECK)
+	@echo "Podman is ready."
+
+bootstrap-env-init: bootstrap-preflight
+	@if [[ -f "$(ROOT_ENV_FILE)" ]]; then \
+		echo "Skipping env init: $(ROOT_ENV_FILE) already exists."; \
+	else \
+		(umask 077; cp "$(ROOT_ENV_EXAMPLE)" "$(ROOT_ENV_FILE)"); \
+		echo "Created $(ROOT_ENV_FILE) from $(ROOT_ENV_EXAMPLE)."; \
+	fi
+	@echo "See secrets/README.md for Secrets Manager setup and retrieval."
+
+# Build and start as two steps: podman-compose's `up --build` exits 0 when the
+# build fails. A failed build stops here, and so does a container that is not running.
+bootstrap-compose-up: bootstrap-machine-up bootstrap-env-init
+	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose build
+	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose up -d
+	@[[ "$$(podman inspect --format '{{.State.Running}}' $(TOOLBOX_CONTAINER) 2>/dev/null)" == true ]] || \
+		{ echo "The toolbox container $(TOOLBOX_CONTAINER) is not running; see the output above." >&2; exit 1; }
+	@echo "Toolbox started. Verify with: cd $(BOOTSTRAP_COMPOSE_DIR) && podman compose ps"
+
+bootstrap-quickstart: bootstrap-compose-up
+	@echo "Bootstrap quick start complete."
+
+bootstrap-recreate: bootstrap-machine-up bootstrap-env-init
+	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose build && podman compose up -d --force-recreate
+	@echo "Toolbox rebuilt and recreated."
+
+tb:
+	@[[ -n "$(CMD)" ]] || { echo "Usage: make tb CMD='<command>'" >&2; exit 1; }
+	@scripts/toolbox $(CMD)
+
+# The unit tests, one module per CPU (scripts/run-tests.py).
+test:
+	python3 scripts/run-tests.py
+
+# All playbooks in one Ansible start; an error names its playbook.
+ansible-syntax:
+	@ansible-playbook -i $(PRIVATE_INVENTORY) --syntax-check $(ANSIBLE_PLAYBOOK_DIR)/*.yml >/dev/null
+	@echo "syntax ok: $(words $(wildcard $(ANSIBLE_PLAYBOOK_DIR)/*.yml)) playbooks in $(ANSIBLE_PLAYBOOK_DIR)"
+
+ansible-lint:
+	cd orchestration/ansible && ansible-lint --offline playbooks roles
+
+yaml-lint:
+	yamllint .
+
+secret-scan:
+	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$(WORKDIR)" \
+		gitleaks git --config .gitleaks.toml --redact=100 --no-banner .
+
+# The split's publication check (docs/data-specification.md#publication): sides of
+# every file, and the lab-value scan against its baseline. The values come from the
+# private configuration at run time.
+publication-check:
+ifeq ($(OWN_CONFIGURATION),no)
+	@echo "publication-check: skipped in a core without a configuration of its own; the configuration's checkout runs it."
+else
+	python3 scripts/publication_check.py check
+endif
+
+publication-list:
+	python3 scripts/publication_check.py list $(PUBLICATION_ARGS)
+
+publication-baseline:
+	python3 scripts/publication_check.py baseline
+
+# The core's documents name an invented lab (docs/example-lab.yaml). This lab's
+# configuration says which of its machines each example name stands for; the
+# page is generated from it, and the check fails while the two differ.
+EXAMPLE_NAMES_CONFIG ?= metadata/config/private/example-names.yaml
+
+example-names:
+	python3 scripts/example_names.py write $(EXAMPLE_NAMES_CONFIG)
+
+example-names-check:
+	python3 scripts/example_names.py check docs/example-lab.yaml
+ifeq ($(OWN_CONFIGURATION),no)
+	@echo "example-names-check: $(EXAMPLE_NAMES_CONFIG) skipped in a core without a configuration of its own."
+else
+	python3 scripts/example_names.py check $(EXAMPLE_NAMES_CONFIG)
+endif
+
+# The next tickets to pull (docs/work-priority.md). Reads the GitHub Project through
+# gh, so it runs on the host: WORK_ARGS='--who agent --limit 5 --json' or '--ticket REPO#N'.
+work-next: venv
+	@$(PYTHON) scripts/work_next.py $(WORK_ARGS)
+
+# Claim, block or release one ticket (docs/work-priority.md#pulling-a-ticket): the
+# only commands that write to the Project. On the host too. The texts go through
+# the environment as they are, like SANDBOX_ARGS.
+.PHONY: work-claim work-block work-release
+work-claim work-block work-release: export WORK_TICKET := $(value TICKET)
+work-claim work-block work-release: export WORK_NEED := $(value NEED)
+work-claim work-block work-release: export WORK_NEED_FILE := $(value NEED_FILE)
+work-claim work-block work-release: export WORK_FOR := $(value FOR)
+work-claim work-block work-release: export WORK_BY := $(value BY)
+work-claim work-block work-release: export WORK_BRANCH := $(value BRANCH)
+work-claim work-block work-release: export WORK_NOTE := $(value NOTE)
+work-claim work-block work-release: export WORK_NOTE_FILE := $(value NOTE_FILE)
+work-claim work-block work-release: export WORK_OPERATOR := $(value OPERATOR)
+work-claim work-block work-release: venv
+	@$(PYTHON) scripts/work_ticket.py $(patsubst work-%,%,$@)
+
+check: test tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check
+	@echo "All local validation gates passed."
+	@$(PYTHON) scripts/agent-key-expiry
+
+bootstrap-order:
+	@cat docs/bootstrap-order.md
+
+bws-push: venv
+	$(PYTHON) scripts/push-secrets-manager.py --env-file $(ROOT_ENV_FILE)
+
+bws-push-force: venv
+	$(PYTHON) scripts/push-secrets-manager.py --env-file $(ROOT_ENV_FILE) --force
+
+# Operator changes to the root .env: backup first, names only, hidden token
+# prompt, safe to re-run (docs/technical-specification.md#secrets-manager-integration).
+env-set: venv
+	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...' (see scripts/env-set --help)" >&2; exit 1; }
+	$(PYTHON) scripts/env-set --env-file "$(GRUMPYLAB_ENV_FILE)" $(ENV_SET_ARGS)
+
+dns-install: venv
+	@echo "Python dependencies ready ($(PYTHON))"
+
+# The configuration tree against the core's layout list (metadata/configuration-layout.tsv):
+# a required path missing, or a file the list doesn't know, is refused.
+# The layout, then the tests that check an installation's own values (tests/configuration.py):
+# they run on the configuration checked and must all run there; an example skips them.
+config-check:
+	python3 scripts/config_check.py
+	python3 tests/configuration.py real-checks
+
+config-validate: dns-install
+	$(PYTHON) scripts/validate-config.py
+
+dns-validate: config-validate
+	./scripts/octodns validate $(DNS_CONFIG)
+
+dns-plan: dns-validate
+	./scripts/octodns plan $(DNS_CONFIG)
+
+dns-apply: dns-validate
+	./scripts/octodns apply $(DNS_CONFIG)
+
+dns-force: dns-validate
+	./scripts/octodns force $(DNS_CONFIG)
+
+dns-migrate: dns-install
+	./scripts/dns-migrate.sh $(DNS_CONFIG) $(CONFIG_DIR)/services/dns/zones
+
+ifeq ($(GRUMPYLAB_TOOLBOX),1)
+.PHONY: venv show-venv clean-venv
+venv:
+	@$(PYTHON) -c "import yaml, dns, natsort, octodns, octodns_cloudflare, octodns_bind, bitwarden_sdk" || \
+		{ echo "The toolbox image lacks Python dependencies; run make bootstrap-recreate" >&2; exit 1; }
+
+show-venv:
+	@$(PYTHON) -V
+	@echo "venv: none (the toolbox uses the image's Python)"
+
+clean-venv:
+	@echo "No venv in the toolbox; the workspace .venv belongs to the host and is left alone."
+else
+include Makefile.venv
+endif
+
+SHELL := $(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/make-env-shell

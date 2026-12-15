@@ -1,0 +1,24 @@
+---
+# Converge a nested Proxmox VE sandbox host cloned from the pve-9 template.
+# All values come from metadata/config/private/agent-sandbox.yaml (passed by
+# converge-sandbox-host.yml).
+sandbox_host_name: ""
+sandbox_host_fqdn: ""
+# Bare IPv4 address of the host on the outer network.
+sandbox_host_address: ""
+# inner.nat from agent-sandbox.yaml.
+sandbox_host_nat: {}
+# Upstream resolvers for guests (outer.network.dns_servers).
+sandbox_host_upstream_dns: []
+# Public name that must resolve before package installs (the Debian mirror).
+sandbox_host_dns_check_name: deb.debian.org
+# Controller path of the pinned API CA certificate for this host.
+sandbox_host_ca_pin: ""
+# outer.idle and inner.vmid_range from agent-sandbox.yaml.
+sandbox_host_idle: {}
+sandbox_host_vmid_range: {}
+# Another VM that has run this long is a leftover, not a template job
+# (stale_vm_hours in proxmox-templates.yaml).
+sandbox_host_leftover_hours: 6
+# Account with sudo for the life of the host; empty for none.
+sandbox_host_standing_sudo_user: ""

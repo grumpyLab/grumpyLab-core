@@ -1,0 +1,24 @@
+---
+# One agent account per role application. Playbooks use the agent_accounts role,
+# which applies this one to every account.
+agent_access_user: ""
+# ro: never has sudo. rw: may receive a time-boxed sudo grant.
+agent_access_role: ""
+# Must match the LDAP placeholder UID/GID.
+agent_access_uid: null
+agent_access_gid: null
+agent_access_home_base: /local/home
+agent_access_shell: /bin/bash
+# Supplementary groups that let a ro account read logs; those the host lacks are skipped.
+agent_access_groups: []
+# One public key, or two while it is being renewed. Any other key is removed.
+agent_access_public_keys: []
+# Addresses allowed to use the key (sshd from=); normally only the jump host.
+agent_access_key_sources: []
+# Optional date (YYYYMMDD) from which the host refuses the keys. Unset by default:
+# the date is tracked in metadata/config/private/agent-access.yaml.
+agent_access_key_expiry: ""
+# Passwordless sudo (rw only): empty leaves a running grant alone, a number
+# grants it for that many hours, removed by a persistent systemd timer, and 0
+# removes any grant now.
+agent_access_sudo_hours: ""

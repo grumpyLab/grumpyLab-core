@@ -1,0 +1,22 @@
+{
+  "name": "grumpyLab bootstrap toolbox",
+  "dockerComposeFile": [
+    "../services/containers/bootstrap/podman-compose/compose.yaml"
+  ],
+  "service": "toolbox",
+  "workspaceFolder": "/workspace/grumpyLab",
+  "shutdownAction": "stopCompose",
+  "remoteUser": "root",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode-remote.remote-containers",
+        "ms-azuretools.vscode-containers",
+        "redhat.vscode-yaml",
+        "hashicorp.terraform",
+        "redhat.ansible",
+        "ms-kubernetes-tools.vscode-kubernetes-tools"
+      ]
+    }
+  }
+}

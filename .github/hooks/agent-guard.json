@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "python3 scripts/agent-guard --format copilot --log-only",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}

@@ -1,0 +1,90 @@
+---
+# What must work on a sandbox host after an update, beyond validate-proxmox.yml.
+- name: Read the state of the services
+  ansible.builtin.service_facts:
+
+- name: Check that the Proxmox VE services run
+  ansible.builtin.assert:
+    that: ansible_facts.services[item ~ '.service'].state | default('missing') == 'running'
+    fail_msg: "{{ item }} is {{ ansible_facts.services[item ~ '.service'].state | default('missing') }}"
+    quiet: true
+  loop: [pve-cluster, pvedaemon, pveproxy, pvestatd, pve-firewall, qmeventd]
+
+- name: Check that the newest installed kernel runs
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      test "$(uname -r)" = "$(ls /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | sort -V | tail -n 1)"
+    executable: /bin/bash
+  changed_when: false
+
+- name: List the VMs
+  ansible.builtin.command: pvesh get /nodes/localhost/qemu --output-format json
+  register: sandbox_patch_vms
+  changed_when: false
+
+# What template replication does between real nodes, on one host.
+- name: Dump a template and restore it
+  when: _templates | length > 0 or not sandbox_guest | default(false)
+  vars:
+    _templates: >-
+      {{ sandbox_patch_vms.stdout | from_json | selectattr('template', 'defined') | selectattr('template', 'equalto', 1)
+         | selectattr('tags', 'search', '(^|;)img-debian-13(;|$)') | selectattr('tags', 'search', '(^|;)current(;|$)') | list }}
+    _copy: "{{ sandbox_patch_copy_vmid }}"
+    _dir: /var/tmp/grumpylab-patch-test
+  block:
+    - name: Make a directory for the dump
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Dump, restore and compare the disks
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          copy={{ _copy }}
+          if qm status "$copy" 2>/dev/null; then echo "VM $copy exists already; it was left alone" >&2; exit 1; fi
+          vzdump {{ _templates[0].vmid }} --dumpdir {{ _dir }} --compress zstd --mode stop
+          # It refuses an existing VM, and cleans up after itself when it fails.
+          qmrestore {{ _dir }}/vzdump-qemu-{{ _templates[0].vmid }}-*.vma.zst "$copy" --unique 1
+          # So from here on the VM is this run's own, and goes whatever happens.
+          trap 'qm destroy "$copy" --purge' EXIT
+          sizes() { qm config "$1" | grep -E '^(scsi|virtio|sata)[0-9]+:' | grep -oE 'size=[0-9]+[KMGT]?'; }
+          want="$(sizes {{ _templates[0].vmid }})"
+          found="$(sizes "$copy")"
+          if [ "$want" != "$found" ]; then echo "disks differ: $want, restored $found" >&2; exit 1; fi
+          qm destroy "$copy" --purge
+          trap - EXIT
+        executable: /bin/bash
+      changed_when: true
+  always:
+    - name: Remove the dump
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+- name: Read the installed packages
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, -f, "${db:Status-Abbrev} ${Package}:${Architecture} ${Version}\\n"]
+  register: sandbox_patch_packages
+  changed_when: false
+
+- name: Read the running versions
+  ansible.builtin.command: pveversion
+  register: sandbox_patch_pveversion
+  changed_when: false
+
+- name: Keep the versions for the record
+  ansible.builtin.copy:
+    dest: "{{ sandbox_patch_state_file }}"
+    content: "{{ _state | to_nice_json }}\n"
+    mode: "0600"
+  vars:
+    _state:
+      pveversion: "{{ sandbox_patch_pveversion.stdout | trim }}"
+      packages: "{{ sandbox_patch_packages.stdout_lines }}"
+  delegate_to: localhost
+  become: false

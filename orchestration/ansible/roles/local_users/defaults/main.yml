@@ -1,0 +1,19 @@
+---
+managed_local_users: []
+
+# Supplementary group names in host data use Debian names. Per OS family
+# (ansible_facts.os_family), rename them, or drop them with a null value where
+# the family has no equivalent group.
+local_users_group_names:
+  Debian: {}
+  RedHat:
+    sudo: wheel
+    plugdev: null
+    lpadmin: null
+
+# Skip supplementary groups that do not exist on the host (after the renames
+# above) instead of failing: managed accounts list groups from their original
+# host (for example `docker`), which a cloud VM may not have. A
+# skipped group is added on a later converge once it exists. Set false to make
+# a missing group an error.
+local_users_skip_missing_groups: true

@@ -1,0 +1,97 @@
+---
+- name: Validate provisioning inputs
+  ansible.builtin.assert:
+    that:
+      - template_provision_package_manager in ['apt', 'dnf']
+      - template_provision_build_user | length > 0
+    fail_msg: Set template_provision_package_manager (apt or dnf) and template_provision_build_user.
+
+- name: Wait for first-boot cloud-init to finish
+  ansible.builtin.command: cloud-init status --wait
+  register: template_provision_cloud_init
+  changed_when: false
+  failed_when: template_provision_cloud_init.rc not in [0, 2]
+  timeout: "{{ template_provision_cloud_init_timeout }}"
+
+- name: Upgrade packages (apt)
+  when: template_provision_upgrade and template_provision_package_manager == 'apt'
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    autoremove: true
+
+- name: Upgrade packages (dnf)
+  when: template_provision_upgrade and template_provision_package_manager == 'dnf'
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest  # noqa package-latest  template builds intentionally take current updates
+    update_cache: true
+
+- name: Install template packages
+  when: template_provision_packages | length > 0
+  ansible.builtin.package:
+    name: "{{ template_provision_packages }}"
+    state: present
+
+- name: Enable template services
+  ansible.builtin.service:
+    name: "{{ item }}"
+    enabled: true
+  loop: "{{ template_provision_services }}"
+
+- name: Clean package caches (apt)
+  when: template_provision_package_manager == 'apt'
+  ansible.builtin.apt:
+    clean: true
+
+- name: Clean package caches (dnf)
+  when: template_provision_package_manager == 'dnf'
+  ansible.builtin.command: dnf clean all
+  changed_when: true
+
+# Everything below makes each clone unique and removes build access. It runs
+# last: the build connection stays open through Ansible's control socket.
+- name: Reset cloud-init state, logs, and machine-id for clones
+  ansible.builtin.command: cloud-init clean --logs --seed --machine-id
+  changed_when: true
+
+- name: Remove SSH host keys, build access, and history
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      rm -f /etc/ssh/ssh_host_*
+      rm -f "/home/${BUILD_USER}/.ssh/authorized_keys" /root/.ssh/authorized_keys
+      rm -f /root/.bash_history "/home/${BUILD_USER}/.bash_history"
+      find /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' -o -name '*.old' \) -delete
+      find /var/log -type f -exec truncate -s 0 {} +
+      # Keep Ansible's own temp directories (with pipelining, this module
+      # runs from /tmp/ansible_shell_payload_*); Ansible removes them when the
+      # task ends.
+      find /tmp /var/tmp -mindepth 1 -maxdepth 1 ! -name 'ansible[-_]*' ! -name '.ansible*' \
+        -exec rm -rf {} +
+      sync
+    executable: /bin/bash
+  environment:
+    BUILD_USER: "{{ template_provision_build_user }}"
+  changed_when: true
+
+# The very last task: after it, sudo no longer works for the build
+# connection (its user is gone). userdel --force removes the account although
+# the build session still runs as it; the session ends with the play.
+- name: Remove the build user and cloud-init's sudoers entry
+  when: template_provision_remove_build_user | bool
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      rm -f /etc/sudoers.d/90-cloud-init-users
+      if getent passwd "$BUILD_USER" >/dev/null; then
+        home="$(getent passwd "$BUILD_USER" | cut -d: -f6)"
+        userdel --force "$BUILD_USER"
+        if getent group "$BUILD_USER" >/dev/null; then groupdel "$BUILD_USER" || true; fi
+        case "$home" in /home/?*) rm -rf -- "$home" ;; esac
+      fi
+      sync
+    executable: /bin/bash
+  environment:
+    BUILD_USER: "{{ template_provision_build_user }}"
+  changed_when: true

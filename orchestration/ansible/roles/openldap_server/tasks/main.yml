@@ -1,0 +1,219 @@
+---
+- name: Validate the directory inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'Debian'
+      - openldap_server_base_dn is match('^dc=[a-z0-9-]+(,dc=[a-z0-9-]+)*$')
+      - openldap_server_id | int >= 1
+      - openldap_server_id | int <= 4095
+      - openldap_server_hosts | map(attribute='address') | reject('match', '^([0-9]{1,3}[.]){3}[0-9]{1,3}$') | list | length == 0
+      - openldap_server_hosts | map(attribute='name') | reject('match', '^[a-z0-9-]+([.][a-z0-9-]+)+$') | list | length == 0
+      - openldap_server_reader_dn.endswith(',' ~ openldap_server_base_dn)
+    fail_msg: >-
+      Pass the base DN, a server ID from 1 to 4095, the full name and IPv4 address of this server and
+      of each peer, and the reader's DN. Only Debian-family hosts are supported.
+
+- name: Require the replication password
+  ansible.builtin.assert:
+    that:
+      - openldap_server_reader_password | length > 0
+    fail_msg: The replication account's password is empty.
+  no_log: true
+
+# Without this, the package creates a configuration and a database of its own.
+- name: Tell the slapd package not to configure a directory
+  ansible.builtin.debconf:
+    name: slapd
+    question: slapd/no_configuration
+    value: "true"
+    vtype: boolean
+
+- name: Install OpenLDAP
+  ansible.builtin.apt:
+    name: "{{ openldap_server_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# Check mode only pretends to install the packages, and most tasks below need
+# their directories, users, tools and units. A real run never ends here.
+- name: Read the installed packages (check mode)
+  when: ansible_check_mode
+  ansible.builtin.package_facts:
+
+- name: End the preview here if OpenLDAP is not installed yet
+  when:
+    - ansible_check_mode
+    - "'slapd' not in ansible_facts.packages"
+  block:
+    - name: Say what was not previewed
+      ansible.builtin.debug:
+        msg: >-
+          NOT PREVIEWED on {{ inventory_hostname }}: everything the openldap_server role does
+          after installing its packages (certificate, host names, slapd's configuration and service, the daily backup).
+          Check mode cannot show them before OpenLDAP is installed. A full sandbox run covers them.
+
+    # For the caller: what follows the role may need slapd too.
+    - name: Remember that the preview ended early
+      ansible.builtin.set_fact:
+        openldap_server_preview_ended: true
+
+    - name: End the role
+      ansible.builtin.meta: end_role
+
+# The certificate is public; only the key is not.
+- name: Create the TLS directory
+  ansible.builtin.file:
+    path: "{{ openldap_server_certificate_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# cert_get_put restarts slapd and takes its files back when that fails, so slapd
+# has to run before the first real certificate comes.
+- name: Make a self-signed certificate until the real one is installed
+  ansible.builtin.command:
+    cmd: >-
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30
+      -subj "/CN=temporary, waiting for cert_get_put"
+      -keyout {{ openldap_server_key_file }} -out {{ openldap_server_certificate_file }}
+    creates: "{{ openldap_server_certificate_file }}"
+  notify: Restart slapd
+
+- name: Let slapd read the private key
+  ansible.builtin.file:
+    path: "{{ openldap_server_key_file }}"
+    owner: root
+    group: openldap
+    mode: "0640"
+
+# slapd refuses to start with a certificate that does not fit its key; say so here.
+- name: Check that the certificate fits the key
+  when: not ansible_check_mode
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      cmp -s <(openssl x509 -in {{ openldap_server_certificate_file }} -noout -pubkey)
+      <(openssl pkey -in {{ openldap_server_key_file }} -pubout)
+      || { echo "{{ openldap_server_certificate_file }} does not fit {{ openldap_server_key_file }}; run cert_get_put for this server" >&2; exit 1; }
+    executable: /bin/bash
+  changed_when: false
+
+# Proxmox's cloud-init writes /etc/hosts again from its template on every boot,
+# so the names go in both files.
+- name: Look for cloud-init's template of the hosts file
+  ansible.builtin.stat:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+  register: openldap_server_hosts_template
+
+- name: Keep the servers' names without DNS
+  ansible.builtin.blockinfile:
+    path: "{{ item }}"
+    marker: "# {mark} grumpyLab LDAP servers (openldap_server role)"
+    block: |
+      {% for server in openldap_server_hosts %}
+      {{ server.address }} {{ server.name }}
+      {% endfor %}
+    mode: "0644"
+  loop: "{{ ['/etc/hosts'] + ([openldap_server_hosts_template.stat.path] if openldap_server_hosts_template.stat.exists else []) }}"
+
+- name: Configure the LDAP tools on the host
+  ansible.builtin.template:
+    src: ldap.conf.j2
+    dest: /etc/ldap/ldap.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Listen for LDAP, LDAPS and local connections
+  ansible.builtin.lineinfile:
+    path: /etc/default/slapd
+    regexp: "^SLAPD_SERVICES="
+    line: SLAPD_SERVICES="ldap:/// ldaps:/// ldapi:///"
+  notify: Restart slapd
+
+- name: Create the service override directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/slapd.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Restart slapd when it crashes
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/slapd.service.d/grumpylab.conf
+    content: |
+      # Managed by Ansible (openldap_server role).
+      [Service]
+      Restart=on-failure
+      RestartSec=5
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart slapd
+
+- name: Install the directory tools
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [grumpylab-ldap-config, grumpylab-ldap-load, grumpylab-ldap-compare, grumpylab-ldap-backup]
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: "{{ openldap_server_conf_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Holds the replication password, so neither the file nor its diff is shown.
+- name: Describe slapd's whole configuration
+  ansible.builtin.template:
+    src: config.ldif.j2
+    dest: "{{ openldap_server_conf_dir }}/config.ldif"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+
+# Ansible owns cn=config: the tool rebuilds slapd.d from config.ldif when that
+# changed, and puts the old one back if slapd does not start.
+- name: Apply slapd's configuration
+  when: not ansible_check_mode
+  ansible.builtin.command: grumpylab-ldap-config {{ openldap_server_conf_dir }}/config.ldif
+  register: openldap_server_apply
+  changed_when: "'unchanged' not in openldap_server_apply.stdout"
+
+- name: Restart slapd now if a handler asks for it
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start slapd
+  ansible.builtin.systemd_service:
+    name: slapd
+    enabled: true
+    state: started
+
+# Not the ldap-git-backup package: it keeps the entries deleted from the
+# directory, and its schedule needs cron, which Debian 13's cloud image lacks.
+- name: Install the daily backup
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [grumpylab-ldap-backup.service, grumpylab-ldap-backup.timer]
+  register: openldap_server_backup_units
+
+- name: Enable the daily backup
+  ansible.builtin.systemd_service:
+    name: grumpylab-ldap-backup.timer
+    enabled: true
+    state: "{{ 'restarted' if openldap_server_backup_units is changed else 'started' }}"
+    daemon_reload: "{{ openldap_server_backup_units is changed }}"

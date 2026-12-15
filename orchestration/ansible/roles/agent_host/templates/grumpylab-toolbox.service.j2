@@ -1,0 +1,12 @@
+# {{ ansible_managed }} (agent_host role, tasks/autostart.yml)
+[Unit]
+Description=Start the toolbox container after a reboot
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+# The container exists once `make bootstrap-quickstart` has run; this only starts it.
+ExecStart=/usr/bin/podman start {{ agent_host_toolbox_container }}
+
+[Install]
+WantedBy=default.target

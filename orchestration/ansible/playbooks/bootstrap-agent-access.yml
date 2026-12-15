@@ -1,0 +1,71 @@
+---
+# Create the agent-ro and agent-rw accounts on hypervisors, connecting through
+# the jump host with the agent-rw key.
+#
+# First run per host: seed a temporary root key with `make agent-access-seed`,
+# then run `make agent-access-bootstrap` (connects as root, removes the seeded
+# key at the end). Later runs: AGENT_ACCESS_CONNECT_USER=agent-rw (uses sudo).
+# Host keys are checked strictly against metadata/config/private/ssh/known_hosts,
+# overriding host_key_checking = False in ansible.cfg.
+- name: Bootstrap agent access on hypervisors
+  hosts: proxmox
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+  vars:
+    agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
+    ansible_user: "{{ agent_access_connect_user | default('root') }}"
+    agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
+    agent_access_rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
+    agent_access_rw_key_body: "{{ lookup('ansible.builtin.file', agent_access_rw_key_file ~ '.pub').split()[1] }}"
+    ansible_ssh_private_key_file: "{{ agent_access_rw_key_file }}"
+    ansible_host_key_checking: true
+    agent_access_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
+    ansible_ssh_common_args: >-
+      -o IdentitiesOnly=yes
+      -o StrictHostKeyChecking=yes
+      -o UserKnownHostsFile={{ agent_access_known_hosts }}
+      -o GlobalKnownHostsFile=/dev/null
+      -o ProxyCommand="{{ lookup('grumpylab_path', 'scripts/agent-jump') }} --identity {{ agent_access_rw_key_file }}
+      --known-hosts {{ agent_access_known_hosts }} %h %p {{ agent_access_rw_user }}"
+  become: "{{ ansible_user != 'root' }}"
+  pre_tasks:
+    - name: Validate connection settings
+      ansible.builtin.assert:
+        that:
+          - ansible_user in ['root', agent_access_rw_user]
+          - agent_access_rw_key_file | length > 0
+          # The run replaces agent-rw's keys with the repository's, so any other key would lock itself out.
+          - agent_access_rw_key_body in (agent_access_public_keys[agent_access_rw_user] | map(attribute='key') | map('split') | map(attribute=1) | list)
+        fail_msg: "Connect as root (first run) or {{ agent_access_rw_user }}, with AGENT_RW_SSH_PRIVATE_KEY_FILE set to a key listed in metadata/config/private/agent-access.yaml."
+  tasks:
+    - name: Install and enable the at job scheduler
+      ansible.builtin.include_role:
+        name: common_baseline
+        tasks_from: scheduler
+
+    - name: Create the agent accounts, with sudo for agent-rw
+      ansible.builtin.include_role:
+        name: agent_accounts
+      vars:
+        agent_accounts_sudo_hours: "{{ agent_sudo_hours | default(8) }}"
+  post_tasks:
+    - name: Remove the temporary root bootstrap key
+      when: ansible_user == 'root'
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          f=/root/.ssh/authorized_keys
+          if grep -qF -- "$KEY_BODY" "$f"; then
+            t=$(mktemp)
+            grep -vF -- "$KEY_BODY" "$f" > "$t" || true
+            cat "$t" > "$f"
+            rm -f "$t"
+            echo removed
+          fi
+        executable: /bin/bash
+      environment:
+        KEY_BODY: "{{ agent_access_rw_key_body }}"
+      register: agent_access_root_key_removal
+      changed_when: "'removed' in agent_access_root_key_removal.stdout"

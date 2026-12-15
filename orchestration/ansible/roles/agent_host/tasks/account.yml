@@ -1,0 +1,80 @@
+---
+- name: Look up the account's name, UID and GID
+  ansible.builtin.command:
+    argv: [getent, "{{ item.0 }}", "{{ item.1 }}"]
+  loop:
+    - [passwd, "{{ agent_host_user }}"]
+    - [passwd, "{{ agent_host_uid }}"]
+    - [group, "{{ agent_host_uid }}"]
+  register: agent_host_ids
+  changed_when: false
+  check_mode: false
+  failed_when: agent_host_ids.rc not in [0, 2]
+
+# An existing account of that name may be another one, with sudo: a sandbox
+# guest's cloud-init login is also called agent.
+- name: Refuse to take over another account, UID or GID
+  ansible.builtin.assert:
+    that: >-
+      item.rc == 2 or (item.stdout.split(':')[0] == agent_host_user
+      and item.stdout.split(':')[2] | int == agent_host_uid | int)
+    fail_msg: "{{ item.stdout }} already exists and is not {{ agent_host_user }} with ID {{ agent_host_uid }}."
+    quiet: true
+  loop: "{{ agent_host_ids.results }}"
+  loop_control:
+    label: "{{ item.item | join(' ') }}"
+
+- name: Create the agent group
+  ansible.builtin.group:
+    name: "{{ agent_host_user }}"
+    gid: "{{ agent_host_uid }}"
+
+# No supplementary groups: a converge removes any that were added, sudo included.
+- name: Create the agent account
+  ansible.builtin.user:
+    name: "{{ agent_host_user }}"
+    uid: "{{ agent_host_uid }}"
+    group: "{{ agent_host_user }}"
+    groups: []
+    append: false
+    home: "{{ agent_host_home }}"
+    shell: /bin/bash
+    comment: Claude Code sessions
+    create_home: true
+    password_lock: true
+
+- name: Keep the home directory private
+  ansible.builtin.file:
+    path: "{{ agent_host_home }}"
+    state: directory
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0700"
+
+- name: Check that the account has no sudo
+  ansible.builtin.command:
+    argv: [sudo, -n, -l, -U, "{{ agent_host_user }}"]
+  environment:
+    LC_ALL: C
+  register: agent_host_sudo
+  changed_when: false
+  failed_when: "'is not allowed to run sudo' not in agent_host_sudo.stdout ~ agent_host_sudo.stderr"
+
+# useradd gives no subordinate IDs to a UID above UID_MAX (60000).
+- name: Give the account subordinate IDs for rootless containers
+  ansible.builtin.lineinfile:
+    path: "{{ item }}"
+    regexp: "^{{ agent_host_user }}:"
+    line: "{{ agent_host_user }}:{{ agent_host_subid_start }}:{{ agent_host_subid_count }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [/etc/subuid, /etc/subgid]
+
+# The account's systemd instance starts at boot and outlives its logins, so
+# tmux sessions and containers do too.
+- name: Keep the account's processes running without a login
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ agent_host_user }}"]
+    creates: "/var/lib/systemd/linger/{{ agent_host_user }}"

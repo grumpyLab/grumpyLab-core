@@ -1,0 +1,90 @@
+# Pulling work: priority and blocking
+
+One list of open tickets for people and agents: `make work-next`. It reads the GitHub Project named in the private configuration (`work-tracking.yaml`) and never writes to it. Three more commands [claim](#claims), [block](#blocked-tickets) and release a ticket.
+
+## Levels
+
+Each ticket has one Priority in the Project. The first level that fits counts, and the operator's word on a ticket beats these rules:
+
+| Level | When |
+|---|---|
+| 1 Security and guardrails | Something is open now: a known weakness, a gap in a guardrail, an access or a secret. Planned hardening without an open gap is not level 1. |
+| 2 Efficiency and unblocking | It makes the daily work faster or more reliable, or at least 3 open tickets of levels 1 to 3 wait for it, directly or through others. |
+| 3 Dated deliverables | It has a deadline, or v1 needs it. |
+| 4 Low | Everything else. |
+
+The Project's views show a ticket's own level. `make work-next` shows its effective level, after the two rules below.
+
+## Two rules (decided 2026-12-13)
+
+1. **A blocker counts as much as what waits for it.** It takes the highest level and the earliest deadline among the open tickets waiting for it, directly or through others.
+2. **Due within 7 days moves up to level 2**, as does anything overdue. Through rule 1 this passes down to the blockers.
+
+The list shows each raise and why, for example `L1<L4  raised: #7 waits for it (level 1)`, and marks an inherited deadline with `*`.
+
+## Blocking
+
+GitHub's own relation ("blocked by", "blocking"), also across repositories. A closed blocker no longer counts. A blocker you cannot read still counts, and is listed under PROBLEMS.
+
+## Pulling a ticket
+
+1. Run `make work-next WORK_ARGS='--who agent'` (or `operator`; both include tickets for `both`). Agents add `--json`.
+2. Take the first READY row: open, Status Todo, nothing open blocks it, and its question, if it has one, is answered. The order is effective level, then the earliest deadline, then the most tickets waiting for it ("frees 1, 5 waiting": 1 becomes ready at once, 5 wait in all), then the oldest.
+3. Claim it before any work, even before reading into the task: `make work-claim TICKET=REPO#N`. If another agent has it, the command says so, and you take the next one. Once it is yours, read its comments: an earlier holder may have left a branch, the state and an answer. Work under the [AI-PDLC loop](./ai-pdlc-specification.md). Agents take work only from the operator's tickets.
+4. Stuck, or finished and waiting for a review or a merge? [Block it](#blocked-tickets) and go back to step 1.
+5. Not going on with it for another reason? `make work-release TICKET=REPO#N NOTE_FILE=.ticket-text/note.txt`, with why, and where it stands.
+
+These three commands run on the host, like `make work-next`, and write only to the ticket and its item in the Project. They take your [identity](./ai-pdlc-specification.md#identity) from Git's author, so from the environment or the agent host's configuration. The operator adds `OPERATOR=1`.
+
+An agent host that can't reach the Project yet gets its next ticket from the coordinator, who runs these commands for it under the Coordinator's own identity and says on the ticket which agent does the work.
+
+## Claims
+
+- **A claim is a comment**, "Claimed by: Agent A". Two agents can both set a field at the same moment, but comments have an order: the command writes the claim, waits a few seconds and reads all comments again. The earliest open claim has the ticket; any other is deleted again. Only then do Status (In Progress) and Holder change.
+- **Who has a ticket:** `make work-next` shows the holder under IN PROGRESS. Nobody works on a ticket that another agent holds.
+- **A claim ends** when the ticket is blocked, released or closed. For the first two the ticket says which, in a comment that begins "Claim ended".
+- **Only the accounts in the configuration count** (`accounts` in `work-tracking.yaml`), for claims and for questions, because anyone can comment on a public ticket.
+- **A session that died** leaves its claim behind. A session with the same identity can release it, after it has made sure that the claim isn't another live session's. For another agent's claim that is the coordinator, 4 hours after the holder's last signed comment on the ticket at the earliest, and after a look at the session and its branch. The operator can do it at any time. An agent that works longer than that without a word comments on the ticket.
+
+## Blocked tickets
+
+| What it waits for | Command |
+|---|---|
+| The operator: an approval, a decision, a merge, a credential | `make work-block TICKET=REPO#N NEED_FILE=.ticket-text/need.txt`, with the exact question or command in the file |
+| The coordinator | the same with `FOR=coordinator` |
+| Another ticket | `make work-block TICKET=REPO#N BY=REPO#M`, which sets GitHub's own relation |
+
+Add `BRANCH=` with the pushed branch and `NOTE_FILE=` with the state, for the next agent. The command ends the claim and sets Status to Todo; Who stays as it is.
+
+- **The texts come from files** that you write with your editing tool, not with a shell command, into `.ticket-text/` at the top of your checkout. Git ignores the folder. A text can have several lines, up to 1000 characters in all. The command reads only a `.txt` or `.md` file of your own directly in that folder, no link, and refuses a private key, so a wrong path puts no secret on a ticket. It can't recognize other secrets: never write one there.
+- **`NEED='…'` and `NOTE='…'`** do the same for one line that quotes no gated command. The agent guard reads the command line: it would ask about the quoted command, and an unattended session can't answer.
+- **Nobody is offered it.** `make work-next` lists every ticket that waits for the operator or the coordinator under BLOCKED, WAITING FOR AN ANSWER, most urgent first, with the question or command.
+- **Resolved:** the operator [answers on the ticket](#the-operators-answer). Nothing else is needed. `make work-release TICKET=REPO#N NOTE_FILE=.ticket-text/answer.txt`, or with `NOTE='the answer'`, also lifts a block: the coordinator uses it for its own answers, and the operator can, with `OPERATOR=1`. A ticket that waits for another ticket is ready again when that one is closed.
+- **Lab facts:** the need goes into the Project, which is private and shows it on one line with `⏎` between the lines, and onto the ticket only in a `-private` repository. The note and the branch always go onto the ticket, so on any other ticket they follow the [rules for tickets](./ai-pdlc-specification.md#where-a-ticket-lives). An answer with lab facts goes into a ticket in the private repository.
+- **A blocker that you find without holding the ticket:** add the relation on GitHub, so the blocker rises in everyone's list. `make work-next WORK_ARGS='--ticket REPO#N'` shows both trees; `(see above)` is a shared blocker, `(cycle: ...)` a loop to break.
+
+## The operator's answer
+
+**An ordinary comment by the operator on a blocked ticket is the answer,** written in the browser or on the phone, without a command or a keyword. `make work-next` then offers the ticket again, marked ANSWERED. `make work-claim` lifts the block, prints the question and the answer, and links the answer in the claim comment.
+
+- **It is binding,** like the operator's word in a session, for decisions, facts and choices. It covers only what the question asked.
+- **It is not a grant.** A Tier 3 command or other access that needs a [grant](./access-specification.md#grants) still needs one, whatever the comment says. A question that needs a grant says so.
+- **The question MUST be complete.** It names the options and what each answer will lead to, so that a short "B" is enough and nobody has to guess what it allows.
+- **The last word counts.** A later answer replaces an earlier one, and only an answer to the newest question counts. If it comes after an agent has claimed the ticket, the agent doesn't see it by itself: read the comments again before a step that can't be undone.
+- **A counter-question** is an answer too: the commands don't interpret text. The next agent reads it and blocks the ticket again with a better question.
+
+What counts as the operator's comment:
+
+- It comes from the operator's account (`operator_account` in `work-tracking.yaml`), after the question. Nobody else's comment counts, whatever it says.
+- It has no line that begins with "Written by:", and none of these commands wrote it. Mac sessions still use the same account, so every text that they write **MUST** be [signed](./ai-pdlc-specification.md#identity). A signature in a quoted line (`>`) doesn't matter, because a quote reply repeats the question's.
+- Nobody else edited it last, and neither the question nor the field Blocked changed after it. Otherwise the ticket stays blocked and is listed under PROBLEMS. A new comment by the operator settles it.
+
+## The Project's fields
+
+`make work-next` and the commands above read these fields; `work-tracking.yaml` has their names. Status, Who and Priority are single-select, Deadline is a date, Holder and Blocked are text. Don't edit Blocked by hand: an answer to the old text would no longer count. Without Holder and Blocked the three commands stop before they write anything.
+
+Don't change the options of Status through the API: that can replace all of them and empty the Status of every ticket. Holder and Blocked are fields of their own for this reason.
+
+## Problems
+
+PROBLEMS lists, grouped, every ticket without a priority, Who or Status, or missing from the Project; `--json` has each one. Fix those first when triaging.

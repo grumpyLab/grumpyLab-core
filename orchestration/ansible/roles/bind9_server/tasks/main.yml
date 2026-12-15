@@ -1,0 +1,179 @@
+---
+- name: Validate DNS server inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'Debian'
+      - bind9_server_zones | length > 0
+      - bind9_server_zones | rejectattr('records', 'defined') | list | length == 0
+      - bind9_server_soa.mname | default('') is match('^\S+\.$')
+      - bind9_server_soa.rname | default('') is match('^\S+\.$')
+      - bind9_server_query_sources | length > 0
+      - bind9_server_recursion | bool or bind9_server_forwarders | length == 0
+      # Recursion only for private (RFC 1918) sources: never an open resolver.
+      - >-
+        not (bind9_server_recursion | bool) or
+        bind9_server_query_sources
+        | reject('match', '^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|192[.]168[.])')
+        | list | length == 0
+      - bind9_server_role in ['primary', 'secondary']
+      - bind9_server_role == 'primary' or bind9_server_primaries | length > 0
+      - bind9_server_role == 'primary' or bind9_server_update_key | length == 0
+    fail_msg: >-
+      Pass the zones, SOA (mname and rname as absolute names), and query sources from
+      dns-server.yaml; forwarders need recursion, and recursion needs RFC 1918 query
+      sources only (no open resolver); a secondary needs its primaries and
+      takes no update key. Only Debian-family hosts are supported.
+
+- name: Validate the update key
+  when: bind9_server_update_key | length > 0
+  ansible.builtin.assert:
+    that:
+      - bind9_server_update_key.name | default('') is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - bind9_server_update_key.algorithm | default('') is match('^hmac-sha(224|256|384|512)$')
+      - (bind9_server_update_key.generate | default(false) | bool) or (bind9_server_update_key.secret | default('') | length > 0)
+    fail_msg: The update key needs a name, an hmac-sha2 algorithm, and a secret (or generate).
+  no_log: true
+
+- name: Refuse record types the zone template does not render
+  ansible.builtin.assert:
+    that:
+      - zone_types | difference(bind9_server_record_types) | length == 0
+    fail_msg: "{{ zone.name }}: unsupported record types {{ zone_types | difference(bind9_server_record_types) }}"
+    quiet: true
+  loop: "{{ bind9_server_zones }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"
+  vars:
+    zone_entries: "{{ zone.records | dict2items | map(attribute='value') | list }}"
+    zone_types: >-
+      {{ ((zone_entries | select('mapping') | list) + (zone_entries | reject('mapping') | flatten(levels=1)))
+         | map(attribute='type') | unique | list }}
+
+- name: Install BIND
+  ansible.builtin.apt:
+    name: "{{ bind9_server_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# Check mode only pretends to install the packages, and most tasks below need
+# their directories, users, tools and units. A real run never ends here.
+- name: Read the installed packages (check mode)
+  when: ansible_check_mode
+  ansible.builtin.package_facts:
+
+- name: End the preview here if BIND is not installed yet
+  when:
+    - ansible_check_mode
+    - "'bind9' not in ansible_facts.packages"
+  block:
+    - name: Say what was not previewed
+      ansible.builtin.debug:
+        msg: >-
+          NOT PREVIEWED on {{ inventory_hostname }}: everything the bind9_server role does
+          after installing its packages (update key, named's options, zones, the named service, zone transfers).
+          Check mode cannot show them before BIND is installed. A full sandbox run covers them.
+
+    - name: End the role
+      ansible.builtin.meta: end_role
+
+- name: Create the key directory
+  ansible.builtin.file:
+    path: "{{ bind9_server_key_dir }}"
+    state: directory
+    owner: root
+    group: "{{ bind9_server_user }}"
+    mode: "0750"
+
+- name: Write the update key from the controller
+  when:
+    - bind9_server_update_key | length > 0
+    - not (bind9_server_update_key.generate | default(false) | bool)
+  ansible.builtin.template:
+    src: update.key.j2
+    dest: "{{ bind9_server_key_dir }}/update.key"
+    owner: root
+    group: "{{ bind9_server_user }}"
+    mode: "0640"
+  no_log: true
+  notify: Reload named
+
+- name: Generate the update key on the host
+  when: bind9_server_update_key.generate | default(false) | bool
+  ansible.builtin.shell:
+    cmd: >-
+      umask 027 &&
+      tsig-keygen -a {{ bind9_server_update_key.algorithm | quote }} {{ bind9_server_update_key.name | quote }}
+      > {{ (bind9_server_key_dir ~ '/update.key') | quote }}.tmp &&
+      chgrp {{ bind9_server_user | quote }} {{ (bind9_server_key_dir ~ '/update.key') | quote }}.tmp &&
+      mv {{ (bind9_server_key_dir ~ '/update.key') | quote }}.tmp {{ (bind9_server_key_dir ~ '/update.key') | quote }}
+    creates: "{{ bind9_server_key_dir }}/update.key"
+  notify: Reload named
+
+- name: Configure server options
+  ansible.builtin.template:
+    src: named.conf.options.j2
+    dest: "{{ bind9_server_conf_dir }}/named.conf.options"
+    owner: root
+    group: "{{ bind9_server_user }}"
+    mode: "0644"
+  notify: Reload named
+
+- name: Declare the zones
+  ansible.builtin.template:
+    src: named.conf.local.j2
+    dest: "{{ bind9_server_conf_dir }}/named.conf.local"
+    owner: root
+    group: "{{ bind9_server_user }}"
+    mode: "0644"
+  notify: Reload named
+
+# Primaries only. force: false: once seeded, named owns the file (dynamic updates and their
+# journal); re-rendering it would discard updates and reset the serial.
+- name: Seed each zone file from its octoDNS source
+  when: bind9_server_role == 'primary'
+  ansible.builtin.template:
+    src: zone.db.j2
+    dest: "{{ bind9_server_zone_dir }}/db.{{ zone.name }}"
+    owner: "{{ bind9_server_user }}"
+    group: "{{ bind9_server_user }}"
+    mode: "0644"
+    force: false
+    validate: named-checkzone -q {{ zone.name | quote }} %s
+  loop: "{{ bind9_server_zones }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"
+  notify: Reload named
+
+- name: Check the whole configuration and zones before named loads them
+  when: not ansible_check_mode
+  ansible.builtin.command: named-checkconf -z
+  changed_when: false
+
+- name: Enable and start named
+  ansible.builtin.systemd_service:
+    name: "{{ bind9_server_service }}"
+    enabled: true
+    state: started
+
+# A secondary has no zone until its first transfer; wait for it so the run
+# fails here, not later in validation, when the primary refuses the transfer.
+- name: Apply configuration changes before checking transfers
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for each secondary zone's first transfer
+  when:
+    - bind9_server_role == 'secondary'
+    - not ansible_check_mode
+  ansible.builtin.command: dig @127.0.0.1 +short {{ zone.name }}. SOA
+  register: bind9_server_secondary_soa
+  changed_when: false
+  until: bind9_server_secondary_soa.stdout | length > 0
+  retries: "{{ bind9_server_transfer_retries }}"
+  delay: 2
+  loop: "{{ bind9_server_zones }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"

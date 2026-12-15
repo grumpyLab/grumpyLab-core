@@ -1,0 +1,246 @@
+# grumpyLab Data Specification
+
+**Status:** Accepted modeling baseline  
+**Intended path:** `docs/data-specification.md`  
+**Last updated:** 2026-12-14<br>
+**Audience:** Operators, maintainers, contributors  
+**Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models
+
+> This document is the canonical source for the repo’s metadata and modeling rules.
+> Use [`architecture-specification.md`](./architecture-specification.md) for architectural intent and [`technical-specification.md`](./technical-specification.md) for implementation and operational workflows.
+> Names and addresses here are those of the invented [example lab](./example-lab.yaml). An installation keeps its own values in its configuration.
+
+---
+
+## Environment and Designation Model
+
+Every service, host, or higher-level definition should use explicit environment and designation metadata.
+
+| Designation | Meaning | Typical examples |
+|---|---|---|
+| `public` | Internet-facing resources and services | `status.example.net`, `mail.example.net` |
+| `private` | Internal-only systems and services | `vault.lab.example.net`, `grafana.lab.example.net` |
+| `hybrid` | Services spanning public and private responsibilities | DNS, email, edge ingress, some observability flows |
+
+`hybrid` should be used when a service crosses trust zones, publishes across both domains, or has distinct internal and external operational concerns.
+
+The designation is about reach only. Who may read a file is a separate question, answered under [Publication](#publication).
+
+---
+
+## Publication
+
+"Public" has two meanings in this project:
+
+| Meaning | Question | Values |
+|---|---|---|
+| **Reach** | Who can reach a service? | `public`, `private` or `hybrid`: the [designation](#environment-and-designation-model) |
+| **Publication** | Who may read a file? | Everyone, or only the operator: the repository it is in ([repositories](./architecture-specification.md)) |
+
+These rules cover everything in a public repository, not only its files: file names, commits, tickets, pull requests and CI logs. They apply from its first day, also while it is still private.
+
+| | Rule | Check |
+|---|---|---|
+| **1** | A service's designation **MUST NOT** decide whether its file is published. | Unchecked |
+| **2** | What describes this lab **MUST** stay private. What another lab could use **MAY** be public. In doubt, it **MUST** stay private. | Every tracked file has a side in the configuration's `metadata/publication/sides.tsv`: `core`, `config-public` or `split` are published, `private` is not. A file without a side fails `make check` ([publication check](#publication-check)). Whether a side is right is the reviewer's judgment. |
+| **3** | The content listed below **MUST NOT** be published. | `gitleaks` finds many kinds of secret, in CI and before a commit, but not all, so a planted file of each kind must prove its rule before a repository is published. The [lab-value scan](#publication-check) finds names, addresses, MAC addresses, accounts, keys, password hashes and dated quotes in published files. Habits, weaknesses and undated quotes are left to the review before publishing. |
+
+Never published:
+
+- real host names, also short ones without their domain
+- real addresses, accounts and keys
+- the operator's dated quotes: the public text states the rule, the private record keeps the words
+- open weaknesses
+- this lab's Terraform roots, and any Terraform state
+
+Public examples use invented values instead: the [example lab](./example-lab.yaml)'s. One known exception: commits show the operator's e-mail address.
+
+Where tickets go follows from these rules, and is specified with the [tickets](./ai-pdlc-specification.md#where-a-ticket-lives).
+
+### Publication check
+
+`make publication-check`, part of `make check`, runs [`scripts/publication_check.py`](../scripts/publication_check.py). It builds the installation's values at run time from its private configuration (the DNS zones, inventory, networks, host and configuration files, keys and certificates) and stores none. It scans the contents and names of every published file. Commit data, tickets and pull requests are scanned before publishing, not yet by this check.
+
+The configuration's `metadata/publication/scan-baseline.tsv` holds today's number of findings per file. The check fails when a number differs, so numbers can only fall: the change that cleans a file lowers its number (`make publication-baseline`), and `make publication-list` shows the findings. A higher number is an exception that the operator accepts in the pull request. Generic words such as Greek letters or `test` are not searched; they are left to the review. Neither are the addresses reserved for documentation and benchmarks, which the example lab uses.
+
+### Names that sound public
+
+| Name | What it is | Published? |
+|---|---|---|
+| `metadata/config/public/` | An installation's overrides for its internet-facing services. "Public" means reach. | No |
+| `metadata/config/shared/` | An installation's service catalog and defaults, shared between the three scopes, not with other people | No |
+| `grumpyLab-config-public` | A repository with an example configuration: the same layout, the three scopes included, with invented data. "Public" means publication. | Yes |
+
+The two directories hold an installation's facts and **MUST NOT** be published as they are (unchecked). A general part of them **MAY** move to a public repository once the lab facts are out of it.
+
+---
+
+## Network Segment Model
+
+The private network is divided into these segments. The CIDRs are the example lab's; an installation's are in its `metadata/networks/segments.yaml`.
+
+| Segment | CIDR | Trust intent | Typical contents |
+|---|---|---|---|
+| Primary | `192.0.2.0/24` | Highest trust | Firewalls, appliance management, Proxmox management, admin tooling |
+| Trusted Services / FS | `198.18.2.0/24` | High trust | Trusted control services, mature private platforms, storage and NFS paths |
+| Private Lab | `203.0.113.0/24` | Medium trust | Experimental Podman hosts, Kubernetes lab nodes, ephemeral workloads |
+| DMZ | `198.51.100.0/24` | Lower trust | Reverse proxies, relays, intentionally exposed edge services |
+| IoT | `198.18.168.0/24` | Untrusted | NAT’d IoT estate and isolated device traffic |
+
+### Observed gateway and host values
+
+The hosts that the network and storage depend on, with the example lab's values. An installation records its own in `metadata/networks/segments.yaml` and the host files under `hosts/`.
+
+| Name | Value |
+|---|---|
+| `fw01-ha` shared gateway | `192.0.2.1` |
+| `fw01a` | `192.0.2.2` |
+| `fw01b` | `192.0.2.3` |
+| `nas01` | `192.0.2.5` |
+| `nas01-fs` | `198.18.2.5` |
+| `node01` | `192.0.2.11` |
+| `node02` | `192.0.2.12` |
+| `node03` | `192.0.2.13` |
+
+---
+
+## Metadata Directories
+
+| Path | Role |
+|---|---|
+| `metadata/config/shared/services.yaml` | Shared service catalog and common defaults |
+| `metadata/config/shared/defaults/` | Reusable default values |
+| `metadata/config/shared/templates/` | Shared templates and render inputs |
+| `metadata/config/public/` | Public-scope overrides |
+| `metadata/config/private/` | Private-scope overrides |
+| `metadata/config/hybrid/` | Hybrid-scope overrides |
+| `metadata/inventory/private/hosts.yml` | Minimal execution inventory for private automation |
+| `metadata/inventory/public/` | Public inventory scaffolding and execution inputs |
+| `hosts/` | Richer host metadata and descriptive manifests |
+| `virtual-machines/` | VM roles, templates, and instance definitions |
+| `virtual-machines/size-classes.yaml` | VM size classes: vCPU, RAM range, root disk, swap (no placement) |
+| `virtual-machines/templates/cloud-images.yaml` | Cloud image catalog: sources, signatures, guest settings, provisioning (no placement) |
+| `metadata/config/private/proxmox-templates.yaml` | Template placement: targets, storage, pools, VMID blocks, build networks |
+| `metadata/config/private/proxmox-access.yaml` | Proxmox pools, custom roles, identities, ACLs, and token secret names |
+| `metadata/config/private/agent-sandbox.yaml` | Agent sandbox host, firewall, NAT network, guest limits |
+| `metadata/config/private/terraform-private.yaml` | Private Terraform root: provider node and identity |
+| `metadata/config/private/commit-identity.yaml` | Agent identities, and the names that branches and commits must not hold ([identity](ai-pdlc-specification.md#identity)) |
+| `metadata/networks/segments.yaml` | Segment CIDRs, firewall gateways, VM resolvers and search domain, Proxmox bridges |
+| `metadata/publication/` | The side of every tracked file and the lab-value baseline ([publication check](#publication-check)) |
+
+Execution inventory should remain minimal. Richer intent belongs in `hosts/`, `virtual-machines/`, and shared metadata files.
+
+Image, placement, access, sandbox, and size-class files are validated together by `make config-validate`. Values that are not yet known are left empty with a `DISCOVER:` or `DECIDE:` comment; validation reports them as pending rather than failing, and tools refuse operations that need them.
+
+### Configuration tree
+
+`GRUMPYLAB_CONFIG_DIR` **MAY** name another configuration tree by its absolute path; unset, the configuration is this checkout. Paths inside the tree are the same as in this repository. `scripts/checkout_paths.py` is the one place that decides which paths belong to the configuration, and `make` looks the tree up once and exports it. The tree's `grumpylab-config.yaml` says `example: true` or `example: false`; a checkout that still holds its own configuration needs no such file. A wrong, relative or empty value, or an unclear file, **MUST** stop the tool, and anything that reaches a live system **MUST** refuse an example.
+
+---
+
+## Required Host and Service Properties
+
+Richer host and service records should include these properties when applicable:
+
+| Property | Purpose |
+|---|---|
+| `environment` | `public`, `private`, or `hybrid` |
+| `host_type` | `physical` or `virtual` |
+| `machine_arch` | e.g. `x86_64`, `arm64` |
+| `runtime` | `vm`, `podman`, `kubernetes`, or `provider-native` |
+| `platform_role` | System or service role |
+| `segment` | Network segment assignment |
+| `foundational` | `true` or `false` |
+| `location` | Site, provider, or failure domain |
+| `owner` | Responsible operator or team |
+| `fqdn` | Canonical hostname or endpoint |
+
+These properties make placement, recovery, and automation behavior easier to reason about.
+
+### VM size fields
+
+A VM sized by class (rules: [VM size classes](./technical-specification.md#vm-size-classes)) carries these fields in its host data under `hosts/`:
+
+| Property | Purpose |
+|---|---|
+| `size_class` | Required. A class in `virtual-machines/size-classes.yaml` |
+| `size_overrides` | Optional. Maps a class field (`cores`, `memory_mb`, `memory_min_mb`, `disk_size`, `swap_mb`) to its `value` and the `reason` for departing from the class |
+
+```yaml
+size_class: small
+size_overrides:
+  disk_size:
+    value: 20
+    reason: Built before the size classes; growing the disk is a later change.
+```
+
+A `memory_min_mb` override of `0` removes the balloon device; one equal to `memory_mb` fixes the size and keeps the device.
+
+A node's capacity is in its entry in `hosts/hypervisors/` under `capacity`: `cpu_threads` and `memory_mb`, each `null` until read on the node (`DISCOVER`). A VM's sizes are checked against the capacity that is known.
+
+### VM backup posture
+
+`backup_posture` in a VM's host data says how the VM comes back. `rebuild-from-repo-and-weekly-node-backup` means both: it is rebuilt from the repository, and it belongs in its node's weekly backup job ([rule](./technical-specification.md#backup-jobs)). The field states intent; it does not show that the job lists the VM.
+
+---
+
+## Inheritance and Override Order
+
+Configuration and metadata should inherit in this order:
+
+1. `metadata/config/shared/`
+2. scope-specific overrides under `metadata/config/{public,private,hybrid}/`
+3. platform or role overlays from `hosts/` or `virtual-machines/`
+4. host- or service-specific overrides
+
+Host-specific values **must win** over broader defaults.
+
+---
+
+## Secret References
+
+Moved to the [access specification](./access-specification.md#secret-references).
+
+### Per-node variable names
+
+Moved to the [access specification](./access-specification.md#per-node-variable-names).
+
+---
+
+## Account UID and GID Allocation
+
+Moved to the [access specification](./access-specification.md#account-uid-and-gid-allocation).
+
+---
+
+## Required Operational Metadata
+
+Every service definition should describe its operational posture, including:
+
+- owner
+- designation
+- runtime
+- FQDN
+- health-check method
+- logging destination
+- metrics or telemetry path
+- backup and restore posture
+- runbook reference
+
+This requirement helps keep operational readiness visible in the same ecosystem as deployment and inventory data.
+
+---
+
+## Service Classification Guidance
+
+Common classification patterns include:
+
+| Service type | Typical designation | Typical runtime bias |
+|---|---|---|
+| DNS / identity / core control plane | `private` or `hybrid` | `vm` |
+| observability tools | `private` | `podman` or `kubernetes` |
+| edge ingress and mail flows | `hybrid` | context-dependent |
+| utility application services | `private` | `podman` or `kubernetes` |
+| public endpoints | `public` | provider-native, DMZ, or public Kubernetes |
+
+Use these as defaults, then document exceptions explicitly.

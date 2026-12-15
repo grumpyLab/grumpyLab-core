@@ -1,0 +1,47 @@
+---
+common_baseline_packages: []
+common_remove_packages: []
+sshguard_whitelist: []
+common_baseline_manage_sshguard: true
+common_baseline_manage_unattended_upgrades: true
+common_baseline_manage_at: true
+# Addresses sshd never penalizes for failed logins: the jump hosts, from which
+# every agent login comes (converge-base.yml passes agent_access_key_sources).
+common_baseline_ssh_penalty_exempt: []
+common_baseline_ssh_penalty_exempt_path: /etc/ssh/sshd_config.d/20-grumpylab-penalty-exempt.conf
+
+# Per OS family (ansible_facts.os_family) differences. Package lists in host
+# data use Debian names; `package_names` renames them for a family, and a
+# null value drops a package that family does not have.
+common_baseline_family:
+  Debian:
+    package_names: {}
+    sshguard_repo_packages: []
+    sshguard_conf: /etc/sshguard/sshguard.conf
+    ssh_service: ssh
+    auto_update_packages: [unattended-upgrades]
+    auto_update_timers: []
+    auto_update_config: {}
+  RedHat:
+    package_names:
+      software-properties-common: null
+    # sshguard is packaged in EPEL for RHEL-family releases.
+    sshguard_repo_packages: [epel-release]
+    sshguard_conf: /etc/sshguard.conf
+    ssh_service: sshd
+    auto_update_packages: [dnf-automatic]
+    auto_update_timers: [dnf-automatic.timer]
+    # Like Debian's unattended-upgrades default: apply security updates only.
+    auto_update_config:
+      upgrade_type: security
+      apply_updates: "yes"
+# Per release (distribution-major version, for example Debian-13) package
+# renames, applied on top of the family's: Debian dropped
+# software-properties-common in 13 (trixie); Ubuntu still ships it.
+common_baseline_release_package_names:
+  Debian-13:
+    software-properties-common: null
+  Debian-14:
+    software-properties-common: null
+common_baseline_sshguard_whitelist_path: /etc/sshguard/whitelist
+common_baseline_auto_update_config_path: /etc/dnf/automatic.conf

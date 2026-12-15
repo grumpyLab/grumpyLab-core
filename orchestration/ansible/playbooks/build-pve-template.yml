@@ -1,0 +1,10 @@
+---
+# Convert a Debian 13 build VM into a Proxmox VE 9 host for the derived
+# `pve-9` template. Run only by scripts/pve-template (catalog
+# `build_playbook`), before build-cloud-template.yml cleans the VM.
+- name: Install Proxmox VE on a template build VM
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - pve_host

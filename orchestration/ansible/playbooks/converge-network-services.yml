@@ -1,0 +1,19 @@
+---
+# Service layer: DHCP and web services, translated from SaltStack. The hosts have
+# several platforms, so this imports the base directly.
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
+
+- name: Converge DHCP and web services translated from SaltStack
+  hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  roles:
+    - role: udhcpd_server
+      when: udhcpd_manage | bool
+    - role: nginx_webserver
+      when: nginx_manage | bool

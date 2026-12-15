@@ -1,0 +1,145 @@
+---
+# Read-only API checks of the OPNsense HA pair against hosts/firewalls/firewall-pair.yaml:
+#   - the API answers on each node, over TLS verified against its pinned CA;
+#   - every CARP VIP in the metadata is present: MASTER on the expected master (the node with
+#     the lowest advskew) and BACKUP on the other;
+#   - no VIP holds a placeholder address (one VIP may stay deliberately unimplemented);
+#   - no gateway is reported down.
+# Runs on the controller (the toolbox) and reaches each node by its own address, never a VIP.
+# Every request is a GET. Credentials come from OPNSENSE_API_KEY / OPNSENSE_API_SECRET and
+# should be a read-only API user. The API paths are variables
+# because they differ between OPNsense releases; confirm them against the live version.
+#   make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]
+- name: Validate the OPNsense HA pair
+  hosts: opnsense
+  connection: local
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/firewalls/firewall-pair.yaml') }}"
+  vars:
+    opnsense_validate_ca_file: "{{ lookup('grumpylab_path', 'metadata/config/private/opnsense/ca/' ~ inventory_hostname ~ '.pem') }}"
+    opnsense_validate_api_host: "{{ ansible_host }}"
+    opnsense_validate_api_port: 443
+    opnsense_validate_api_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_KEY') }}"
+    opnsense_validate_api_secret: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_SECRET') }}"
+    opnsense_validate_paths:
+      health: /api/core/system/status
+      vip_status: /api/diagnostics/interface/get_vip_status
+      gateways: /api/routes/gateway/status
+    opnsense_validate_down_states: [down, force_down]
+    opnsense_validate_node: >-
+      {{ nodes | selectattr('name', 'equalto', inventory_hostname) | first | default({}) }}
+    opnsense_validate_master: "{{ (nodes | sort(attribute='carp_advskew') | first).name }}"
+    opnsense_validate_expected_state: >-
+      {{ 'MASTER' if inventory_hostname == opnsense_validate_master else 'BACKUP' }}
+    opnsense_validate_placeholders: "{{ vip.placeholder | default([]) | map(attribute='address') | list }}"
+    opnsense_validate_base_url: "https://{{ opnsense_validate_api_host }}:{{ opnsense_validate_api_port }}"
+  tasks:
+    - name: Require a metadata entry that matches the inventory
+      ansible.builtin.assert:
+        that:
+          - opnsense_validate_node | length > 0
+          - opnsense_validate_node.ansible_endpoint == ansible_host
+        fail_msg: >-
+          {{ inventory_hostname }}: needs an entry in hosts/firewalls/firewall-pair.yaml whose
+          ansible_endpoint matches the inventory ansible_host {{ ansible_host }}
+        quiet: true
+
+    - name: Require the pinned API CA and the API credentials
+      ansible.builtin.assert:
+        that:
+          - opnsense_validate_ca_file is file
+          - opnsense_validate_api_key | length > 0
+          - opnsense_validate_api_secret | length > 0
+        fail_msg: >-
+          {{ inventory_hostname }}: needs the CA at {{ opnsense_validate_ca_file }} and
+          OPNSENSE_API_KEY / OPNSENSE_API_SECRET in the environment
+        quiet: true
+
+    - name: Check the API answers
+      ansible.builtin.uri:
+        url: "{{ opnsense_validate_base_url }}{{ opnsense_validate_paths.health }}"
+        method: GET
+        url_username: "{{ opnsense_validate_api_key }}"
+        url_password: "{{ opnsense_validate_api_secret }}"
+        force_basic_auth: true
+        validate_certs: true
+        ca_path: "{{ opnsense_validate_ca_file }}"
+        use_proxy: false
+        status_code: 200
+
+    - name: Read the CARP VIP status
+      ansible.builtin.uri:
+        url: "{{ opnsense_validate_base_url }}{{ opnsense_validate_paths.vip_status }}"
+        method: GET
+        url_username: "{{ opnsense_validate_api_key }}"
+        url_password: "{{ opnsense_validate_api_secret }}"
+        force_basic_auth: true
+        validate_certs: true
+        ca_path: "{{ opnsense_validate_ca_file }}"
+        use_proxy: false
+        status_code: 200
+      register: opnsense_validate_vip_response
+
+    - name: Index the VIP status by address
+      ansible.builtin.set_fact:
+        opnsense_validate_vips: >-
+          {{ dict((opnsense_validate_vip_response.json.rows | default([]))
+                  | map(attribute='subnet') | map('regex_replace', '/.*$', '')
+                  | zip((opnsense_validate_vip_response.json.rows | default([]))
+                        | map(attribute='status') | map('upper'))) }}
+
+    - name: Check each metadata VIP holds the expected CARP state
+      ansible.builtin.assert:
+        that: opnsense_validate_vips[item.address] | default('ABSENT') == opnsense_validate_expected_state
+        fail_msg: >-
+          {{ inventory_hostname }}: VIP {{ item.address }} (vhid {{ item.vhid }}) is
+          {{ opnsense_validate_vips[item.address] | default('ABSENT') }}, expected
+          {{ opnsense_validate_expected_state }}
+        quiet: true
+      loop: "{{ vip.addresses }}"
+      loop_control:
+        label: "{{ item.address }} vhid {{ item.vhid }}"
+
+    - name: Check no placeholder address is implemented
+      ansible.builtin.assert:
+        that: item not in opnsense_validate_vips
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ item }} is a placeholder that must stay unimplemented
+          (firewall-pair.yaml marks it so), but a VIP holds it
+        quiet: true
+      loop: "{{ opnsense_validate_placeholders }}"
+
+    - name: Read the gateway status
+      ansible.builtin.uri:
+        url: "{{ opnsense_validate_base_url }}{{ opnsense_validate_paths.gateways }}"
+        method: GET
+        url_username: "{{ opnsense_validate_api_key }}"
+        url_password: "{{ opnsense_validate_api_secret }}"
+        force_basic_auth: true
+        validate_certs: true
+        ca_path: "{{ opnsense_validate_ca_file }}"
+        use_proxy: false
+        status_code: 200
+      register: opnsense_validate_gateway_response
+
+    - name: Check no gateway is down
+      ansible.builtin.assert:
+        that: opnsense_validate_down_gateways | length == 0
+        fail_msg: "{{ inventory_hostname }}: gateways down: {{ opnsense_validate_down_gateways | join(', ') }}"
+        quiet: true
+      vars:
+        opnsense_validate_down_gateways: >-
+          {{ (opnsense_validate_gateway_response.json['items'] | default([]))
+             | selectattr('status', 'in', opnsense_validate_down_states)
+             | map(attribute='name') | list }}
+
+    - name: Report intended VIPs that are not configured yet
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.address }} ({{ item.fqdn }}) is intended but not configured
+          (configuring it is an operator's step); currently
+          {{ opnsense_validate_vips[item.address] | default('absent') }}
+      loop: "{{ vip.not_configured | default([]) }}"
+      loop_control:
+        label: "{{ item.address }}"

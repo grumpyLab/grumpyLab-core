@@ -1,0 +1,55 @@
+{# Sandbox only. Invented people and throwaway passwords, in the shape of the live
+   directory: ou=People, ou=Groups and the three service accounts (admin, and the
+   reader and bind accounts named in directory.yaml). More accounts
+   than olcSizeLimit (500), so that replication past the limit is tested. #}
+{% set base = ldap.base_dn %}
+dn: {{ base }}
+objectClass: top
+objectClass: dcObject
+objectClass: organization
+o: grumpyLab sandbox
+dc: {{ base.split(',')[0].split('=')[1] }}
+
+{% for name in ['admin'] + ([identity_server.reader_dn, identity_server.bind_dn] | map('regex_replace', '^cn=([^,]+),.*$', '\\1') | list) %}
+dn: cn={{ name }},{{ base }}
+objectClass: top
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: {{ name }}
+description: Sandbox {{ name }}
+userPassword: {{ identity_server_hashes.results[loop.index0].stdout }}
+
+{% endfor %}
+{% for ou in ['People', 'Groups'] %}
+dn: ou={{ ou }},{{ base }}
+objectClass: top
+objectClass: organizationalUnit
+ou: {{ ou }}
+
+{% endfor %}
+{% for number in range(1, 601) %}
+dn: uid=sbx{{ number }},ou=People,{{ base }}
+objectClass: top
+objectClass: inetOrgPerson
+objectClass: posixAccount
+objectClass: shadowAccount
+uid: sbx{{ number }}
+cn: Sandbox Person {{ number }}
+givenName: Sandbox
+sn: Person{{ number }}
+uidNumber: {{ 80000 + number }}
+gidNumber: {{ 80000 + number }}
+homeDirectory: /home/sbx{{ number }}
+loginShell: /bin/bash
+{% if number <= 3 %}
+userPassword: {{ identity_server_hashes.results[2].stdout }}
+{% endif %}
+
+dn: cn=sbx{{ number }},ou=Groups,{{ base }}
+objectClass: top
+objectClass: posixGroup
+cn: sbx{{ number }}
+gidNumber: {{ 80000 + number }}
+memberUid: sbx{{ number }}
+
+{% endfor %}

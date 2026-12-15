@@ -1,0 +1,110 @@
+---
+# Smoke test of a full clone of a template candidate. Run only by
+# `scripts/pve-template test`, which creates and later destroys the clone.
+- name: Smoke-test a cloud template clone
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    template_test_services: []
+    template_test_os_family: ""
+    # A public name the clone must resolve (the image vendor's index host).
+    template_test_dns_name: ""
+    # The clone's cloud-init login (ciuser), and accounts the template must
+    # not carry (the build user).
+    template_test_login_user: ""
+    template_test_absent_users: []
+    template_test_families:
+      debian: Debian
+      rhel: RedHat
+  tasks:
+    # rc 2 is "done with recoverable errors": Proxmox renders ciuser as the
+    # deprecated string `user:` key, which cloud-init 22.2+ reports that way.
+    - name: Wait for cloud-init to finish without errors
+      ansible.builtin.command: cloud-init status --wait
+      register: template_test_cloud_init
+      changed_when: false
+      failed_when: template_test_cloud_init.rc not in [0, 2]
+
+    - name: Read cloud-init's recoverable errors
+      ansible.builtin.command: cloud-init status --long
+      register: template_test_cloud_init_long
+      changed_when: false
+      failed_when: false
+      when: template_test_cloud_init.rc == 2
+
+    - name: Report cloud-init's recoverable errors
+      ansible.builtin.debug:
+        var: template_test_cloud_init_long.stdout_lines
+      when: template_test_cloud_init.rc == 2
+
+    - name: Check the operating system family
+      ansible.builtin.assert:
+        that:
+          - template_test_os_family in template_test_families
+          - ansible_facts.os_family == template_test_families[template_test_os_family]
+        fail_msg: "Expected {{ template_test_os_family }}, found {{ ansible_facts.os_family }}"
+
+    - name: Gather service state
+      ansible.builtin.service_facts:
+
+    - name: Check template services are running
+      ansible.builtin.assert:
+        that:
+          - (item ~ '.service') in ansible_facts.services
+          - ansible_facts.services[item ~ '.service'].state == 'running'
+        fail_msg: "{{ item }} is not running"
+      loop: "{{ template_test_services }}"
+
+    - name: Check the clone resolves names through its configured resolvers
+      when: template_test_dns_name | length > 0
+      ansible.builtin.command: getent ahosts {{ template_test_dns_name }}
+      register: template_test_dns
+      changed_when: false
+      failed_when: template_test_dns.rc != 0 or template_test_dns.stdout | length == 0
+
+    - name: Read the accounts
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Check the template kept no build user
+      ansible.builtin.assert:
+        that: item not in ansible_facts.getent_passwd
+        fail_msg: "{{ item }} exists on the clone: the template kept its build user"
+      loop: "{{ template_test_absent_users }}"
+
+    - name: Read cloud-init's sudoers entries
+      ansible.builtin.slurp:
+        src: /etc/sudoers.d/90-cloud-init-users
+      register: template_test_sudoers
+      when: template_test_login_user | length > 0
+
+    - name: Check cloud-init's sudoers entries name only the clone's login user
+      ansible.builtin.assert:
+        that: >-
+          (template_test_sudoers.content | b64decode).splitlines() | map('trim')
+          | reject('match', '^(#|$)') | map('split') | map('first') | unique | list
+          == [template_test_login_user]
+        fail_msg: "/etc/sudoers.d/90-cloud-init-users names other users than {{ template_test_login_user }}"
+      when: template_test_login_user | length > 0
+
+    - name: Check the clone has its own machine-id and host keys
+      ansible.builtin.command: test -s /etc/machine-id -a -s /etc/ssh/ssh_host_ed25519_key.pub
+      changed_when: false
+
+    # Informational: which renderer cloud-init used for the clone's network
+    # (pve_host replaces ifupdown with ifupdown2, so this matters for pve-9).
+    - name: Find cloud-init network configuration files
+      ansible.builtin.find:
+        paths: [/etc/network/interfaces.d, /etc/netplan, /etc/systemd/network, /etc/NetworkManager/system-connections,
+                /etc/sysconfig/network-scripts]
+        patterns: ["*cloud-init*", "ifcfg-e*"]
+      register: template_test_network_files
+
+    - name: Report the network renderer
+      ansible.builtin.debug:
+        msg: >-
+          cloud-init network files: {{ template_test_network_files.files | map(attribute='path') | list }};
+          {% for s in ['networking', 'systemd-networkd', 'NetworkManager'] %}{{ s }}:
+          {{ (ansible_facts.services[s ~ '.service'] | default({})).state | default('absent') }};
+          {% endfor %}

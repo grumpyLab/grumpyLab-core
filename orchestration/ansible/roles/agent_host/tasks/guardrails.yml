@@ -1,0 +1,40 @@
+---
+# Only how the files are installed. The content of the guard and the managed
+# settings is the operator's.
+- name: Create the root-owned guardrail directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ agent_host_guard_dir }}"
+    - "{{ agent_host_settings_dir }}"
+
+- name: Install the agent guard
+  ansible.builtin.copy:
+    src: "{{ agent_host_guard_src }}"
+    dest: "{{ agent_host_guard_dir }}/agent-guard"
+    owner: root
+    group: root
+    mode: "0755"
+
+# Before the settings that call it. It names sessions and refuses nothing.
+- name: Install the hook that names sessions
+  ansible.builtin.copy:
+    src: "{{ agent_host_session_title_src }}"
+    dest: "{{ agent_host_guard_dir }}/session-title"
+    owner: root
+    group: root
+    mode: "0755"
+
+# Claude Code refuses to start on a managed file that is not valid JSON.
+- name: Install Claude Code's managed settings
+  ansible.builtin.copy:
+    src: "{{ agent_host_managed_settings_src }}"
+    dest: "{{ agent_host_settings_dir }}/managed-settings.json"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/bin/python3 -m json.tool %s /dev/null

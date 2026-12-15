@@ -1,0 +1,43 @@
+---
+# Adds the sandbox host to the inventory group agent_sandbox, with its connection.
+# Needs agent-access.yaml (shared and private) and agent-sandbox.yaml as vars_files.
+- name: Add the sandbox host with its connection
+  vars:
+    agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
+    agent_access_rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
+    agent_access_rw_key_body: "{{ lookup('ansible.builtin.file', agent_access_rw_key_file ~ '.pub').split()[1] }}"
+    agent_access_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
+    sandbox_login: "{{ sandbox_connect_user | default(outer.bootstrap_user) }}"
+  block:
+    - name: Validate connection settings
+      ansible.builtin.assert:
+        that:
+          - sandbox_login in [outer.bootstrap_user, agent_access_rw_user]
+          - agent_access_rw_key_file | length > 0
+          # The base replaces agent-rw's keys with the repository's, so any other key would lock itself out.
+          - agent_access_rw_key_body in (agent_access_public_keys[agent_access_rw_user] | map(attribute='key') | map('split') | map(attribute=1) | list)
+        fail_msg: "Connect as {{ outer.bootstrap_user }} (first run) or {{ agent_access_rw_user }}, with AGENT_RW_SSH_PRIVATE_KEY_FILE set to a key listed in metadata/config/private/agent-access.yaml."
+
+    - name: Require the sandbox host address
+      ansible.builtin.assert:
+        that:
+          - outer.network.address is not none
+        fail_msg: Set outer.network.address in metadata/config/private/agent-sandbox.yaml.
+
+    - name: Add the sandbox host to the inventory
+      ansible.builtin.add_host:
+        name: "{{ outer.name }}"
+        groups: agent_sandbox
+        # The connection belongs to the host, so that the base uses it too.
+        ansible_host: "{{ outer.network.address | ansible.utils.ipaddr('address') }}"
+        ansible_user: "{{ sandbox_login }}"
+        ansible_ssh_private_key_file: "{{ agent_access_rw_key_file }}"
+        ansible_host_key_checking: true
+        ansible_ssh_common_args: >-
+          -o IdentitiesOnly=yes
+          -o StrictHostKeyChecking=yes
+          -o UserKnownHostsFile={{ agent_access_known_hosts }}
+          -o GlobalKnownHostsFile=/dev/null
+          -o ProxyCommand="{{ lookup('grumpylab_path', 'scripts/agent-jump') }} --identity {{ agent_access_rw_key_file }}
+          --known-hosts {{ agent_access_known_hosts }} %h %p {{ agent_access_rw_user }}"
+      changed_when: false

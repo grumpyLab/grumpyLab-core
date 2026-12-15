@@ -1,0 +1,78 @@
+---
+# Which converge layer each role and playbook belongs to. The rules are in
+# docs/technical-specification.md#converge-layers; tests/test_ansible_layers.py
+# enforces them.
+layers:
+  base:
+    roles: [agent_access, agent_accounts, cloud_init_base, common_baseline, local_users, qemu_guest_agent, ufw_firewall]
+    playbooks: [converge-base.yml]
+  platform:
+    roles: [agent_host, autofs_client, podman_runtime, proxmox_access, sandbox_host]
+    playbooks:
+      - bootstrap-proxmox-access.yml
+      - converge-agent-host.yml
+      - converge-firewall-and-mounts.yml
+      - converge-podman-host.yml
+      - converge-proxmox-node.yml
+      - converge-sandbox-host.yml
+  service:
+    roles: [bind9_server, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, udhcpd_server]
+    playbooks:
+      - converge-dns-server.yml
+      - converge-identity-server.yml
+      - converge-network-services.yml
+      - deploy-podman-services.yml
+
+# Not the configuration of a running managed host.
+outside:
+  roles:
+    template_provision: Builds images
+    pve_host: Builds images
+    package_updates: Day-2 operations
+    synology: Appliance
+  playbooks:
+    bootstrap-agent-access.yml: Creates the agent accounts before Ansible has a login
+    bootstrap.yml: Runs other playbooks
+    build-cloud-template.yml: Builds images
+    build-pve-template.yml: Builds images
+    configure-opnsense.yml: Appliance
+    configure-synology.yml: Appliance
+    install-github-app-key.yml: The operator's key for one agent host
+    install-agent-secrets-token.yml: The operator's Bitwarden token for one agent host
+    orchestrate-package-maintenance.yml: Day-2 operations
+    orchestrate-reboots.yml: Day-2 operations
+    patch-sandbox-host.yml: Day-2 operations
+    read-proxmox-packages.yml: Day-2 operations
+    apply-proxmox-patches.yml: Day-2 operations
+    agent-rw-sudo.yml: Day-2 operations
+    test-agent-access-sudo.yml: Rehearsal in the sandbox
+    test-agent-accounts.yml: Rehearsal in the sandbox
+    test-agent-host-github.yml: Rehearsal in the sandbox
+    test-agent-host-secrets.yml: Rehearsal in the sandbox
+    test-agent-rw-sudo.yml: Rehearsal in the sandbox
+    test-sandbox-idle.yml: Rehearsal in the sandbox
+    test-sandbox-patches.yml: Rehearsal in the sandbox
+    test-cloud-template.yml: Rehearsal in the sandbox
+
+# Playbooks that apply base roles themselves, or do not import the base.
+exceptions:
+  converge-dns-server.yml:
+    roles: [ufw_firewall]
+    reason: The base has no host firewall yet; until it has, these playbooks add it
+  converge-identity-server.yml:
+    roles: [ufw_firewall]
+    reason: The base has no host firewall yet; until it has, these playbooks add it
+  converge-firewall-and-mounts.yml:
+    roles: [ufw_firewall]
+    reason: The base has no host firewall yet; until it has, these playbooks add it
+  bootstrap-agent-access.yml:
+    roles: [agent_accounts, common_baseline]
+    no_base: true
+    reason: Connects as root or agent-rw, before the nodes have Ansible's login
+  bootstrap-proxmox-access.yml:
+    roles: []
+    no_base: true
+    reason: Connects as agent-rw, before the nodes have Ansible's login
+  converge-sandbox-host.yml:
+    roles: [agent_accounts]
+    reason: Grants agent-rw's sudo, which the base never does

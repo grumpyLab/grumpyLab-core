@@ -1,0 +1,183 @@
+---
+- name: Validate sandbox host inputs
+  ansible.builtin.assert:
+    that:
+      - sandbox_host_name | length > 0
+      - sandbox_host_fqdn | length > 0
+      - sandbox_host_address | length > 0
+      - sandbox_host_nat.bridge is defined
+      - sandbox_host_nat.cidr is defined
+      - sandbox_host_upstream_dns | length > 0
+      - sandbox_host_ca_pin is match('^/')
+    fail_msg: Pass the sandbox host settings from agent-sandbox.yaml.
+
+# Proxmox VE keeps a static /etc/resolv.conf; on hosts from a pve-9 template
+# built before grumpylab-pve-resolv existed, systemd-resolved had no servers
+# once ifupdown2 took over networking. Package installs below need DNS.
+- name: Remove systemd-resolved (the host uses a static resolv.conf)
+  ansible.builtin.apt:
+    name: [systemd-resolved, libnss-resolve]
+    state: absent
+    purge: true
+
+- name: Check whether resolv.conf is a link
+  ansible.builtin.stat:
+    path: /etc/resolv.conf
+    follow: false
+  register: sandbox_host_resolv
+
+- name: Remove the systemd-resolved stub link
+  when: sandbox_host_resolv.stat.islnk | default(false)
+  ansible.builtin.file:
+    path: /etc/resolv.conf
+    state: absent
+
+- name: Point the host at the configured resolvers
+  ansible.builtin.copy:
+    dest: /etc/resolv.conf
+    content: |
+      # Managed by the sandbox_host Ansible role (agent-sandbox.yaml).
+      search {{ sandbox_host_fqdn.split('.', 1)[1] }}
+      {% for server in sandbox_host_upstream_dns[:3] %}
+      nameserver {{ server }}
+      {% endfor %}
+    mode: "0644"
+
+- name: Check name resolution
+  ansible.builtin.command: getent ahosts {{ sandbox_host_dns_check_name }}
+  register: sandbox_host_dns_check
+  changed_when: false
+  failed_when: false
+
+- name: Stop if the host cannot resolve names
+  when: sandbox_host_dns_check.rc != 0
+  ansible.builtin.fail:
+    msg: >-
+      DNS lookup of {{ sandbox_host_dns_check_name }} failed through
+      {{ sandbox_host_upstream_dns | join(', ') }}. Check the resolvers and the
+      outer firewall's DNS rule before package installs.
+
+- name: Set the host name
+  ansible.builtin.hostname:
+    name: "{{ sandbox_host_name }}"
+  register: sandbox_host_hostname
+
+- name: Map the node name to its outer address (required by Proxmox VE)
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^\S+\s+{{ sandbox_host_fqdn | regex_escape }}(\s|$)'
+    line: "{{ sandbox_host_address }} {{ sandbox_host_fqdn }} {{ sandbox_host_name }}"
+    mode: "0644"
+  register: sandbox_host_hosts
+
+- name: Start the cluster filesystem under the new name
+  when: sandbox_host_hostname is changed or sandbox_host_hosts is changed
+  ansible.builtin.systemd_service:
+    name: pve-cluster
+    state: restarted
+
+- name: Wait for the node certificate
+  ansible.builtin.wait_for:
+    path: /etc/pve/local/pve-ssl.pem
+    timeout: 300
+
+- name: Restart the API after certificate generation
+  when: sandbox_host_hostname is changed or sandbox_host_hosts is changed
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: restarted
+  loop: [pvedaemon, pveproxy, pvestatd]
+
+- name: Enable IPv4 forwarding
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_file: /etc/sysctl.d/90-grumpylab-sandbox.conf
+    state: present
+
+- name: Define the NAT bridge for sandbox guests
+  ansible.builtin.blockinfile:
+    path: /etc/network/interfaces
+    create: true
+    mode: "0644"
+    marker: "# {mark} grumpyLab sandbox NAT bridge"
+    block: |
+      auto {{ sandbox_host_nat.bridge }}
+      iface {{ sandbox_host_nat.bridge }} inet static
+          address {{ sandbox_host_nat.gateway }}/{{ sandbox_host_nat.cidr | ansible.utils.ipaddr('prefix') }}
+          bridge-ports none
+          bridge-stp off
+          bridge-fd 0
+          post-up   iptables -t nat -A POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE
+          post-down iptables -t nat -D POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE
+  register: sandbox_host_bridge
+
+- name: Apply network configuration
+  when: sandbox_host_bridge is changed
+  ansible.builtin.command: ifreload -a
+  changed_when: true
+
+- name: Install dnsmasq for guest DHCP and DNS
+  ansible.builtin.apt:
+    name: dnsmasq
+    state: present
+
+- name: Configure dnsmasq on the NAT bridge only
+  ansible.builtin.template:
+    src: dnsmasq.conf.j2
+    dest: /etc/dnsmasq.d/grumpylab-sandbox.conf
+    mode: "0644"
+  notify: Restart dnsmasq
+
+- name: Enable dnsmasq
+  ansible.builtin.systemd_service:
+    name: dnsmasq
+    enabled: true
+    state: started
+
+- name: Read the API CA certificate
+  ansible.builtin.slurp:
+    src: /etc/pve/pve-root-ca.pem
+  register: sandbox_host_ca
+
+- name: Pin the API CA certificate on the controller (first run only)
+  ansible.builtin.copy:
+    dest: "{{ sandbox_host_ca_pin }}"
+    content: "{{ sandbox_host_ca.content | b64decode }}"
+    mode: "0644"
+    force: false
+  delegate_to: localhost
+  become: false
+
+- name: Refuse a changed API CA certificate
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.file', sandbox_host_ca_pin) | trim == sandbox_host_ca.content | b64decode | trim
+    fail_msg: >-
+      The sandbox host CA differs from {{ sandbox_host_ca_pin }}. If the host was rebuilt, verify the new
+      CA out of band, then replace the pinned file.
+
+- name: Leave updates to the weekly patch test
+  ansible.builtin.include_tasks: updates.yml
+
+- name: Give agent-rw sudo for the life of this host
+  when: sandbox_host_standing_sudo_user | length > 0
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/91-grumpylab-sandbox-host
+    content: |
+      # Managed by grumpyLab (roles/sandbox_host). Only on the sandbox host.
+      {{ sandbox_host_standing_sudo_user }} ALL=(ALL:ALL) NOPASSWD: ALL
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Remove the standing sudo when it is not wanted
+  when: sandbox_host_standing_sudo_user | length == 0
+  ansible.builtin.file:
+    path: /etc/sudoers.d/91-grumpylab-sandbox-host
+    state: absent
+
+# Last, so that a host that did not converge stays up.
+- name: Shut the host down when nobody uses it
+  ansible.builtin.include_tasks: idle.yml

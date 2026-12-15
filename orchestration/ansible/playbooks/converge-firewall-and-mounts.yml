@@ -1,0 +1,17 @@
+---
+# Platform layer: the firewall and the NFS mounts, translated from SaltStack. The hosts have
+# several platforms, so this imports the base directly.
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
+
+- name: Converge firewall and autofs configuration translated from SaltStack
+  hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  roles:
+    - ufw_firewall
+    - autofs_client

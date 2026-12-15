@@ -1,0 +1,150 @@
+---
+# Service layer: converge the private authoritative DNS server from
+# metadata/config/private/dns-server.yaml. Runbook: docs/runbooks/converge-dns-server.md.
+#
+#   make dns-server-converge [DNS_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: production DNS VMs)
+#   make sandbox-converge SANDBOX_ARGS='sbx-dns-srv converge-dns-server.yml --group dns_servers'   (Tier 2)
+#
+# Production: the first play adds every VM in hosts/infra/infra-vms.yaml with
+# a dns-primary or dns-secondary role to dns_servers, and stops while an
+# address is a DECIDE placeholder; primaries take the update key from the
+# INTERNAL_DNS_KEY_* environment variables, secondaries transfer from the
+# primaries. Other roles on the same VMs (ldap) are not converged here.
+# Sandbox: `sandbox-converge` supplies a one-guest inventory with
+# sandbox_guest set and limits the run to it, so the first play is skipped and
+# the sandbox profile applies (NAT subnet sources, a key generated on the
+# guest). A primary/secondary pair is rehearsed with extra variables:
+#   ... SANDBOX_ARGS='sbx-dns-p converge-dns-server.yml --group dns_servers -e infra_vm=infra01 -e dns_server_peers=<secondary IP>'
+#   ... SANDBOX_ARGS='sbx-dns-s converge-dns-server.yml --group dns_servers -e infra_vm=infra02 -e dns_server_peers=<primary IP>'
+#
+# Tags: those of converge-base.yml (baseline and each role's name), firewall, dns.
+- name: Add the production DNS servers to the inventory
+  hosts: localhost
+  gather_facts: false
+  vars:
+    dns_server_vms: >-
+      {{ (infra_vms | selectattr('roles', 'contains', 'dns-primary') | list)
+         + (infra_vms | selectattr('roles', 'contains', 'dns-secondary') | list) }}
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  tasks:
+    - name: Require each DNS VM's address
+      ansible.builtin.assert:
+        that:
+          - dns_server_vms | selectattr('address', 'none') | list | length == 0
+        fail_msg: Set every DNS VM's address in hosts/infra/infra-vms.yaml; an empty address is still undecided.
+
+    # An unknown name would match no host and the run would pass without checking
+    # anything, so stop here instead.
+    - name: Require a known DNS VM in the limit
+      when: dns_server_limit | default('') | length > 0
+      ansible.builtin.assert:
+        that:
+          - dns_server_limit in (dns_server_vms | map(attribute='name') | list)
+        fail_msg: "DNS_LIMIT={{ dns_server_limit }} is not a VM with a DNS role in hosts/infra/infra-vms.yaml"
+
+    - name: Add the VMs with a DNS role to dns_servers
+      when: groups['dns_servers'] | default([]) | length == 0
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: dns_servers
+        ansible_host: "{{ item.address }}"
+      loop: "{{ dns_server_vms }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+- name: Check the DNS server settings
+  # One VM with DNS_LIMIT (dns_server_limit). --limit cannot do this: it applies
+  # before the play above adds the VMs.
+  hosts: "{{ 'dns_servers:&' ~ dns_server_limit if dns_server_limit | default('') else 'dns_servers' }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  pre_tasks:
+    - name: Load the DNS server settings
+      ansible.builtin.import_tasks: tasks/dns-server-settings.yml
+      tags: [always]
+
+    - name: Read the production update key from the environment
+      when: dns_server_profile_name == 'production' and dns_server_my_role == 'primary'
+      ansible.builtin.set_fact:
+        dns_server_update_key:
+          name: "{{ lookup('ansible.builtin.env', dns_server.update_key.name_env) }}"
+          algorithm: "{{ lookup('ansible.builtin.env', dns_server.update_key.algorithm_env) | default('hmac-sha256', true) }}"
+          secret: "{{ lookup('ansible.builtin.env', dns_server.update_key.secret_env) }}"
+      no_log: true
+      tags: [always]
+
+    - name: Use the profile's generated update key
+      when: dns_server_profile_name != 'production' and dns_server_my_role == 'primary'
+      ansible.builtin.set_fact:
+        dns_server_update_key: "{{ dns_server.update_key }}"
+      tags: [always]
+
+    - name: Give secondaries no update key
+      when: dns_server_my_role == 'secondary'
+      ansible.builtin.set_fact:
+        dns_server_update_key: {}
+      tags: [always]
+
+    - name: Require the production update key
+      when: dns_server_profile_name == 'production' and dns_server_my_role == 'primary'
+      ansible.builtin.assert:
+        that:
+          - dns_server_update_key.name | length > 0
+          - dns_server_update_key.secret | length > 0
+        fail_msg: >-
+          Set {{ dns_server.update_key.name_env }} and {{ dns_server.update_key.secret_env }}
+          (Secrets Manager key {{ dns_server.update_key.secret_env }}) in the environment.
+      no_log: true
+      tags: [always]
+
+    # Peers too: secondaries transfer over TCP, primaries send NOTIFY over UDP.
+    - name: Allow DNS from each query source and peer
+      ansible.builtin.set_fact:
+        dns_server_ufw_rules: >-
+          {{ (dns_server_ufw_rules | default([])) + [{'rule': 'allow', 'port': '53', 'proto': item.1,
+             'from_ip': item.0, 'comment': 'DNS (dns-server.yaml)'}] }}
+      loop: >-
+        {{ (dns_server_query_sources + ((dns_server_primaries + dns_server_secondaries) | map('regex_replace', '$', '/32') | list))
+           | unique | product(['tcp', 'udp']) | list }}
+      tags: [always]
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: "{{ 'dns_servers:&' ~ dns_server_limit if dns_server_limit | default('') else 'dns_servers' }}"
+
+# The settings above are facts of the host, so they still apply here.
+- name: Converge the DNS server
+  hosts: "{{ 'dns_servers:&' ~ dns_server_limit if dns_server_limit | default('') else 'dns_servers' }}"
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  roles:
+    # Role parameters override the example UFW rules in legacy-baseline.yaml.
+    - role: ufw_firewall
+      tags: [firewall]
+      ufw_application_rules:
+        - name: OpenSSH
+          rule: allow
+      ufw_rules: "{{ dns_server_ufw_rules }}"
+      # Changed query sources or peers remove their old rules.
+      ufw_prune_comment: DNS (dns-server.yaml)
+    - role: bind9_server
+      tags: [dns]
+      bind9_server_zones: "{{ dns_server_zones }}"
+      bind9_server_soa: "{{ dns_server_soa }}"
+      bind9_server_query_sources: "{{ dns_server_query_sources }}"
+      bind9_server_recursion: "{{ dns_server.recursion }}"
+      bind9_server_forwarders: "{{ dns_server.forwarders }}"
+      bind9_server_role: "{{ dns_server_my_role }}"
+      bind9_server_primaries: "{{ dns_server_primaries }}"
+      bind9_server_secondaries: "{{ dns_server_secondaries }}"
+      bind9_server_update_key: "{{ dns_server_update_key }}"

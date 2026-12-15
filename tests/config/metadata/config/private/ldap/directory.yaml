@@ -1,0 +1,22 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+ldap:
+  exposure: private
+  base_dn: dc=lab,dc=example,dc=net
+  uris: [ldaps://ldap01.lab.example.net, ldaps://ldap02.lab.example.net]
+  bind_users:
+    - cn=admin,dc=lab,dc=example,dc=net
+  # The validation requires RFC 1918 here: a private network no lab of ours uses.
+  allowed_subnets: [10.20.30.0/24]
+identity_server:
+  reader_dn: cn=directory-reader,dc=lab,dc=example,dc=net
+  bind_dn: cn=service-bind,dc=lab,dc=example,dc=net
+  reader_dn_env: LDAP_READER_DN
+  reader_password_env: LDAP_READER_PASSWORD
+  tls_service_names: [ldap01, ldap02]
+  tls_min_days: 30
+identity_server_profiles:
+  production:
+    schemas: [core, cosine, nis, inetorgperson]
+  sandbox:
+    schemas: [core, cosine, nis, inetorgperson]

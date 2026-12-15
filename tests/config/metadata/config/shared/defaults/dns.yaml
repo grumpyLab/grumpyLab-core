@@ -1,0 +1,14 @@
+# Test data: invented, written for the tests (core#10).
+---
+dns_defaults:
+  ttl: 300
+  public_zone: example.net.
+  private_zone: lab.example.net.
+  providers:
+    public:
+      provider: cloudflare
+      zone: example.net.
+    private:
+      provider: yaml
+      zone: lab.example.net.
+  migration_mode: true

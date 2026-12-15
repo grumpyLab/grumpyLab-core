@@ -1,0 +1,27 @@
+---
+- name: Baseline all managed nodes
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Placeholder baseline message
+      ansible.builtin.debug:
+        msg: "Scaffold only: replace with real common/bootstrap roles."
+
+- name: Converge and validate the Proxmox VE hypervisors
+  ansible.builtin.import_playbook: converge-proxmox-node.yml
+
+- name: Synology storage tasks
+  hosts: synology
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/storage/nfs-server.yaml') }}"
+  roles:
+    - synology
+
+- name: OPNsense policy tasks
+  hosts: opnsense
+  gather_facts: false
+  tasks:
+    - name: Describe firewall target
+      ansible.builtin.debug:
+        msg: "Apply routing, NAT, and firewall policy on {{ inventory_hostname }}."

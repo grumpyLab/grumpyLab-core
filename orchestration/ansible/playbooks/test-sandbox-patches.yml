@@ -1,0 +1,42 @@
+---
+# Sandbox rehearsal of the patch test's own tasks on a nested pve-9 guest
+# (docs/runbooks/test-proxmox-patches.md):
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-sandbox-patches.yml --group sandbox_guests'
+# It updates and reboots the guest. A guest without templates skips the dump and restore.
+- name: Rehearse the patch test on a nested Proxmox VE guest
+  hosts: all
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+  vars:
+    sandbox_host_idle: "{{ outer.idle }}"
+    sandbox_host_vmid_range: "{{ inner.vmid_range }}"
+    sandbox_patch_copy_vmid: 8099
+    sandbox_patch_state_file: "{{ lookup('grumpylab_path', '.sandbox/patch-rehearsal.json') }}"
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+    - name: Make the directory for the versions
+      ansible.builtin.file:
+        path: "{{ sandbox_patch_state_file | dirname }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+  tasks:
+    - name: Install what the patch test relies on
+      ansible.builtin.include_role:
+        name: sandbox_host
+        tasks_from: "{{ sandbox_patch_part }}"
+      loop: [idle.yml, updates.yml]
+      loop_control:
+        loop_var: sandbox_patch_part
+
+    - name: Update and reboot
+      ansible.builtin.import_tasks: tasks/sandbox-host-patch.yml
+
+    - name: Run the checks
+      ansible.builtin.import_tasks: tasks/sandbox-host-patch-check.yml
