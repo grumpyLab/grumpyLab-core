@@ -1,5 +1,7 @@
 # Naming Standards
 
+**Kind:** specification
+
 ## Directory names
 
 - Prefer fully spelled-out directory names where readability improves navigation.

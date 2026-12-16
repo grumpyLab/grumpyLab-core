@@ -1,5 +1,7 @@
 # podman_runtime
 
+**Kind:** README
+
 Installs and prepares Podman runtime prerequisites on hosts in the `podman_hosts` group.
 
 ## Responsibilities

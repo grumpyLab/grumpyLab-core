@@ -15,9 +15,11 @@
 # path, is translated into the container: under either mount, or refused. Unset,
 # nothing changes: the configuration is the checkout, as before the second mount.
 #
-# The toolbox reads the repo root .env when Make recipes run, so only runtime
-# inputs that must never be stored in .env are forwarded from the caller's
-# environment, by name only (values never appear in process arguments).
+# The container has no value from .env. Make recipes read it themselves and
+# take only the settings and the secrets their target declares
+# (scripts/operator_env.py). Only runtime inputs that must never be stored in
+# .env are forwarded from the caller's environment, by name only (values never
+# appear in process arguments).
 set -euo pipefail
 
 CONTAINER="${GRUMPYLAB_TOOLBOX_CONTAINER:-grumpylab-bootstrap-toolbox}"
@@ -42,6 +44,47 @@ latest_image="$(podman image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null || 
 if [[ -n "$latest_image" && "$running_image" != "$latest_image" ]]; then
   printf 'toolbox: warning: %s runs an older image than %s; run: make bootstrap-recreate\n' \
     "$CONTAINER" "$IMAGE" >&2
+fi
+
+# On macOS the container runs in Podman's VM, whose clock falls behind, mostly
+# after the Mac sleeps. A wrong clock makes GitHub refuse App tokens, make warn
+# about clock skew, and tests that compare file times fail. So before each run,
+# compare the VM's clock with the Mac's and step it when they differ
+# (grumpyLab-core#133): with chrony first, and when chrony has no source to step
+# to (it answers OK and changes nothing), by setting it from the Mac's clock.
+# `podman machine ssh` acts on the default machine, which is the one the
+# toolbox runs in unless the operator chose another. On Linux the container has
+# the host's own clock. GRUMPYLAB_TOOLBOX_SKIP_CLOCK=1 skips the check.
+CLOCK_TOLERANCE=5
+clock_offset() {
+  local vm host
+  vm="$(podman exec "$CONTAINER" date +%s 2>/dev/null)" || return 1
+  host="$(date +%s)"
+  [[ "$vm" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$((host - vm))"
+}
+clock_in_time() {
+  local after
+  after="$(clock_offset)" && (( after <= CLOCK_TOLERANCE && after >= -CLOCK_TOLERANCE ))
+}
+if [[ "$(uname -s)" == Darwin && -z "${GRUMPYLAB_TOOLBOX_SKIP_CLOCK:-}" ]]; then
+  if offset="$(clock_offset)"; then
+    if (( offset > CLOCK_TOLERANCE || offset < -CLOCK_TOLERANCE )); then
+      chrony_fix="podman machine ssh sudo chronyc -a makestep"
+      # shellcheck disable=SC2016  # a command for the operator to run, as written
+      date_fix='podman machine ssh "sudo date -u -s @$(date -u +%s)"'
+      if podman machine ssh sudo chronyc -a makestep >/dev/null 2>&1 && clock_in_time; then
+        how="$chrony_fix"
+      elif podman machine ssh "sudo date -u -s @$(date -u +%s)" >/dev/null 2>&1 && clock_in_time; then
+        how="chrony changed nothing; set it from the Mac's: $date_fix"
+      else
+        die "the Podman VM's clock is ${offset} s off the Mac's and could not be set; run: $date_fix (or set GRUMPYLAB_TOOLBOX_SKIP_CLOCK=1 to run anyway)"
+      fi
+      printf 'toolbox: the Podman VM'"'"'s clock was %s s off the Mac'"'"'s; stepped it (%s)\n' "$offset" "$how" >&2
+    fi
+  else
+    printf 'toolbox: warning: could not read the Podman VM'"'"'s clock\n' >&2
+  fi
 fi
 
 # On an agent host the fetched secrets live in a folder under /run (the

@@ -80,7 +80,8 @@ class EnvSetFixture(unittest.TestCase):
     def run_env_set(self, *argv, environ=None):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            code = env_set.main(["--env-file", str(self.env), "--catalog", str(self.catalog), *argv],
+            code = env_set.main(["--env-file", str(self.env), "--catalog", str(self.catalog),
+                                 "--backup-dir", str(self.dir / "backups"), *argv],
                                 out=self.out.append, prompt=self.prompt, runner=self.runner,
                                 environ=environ if environ is not None else {})
         self.err = stderr.getvalue()
@@ -90,7 +91,7 @@ class EnvSetFixture(unittest.TestCase):
         return code
 
     def backups(self):
-        return sorted(self.dir.glob(".env.bak-*"))
+        return sorted((self.dir / "backups").glob(".env.bak-*"))
 
 
 class EnvSetTests(EnvSetFixture):
@@ -225,6 +226,15 @@ class EnvSetTests(EnvSetFixture):
         self.assertEqual(self.run_env_set("rename", "OLD_URL=A", "BWS_PROJECT_ID=A"), 1)
 
     # ------------------------------------------------------------ fill and push
+
+    def test_the_backup_is_kept_in_the_key_folder_not_beside_env(self):
+        self.env.write_text(self.env.read_text() + "RETIRED=x\n")
+        self.assertEqual(self.run_env_set("remove", "RETIRED"), 0)
+        self.assertEqual(sorted(self.dir.glob(".env.bak-*")), [])
+        [backup] = self.backups()
+        self.assertEqual(stat.S_IMODE(backup.parent.stat().st_mode), 0o700)
+        self.assertEqual(env_set.parse_args(["remove", "X"]).backup_dir.name, "env-backups")
+        self.assertEqual(env_set.parse_args(["remove", "X"]).backup_dir.parent, env_set.secrets_dir(env_set.ROOT))
 
     def test_remove_drops_retired_keys_with_a_backup_and_is_idempotent(self):
         before = self.env.read_text()

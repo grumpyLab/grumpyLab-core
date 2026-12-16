@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -61,6 +62,8 @@ class ToolboxPathMappingTests(unittest.TestCase):
                 "FAKE_MOUNT_SOURCE": mount_source,
                 # No agent host here unless a test makes one.
                 "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "agent-secrets-root"),
+                # On a Mac the real uname says Darwin; the clock has its own tests.
+                "GRUMPYLAB_TOOLBOX_SKIP_CLOCK": "1",
                 **environment,
             },
             stdin=subprocess.DEVNULL,
@@ -170,6 +173,7 @@ class ToolboxConfigurationMountTests(unittest.TestCase):
             "FAKE_MOUNT_SOURCE": str(mount_source or self.core),
             "FAKE_CONFIG_SOURCE": str(config_source or ""),
             "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "agent-secrets-root"),
+            "GRUMPYLAB_TOOLBOX_SKIP_CLOCK": "1",  # as above: the real uname may say Darwin
         }
         if config is not None:
             environment["GRUMPYLAB_CONFIG_DIR"] = str(config)
@@ -239,6 +243,107 @@ class ToolboxConfigurationMountTests(unittest.TestCase):
         compose = (ROOT / "services/containers/bootstrap/podman-compose/compose.yaml").read_text()
         self.assertIn("- ${GRUMPYLAB_CONFIG_HOST_DIR:-../../../../}:/workspace/config", compose)
         self.assertIn("- ../../../../:/workspace/grumpyLab", compose)
+
+
+# The VM's clock, as an offset from the Mac's in a file; a step sets it to 0 when it works.
+CLOCK_PODMAN = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_PODMAN_LOG"
+case "$1 $2" in
+  "inspect --format")
+    case "$3" in
+      *State.Running*) echo true ;;
+      *.Image*) echo image-id ;;
+      *.Mounts*) printf '%s\\n' "$FAKE_MOUNT_SOURCE" ;;
+    esac ;;
+  "image inspect") echo image-id ;;
+  "machine ssh")
+    # chrony answers OK whether or not it steps; date fails only when the VM refuses it.
+    case "$*" in
+      *chronyc*) [[ "${FAKE_STEP:-}" == chrony ]] && echo 0 > "$FAKE_VM_OFFSET"; exit 0 ;;
+      *"sudo date -u -s @"[0-9]*) [[ "${FAKE_STEP:-}" == date ]] && echo 0 > "$FAKE_VM_OFFSET"; [[ "${FAKE_STEP:-}" != refused ]] ;;
+      *) exit 1 ;;
+    esac ;;
+  *)
+    if [[ "$*" == *" date +%s" ]]; then echo $(( $(date +%s) - $(cat "$FAKE_VM_OFFSET") )); fi ;;
+esac
+"""
+
+
+class ToolboxClockTests(unittest.TestCase):
+    """On macOS the toolbox steps the Podman VM's clock before it runs (grumpyLab-core#133)."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.tmp = Path(directory.name)
+        self.checkout = self.tmp / "grumpyLab"
+        (self.checkout / "scripts").mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts" / "toolbox", self.checkout / "scripts" / "toolbox")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "podman").write_text(CLOCK_PODMAN)
+        (self.bin / "podman").chmod(0o755)
+        self.log, self.offset = self.tmp / "podman.log", self.tmp / "offset"
+
+    def run_toolbox(self, system="Darwin", vm_behind=0, **environment):
+        (self.bin / "uname").write_text(f"#!/bin/sh\necho {system}\n")
+        (self.bin / "uname").chmod(0o755)
+        self.offset.write_text(f"{vm_behind}\n")
+        self.log.write_text("")
+        result = subprocess.run(
+            [str(self.checkout / "scripts" / "toolbox"), "make", "check"], cwd=self.checkout,
+            env={"PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "FAKE_PODMAN_LOG": str(self.log),
+                 "FAKE_MOUNT_SOURCE": str(self.checkout), "FAKE_VM_OFFSET": str(self.offset),
+                 "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "none"), **environment},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        calls = [line for line in self.log.read_text().splitlines() if not line.startswith(("inspect ", "image "))]
+        return result, calls
+
+    def test_a_vm_clock_in_time_is_left_alone(self):
+        result, calls = self.run_toolbox(vm_behind=2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("machine ssh sudo chronyc -a makestep", calls)
+        self.assertEqual(calls[-1], "exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check")
+
+    def test_a_slow_vm_clock_is_stepped_first_and_said(self):
+        result, calls = self.run_toolbox(vm_behind=600, FAKE_STEP="chrony")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("machine ssh sudo chronyc -a makestep", calls)
+        self.assertFalse(any("date -u -s" in call for call in calls))
+        self.assertEqual(calls[-1], "exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check")
+        self.assertRegex(result.stderr, r"clock was 60[0-9] s off the Mac's; stepped it \(podman machine ssh sudo chronyc")
+
+    def test_when_chrony_changes_nothing_the_clock_is_set_from_the_macs(self):
+        # On the Mac, chrony without a source answered OK and left the VM 888 s behind.
+        result, calls = self.run_toolbox(vm_behind=888, FAKE_STEP="date")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        chrony = calls.index("machine ssh sudo chronyc -a makestep")
+        dated = [i for i, call in enumerate(calls) if call.startswith("machine ssh sudo date -u -s @")]
+        self.assertEqual(len(dated), 1, calls)
+        self.assertLess(chrony, dated[0])
+        epoch = int(calls[dated[0]].rsplit("@", 1)[1])
+        self.assertLess(abs(epoch - time.time()), 60)  # the Mac's own time, not the VM's
+        self.assertEqual(calls[-1], "exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check")
+        self.assertIn("chrony changed nothing; set it from the Mac's", result.stderr)
+
+    def test_a_clock_that_cannot_be_set_stops_the_run(self):
+        for step in ("", "refused"):  # date runs but the clock stays off; or the VM refuses it
+            with self.subTest(step=step):
+                result, calls = self.run_toolbox(vm_behind=600, FAKE_STEP=step)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('could not be set; run: podman machine ssh "sudo date -u -s @$(date -u +%s)"',
+                              result.stderr)
+                self.assertFalse(any(call.endswith("make check") for call in calls))
+
+    def test_the_check_can_be_skipped(self):
+        result, calls = self.run_toolbox(vm_behind=600, GRUMPYLAB_TOOLBOX_SKIP_CLOCK="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check"])
+
+    def test_linux_has_no_vm_and_no_check(self):
+        result, calls = self.run_toolbox(system="Linux", vm_behind=600)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check"])
 
 
 if __name__ == "__main__":

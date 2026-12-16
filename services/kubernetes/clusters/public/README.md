@@ -1,5 +1,7 @@
 # Public Kubernetes cluster scaffolding
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/architecture-specification.md`](../../../../docs/architecture-specification.md#service-placement-and-runtime-bias) for the placement model.
 
 ## Purpose

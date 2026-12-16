@@ -1,5 +1,7 @@
 # VM Roles
 
+**Kind:** README
+
 Document reusable VM roles here, such as:
 
 - `kubernetes-node`

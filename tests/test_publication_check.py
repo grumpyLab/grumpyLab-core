@@ -33,7 +33,7 @@ CONFIG = {
         heron-box:
           type: CNAME
           value: kestrel01.lab.example.net.
-        alpha:
+        gamma:
           type: A
           value: 10.77.3.22
         """,
@@ -89,7 +89,7 @@ CONFIG = {
 }
 
 PUBLIC = {
-    "README.md": "A clean core file about alpha, test and 127.0.0.1 and 192.0.2.10.\n",
+    "README.md": "A clean core file about gamma, test and 127.0.0.1 and 192.0.2.10.\n",
     "docs/guide.md": "Log in to kestrel01 as finchops.\nThe network is 10.0.0.0/8.\n",
     "src/tool.py": "HOST = 'osprey03.lab.example.net'\n",
 }
@@ -169,9 +169,22 @@ class ValueTests(LabTests):
                 self.write("docs/planted.md", "Hop through snipe02 first.\n")
                 self.assertIn(("host", "snipe02"), {(f.kind, f.value) for f in self.findings("docs/planted.md")})
 
+    def test_storage_ids_are_lab_values_but_proxmox_defaults_are_not(self):
+        self.write("hosts/hypervisors/proxmox-standalone-nodes.yaml",
+                   "hypervisors:\n  - name: kestrel01\n    storage: [local, local-lvm, nfs-heron_kestrel_01]\n")
+        self.write("metadata/config/private/proxmox-templates.yaml",
+                   "targets:\n  a: {transfer_storage: nfs-plover-xfer, datastore_id: local-lvm}\n")
+        words = self.values().words
+        self.assertEqual(words.get("nfs-heron_kestrel_01"), "storage")
+        self.assertEqual(words.get("nfs-plover-xfer"), "storage")
+        for default in ("local", "local-lvm"):
+            self.assertNotIn(default, words)
+        self.write("docs/planted.md", "Dump onto nfs-heron_kestrel_01 first.\n")
+        self.assertIn(("storage", "nfs-heron_kestrel_01"), {(f.kind, f.value) for f in self.findings("docs/planted.md")})
+
     def test_common_words_and_generic_values_are_left_out(self):
         values = self.values()
-        for word in ("alpha", "agent-ro", "net"):
+        for word in ("gamma", "agent-ro", "net"):
             self.assertNotIn(word, values.words)
         self.assertNotIn("10.0.0.0/8", {str(n) for n in values.networks})
         self.assertFalse(any(str(a) == "1.1.1.1" for a in values.addresses))

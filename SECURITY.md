@@ -1,5 +1,7 @@
 # Security
 
+**Kind:** README
+
 ## Reporting a vulnerability
 
 Report it **privately**, through GitHub: on this repository's **Security** tab, choose **Report a vulnerability**. Only the maintainer sees the report.

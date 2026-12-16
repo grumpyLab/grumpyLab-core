@@ -1,5 +1,6 @@
 # Reach a VM Without SSH
 
+**Kind:** runbook  
 **Status:** Proven 2026-12-13 on a Debian 13 sandbox guest with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
 **Intended path:** `docs/runbooks/vm-without-ssh.md`  
 **Last updated:** 2026-12-13  

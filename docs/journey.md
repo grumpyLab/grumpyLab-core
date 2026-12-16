@@ -1,5 +1,6 @@
 # Journey So Far
 
+**Kind:** record  
 **Status:** Living page  
 **Intended path:** `docs/journey.md`  
 **Audience:** Anyone who finds the repository

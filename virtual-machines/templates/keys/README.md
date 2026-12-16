@@ -1,5 +1,7 @@
 # Vendor signing keys
 
+**Kind:** README
+
 Public keys used to verify vendor checksum files before a template build trusts their digests. The image catalog ([`../cloud-images.yaml`](../cloud-images.yaml)) names the keyring file and the full fingerprints accepted for each image (`signature.keyring`, `signature.fingerprints`).
 
 Adding or rotating a key is a reviewed change:

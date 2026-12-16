@@ -43,6 +43,16 @@ def templar_render(variables: dict, expression):
     return Templar(loader=DataLoader(), variables=trusted(variables)).template(trusted(expression))
 
 
+def templar_condition(variables: dict, condition: str) -> bool:
+    """A condition as `when` and `assert`'s `that` read it, which differs from {{ }}:
+    there '\\x41' turns into an escape the pattern sees, in {{ }} it stays two backslashes."""
+    return Templar(loader=DataLoader(), variables=trusted(variables)).evaluate_conditional(trusted(condition))
+
+
+class Condition(str):
+    """An expression play_render evaluates as a condition (`when`), not inside {{ }}."""
+
+
 def _plain(value):
     """What the test compares: JSON's view of a result, as the play hands it back."""
     return json.loads(json.dumps(value, default=str))
@@ -87,9 +97,18 @@ def _run(cases: list[tuple[dict, object]]) -> list[tuple[bool, object]]:
     with tempfile.TemporaryDirectory(prefix="ansible-render-") as tmp:
         folder = Path(tmp)
         tasks = [{"name": "Facts", "render_facts": {"facts": "{{ render_facts }}"}}]
-        tasks += [{"name": f"Render case {number}", "ansible.builtin.set_fact": {"rendered_value": expression},
-                  "when": f"render_case == {number}", "ignore_errors": True, "register": f"render_{number}"}
-                 for number, (_, expression) in enumerate(cases)]
+        for number, (_, expression) in enumerate(cases):
+            if isinstance(expression, Condition):
+                # True when the condition holds; false only when it was evaluated and didn't, so an
+                # error still leaves no value and reports its message.
+                tasks += [{"name": f"Condition case {number}", "ansible.builtin.set_fact": {"rendered_value": True},
+                           "when": f"render_case == {number} and ({expression})", "ignore_errors": True,
+                           "register": f"render_{number}"},
+                          {"name": f"Condition case {number} is false", "ansible.builtin.set_fact": {"rendered_value": False},
+                           "when": f"render_case == {number} and render_{number} is skipped"}]
+            else:
+                tasks.append({"name": f"Render case {number}", "ansible.builtin.set_fact": {"rendered_value": expression},
+                              "when": f"render_case == {number}", "ignore_errors": True, "register": f"render_{number}"})
         tasks.append({"name": "Return", "ansible.builtin.copy": {
             "content": "{{ {'ok': rendered_value is defined, 'value': rendered_value | default(None), "
                        "'error': (lookup('ansible.builtin.vars', 'render_' ~ render_case).msg | default(''))}"
@@ -134,6 +153,12 @@ class Recorder:
     def render(self, variables: dict, expression):
         result = templar_render(variables, expression)
         self.cases.append((dict(variables), expression, _plain(result)))
+        return result
+
+    def condition(self, variables: dict, condition: str) -> bool:
+        """Like render(), for a condition as `when` and `that` read it."""
+        result = templar_condition(variables, condition)
+        self.cases.append((dict(variables), Condition(condition), _plain(result)))
         return result
 
     def check(self) -> None:

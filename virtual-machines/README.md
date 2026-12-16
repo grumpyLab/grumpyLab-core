@@ -1,5 +1,7 @@
 # Virtual Machines
 
+**Kind:** README
+
 This area holds VM-specific definitions and supporting metadata.
 
 - `definitions/` — logical VM instances and their roles

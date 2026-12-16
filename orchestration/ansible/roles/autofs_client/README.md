@@ -1,10 +1,12 @@
 # `autofs_client` role
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
 ## Purpose
 
-Manages NFS-based autofs client configuration translated from the SaltStack autofs pillar.
+Manages NFS-based autofs client configuration first translated from an earlier SaltStack setup.
 
 ## Status
 

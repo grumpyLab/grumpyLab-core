@@ -142,7 +142,7 @@ def run(args: argparse.Namespace, config: Config, target_name: str) -> int:
 
 def run_replica(args: argparse.Namespace, config: Config, target, service: TemplateService,
                 images: list[str] | None) -> int:
-    """Commands on a replicated target: refresh means replicate (the template pipeline's decision D2)."""
+    """Commands on a replicated target: refresh means replicate (the template pipeline's design)."""
     if args.command == "build":
         raise ConfigError(f"target {target.name} never builds; use replicate")
     source_target = config.target(target.source)

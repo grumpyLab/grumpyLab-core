@@ -190,6 +190,25 @@ class PrivateTfTests(unittest.TestCase):
             (config / private_tf.TF_REL).mkdir(parents=True)
         return config
 
+    def test_every_file_that_terraform_loads_by_itself_is_refused(self):
+        # Their values beat TF_VAR_*, so each could replace the token (config-private#327, S15).
+        for name in ("terraform.tfvars", "terraform.tfvars.json", "site.auto.tfvars", "site.auto.tfvars.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp_dir:
+                config = self._config_tree(temp_dir, example=False)
+                (config / private_tf.TF_REL / name).write_text("{}\n")
+                result, args, _, stderr = self._run_offline("plan", {"GRUMPYLAB_CONFIG_DIR": str(config)})
+                self.assertEqual(result, 2)
+                self.assertIsNone(args)
+                self.assertIn(f"{name} in ", stderr)
+                self.assertIn("would override the token", stderr)
+
+    def test_ordinary_terraform_files_are_not_refused(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._config_tree(temp_dir, example=False)
+            (config / private_tf.TF_REL / "variables.tf").write_text("")
+            result, _, _, stderr = self._run_offline("validate", {"GRUMPYLAB_CONFIG_DIR": str(config)})
+            self.assertEqual(result, 0, stderr)
+
     def test_every_command_gets_the_core_relative_to_the_root(self):
         for command in ("init", "validate"):
             with self.subTest(command=command):
@@ -416,7 +435,7 @@ class PrivateTfTests(unittest.TestCase):
         role = access["pve_custom_roles"]["GrumpylabTerraformVM"]
         for privilege in ("VM.Console", "VM.Migrate", "VM.Monitor"):
             self.assertNotIn(privilege, role)
-        # The operator's decision, "Trim first": no exec or file access
+        # No exec or file access
         # in guests; the provider only reads IP addresses via the agent.
         guest_agent = [p for p in role if p.startswith("VM.GuestAgent.")]
         self.assertEqual(guest_agent, ["VM.GuestAgent.Audit"])
@@ -558,7 +577,7 @@ class PrivateTfTests(unittest.TestCase):
         result["execvpe"].assert_not_called()
 
     def test_wrong_terminal_answer_does_not_apply(self):
-        # The node's name was the text until 2026-12-13.
+        # Earlier answers, the node's name among them, no longer count.
         for answer in ("yes", "", "apply", f"apply {self.provider}", "apply grumpylab", "Apply grumpyLab",
                        " apply grumpyLab", "apply grumpyLab ", "apply grumpyLab now"):
             with self.subTest(answer=answer):

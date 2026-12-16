@@ -3,6 +3,8 @@ title = "grumpyLab gitleaks configuration"
 [extend]
 useDefault = true
 
+# Matched by path alone, so no keywords: gitleaks reads keywords as a filter on a file's
+# text, and a file whose text holds none of them would skip the rule (config-private#327, S11).
 [[rules]]
 id = "grumpylab-sensitive-file-patterns"
 description = "Block commits that include high-risk secret-bearing files"
@@ -10,13 +12,6 @@ regex = '''(?i).+'''
 path = '''(?i)(^|/)(\.env(\.[^/]+)?$|\.kube/config$|kubeconfig(\.[^/]+)?$|terraform\.tfvars$|.*\.auto\.tfvars$|.*\.tfstate(\.[^/]+)?$|id_(rsa|dsa|ecdsa|ed25519)$|age\.key$|.*\.agekey$|sops\.agekey$)'''
 secretGroup = 0
 entropy = 0.0
-keywords = [
-  ".env",
-  "kubeconfig",
-  "tfstate",
-  "terraform.tfvars",
-  "age.key",
-]
 
 [[allowlists]]
 description = "Allow non-secret examples and docs"

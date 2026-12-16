@@ -63,7 +63,7 @@ def _b64(data: bytes) -> str:
 
 
 def _private_key(source: Path | bytes):
-    """The key from a file, or from its PEM text in memory (the coordinator's, which is never written)."""
+    """The key from a file, or from its PEM text in memory (a key the caller holds in memory and never writes)."""
     from cryptography.hazmat.primitives import serialization
 
     where = "the key given" if isinstance(source, bytes) else f"the key at {source}"

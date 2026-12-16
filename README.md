@@ -1,5 +1,7 @@
 # grumpyLab
 
+**Kind:** README
+
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
 
 grumpyLab runs a home lab as code. Terraform creates the virtual machines on Proxmox VE, Ansible configures the hosts, and a container toolbox holds every tool that both need. Most of the writing and testing is done by AI agents, under written specifications, a command guard and a disposable test environment. One person decides and merges.

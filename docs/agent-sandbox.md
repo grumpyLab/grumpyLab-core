@@ -1,5 +1,6 @@
 # Agent Sandbox
 
+**Kind:** runbook (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/agent-sandbox.md`  
 **Last updated:** 2026-12-14  

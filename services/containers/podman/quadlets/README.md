@@ -1,5 +1,7 @@
 # Podman Quadlets
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/technical-specification.md`](../../../../docs/technical-specification.md#podman-workflow) for the Podman workflow.
 
 Store `.container`, `.network`, `.volume`, and related systemd quadlet files here for standalone Podman hosts.

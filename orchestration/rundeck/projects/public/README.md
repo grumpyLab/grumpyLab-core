@@ -1,5 +1,7 @@
 # Public Rundeck project scaffold
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/technical-specification.md`](../../../../docs/technical-specification.md#observability-and-operations) for the operations model.
 
 ## Purpose

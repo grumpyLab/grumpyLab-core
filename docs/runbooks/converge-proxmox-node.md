@@ -1,6 +1,7 @@
 # Converge a Proxmox VE Node
 
-**Status:** Active runbook (the playbook is tested on a nested Proxmox VE guest in the agent sandbox; production nodes not yet converged)  
+**Kind:** runbook (in review)  
+**Status:** Active runbook (the playbook is tested on a nested Proxmox VE guest in the agent sandbox)  
 **Intended path:** `docs/runbooks/converge-proxmox-node.md`  
 **Last updated:** 2026-12-14  
 **Audience:** Operators, agents  

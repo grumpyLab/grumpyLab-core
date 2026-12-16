@@ -275,13 +275,13 @@ class SandboxTests(unittest.TestCase):
 
     def test_take_baseline_refuses_overwrite_without_replace(self):
         api = FakePve("node")
-        api.add_vm(1060, "host", status="running")
-        take_baseline(api, "node", 1060, "clean-baseline", log=lambda m: None)
-        self.assertEqual(api.snapshots[1060], ["clean-baseline"])
+        api.add_vm(1070, "host", status="running")
+        take_baseline(api, "node", 1070, "clean-baseline", log=lambda m: None)
+        self.assertEqual(api.snapshots[1070], ["clean-baseline"])
         with self.assertRaises(SandboxError):
-            take_baseline(api, "node", 1060, "clean-baseline", log=lambda m: None)
-        take_baseline(api, "node", 1060, "clean-baseline", replace=True, log=lambda m: None)
-        self.assertEqual(api.snapshots[1060], ["clean-baseline"])
+            take_baseline(api, "node", 1070, "clean-baseline", log=lambda m: None)
+        take_baseline(api, "node", 1070, "clean-baseline", replace=True, log=lambda m: None)
+        self.assertEqual(api.snapshots[1070], ["clean-baseline"])
         snap = [c for c in api.calls if c[0] == "POST" and c[1].endswith("/snapshot")][-1]
         self.assertFalse(snap[2]["vmstate"])
 

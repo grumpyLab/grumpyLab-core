@@ -28,9 +28,9 @@ PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 NODES = ROOT / "tests/config/hosts/hypervisors/proxmox-standalone-nodes.yaml"
 
 PVESM = """Name                       Type     Status           Total            Used       Available        %
-local                       dir     active        98497780        12345678        81089032   12.53%
-local-lvm               lvmthin     active       365760512       100000000       265760512   27.34%
-nfs-ds01_proxmox_01         nfs   inactive               0               0               0    0.00%
+local                       dir     active       100000000        10000000        90000000   10.00%
+local-lvm               lvmthin     active       400000000       100000000       300000000   25.00%
+nfs-nas01-vms               nfs   inactive               0               0               0    0.00%
 """
 
 
@@ -62,7 +62,15 @@ class ValidateProxmoxTests(unittest.TestCase):
         expression = self.tasks["Index the storage status"]["ansible.builtin.set_fact"]["proxmox_validate_storage"]
         lines = PVESM.splitlines()
         storage = render({"proxmox_validate_pvesm": {"stdout_lines": lines}}, expression)
-        self.assertEqual(storage, {"local": "active", "local-lvm": "active", "nfs-ds01_proxmox_01": "inactive"})
+        self.assertEqual(storage, {"local": "active", "local-lvm": "active", "nfs-nas01-vms": "inactive"})
+
+    def test_nfs_storages_come_from_the_type_column(self):
+        expression = self.tasks["Index the storage status"]["ansible.builtin.set_fact"]["proxmox_validate_nfs_storages"]
+        lines = PVESM.splitlines() + [""]
+        self.assertEqual(render({"proxmox_validate_pvesm": {"stdout_lines": lines}}, expression), ["nfs-nas01-vms"])
+
+    def test_the_playbook_names_no_storage(self):
+        self.assertNotIn("nfs-", (PLAYBOOKS / "validate-proxmox.yml").read_text())
 
     def test_version_check(self):
         that = self.tasks["Check the Proxmox VE major version"]["ansible.builtin.assert"]["that"]

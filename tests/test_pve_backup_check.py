@@ -19,19 +19,19 @@ DAY = 86400
 CONFIG = {
     "defaults": {"storage": "nfs-nas01-vms", "mode": "snapshot", "compress": "zstd", "enabled": True},
     "jobs": [
-        {"node": "node01", "id": "backup-weekly", "schedule": "mon 00:15", "vms": [101, 102], "keep_last": 2,
+        {"node": "node01", "id": "backup-weekly", "schedule": "sun 03:30", "vms": [101, 102], "keep_last": 3,
          "max_age_days": 8},
-        {"node": "node01", "id": "backup-monthly", "schedule": "mon *-1..7 02:15", "vms": [103], "keep_last": 4,
+        {"node": "node01", "id": "backup-monthly", "schedule": "sun *-1..7 04:30", "vms": [103], "keep_last": 5,
          "max_age_days": 36},
     ],
     "not_permanent": [{"node": "node01", "vmid": 190, "reason": "a test VM"},
                       {"node": "node02", "vmid": 104, "reason": "a stopped copy"}],
 }
 LIVE_JOBS = [
-    {"id": "backup-weekly", "schedule": "mon 00:15", "vmid": "102,101", "storage": "nfs-nas01-vms", "mode": "snapshot",
-     "compress": "zstd", "enabled": 1, "prune-backups": "keep-last=2"},
-    {"id": "backup-monthly", "schedule": "mon *-1..7 02:15", "vmid": "103", "storage": "nfs-nas01-vms",
-     "mode": "snapshot", "compress": "zstd", "prune-backups": {"keep-last": "4"}},
+    {"id": "backup-weekly", "schedule": "sun 03:30", "vmid": "102,101", "storage": "nfs-nas01-vms", "mode": "snapshot",
+     "compress": "zstd", "enabled": 1, "prune-backups": "keep-last=3"},
+    {"id": "backup-monthly", "schedule": "sun *-1..7 04:30", "vmid": "103", "storage": "nfs-nas01-vms",
+     "mode": "snapshot", "compress": "zstd", "prune-backups": {"keep-last": "5"}},
 ]
 VMS = [{"vmid": 101, "name": "app01"}, {"vmid": 102, "name": "app02"}, {"vmid": 103, "name": "app03"},
        {"vmid": 190, "name": "scratch"}, {"vmid": 9001, "name": "tpl", "template": 1}]
@@ -174,14 +174,14 @@ class CheckTests(unittest.TestCase):
         ])
 
     def test_a_job_that_differs_is_drift_but_an_unknown_schedule_is_not(self):
-        jobs = [dict(LIVE_JOBS[0], vmid="101", enabled=0, **{"prune-backups": "keep-last=3"}), LIVE_JOBS[1],
+        jobs = [dict(LIVE_JOBS[0], vmid="101", enabled=0, **{"prune-backups": "keep-last=4"}), LIVE_JOBS[1],
                 {"id": "backup-extra", "vmid": "190"}]
         code, lines = self.run_check(FakeApi(jobs=jobs))
         self.assertEqual(code, 1)
         self.assertEqual(lines, [
             "DRIFT node01: job backup-weekly vms is [101], configured [101, 102]",
             "DRIFT node01: job backup-weekly enabled is False, configured True",
-            "DRIFT node01: job backup-weekly keep is 'keep-last=3', configured 'keep-last=2'",
+            "DRIFT node01: job backup-weekly keep is 'keep-last=4', configured 'keep-last=3'",
             "DRIFT node01: job backup-extra is on the node but not configured",
         ])
 

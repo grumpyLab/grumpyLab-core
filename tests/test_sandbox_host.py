@@ -13,9 +13,9 @@ from sandbox_host import HostError, SandboxHost, built_at  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 # The tests' own invented configuration (tests/config), never this installation's.
 CONFIG = ROOT / "tests/config"
-BUILT = dt.datetime(2026, 12, 9, 21, 46, 39, tzinfo=dt.timezone.utc)
-# The sandbox host's own value: ctime is its template's, 17 hours earlier.
-META = f"creation-qemu=11.1.3,ctime=1796792705,rtime={int(BUILT.timestamp()) * 1000},uid=vijc2mkyllxkmykusb47"
+BUILT = dt.datetime(2026, 1, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+# Invented, in Proxmox's form: ctime is the template's, 17 hours earlier.
+META = f"creation-qemu=10.0.0,ctime=1767985200,rtime={int(BUILT.timestamp()) * 1000},uid=exampleexampleexamp"
 
 
 class FakeOuter:
@@ -71,7 +71,7 @@ class HostTests(unittest.TestCase):
 
     def test_age_is_the_build_not_the_template(self):
         self.assertEqual(built_at(META), BUILT)
-        self.assertEqual(built_at("ctime=1796792705"), dt.datetime(2026, 12, 9, 5, 5, 5, tzinfo=dt.timezone.utc))
+        self.assertEqual(built_at("ctime=1767985200"), dt.datetime(2026, 1, 9, 19, 0, 0, tzinfo=dt.timezone.utc))
         self.assertIsNone(built_at(None))
         host = self.host()
         self.api.data["/config"]["meta"] = "creation-qemu=11.1.3"

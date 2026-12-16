@@ -1,5 +1,7 @@
 # `agent_access` role
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/access-specification.md`](../../../../docs/access-specification.md#access) for agent access tiers.
 
 ## Purpose

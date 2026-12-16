@@ -3,6 +3,11 @@ set -euo pipefail
 
 if [[ "${1:-}" != "--operator-env-loaded" ]]; then
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # It declares its own secrets, whoever calls it: what the providers in
+  # services/dns/config.yaml read. The Cloudflare pair is fetched when missing,
+  # as for the dns-* targets; the internal key only passes from .env (PREFIX*).
+  export GRUMPYLAB_SECRETS="CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN INTERNAL_DNS_KEY_SECRET*"
+  unset GRUMPYLAB_ENV_ALL
   exec python3 "$script_dir/operator_env.py" /bin/bash "$script_dir/octodns" --operator-env-loaded "$@"
 fi
 shift

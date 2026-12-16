@@ -141,7 +141,7 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(order, sorted(order))
 
     def test_the_new_hosts_api_is_asked_only_with_the_new_token(self):
-        # These ask the new host's API; the toolbox still holds the old host's token (401 on 2026-12-13).
+        # These ask the new host's API; the toolbox may still hold the old host's token.
         asks = ("--boundary", "template-refresh", "sandbox-up", "sandbox-exec", "sandbox-down")
         found = set()
         for step in REBUILD.steps()[NAMES.index("apply"):]:

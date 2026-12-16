@@ -1,5 +1,6 @@
 # Why grumpyLab Exists
 
+**Kind:** explanation  
 **Status:** Accepted  
 **Intended path:** `docs/why.md`  
 **Last updated:** 2026-12-14  

@@ -14,8 +14,8 @@ services:
     working_dir: /workspace/grumpyLab
     stdin_open: true
     tty: true
-    env_file:
-      - ../../../../.env
+    # No env_file: .env reaches only Make recipes, and from it only the
+    # settings and the secrets a target declares (scripts/operator_env.py).
     environment:
       PYTHONUNBUFFERED: "1"
       ANSIBLE_CONFIG: /workspace/grumpyLab/orchestration/ansible/ansible.cfg

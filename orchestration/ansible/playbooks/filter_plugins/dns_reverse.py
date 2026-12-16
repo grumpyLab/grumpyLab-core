@@ -12,7 +12,7 @@ from __future__ import annotations
 import ipaddress
 import re
 
-# nsN aliases share an address with the host's own name (ns1 and alpha);
+# nsN aliases share an address with the host's own name (ns1 and the host's own name);
 # the PTR names the host.
 _ALIAS = re.compile(r"^ns\d*$")
 

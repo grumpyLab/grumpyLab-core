@@ -108,15 +108,30 @@ class DeclaredTests(unittest.TestCase):
             self.assertEqual(operator_env.declared_needs(env), [])
 
     def test_a_bad_declaration_stops(self):
-        for word in ("lower", "KEY@", "KEY@lower", "A-B"):
+        for word in ("lower", "KEY@", "KEY@lower", "A-B", "KEY*@FILE", "BWS_ACCESS_TOKEN@FILE", "*",
+                     "A*", "CLOUDFLARE_*", "CLOUDFLARE_TOKEN*", "TERRAFORM_TOKEN_*", "SECRET*"):
             with self.subTest(word=word), self.assertRaises(ValueError):
                 operator_env.declared_needs({"GRUMPYLAB_SECRETS": word})
+
+    def test_a_prefix_and_the_token_are_never_fetched(self):
+        env = {"GRUMPYLAB_SECRETS": "TERRAFORM_TOKEN_SECRET_* BWS_ACCESS_TOKEN CLOUDFLARE_TOKEN"}
+        self.assertEqual(operator_env.declared_needs(env), ["CLOUDFLARE_TOKEN"])
+
+    def test_the_settings_serve_the_fetch_but_the_environment_wins(self):
+        env = {"GRUMPYLAB_SECRETS": "CLOUDFLARE_TOKEN", "BWS_PROJECT_ID": "from-caller"}
+        with mock.patch.object(secrets_runtime, "fetch", return_value={"CLOUDFLARE_TOKEN": "fetched"}) as fetch:
+            operator_env.add_declared_secrets(env, {"BWS_ACCESS_TOKEN": "file-token", "BWS_PROJECT_ID": "from-file"})
+        fetch.assert_called_once_with(["CLOUDFLARE_TOKEN"], {"GRUMPYLAB_SECRETS": "CLOUDFLARE_TOKEN",
+                                                             "BWS_PROJECT_ID": "from-caller",
+                                                             "BWS_ACCESS_TOKEN": "file-token"})
+        self.assertNotIn("BWS_ACCESS_TOKEN", env)
 
     def test_fetched_values_join_the_environment(self):
         env = {"GRUMPYLAB_SECRETS": "CLOUDFLARE_TOKEN OPNSENSE_API_KEY", "OPNSENSE_API_KEY": "set"}
         with mock.patch.object(secrets_runtime, "fetch", return_value={"CLOUDFLARE_TOKEN": "fetched"}) as fetch:
             operator_env.add_declared_secrets(env)
-        fetch.assert_called_once_with(["CLOUDFLARE_TOKEN"], env)
+        fetch.assert_called_once_with(["CLOUDFLARE_TOKEN"], {"GRUMPYLAB_SECRETS": "CLOUDFLARE_TOKEN OPNSENSE_API_KEY",
+                                                             "OPNSENSE_API_KEY": "set"})
         self.assertEqual(env["CLOUDFLARE_TOKEN"], "fetched")
         self.assertEqual(env["OPNSENSE_API_KEY"], "set")
 
@@ -156,21 +171,71 @@ class RunnerTests(unittest.TestCase):
 
 
 class MakefileTests(unittest.TestCase):
-    DECLARATION = re.compile(r"^([a-z][a-z0-9 -]*): private export GRUMPYLAB_SECRETS = (.*?)$", re.M)
+    DECLARATION = re.compile(r"^([a-z$][a-zA-Z0-9 ()_-]*): private export GRUMPYLAB_SECRETS = (.*?)$", re.M)
+    LIST = re.compile(r"^([A-Z][A-Z_]+) := (.*?)$", re.M)
 
     def setUp(self):
         self.text = (ROOT / "Makefile").read_text().replace("\\\n", " ")
-        self.declarations = self.DECLARATION.findall(self.text)
+        lists = dict(self.LIST.findall(self.text))
+
+        def expand(words):
+            return re.sub(r"\$\(([A-Z_]+)\)", lambda m: lists.get(m.group(1), m.group(0)), words)
+
+        self.declarations = [(expand(targets), expand(words)) for targets, words in self.DECLARATION.findall(self.text)]
 
     def test_declared_keys_are_catalog_keys_and_targets_exist(self):
         catalog = catalog_projects(CATALOG)
-        self.assertGreaterEqual(len(self.declarations), 7)
+        self.assertGreaterEqual(len(self.declarations), 14)
         for targets, words in self.declarations:
             for target in targets.split():
-                self.assertRegex(self.text, rf"(?m)^{re.escape(target)}( [a-z0-9 -]*)?:(?! private)", target)
-            for name in re.findall(r"\b[A-Z][A-Z0-9_]+\b", words.split("$(if")[0] + " " + words):
-                if name not in ("GRUMPYLAB_SECRETS", "LDAP_IDS_ARGS", "ANSIBLE_PRIVATE_KEY_FILE"):
+                self.assertRegex(self.text, rf"(?m)^([a-z0-9 -]* )?{re.escape(target)}( [a-z0-9 -]*)?:(?! private)", target)
+            for name in re.findall(r"\b[A-Z][A-Z0-9_]+\*?", words.split("$(if")[0] + " " + words):
+                if name in ("GRUMPYLAB_SECRETS", "LDAP_IDS_ARGS", "TEMPLATE_TARGET", "ANSIBLE_PRIVATE_KEY_FILE",
+                            "BWS_ACCESS_TOKEN"):
+                    continue
+                if name.endswith("*"):
+                    self.assertTrue(any(key.startswith(name[:-1]) for key in catalog), f"{targets}: {name}")
+                else:
                     self.assertIn(name, catalog, f"{targets}: {name}")
+
+    def test_the_proxmox_targets_declare_their_tokens(self):
+        declared = {target: words for targets, words in self.declarations for target in targets.split()}
+        for target, prefix in (("pve-read", "AGENT_RO_TOKEN_SECRET_*"), ("pve-host-key", "HOST_KEY_READER_TOKEN_SECRET_*"),
+                               ("template-build", "TEMPLATE_BUILDER_TOKEN_SECRET_*"),
+                               ("tf-plan-private", "TERRAFORM_TOKEN_SECRET_*"), ("sandbox-up", "SANDBOX_TOKEN_SECRET*"),
+                               ("sandbox-up", "SANDBOX_OPERATOR_TOKEN_SECRET_*"),
+                               # The sandbox tools read the outer node's firewall as agent-ro.
+                               ("sandbox-host-check", "AGENT_RO_TOKEN_SECRET_*"),
+                               ("proxmox-access-bootstrap", "TERRAFORM_TOKEN_SECRET_*")):
+            with self.subTest(target=target):
+                self.assertIn(prefix, declared.get(target, "").split())
+                self.assertIn("BWS_ACCESS_TOKEN", declared[target].split())
+        # converge-proxmox-node.yml doesn't include proxmox_access: no tokens.
+        self.assertNotIn("proxmox-converge", declared)
+        # TEMPLATE_TARGET=sandbox (sandbox-host-rebuild) builds with the sandbox's token.
+        self.assertIn("$(if $(filter sandbox,$(TEMPLATE_TARGET)),SANDBOX_TOKEN_SECRET*)", declared["template-list"])
+
+    def test_each_declared_family_matches_only_its_own_names(self):
+        # A family's names differ only in a node suffix: a prefix never takes in another family.
+        catalog = catalog_projects(CATALOG)
+        words = " ".join(words for _, words in self.declarations)
+        words += " " + re.search(r'GRUMPYLAB_SECRETS="([^"]*)"', (ROOT / "scripts/octodns").read_text()).group(1)
+        prefixes = set(re.findall(r"\b[A-Z][A-Z0-9_]+\*", words))
+        self.assertGreaterEqual(len(prefixes), 7)
+        for prefix in sorted(prefixes):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(operator_env.PREFIX_NAME.fullmatch(prefix[:-1]))
+                matched = [key for key in catalog if key.startswith(prefix[:-1])]
+                self.assertTrue(matched)
+                for key in matched:
+                    self.assertRegex(key[len(prefix) - 1:], r"^[A-Z0-9]*$", key)
+
+    def test_a_caller_can_neither_widen_nor_unfilter(self):
+        self.assertIn("override GRUMPYLAB_ENV_ALL :=\nunexport GRUMPYLAB_ENV_ALL\n"
+                      "override GRUMPYLAB_SECRETS :=\nexport GRUMPYLAB_SECRETS\n", self.text)
+        wrapper = (ROOT / "scripts/octodns").read_text()
+        self.assertIn("unset GRUMPYLAB_ENV_ALL", wrapper)
+        self.assertNotIn("${GRUMPYLAB_SECRETS:-", wrapper)
 
     def test_every_secret_with_a_make_consumer_is_declared(self):
         declared = " ".join(words for _, words in self.declarations)

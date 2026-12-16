@@ -3,15 +3,18 @@
   ansible.builtin.assert:
     that:
       - ansible_facts.os_family == 'Debian'
-      - openldap_server_base_dn is match('^dc=[a-z0-9-]+(,dc=[a-z0-9-]+)*$')
+      - openldap_server_base_dn is match('^dc=[a-z0-9-]+(,dc=[a-z0-9-]+)*\Z')
       - openldap_server_id | int >= 1
       - openldap_server_id | int <= 4095
-      - openldap_server_hosts | map(attribute='address') | reject('match', '^([0-9]{1,3}[.]){3}[0-9]{1,3}$') | list | length == 0
-      - openldap_server_hosts | map(attribute='name') | reject('match', '^[a-z0-9-]+([.][a-z0-9-]+)+$') | list | length == 0
-      - openldap_server_reader_dn.endswith(',' ~ openldap_server_base_dn)
+      - openldap_server_hosts | map(attribute='address') | reject('match', '^([0-9]{1,3}[.]){3}[0-9]{1,3}\Z') | list | length == 0
+      - openldap_server_hosts | map(attribute='name') | reject('match', '^[a-z0-9-]+([.][a-z0-9-]+)+\Z') | list | length == 0
+      # Both DNs go into the access rules and the replication settings in quotes. \Z, not $,
+      # which would also accept a final line break.
+      - openldap_server_reader_dn is match('^(cn|uid)=[A-Za-z0-9._-]+,' ~ (openldap_server_base_dn | regex_escape) ~ '\Z')
+      - openldap_server_bind_dn == '' or openldap_server_bind_dn is match('^(cn|uid)=[A-Za-z0-9._-]+,' ~ (openldap_server_base_dn | regex_escape) ~ '\Z')
     fail_msg: >-
       Pass the base DN, a server ID from 1 to 4095, the full name and IPv4 address of this server and
-      of each peer, and the reader's DN. Only Debian-family hosts are supported.
+      of each peer, and the reader's and the bind account's DN (cn= or uid= a plain name, under the base DN). Only Debian-family hosts are supported.
 
 - name: Require the replication password
   ansible.builtin.assert:

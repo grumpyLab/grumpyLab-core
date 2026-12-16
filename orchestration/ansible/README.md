@@ -1,5 +1,7 @@
 # Ansible in `grumpyLab`
 
+**Kind:** README
+
 > See [`README.md`](../../README.md) for the documentation hub, [`docs/technical-specification.md`](../../docs/technical-specification.md#configuration-management-vs-orchestration) for the implementation guidance, and the configuration's `metadata/inventory/README.md` for the inventory source-of-truth model.
 
 Ansible serves **two related but distinct purposes** in this repository.

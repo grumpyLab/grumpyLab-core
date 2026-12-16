@@ -1,5 +1,7 @@
 # podman_quadlet_deploy
 
+**Kind:** README
+
 Deploys and manages Podman quadlet units on Podman VM hosts.
 
 ## Responsibilities

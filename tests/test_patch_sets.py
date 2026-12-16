@@ -26,7 +26,7 @@ sys.modules["sandbox_patch_test"] = TEST
 _loader.exec_module(TEST)
 NOW = dt.datetime(2026, 12, 19, 12, 0, tzinfo=dt.timezone.utc)
 LINES = ["ii  pve-manager:all 9.3.2", "ii  zfs-initramfs:all 2.4.1-pve1", "rc  old-kernel:amd64 1.0"]
-CLEAN = "PLAY RECAP ***\npve-sandbox01 : ok=40   changed=0    unreachable=0    failed=0\n"
+CLEAN = "PLAY RECAP ***\ntestbed01 : ok=40   changed=0    unreachable=0    failed=0\n"
 
 
 class RecordTests(unittest.TestCase):

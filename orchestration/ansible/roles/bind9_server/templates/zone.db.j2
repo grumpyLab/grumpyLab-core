@@ -19,7 +19,8 @@ $TTL {{ zone.default_ttl | default(300) }}
 {%       elif record.type == 'SRV' %}
 {%         set rdata = value.priority ~ ' ' ~ value.weight ~ ' ' ~ value.port ~ ' ' ~ value.target %}
 {%       elif record.type == 'TXT' %}
-{%         set rdata = '"' ~ (value | replace('"', '\\"')) ~ '"' %}
+{#         A backslash first, then the quote: both are escaped in a zone file. #}
+{%         set rdata = '"' ~ (value | replace('\\', '\\\\') | replace('"', '\\"')) ~ '"' %}
 {%       else %}
 {%         set rdata = value %}
 {%       endif %}

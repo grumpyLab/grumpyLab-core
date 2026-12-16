@@ -1,5 +1,6 @@
 # Test Proxmox VE Updates
 
+**Kind:** runbook (in review)  
 **Status:** Written 2026-12-12, not yet run in full  
 **Intended path:** `docs/runbooks/test-proxmox-patches.md`  
 **Last updated:** 2026-12-14  

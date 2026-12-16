@@ -1,5 +1,7 @@
 # Bootstrap operator toolbox
 
+**Kind:** README
+
 This directory contains a **CLI/operator-only** bootstrap environment for `grumpyLab`.
 
 It is intended to provide the minimum tooling needed to bootstrap and operate the repo from a containerized workspace on **macOS with Podman**, including support for both:
@@ -32,7 +34,7 @@ The Podman secrets role uses `bws` on the controller. Secrets Manager setup and 
 
 ## Quick start (Make targets)
 
-Use the repo root `.env` file as the single operator environment source. Toolbox-local `.env` files are not supported.
+Use the repo root `.env` file as the single operator environment source. Toolbox-local `.env` files are not supported. The container itself gets no value from it: each Make recipe reads `.env` and takes only the settings and the secrets its target declares ([`scripts/operator_env.py`](../../../../scripts/operator_env.py)).
 
 From the repo root:
 
@@ -128,6 +130,16 @@ The last command is needed after every restart of the machine: the toolbox does 
 
 The toolbox may use 2 GiB of that (`mem_limit` in [`compose.yaml`](compose.yaml)), shared by everything that runs in it. On a 4-core, 4096 MiB Debian 13 guest, one `make check` peaked at about 290 MiB and two at once at about 500 MiB (2026-12-12). A command that needs more is killed (exit code 137) and the toolbox keeps running. On a VM with swap, such a command can fill up to 2 GiB of swap first.
 
+### The Podman VM's clock
+
+On macOS the toolbox runs in Podman's VM, and that VM's clock falls behind the Mac's, mostly after the Mac sleeps. A clock 10 minutes slow makes GitHub refuse App tokens, make warn about clock skew, and tests that compare file times fail. So `scripts/toolbox` compares the two clocks before every run. Past 5 seconds it first asks chrony to step the clock (`podman machine ssh sudo chronyc -a makestep`). If the clock is still off, it sets it from the Mac's (`podman machine ssh "sudo date -u -s @$(date -u +%s)"`). Either way it says so in one line. If both fail, it stops with the offset and the command. `podman machine ssh` acts on the default Podman machine. `GRUMPYLAB_TOOLBOX_SKIP_CLOCK=1` skips the check. On Linux the container has the host's clock, and nothing is checked.
+
+**Why the VM falls behind:**
+- The VM's clock stops while the Mac sleeps.
+- chrony in the VM may then have no reachable source (`chronyc sources` shows `^?`). `chronyc -a makestep` then answers "200 OK" and changes nothing, which is why the toolbox falls back to `date`.
+- With a reachable source, chrony's usual `makestep 1.0 3` steps the clock only in its first three updates after it starts, and only slews after that. `makestep 1 -1` in the VM's `/etc/chrony.conf` and a restart of `chronyd` would step it whenever it is more than a second off. The check in `scripts/toolbox` stays as a guard.
+- To look, after the Mac has slept: `podman machine ssh chronyc tracking` (look at "System time"), `podman machine ssh chronyc sources`, and `podman machine ssh grep -n makestep /etc/chrony.conf`.
+
 ### Preflight verification (run from repo root)
 
 ```bash
@@ -202,7 +214,6 @@ Error: looking up compose provider failed
 | `looking up compose provider failed` with `docker-compose` and `podman-compose` not found | No compose provider installed on host `PATH` | `brew install podman-compose` | `podman compose version` |
 | `podman compose` fails after install | Shell/session `PATH` is stale | Open a new shell or re-source shell profile | `command -v podman-compose` |
 | Podman commands fail with machine/connection errors | Podman machine not running | `podman machine start` | `podman machine list` and `podman info` |
-| `Env file .../.env does not exist` during compose up | Missing canonical root `.env` file | `cp .env.example .env` from repo root, then retry | `test -f .env && echo ok` |
 | Compose up fails from repo root | Command run from wrong directory | `cd services/containers/bootstrap/podman-compose` and re-run | `podman compose ps` shows `grumpylab-bootstrap-toolbox` |
 
 ### Minimal remediation sequence
@@ -210,7 +221,7 @@ Error: looking up compose provider failed
 ```bash
 brew install podman-compose
 podman machine start
-cp .env.example .env
+(umask 077; cp .env.example .env)
 cd services/containers/bootstrap/podman-compose
 podman compose up --build -d
 podman compose ps

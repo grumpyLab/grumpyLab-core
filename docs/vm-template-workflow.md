@@ -1,5 +1,6 @@
 # VM Template Workflow
 
+**Kind:** runbook (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/vm-template-workflow.md`  
 **Last updated:** 2026-12-14  
@@ -74,7 +75,7 @@ make template-list TEMPLATE_TARGET=node02
 
 `template-refresh` on a replicated target does the same: it replicates what changed on the source. For each image, base images first:
 
-1. **Dump on the source.** vzdump of the source's `current` template onto `transfer_storage` (`nfs-ds01_proxmox_01`, mounted by every node), with the source's `template-builder` token. Other backups of that VMID are never pruned.
+1. **Dump on the source.** vzdump of the source's `current` template onto `transfer_storage` (in the example lab `nfs-nas01-vms`, mounted by every node), with the source's `template-builder` token. Other backups of that VMID are never pruned.
 2. **Restore on the target.** `qmrestore` through the API into the next free generation slot of the target's block (`9101` becomes for example `9201`), into the `templates` pool on `local-lvm`. The copy's `sha-` tag and recorded digest must match the source, or the copy is destroyed.
 3. **Retag.** The provenance tags stay; the lifecycle becomes `candidate`, `from-node01-<vmid>` records the source, and a derived image's `base-<VMID>` names the target's own base.
 4. **Boot check on the target.** A full clone in the test block (`9201` as `8201`) starts with cloud-init `ip=dhcp` and passes when the guest agent answers; the DHCP address is reported if the guest gives one. The clone is always destroyed, and the copy becomes `tested`, or `failed`.

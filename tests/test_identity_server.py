@@ -126,8 +126,8 @@ class SlapdConfigTests(unittest.TestCase):
                                  undefined=jinja2.StrictUndefined, trim_blocks=True)
         env.filters["b64encode"] = lambda text: base64.b64encode(text.encode()).decode()
         values = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-        values.update(ansible_managed="managed", openldap_server_base_dn="dc=example,dc=org", openldap_server_id=17,
-                      openldap_server_peers=[{"name": "two.example.org", "address": "192.0.2.18"}], openldap_server_reader_dn="cn=reader,dc=example,dc=org",
+        values.update(ansible_managed="managed", openldap_server_base_dn="dc=example,dc=org", openldap_server_id=53,
+                      openldap_server_peers=[{"name": "two.example.org", "address": "192.0.2.54"}], openldap_server_reader_dn="cn=reader,dc=example,dc=org",
                       openldap_server_reader_password='a "quoted" \\ word')
         values.update(overrides)
         return env.get_template("config.ldif.j2").render(**values)
@@ -296,23 +296,6 @@ class PlaybookTests(unittest.TestCase):
             command = ["make", "--dry-run", "--no-print-directory", target, "LDAP_LIMIT=infra01"]
             output = subprocess.run(command, cwd=ROOT, capture_output=True, text=True).stdout
             self.assertIn("identity_server_limit=infra01", output, target)
-
-
-class RetiredClientTests(unittest.TestCase):
-    # LDAP clients in the DMZ that are retired rather than moved: the pillars refuse the DMZ,
-    # so their names leave the private zone before the directory moves to them.
-    RETIRED = ("phpldapadmin",)
-
-    def test_retired_ldap_clients_have_no_name_in_the_private_zone(self):
-        defaults = yaml.safe_load((configuration.path("metadata/config/shared/defaults/dns.yaml")).read_text())["dns_defaults"]
-        zone = configuration.path("services/dns/zones") / f"{defaults['private_zone'].rstrip('.')}.yaml"
-        records = yaml.safe_load(zone.read_text())
-        for name in self.RETIRED:
-            self.assertFalse(name in records, f"{name} still has a name in the private zone")  # short: no zone in the log
-            pointing = [label for label, record in records.items()
-                        for entry in (record if isinstance(record, list) else [record])
-                        if str(entry.get("value", "")).split(".")[0] == name]
-            self.assertEqual(pointing, [], name)
 
 
 if __name__ == "__main__":

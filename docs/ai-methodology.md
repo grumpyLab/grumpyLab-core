@@ -1,5 +1,6 @@
 # AI Methodology
 
+**Kind:** explanation  
 **Status:** Informative guide  
 **Intended path:** `docs/ai-methodology.md`  
 **Last updated:** 2026-12-14  

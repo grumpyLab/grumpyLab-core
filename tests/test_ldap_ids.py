@@ -47,7 +47,7 @@ class LdapIdsTests(unittest.TestCase):
         shared = yaml.safe_load(configuration.path("metadata/config/shared/defaults/agent-access.yaml").read_text())
         for account in shared["agent_access_accounts"]:
             self.assertEqual(names[account["user"]], (account["uid"], account["gid"]))
-        # notroot's, reserved and never used again (docs/data-specification.md).
+        # A retired account's UID, reserved and never used again (docs/data-specification.md).
         self.assertNotIn(70000, {uid for uid, _ in names.values()})
 
     def test_parse_ldif_unfolds_lines(self):

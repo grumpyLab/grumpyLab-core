@@ -3,8 +3,8 @@
 # hosts/hypervisors/proxmox-standalone-nodes.yaml:
 #   - the management address matches the inventory and the metadata;
 #   - each bridge in the metadata exists, with its address where one is set;
-#   - each storage in the metadata is active, and the shared NFS datastore is
-#     mounted;
+#   - each storage in the metadata is active, and each of them that Proxmox
+#     reports as type nfs is mounted over NFS;
 #   - the Proxmox VE major version matches the metadata.
 #   make ansible-validate-proxmox [PROXMOX_LIMIT=node01]
 # A sandbox guest (sandbox_guest, set by `make sandbox-converge`) and the sandbox
@@ -31,7 +31,6 @@
   vars_files:
     - "{{ lookup('grumpylab_path', 'hosts/hypervisors/proxmox-standalone-nodes.yaml') }}"
   vars:
-    proxmox_validate_nfs_storage: nfs-ds01_proxmox_01
     proxmox_validate_sandbox_node:
       name: "{{ inventory_hostname }}"
       proxmox_version: "9"
@@ -103,6 +102,10 @@
           {%- set index.status = index.status | combine({line.split()[0]: line.split()[2]}) -%}
           {%- endfor -%}
           {{- index.status -}}
+        # The storages of type nfs, by the same columns.
+        proxmox_validate_nfs_storages: >-
+          {{ proxmox_validate_pvesm.stdout_lines[1:] | map('split') | selectattr('1', 'defined')
+             | selectattr('1', 'equalto', 'nfs') | map('first') | list }}
 
     - name: Check each storage is active
       ansible.builtin.assert:
@@ -111,14 +114,14 @@
         quiet: true
       loop: "{{ proxmox_validate_node.storage }}"
 
-    - name: Check the shared NFS datastore is mounted
+    - name: Check each NFS storage is mounted
       ansible.builtin.assert:
         that: >-
-          ansible_facts.mounts | selectattr('mount', 'equalto', '/mnt/pve/' ~ proxmox_validate_nfs_storage)
+          ansible_facts.mounts | selectattr('mount', 'equalto', '/mnt/pve/' ~ item)
           | selectattr('fstype', 'match', '^nfs') | list | length == 1
-        fail_msg: "{{ inventory_hostname }}: /mnt/pve/{{ proxmox_validate_nfs_storage }} is not an NFS mount"
+        fail_msg: "{{ inventory_hostname }}: /mnt/pve/{{ item }} is not an NFS mount"
         quiet: true
-      when: proxmox_validate_nfs_storage in proxmox_validate_node.storage
+      loop: "{{ proxmox_validate_node.storage | intersect(proxmox_validate_nfs_storages) }}"
 
     - name: Read the Proxmox VE version
       ansible.builtin.command: pveversion

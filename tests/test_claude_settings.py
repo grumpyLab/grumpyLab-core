@@ -89,6 +89,11 @@ PROTECTED_PATH_RULES = {
     "Edit(./.env)",
     "Read(./secrets/runtime/**)",
     "Read(./**/terraform.tfvars)",
+    "Read(./.env.*)",
+    "Edit(./.env.*)",
+    "Read(./**/terraform.tfvars.json)",
+    "Read(./**/*.auto.tfvars)",
+    "Read(./**/*.auto.tfvars.json)",
     "Read(./**/*.tfstate)",
     "Read(./**/*.tfstate.*)",
     "Read(./**/*.tfplan)",
@@ -144,6 +149,13 @@ class ClaudeSettingsTests(unittest.TestCase):
     def test_protected_path_read_and_edit_rules_remain(self):
         deny_rules = set(SETTINGS["permissions"]["deny"])
         self.assertTrue(PROTECTED_PATH_RULES.issubset(deny_rules))
+
+    def test_the_example_env_file_is_carved_out_after_the_env_files_are_denied(self):
+        # A "!" rule carves only out of ./path rules listed before it in the same list.
+        deny = SETTINGS["permissions"]["deny"]
+        for tool in ("Read", "Edit"):
+            with self.subTest(tool=tool):
+                self.assertLess(deny.index(f"{tool}(./.env.*)"), deny.index(f"{tool}(!.env.example)"))
 
     def test_allow_rules_do_not_match_tier3_commands(self):
         allow_patterns = _bash_patterns(SETTINGS["permissions"]["allow"])

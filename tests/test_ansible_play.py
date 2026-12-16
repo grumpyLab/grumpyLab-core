@@ -21,6 +21,17 @@ class PlayCheckTests(unittest.TestCase):
         self.assertEqual(results, [(True, "node02-2"), (True, "node02-3"), (True, "Debian"), (True, "1a"),
                                    (True, ["1", "2"])])
 
+    def test_conditions_are_read_as_when_reads_them(self):
+        # In a condition '\\x41' (two backslashes in the file) becomes the escape \x41, an "A".
+        cases = [({"x": "A"}, "x is match('\\\\x41')"), ({"x": "B"}, "x is match('\\\\x41')"),
+                 ({}, "not_defined_here == 1")]
+        recorder = ansible_play.Recorder()
+        self.assertEqual([recorder.condition(*case) for case in cases[:2]], [True, False])
+        results = ansible_play.play_render([(v, ansible_play.Condition(c)) for v, c in cases])
+        self.assertEqual(results[:2], [(True, True), (True, False)])
+        self.assertFalse(results[2][0])
+        recorder.check()
+
     def test_a_case_that_fails_only_in_the_play_is_reported(self):
         recorder = ansible_play.Recorder()
         self.assertEqual(recorder.render({"x": 1}, "{{ x + 1 }}"), 2)

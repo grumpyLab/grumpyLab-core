@@ -28,27 +28,27 @@ def interfaces(*addresses):
 class GuestReadTests(unittest.TestCase):
     def setUp(self):
         self.api = FakePve("node1")
-        self.api.add_vm(1011, "alpha", status="running")
-        self.api.add_vm(9000, "alpha", template=True)
+        self.api.add_vm(1053, "infra01", status="running")
+        self.api.add_vm(9000, "infra01", template=True)
 
     def test_reads_and_validates_key(self):
-        self.api.files[(1011, ED_PATH)] = KEY + " root@alpha\n"
-        self.assertEqual(read_host_key(self.api, "node1", 1011), KEY)
-        self.api.files[(1011, ED_PATH)] = "ssh-rsa " + KEY.split()[1]
-        self.assertIsNone(read_host_key(self.api, "node1", 1011))
-        self.api.files[(1011, ED_PATH)] = "ssh-ed25519 not*base64"
-        self.assertIsNone(read_host_key(self.api, "node1", 1011))
+        self.api.files[(1053, ED_PATH)] = KEY + " root@infra01\n"
+        self.assertEqual(read_host_key(self.api, "node1", 1053), KEY)
+        self.api.files[(1053, ED_PATH)] = "ssh-rsa " + KEY.split()[1]
+        self.assertIsNone(read_host_key(self.api, "node1", 1053))
+        self.api.files[(1053, ED_PATH)] = "ssh-ed25519 not*base64"
+        self.assertIsNone(read_host_key(self.api, "node1", 1053))
         self.api.fail_on = "file-read"
-        self.assertIsNone(read_host_key(self.api, "node1", 1011))
+        self.assertIsNone(read_host_key(self.api, "node1", 1053))
 
     def test_find_vms_skips_templates(self):
-        self.assertEqual(find_vms(self.api, "node1", name="alpha"), [1011])
-        self.assertEqual(find_vms(self.api, "node1", vmid=1011), [1011])
-        self.assertEqual(find_vms(self.api, "node1", name="beta"), [])
+        self.assertEqual(find_vms(self.api, "node1", name="infra01"), [1053])
+        self.assertEqual(find_vms(self.api, "node1", vmid=1053), [1053])
+        self.assertEqual(find_vms(self.api, "node1", name="infra02"), [])
 
     def test_guest_ipv4_excludes_loopback_and_v6(self):
-        self.api.interfaces[1011] = interfaces("192.0.2.31", "169.254.1.1")
-        self.assertEqual(guest_ipv4(self.api, "node1", 1011), {"192.0.2.31"})
+        self.api.interfaces[1053] = interfaces("192.0.2.53", "169.254.1.1")
+        self.assertEqual(guest_ipv4(self.api, "node1", 1053), {"192.0.2.53"})
 
     def test_fingerprint_matches_openssh_format(self):
         self.assertTrue(fingerprint(KEY).startswith("SHA256:"))
@@ -59,30 +59,30 @@ class KnownHostsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "known_hosts"
-        self.path.write_text("# pinned\nbeta,192.0.2.32 " + OTHER + "\n")
+        self.path.write_text("# pinned\ninfra02,192.0.2.54 " + OTHER + "\n")
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def test_adds_new_host(self):
-        plan = apply_known_hosts(self.path, ["alpha.example", "alpha"], [KEY])
-        self.assertEqual(plan.add, [f"alpha.example,alpha {KEY}"])
-        self.assertIn(f"alpha.example,alpha {KEY}", self.path.read_text())
-        self.assertEqual(apply_known_hosts(self.path, ["alpha.example", "alpha"], [KEY]).add, [])
+        plan = apply_known_hosts(self.path, ["infra01.example", "infra01"], [KEY])
+        self.assertEqual(plan.add, [f"infra01.example,infra01 {KEY}"])
+        self.assertIn(f"infra01.example,infra01 {KEY}", self.path.read_text())
+        self.assertEqual(apply_known_hosts(self.path, ["infra01.example", "infra01"], [KEY]).add, [])
 
     def test_refuses_changed_key_without_replace(self):
         with self.assertRaises(GuestError):
-            apply_known_hosts(self.path, ["beta"], [KEY])
+            apply_known_hosts(self.path, ["infra02"], [KEY])
         self.assertIn(OTHER, self.path.read_text())
-        apply_known_hosts(self.path, ["beta"], [KEY], replace=True)
+        apply_known_hosts(self.path, ["infra02"], [KEY], replace=True)
         text = self.path.read_text()
         self.assertNotIn(OTHER, text)
-        self.assertIn(f"beta {KEY}", text)
+        self.assertIn(f"infra02 {KEY}", text)
         self.assertIn("# pinned", text)
 
     def test_other_key_types_do_not_conflict(self):
         rsa = "ssh-rsa " + base64.b64encode(b"rsa").decode()
-        plan = plan_known_hosts(self.path.read_text().splitlines(), ["beta"], [rsa])
+        plan = plan_known_hosts(self.path.read_text().splitlines(), ["infra02"], [rsa])
         self.assertEqual(plan.conflicts, [])
 
 
@@ -103,9 +103,9 @@ class CliTests(unittest.TestCase):
         self.known.write_text("")
         self.config = StubConfig(self.tmp.name)
         self.apis = {"node1": FakePve("node1"), "node2": FakePve("node2")}
-        self.apis["node1"].add_vm(1011, "alpha", status="running")
-        self.apis["node1"].files[(1011, ED_PATH)] = KEY + "\n"
-        self.apis["node1"].interfaces[1011] = interfaces("192.0.2.31")
+        self.apis["node1"].add_vm(1053, "infra01", status="running")
+        self.apis["node1"].files[(1053, ED_PATH)] = KEY + "\n"
+        self.apis["node1"].interfaces[1053] = interfaces("192.0.2.53")
         self.out, self.err = [], []
 
     def tearDown(self):
@@ -116,24 +116,24 @@ class CliTests(unittest.TestCase):
             raise ConfigError(f"{node}: no token")
         return self.apis[node]
 
-    def run_cli(self, *argv, resolved=("192.0.2.31",)):
+    def run_cli(self, *argv, resolved=("192.0.2.53",)):
         return pve_host_key.main(list(argv), config=self.config, api_factory=self.factory,
                                  resolve=lambda host: set(resolved), out=self.out.append, err=self.err.append)
 
     def test_prints_line_without_writing(self):
-        self.assertEqual(self.run_cli("alpha.example"), 0)
-        self.assertEqual(self.out, [f"alpha.example,alpha,192.0.2.31 {KEY}"])
+        self.assertEqual(self.run_cli("infra01.example"), 0)
+        self.assertEqual(self.out, [f"infra01.example,infra01,192.0.2.53 {KEY}"])
         self.assertEqual(self.known.read_text(), "")
 
     def test_write_pins_and_is_idempotent(self):
-        self.assertEqual(self.run_cli("alpha.example", "--write"), 0)
-        self.assertIn(f"alpha.example,alpha,192.0.2.31 {KEY}", self.known.read_text())
-        self.assertEqual(self.run_cli("alpha.example", "--write"), 0)
+        self.assertEqual(self.run_cli("infra01.example", "--write"), 0)
+        self.assertIn(f"infra01.example,infra01,192.0.2.53 {KEY}", self.known.read_text())
+        self.assertEqual(self.run_cli("infra01.example", "--write"), 0)
         self.assertEqual(self.known.read_text().count(KEY), 1)
 
     def test_ip_not_on_guest_is_not_pinned(self):
-        self.assertEqual(self.run_cli("alpha.example", resolved=("192.0.2.99",)), 0)
-        self.assertEqual(self.out, [f"alpha.example,alpha {KEY}"])
+        self.assertEqual(self.run_cli("infra01.example", resolved=("192.0.2.99",)), 0)
+        self.assertEqual(self.out, [f"infra01.example,infra01 {KEY}"])
         self.assertTrue(any("192.0.2.99" in line for line in self.err))
 
     def test_not_found_reports_skipped_nodes(self):
@@ -141,19 +141,19 @@ class CliTests(unittest.TestCase):
         self.assertTrue(any("node3" in line for line in self.err))
 
     def test_ambiguous_name_needs_node(self):
-        self.apis["node2"].add_vm(2011, "alpha", status="running")
-        self.assertEqual(self.run_cli("alpha.example"), 1)
-        self.assertEqual(self.run_cli("alpha.example", "--node", "node1"), 0)
+        self.apis["node2"].add_vm(2053, "infra01", status="running")
+        self.assertEqual(self.run_cli("infra01.example"), 1)
+        self.assertEqual(self.run_cli("infra01.example", "--node", "node1"), 0)
 
     def test_changed_key_refused(self):
-        self.known.write_text(f"alpha.example,alpha {OTHER}\n")
-        self.assertEqual(self.run_cli("alpha.example", "--write"), 1)
+        self.known.write_text(f"infra01.example,infra01 {OTHER}\n")
+        self.assertEqual(self.run_cli("infra01.example", "--write"), 1)
         self.assertIn(OTHER, self.known.read_text())
-        self.assertEqual(self.run_cli("alpha.example", "--write", "--replace"), 0)
+        self.assertEqual(self.run_cli("infra01.example", "--write", "--replace"), 0)
         self.assertNotIn(OTHER, self.known.read_text())
 
     def test_missing_key_type_fails(self):
-        self.assertEqual(self.run_cli("alpha.example", "--type", "rsa"), 1)
+        self.assertEqual(self.run_cli("infra01.example", "--type", "rsa"), 1)
 
 
 class ConfigTests(unittest.TestCase):

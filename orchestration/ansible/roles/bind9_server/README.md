@@ -1,5 +1,7 @@
 # `bind9_server` role
 
+**Kind:** README
+
 > See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and [`services/dns/README.md`](../../../../services/dns/README.md) for the octoDNS workflow.
 
 Converge a private authoritative BIND 9 server (TODO Phase 12) on a Debian-family host:

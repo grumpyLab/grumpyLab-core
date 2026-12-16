@@ -1,5 +1,7 @@
 # `sandbox_host` role
 
+**Kind:** README
+
 > See [`docs/agent-sandbox.md`](../../../../docs/agent-sandbox.md) for the nested sandbox design.
 
 Converge a nested Proxmox VE host cloned from the `pve-9` template: host name and the `/etc/hosts` mapping Proxmox VE requires, a regenerated node certificate, IPv4 forwarding, a NAT bridge with masquerading, `dnsmasq` DHCP/DNS bound to that bridge only, and the pinned API CA certificate on the controller (written on first run; a later mismatch fails).

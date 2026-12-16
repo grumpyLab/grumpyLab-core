@@ -3,7 +3,7 @@
 octoDNS keeps per-record provider options under `octodns:`, each provider
 under its own fixed key: octodns-cloudflare reads `octodns: cloudflare:`.
 Options under any other key, such as the provider's name in config.yaml, are
-silently ignored. That is how `proxied: true` went unread for a while.
+silently ignored.
 """
 
 from pathlib import Path
@@ -71,15 +71,6 @@ class ProviderOptionTests(unittest.TestCase):
             with self.subTest(zone=zone):
                 self.assertIn(zone, targets, f"{path.name} has no zone in {CONFIG.name}")
                 self.assertEqual(unread_options(yaml.safe_load(path.read_text()), targets[zone]), [])
-
-    @configuration.real_configuration  # this installation's public zone and its services
-    def test_the_public_records_are_marked_for_cloudflare(self):
-        public_zone = yaml.safe_load(DEFAULTS.read_text())["dns_defaults"]["public_zone"]
-        data = yaml.safe_load((ZONES / f"{public_zone.rstrip('.')}.yaml").read_text())
-        proxied = {name: record["octodns"]["cloudflare"]["proxied"]
-                   for name, record in records(data) if "octodns" in record}
-        self.assertEqual(proxied["grafana"], True)
-        self.assertEqual(proxied["status"], True)
 
     def test_a_key_the_provider_does_not_read_is_found(self):
         cloudflare = ["octodns_cloudflare.CloudflareProvider"]

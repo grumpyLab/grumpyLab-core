@@ -1,5 +1,6 @@
 # Podman VM Workflow
 
+**Kind:** runbook  
 **Status:** Active runbook scaffold  
 **Intended path:** `docs/podman-vm-workflow.md`  
 **Last updated:** 2026-12-06<br>

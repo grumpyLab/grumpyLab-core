@@ -1,10 +1,27 @@
 #!/usr/bin/env python3
 """Read literal operator environment assignments and run a command.
 
-Every Make recipe runs through it (scripts/make-env-shell). A target that
-needs secrets names them in GRUMPYLAB_SECRETS; any of them that neither the
-environment nor .env holds is fetched from Secrets Manager first
-(secrets_runtime.py).
+Every Make recipe runs through it (scripts/make-env-shell). From .env a recipe
+gets only what it may use (grumpyLab-config-private#341):
+
+- the settings in SETTINGS and SETTING_PREFIXES, which are no secrets;
+- what the target declares in GRUMPYLAB_SECRETS:
+  KEY            the secret; if neither the environment nor .env holds it, it
+                 is fetched from Secrets Manager first (secrets_runtime.py);
+  KEY@FILEVAR    KEY, only when the file FILEVAR names is missing or empty;
+  PREFIX*        every .env name that starts with PREFIX, when present; never
+                 fetched (the Proxmox tools fetch the one token they need).
+                 PREFIX is a whole family's name up to _SECRET or _SECRET_,
+                 such as TERRAFORM_TOKEN_SECRET_, so it can't take in others;
+  BWS_ACCESS_TOKEN  the read token itself, for tools that fetch on their own.
+
+Every other .env value stays out of the recipe, the Bitwarden token included:
+it is used here to fetch, and not handed on. The caller's own environment is
+passed as it is. GRUMPYLAB_ENV_ALL=1 passes all of .env, as before: it is the
+switch for make 3.81 (macOS), which has no per-target variables, so no target
+can declare. Only the Makefile sets it there; on any other make the Makefile
+clears it and GRUMPYLAB_SECRETS, so a caller can't turn the filter off or
+widen a target's declaration.
 """
 
 import os
@@ -51,20 +68,60 @@ def read_env(path: Path) -> dict[str, str]:
 
 DECLARED = "GRUMPYLAB_SECRETS"
 KEY_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# A prefix names one family: everything up to its _SECRET, nothing shorter.
+PREFIX_NAME = re.compile(r"^[A-Z][A-Z0-9_]*_SECRET_?$")
+TOKEN = "BWS_ACCESS_TOKEN"
+ALL = "GRUMPYLAB_ENV_ALL"
+
+# Settings in .env that every recipe may have: addresses, names, paths and public
+# keys, no secrets (.env.example). A new setting is added here, a new secret is
+# declared by the target that needs it.
+SETTINGS = frozenset({
+    "BWS_PROJECT_ID", "BWS_PROJECT_ID_AGENTS",
+    "INTERNAL_DNS_HOST", "INTERNAL_DNS_PORT", "INTERNAL_DNS_KEY_NAME", "INTERNAL_DNS_KEY_ALGORITHM",
+    "LDAP_BIND_METHOD", "OPNSENSE_API_URL", "ARGOCD_SERVER", "RD_URL",
+    "GRUMPYLAB_KEY_DIR", "ANSIBLE_PRIVATE_KEY_FILE", "ANSIBLE_PUBLIC_KEY", "ANSIBLE_PUBLIC_KEY_FILE",
+    "TEMPLATE_SSHKEY", "TF_VAR_ssh_public_key",
+    "GRUMPYLAB_AGENT_SOURCE_CIDR", "AGENT_RO_SSH_USER", "AGENT_RO_SSH_PUBLIC_KEY",
+    "AGENT_RW_SSH_USER", "AGENT_RW_SSH_PUBLIC_KEY", "AGENT_SSH_JUMP_HOST",
+    "PROXMOX_BOOTSTRAP_SSH_USER", "PROXMOX_BOOTSTRAP_HOSTS",
+})
+# Settings that repeat per node (the Makefile's OPERATOR_ENV_PER_NODE, without the secrets).
+SETTING_PREFIXES = ("PROXMOX_API_URL_", "AGENT_RO_TOKEN_ID_")
+
+
+def declarations(environment: dict[str, str]) -> list[tuple[str, str]]:
+    """The target's GRUMPYLAB_SECRETS as (key, file variable) pairs; a prefix ends in "*"."""
+    pairs = []
+    for word in environment.get(DECLARED, "").split():
+        key, at, file_variable = word.partition("@")
+        prefix = key.endswith("*")
+        name = key[:-1] if prefix else key
+        if (not (PREFIX_NAME if prefix else KEY_NAME).fullmatch(name)
+                or (at and not KEY_NAME.fullmatch(file_variable))
+                or (prefix and at) or (key == TOKEN and at)):
+            raise ValueError(f"{DECLARED}: {word!r} is not KEY, KEY@FILEVAR or PREFIX* (PREFIX up to _SECRET)")
+        pairs.append((key, file_variable))
+    return pairs
+
+
+def allowed(name: str, declared: list[tuple[str, str]]) -> bool:
+    """Whether a .env name may reach the recipe."""
+    if name in SETTINGS or name.startswith(SETTING_PREFIXES):
+        return True
+    return any(name == key or (key.endswith("*") and name.startswith(key[:-1])) for key, _ in declared)
 
 
 def declared_needs(environment: dict[str, str]) -> list[str]:
     """The keys a Make target declares in GRUMPYLAB_SECRETS that are still missing.
 
     KEY@FILEVAR means KEY only when the file named by FILEVAR is missing or
-    empty, such as a key that is only needed to write a key file.
+    empty, such as a key that is only needed to write a key file. A prefix and
+    the Bitwarden token are never fetched.
     """
     needs = []
-    for word in environment.get(DECLARED, "").split():
-        key, at, file_variable = word.partition("@")
-        if not KEY_NAME.fullmatch(key) or (at and not KEY_NAME.fullmatch(file_variable)):
-            raise ValueError(f"{DECLARED}: {word!r} is not KEY or KEY@FILEVAR")
-        if present(environment.get(key, "")):
+    for key, file_variable in declarations(environment):
+        if key.endswith("*") or key == TOKEN or present(environment.get(key, "")):
             continue
         if file_variable:
             path = Path(environment.get(file_variable, ""))
@@ -74,43 +131,58 @@ def declared_needs(environment: dict[str, str]) -> list[str]:
     return needs
 
 
-def add_declared_secrets(environment: dict[str, str]) -> None:
-    """Fetch what the target declares and neither the environment nor .env has (secrets_runtime)."""
+def add_declared_secrets(environment: dict[str, str], settings: dict[str, str] | None = None) -> None:
+    """Fetch what the target declares and neither the environment nor .env has (secrets_runtime).
+
+    settings: where the token and the project settings are looked up, when not
+    in `environment` (the whole of .env, which the recipe doesn't get).
+    """
     needs = declared_needs(environment)
     if needs:
         from secrets_runtime import fetch
 
-        environment.update(fetch(needs, environment))
+        environment.update(fetch(needs, {**(settings or {}), **environment}))
+
+
+def recipe_environment(caller: dict[str, str], file_values: dict[str, str], checkout: Path,
+                       add_secrets=add_declared_secrets) -> dict[str, str]:
+    """The recipe's environment: the caller's, and from .env what it may use."""
+    environment = dict(caller)
+    everything = caller.get(ALL, "") == "1"
+    declared = declarations(environment)
+    for name, value in file_values.items():
+        if not everything and not allowed(name, declared):
+            continue
+        if not present(environment.get(name, "")):
+            if present(value):
+                environment[name] = value
+            else:
+                environment.pop(name, None)
+
+    for name in KEY_PATHS:
+        if present(environment.get(name, "")):
+            environment[name] = redirect(environment[name], checkout)
+    key_dir = environment.get("GRUMPYLAB_KEY_DIR", "")
+    if not present(key_dir):
+        key_dir = str(secrets_dir(checkout))
+        environment["GRUMPYLAB_KEY_DIR"] = key_dir
+    for name, default in (
+        ("ANSIBLE_PRIVATE_KEY_FILE", str(Path(key_dir) / "ansible-automation.key")),
+        ("ANSIBLE_PUBLIC_KEY_FILE", str(Path(key_dir) / "ansible-automation.pub")),
+    ):
+        if not present(environment.get(name, "")):
+            environment[name] = default
+    if not present(environment.get("TEMPLATE_SSHKEY", "")):
+        environment["TEMPLATE_SSHKEY"] = environment["ANSIBLE_PUBLIC_KEY_FILE"]
+    # The token and the project settings from .env serve the fetch only.
+    add_secrets(environment, {name: value for name, value in file_values.items() if present(value)})
+    return environment
 
 
 def main() -> int:
     try:
         path = Path(os.environ.get("GRUMPYLAB_ENV_FILE", ".env"))
-        environment = dict(os.environ)
-        for name, value in read_env(path).items():
-            if not present(environment.get(name, "")):
-                if present(value):
-                    environment[name] = value
-                else:
-                    environment.pop(name, None)
-
-        checkout = Path.cwd()
-        for name in KEY_PATHS:
-            if present(environment.get(name, "")):
-                environment[name] = redirect(environment[name], checkout)
-        key_dir = environment.get("GRUMPYLAB_KEY_DIR", "")
-        if not present(key_dir):
-            key_dir = str(secrets_dir(checkout))
-            environment["GRUMPYLAB_KEY_DIR"] = key_dir
-        for name, default in (
-            ("ANSIBLE_PRIVATE_KEY_FILE", str(Path(key_dir) / "ansible-automation.key")),
-            ("ANSIBLE_PUBLIC_KEY_FILE", str(Path(key_dir) / "ansible-automation.pub")),
-        ):
-            if not present(environment.get(name, "")):
-                environment[name] = default
-        if not present(environment.get("TEMPLATE_SSHKEY", "")):
-            environment["TEMPLATE_SSHKEY"] = environment["ANSIBLE_PUBLIC_KEY_FILE"]
-        add_declared_secrets(environment)
+        environment = recipe_environment(dict(os.environ), read_env(path), Path.cwd())
         os.execvpe(sys.argv[1], sys.argv[1:], environment)
     except (OSError, ValueError) as exc:
         print(f"Error loading operator environment: {exc}", file=sys.stderr)

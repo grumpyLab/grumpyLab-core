@@ -1,5 +1,6 @@
 # grumpyLab Access Specification
 
+**Kind:** specification  
 **Status:** Canonical source  
 **Intended path:** `docs/access-specification.md`  
 **Last updated:** 2026-12-14  
@@ -57,10 +58,10 @@ Ansible's login has one name on every host (`deploy` in the example lab; the inv
 For the directory servers (`infra01` and `infra02`). Who may connect is in the configuration's `metadata/config/private/ldap/directory.yaml`, its only home.
 
 - The DMZ **MUST NOT** reach LDAP (`make check` fails if `allowed_subnets` overlaps the `dmz` network of the configuration's `metadata/networks/segments.yaml`).
-- LDAPS on port 636 is the standard (`make check` fails if `uris` in `directory.yaml` names anything else; the settings of the clients themselves are unchecked). Port 389 stays open, for StartTLS only, until the last client has moved to `ldaps://`, and **MUST** then be closed (unchecked).
+- LDAPS on port 636 is the standard (`make check` fails if `uris` in `directory.yaml` names anything else; the settings of the clients themselves are unchecked). Port 389 **MAY** serve StartTLS only while clients move to `ldaps://`, and **MUST** then be closed (unchecked).
 - Clients **MUST** look people up with one shared bind account (`cn=service-bind`; unchecked). It **MUST NOT** be able to read password hashes or change anything ([`validate-identity-server.yml`](../orchestration/ansible/playbooks/validate-identity-server.yml)).
 - The replication account (`cn=directory-reader`) can read the hashes. It **MUST** be used only for replication and `make ldap-ids-plan`, and **MUST NOT** be set on a client (`make check` fails if `directory.yaml` gives clients this account; the clients themselves are unchecked).
-- Every password stored as `{MD5}` **MUST** be replaced within 30 days of the directory's move to new servers (unchecked).
+- Passwords **MUST NOT** be stored under a weak hash scheme such as `{MD5}`; a directory brought in from elsewhere **MUST** have such passwords replaced (unchecked).
 
 ### Account list
 
@@ -433,7 +434,7 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 | Container secrets | Per service | Root-owned files, mode `0600`, on the Podman host ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)) | Change it in Bitwarden, then converge |
 | TLS private keys | — | Not in Bitwarden: made where `cert_get_put` runs, with copies there and on the server | [Certificates](./technical-specification.md#certificates) |
 | Terraform state, variables and saved plans | — | Not in Bitwarden. Local files that can contain secret inputs | — |
-| Synology service credentials | — | Protected input: operator-local environment or Ansible variables | — |
+| Storage appliance service credentials | — | Protected input: operator-local environment or Ansible variables | — |
 | Argo CD and Rundeck tokens | `ARGOCD_AUTH_TOKEN`, `RD_TOKEN` | — | — |
 | Kubernetes bootstrap material | Cluster-specific | Encrypted bootstrap secret or vault-backed store | — |
 | Container registry credentials | Registry-specific | Secrets Manager or a runtime secret backend | — |

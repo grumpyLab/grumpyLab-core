@@ -134,6 +134,29 @@ DENY_CASES = [
     ("cat iac/terraform/environments/private/terraform.tfstate", "protected-path"),
     ("cat iac/terraform/environments/private/terraform.tfstate.backup", "protected-path"),
     ("cat terraform.tfvars", "protected-path"),
+    # Copies of the env file, other files Terraform loads by itself, and globs that could name any of them.
+    ("cat .env.bak-20261215T010203", "protected-path"),
+    ("cat .env.local", "protected-path"),
+    ("cat .env*", "protected-path"),
+    ("cat secrets/run*/agent-rw.key", "protected-path"),
+    ("cat iac/x/terraform.tfvars.json", "protected-path"),
+    ("cat iac/x/site.auto.tfvars", "protected-path"),
+    ("cat iac/x/site.auto.tfvars.json", "protected-path"),
+    ("cat iac/x/*.tfvars", "protected-path"),
+    ("cat .e?v", "protected-path"),
+    ("cat */*/agent-rw.key", "protected-path"),
+    # Brace expansion that puts a protected name together, and names in another case (macOS).
+    ("cat {.env,x}.bak", "protected-path"),
+    ("cat .{env,x}", "protected-path"),
+    ("cat secrets/{runtime,x}/k", "protected-path"),
+    ("cat .e{m..o}v", "protected-path"),
+    ("cat x{a,{b,.tf}}state", "protected-path"),
+    ("cat x{1..100000}", "protected-path"),
+    ("cat .ENV", "protected-path"),
+    ("cat .Env.bak", "protected-path"),
+    ("cat TERRAFORM.TFVARS", "protected-path"),
+    ("cat Secrets/Runtime/k", "protected-path"),
+    ("cat .E*", "protected-path"),
 ]
 
 
@@ -313,6 +336,15 @@ PASS_CASES = [
     "grep -n 'make vm-converge' docs/x.md | head",
     "cat scripts/agent-access-sudo scripts/seed-agent-root-key.sh",
     "sed -n 1,20p scripts/bootstrap-agent-jump-host.sh",
+    # A glob that can't name a protected file: the shell's * never matches a leading dot.
+    "cat docs/*.md",
+    "ls tests/test_*.py",
+    "cat *env",
+    # Braces that expand to harmless names, and a literal brace.
+    "mkdir -p build/{a,b}",
+    "ls docs/{runbooks,decisions}",
+    "echo {a..c}.txt",
+    "awk '{print $1}' x",
     "git add scripts/agent-access-sudo && git commit -m 'ssh and ansible all -m ping; make vm-converge'",
     "gh pr create --draft --title 'ssh web01' --body 'run make vm-converge, then gh pr merge 5 and git push origin main'",
     "gh pr edit 5 --body-file /tmp/b.md; gh pr view 5 --json state; gh pr checks 5; gh pr ready 5",
@@ -873,6 +905,18 @@ class AgentGuardTests(unittest.TestCase):
                     {"toolName": "view", "toolArgs": {"filePath": path}}
                 )
                 self.assertEqual(decision.rule_id, "protected-path")
+
+    def test_grep_is_refused_where_it_would_read_a_protected_file(self):
+        for args in ({"pattern": "TOKEN", "path": ".env.bak-1"}, {"pattern": "TOKEN", "glob": ".env*"},
+                     {"pattern": "x", "path": "secrets/runtime"}):
+            with self.subTest(args=args):
+                _, decision = agent_guard.process_payload(
+                    {"hook_event_name": "PreToolUse", "tool_name": "Grep", "tool_input": args})
+                self.assertEqual(decision.rule_id, "protected-path")
+        # The pattern is text to find, not a file.
+        _, decision = agent_guard.process_payload(
+            {"hook_event_name": "PreToolUse", "tool_name": "Grep", "tool_input": {"pattern": ".env", "path": "docs"}})
+        self.assertIsNone(decision)
 
     def test_claude_file_tool_protected_paths_are_denied(self):
         _, decision = agent_guard.process_payload(

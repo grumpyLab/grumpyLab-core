@@ -1,5 +1,6 @@
 # The Core's Decisions
 
+**Kind:** record  
 **Status:** Accepted  
 **Intended path:** `docs/decisions/core.md`  
 **Last updated:** 2026-12-14  

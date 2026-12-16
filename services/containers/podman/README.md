@@ -1,5 +1,7 @@
 # Podman Services
 
+**Kind:** README
+
 > See [`README.md`](../../../README.md) for the documentation hub and [`docs/technical-specification.md`](../../../docs/technical-specification.md#podman-workflow) for the Podman workflow.
 
 This directory contains Podman service runtime artifacts for VM-hosted workloads.

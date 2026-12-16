@@ -36,6 +36,7 @@ a token or a key.
 from __future__ import annotations
 
 import datetime as dt
+import email.utils
 import importlib.machinery
 import importlib.util
 import json
@@ -45,6 +46,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from urllib import error as urlerror, request as urlrequest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -60,6 +62,15 @@ HOST = "github.com"
 # A token is renewed when less than this is left: a long gh or Git run must not outlast it.
 REFRESH_BEFORE = dt.timedelta(minutes=10)
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# GitHub refuses a signed request whose token is not yet valid or already expired, and calls it
+# bad credentials. The token script makes it valid from JWT_BACKDATE before this clock's now to
+# JWT_LIFETIME after, so only a clock more than JWT_BACKDATE ahead of GitHub's, or more than
+# JWT_LIFETIME behind, is to blame; within that, the key is.
+CLOCK_FIX = ("set the clock first; on a Mac the toolbox runs in Podman's VM, whose clock falls behind "
+             "after sleep: `podman machine ssh sudo chronyc -a makestep`, or when chrony is not "
+             "synchronised and that changes nothing, set it from the Mac's: "
+             "`podman machine ssh \"sudo date -u -s @$(date -u +%s)\"` (both act on the default machine)")
+TOOLBOX_HINT = "it needs PyYAML and cryptography, which the toolbox has: `scripts/toolbox make coordinator-github-{}`"
 
 
 class CoordinatorError(Exception):
@@ -248,7 +259,7 @@ def key_from(key_file: Path) -> bytes:
         key = key_file.read_bytes()
     except FileNotFoundError:
         raise CoordinatorError(f"no key at {key_file} "
-                               "(docs/bootstrap-order.md#path-3-ai-pdlc-enablement, step 7)") from None
+                               "(docs/bootstrap-order.md#path-1-build-from-scratch, step 4)") from None
     except OSError as exc:
         raise CoordinatorError(f"cannot read {key_file}: {type(exc).__name__}") from None
     if b"PRIVATE KEY" not in key:
@@ -269,15 +280,51 @@ def _write(path: Path, text: str) -> None:
         raise
 
 
+def utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def clock_skew(api_url: str, opener=urlrequest.urlopen) -> float | None:
+    """Seconds this clock is ahead of GitHub's (negative: behind), from its Date header; None if unknown."""
+    try:
+        with opener(urlrequest.Request(api_url.rstrip("/") + "/", headers={"User-Agent": "coordinator-github"}),
+                    timeout=10) as response:
+            date = response.headers.get("Date")
+    except urlerror.HTTPError as exc:  # an answer is an answer: it has a Date too
+        date = exc.headers.get("Date")
+    except (urlerror.URLError, OSError, ValueError):
+        return None
+    try:
+        theirs = email.utils.parsedate_to_datetime(date)
+    except (TypeError, ValueError):
+        return None
+    return (utc_now() - theirs).total_seconds()
+
+
+def _with_github(api_url: str, call):
+    """Run a request to GitHub; when it fails, blame a wrong clock rather than the key if that is the cause."""
+    tokens = role_module("grumpylab-github-token")
+    try:
+        return call(tokens)
+    except tokens.TokenError as exc:
+        skew = clock_skew(api_url)
+        if skew is not None and not -tokens.JWT_LIFETIME < skew < tokens.JWT_BACKDATE:
+            where = "behind" if skew < 0 else "ahead of"
+            raise CoordinatorError(f"this clock is {abs(skew):.0f} seconds {where} GitHub's, so GitHub refuses the "
+                                   f"App's signed request; the key may well be fine ({exc}). {CLOCK_FIX[0].upper()}"
+                                   f"{CLOCK_FIX[1:]}") from None
+        raise CoordinatorError(str(exc)) from None
+
+
 def mint(settings: dict, key: bytes, folder: Path, api_url: str | None = None) -> str:
     """A new token in `folder`; returns its expiry. The key must be the App's own."""
-    tokens = role_module("grumpylab-github-token")
     config = {**settings, "api_url": api_url or API_URL}
-    try:
+
+    def request(tokens):
         tokens.check_app(config, key)
-        token, expires = tokens.request_token(config, key)
-    except tokens.TokenError as exc:
-        raise CoordinatorError(str(exc)) from None
+        return tokens.request_token(config, key)
+
+    token, expires = _with_github(config["api_url"], request)
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
     _write(folder / "token", token)
@@ -291,11 +338,12 @@ def check(settings: dict, key: bytes, api_url: str | None = None) -> str:
     """The bootstrap's check: the key is the App's and gets a token. Writes nothing."""
     tokens = role_module("grumpylab-github-token")
     config = {**settings, "api_url": api_url or API_URL}
-    try:
+
+    def request(tokens):
         tokens.check_app(config, key)
-        _, expires = tokens.request_token(config, key)
-    except tokens.TokenError as exc:
-        raise CoordinatorError(str(exc)) from None
+        return tokens.request_token(config, key)
+
+    _, expires = _with_github(config["api_url"], request)
     return (f"the key of {settings['app']} works ({tokens.fingerprint(key)}); "
             f"a token for {settings['org']} would be valid until {expires}")
 
@@ -315,6 +363,12 @@ def main(argv: list[str], environ=os.environ, stdin=sys.stdin, stdout=sys.stdout
             stdout.write(session_env(folder))
             return 0
         if command in ("mint", "check"):
+            try:
+                import cryptography  # noqa: F401
+                import yaml  # noqa: F401
+            except ModuleNotFoundError as exc:
+                target = "token" if command == "mint" else "check"
+                raise CoordinatorError(f"{exc.name} is not installed here; {TOOLBOX_HINT.format(target)}") from None
             settings = app_settings()
             key = key_from(folder.parent / settings["key_file"])
             if command == "mint":

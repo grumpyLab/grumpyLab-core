@@ -1,5 +1,7 @@
 # `common_baseline` role
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
 ## Purpose

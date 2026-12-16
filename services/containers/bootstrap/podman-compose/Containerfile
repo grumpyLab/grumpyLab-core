@@ -24,10 +24,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
-         amd64) bin_arch=amd64 ;; \
-         arm64) bin_arch=arm64 ;; \
+         amd64) bin_arch=amd64; argocd_sha256=80cc51ce8eb39d5601d54fd14225ed15a04ccf4baa3427f5c1e72a4e342aa0b2 ;; \
+         arm64) bin_arch=arm64; argocd_sha256=578e87773bfb0fe5047250f16f914d0362fbfce0b5b2b7ed7204776925dcdff9 ;; \
          *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
        esac \
+    && test "$ARGOCD_VERSION" = v3.6.2 \
     && tf_base="https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}" \
     && tf_zip="terraform_${TERRAFORM_VERSION}_linux_${bin_arch}.zip" \
     && curl -fsSL "${tf_base}/${tf_zip}" -o "/tmp/${tf_zip}" \
@@ -35,8 +36,10 @@ RUN arch="$(dpkg --print-architecture)" \
     && (cd /tmp && grep " ${tf_zip}\$" terraform.sha256 | sha256sum -c -) \
     && unzip "/tmp/${tf_zip}" terraform -d /usr/local/bin \
     && rm "/tmp/${tf_zip}" /tmp/terraform.sha256 \
-    && curl -fsSL "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-${bin_arch}" -o /usr/local/bin/argocd \
-    && chmod +x /usr/local/bin/argocd
+    && curl -fsSL "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-${bin_arch}" -o /tmp/argocd \
+    && echo "${argocd_sha256}  /tmp/argocd" | sha256sum -c - \
+    && install -m 0755 /tmp/argocd /usr/local/bin/argocd \
+    && rm /tmp/argocd
 
 RUN arch="$(dpkg --print-architecture)" \
     && case "$arch" in \

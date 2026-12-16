@@ -1,5 +1,7 @@
 # Ansible Roles
 
+**Kind:** README
+
 > See [`README.md`](../../../README.md) for the documentation hub and [`../README.md`](../README.md) for the higher-level Ansible guidance.
 
 ## Purpose

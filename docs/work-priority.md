@@ -1,5 +1,7 @@
 # Pulling work: priority and blocking
 
+**Kind:** specification
+
 One list of open tickets for people and agents: `make work-next`. It reads the GitHub Project named in the private configuration (`work-tracking.yaml`) and never writes to it. Three more commands [claim](#claims), [block](#blocked-tickets) and release a ticket.
 
 ## Levels
@@ -76,7 +78,7 @@ Add `BRANCH=` with the pushed branch and `NOTE_FILE=` with the state, for the ne
 What counts as the operator's comment:
 
 - It comes from the operator's account (`operator_account` in `work-tracking.yaml`), after the question. Nobody else's comment counts, whatever it says.
-- It has no line that begins with "Written by:", and none of these commands wrote it. Mac sessions still use the same account, so every text that they write **MUST** be [signed](./ai-pdlc-specification.md#identity). A signature in a quoted line (`>`) doesn't matter, because a quote reply repeats the question's.
+- It has no line that begins with "Written by:", and none of these commands wrote it. A session that writes with the operator's account **MUST** [sign](./ai-pdlc-specification.md#identity) every text it writes. A signature in a quoted line (`>`) doesn't matter, because a quote reply repeats the question's.
 - Nobody else edited it last, and neither the question nor the field Blocked changed after it. Otherwise the ticket stays blocked and is listed under PROBLEMS. A new comment by the operator settles it.
 
 ## The Project's fields

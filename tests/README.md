@@ -1,5 +1,7 @@
 # Tests
 
+**Kind:** README
+
 `make test` runs every test here; `make check` runs them with the other gates.
 
 ## The invented lab
@@ -20,5 +22,3 @@ Tests that need names or addresses use this one invented lab, never the real one
 | MAC addresses | `02:00:00:00:00:01` and up (locally administered) |
 
 The documentation networks (RFC 5737) are used wherever the code accepts any address. A test that checks that a range is private uses the two private ranges above.
-
-Some tests still read the real configuration through `Config(ROOT)` and use its values, such as the sandbox's NAT network or the build node. They move to their own test data with step 6 of the repository split.

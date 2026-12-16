@@ -1,5 +1,7 @@
 # `agent_accounts` role
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/access-specification.md`](../../../../docs/access-specification.md#access) for agent access tiers.
 
 Puts `agent-ro` and `agent-rw` on a host. A group can be left without one of them: the agent VMs get only `agent-ro` (`agent_access_withheld` in the private file). It applies [`agent_access`](../agent_access/README.md) to each account in the shared `metadata/config/shared/defaults/agent-access.yaml`, with the public keys and the jump host from the private `metadata/config/private/agent-access.yaml`. It reads both files itself, so a playbook needs only the role's name.

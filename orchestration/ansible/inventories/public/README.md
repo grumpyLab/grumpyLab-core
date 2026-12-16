@@ -1,5 +1,7 @@
 # Public Ansible inventory helpers
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../../README.md`](../../README.md) for Ansible guidance, and the configuration's `metadata/inventory/public/README.md` for the inventory source-of-truth model.
 
 ## Purpose

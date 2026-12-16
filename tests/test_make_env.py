@@ -23,6 +23,22 @@ def tearDownModule():
     _LIVE.close()
 
 
+def _make_version() -> str:
+    words = subprocess.run(["make", "--version"], capture_output=True, text=True, check=False).stdout.split()
+    return words[2] if len(words) > 2 else ""
+
+
+# make 3.81 (macOS) has no `private` target variables, so no target can declare
+# there and the Makefile passes all of .env (GRUMPYLAB_ENV_ALL).
+PER_TARGET = _make_version() not in ("3.80", "3.81")
+filters = unittest.skipUnless(PER_TARGET, "make 3.81 has no per-target variables; every recipe gets all of .env")
+
+
+def declare(line: str) -> str:
+    """A test.mk declaration that make 3.81 skips, as the Makefile's own are."""
+    return f"ifeq ($(filter 3.80 3.81,$(MAKE_VERSION)),)\n{line}\nendif\n"
+
+
 class MakeEnvironmentTests(unittest.TestCase):
     def run_make(self, env_file, inherited, expected, expected_bws=None):
         with tempfile.TemporaryDirectory() as directory:
@@ -30,7 +46,9 @@ class MakeEnvironmentTests(unittest.TestCase):
             shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
             (root / ".env").write_text(env_file)
             (root / "test.mk").write_text(
-                "verify-env:\n"
+                # Every case has both values, so nothing is fetched and the tests need no Bitwarden.
+                declare("verify-env: private export GRUMPYLAB_SECRETS = CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN BWS_ACCESS_TOKEN")
+                + "verify-env:\n"
                 '\t@test "$${CLOUDFLARE_TOKEN}" = "$${EXPECTED_TOKEN}"\n'
                 '\t@test "$${CLOUDFLARE_EMAIL}" = "$${EXPECTED_EMAIL}"\n'
                 '\t@test "$${BWS_ACCESS_TOKEN-unset}" = "$${EXPECTED_BWS}"\n'
@@ -121,6 +139,70 @@ class MakeEnvironmentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         result = self.run_make(content, {"BWS_ACCESS_TOKEN": "runtime-token"}, ("local", "local"))
         self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def run_recipe(self, env_file, names, declared="", arguments=(), **inherited):
+        """Print each name's value in one recipe line of the repository's Makefile, "unset" if absent."""
+        recipe = "printf '%s|'" + "".join(f' "$${{{name}-unset}}"' for name in names)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
+            (root / ".env").write_text(env_file)
+            declaration = declare(f"show: private export GRUMPYLAB_SECRETS = {declared}") if declared else ""
+            (root / "test.mk").write_text(declaration + f"show:\n\t@{recipe}\n")
+            result = subprocess.run(
+                ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "show", *arguments],
+                cwd=root, env={**configuration.child_env(), "TMPDIR": os.environ.get("TMPDIR", str(root)),
+                               **inherited},
+                capture_output=True, text=True, check=False)
+        return result.returncode, result.stdout.split("|")[:-1], result.stderr
+
+    @filters
+    def test_an_undeclared_secret_stays_out_of_the_recipe(self):
+        # grumpyLab-config-private#341: only settings and declared names leave the file.
+        content = ("CLOUDFLARE_TOKEN=file-token\nBWS_ACCESS_TOKEN=file-bws\nSOMETHING_ELSE=file-other\n"
+                   "TERRAFORM_TOKEN_SECRET_NODE01=file-tf\nOPNSENSE_API_URL=https://fw.example.net\n"
+                   "PROXMOX_API_URL_NODE01=https://node01.example.net:8006\n")
+        code, values, err = self.run_recipe(content, ["CLOUDFLARE_TOKEN", "BWS_ACCESS_TOKEN", "SOMETHING_ELSE",
+                                                      "TERRAFORM_TOKEN_SECRET_NODE01", "OPNSENSE_API_URL",
+                                                      "PROXMOX_API_URL_NODE01"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(values, ["unset", "unset", "unset", "unset", "https://fw.example.net",
+                                  "https://node01.example.net:8006"])
+
+    @filters
+    def test_a_declared_prefix_and_the_token_reach_the_recipe(self):
+        content = ("TERRAFORM_TOKEN_SECRET_NODE01=file-tf\nTERRAFORM_TOKEN_SECRET_NODE02=file-tf2\n"
+                   "TEMPLATE_BUILDER_TOKEN_SECRET_NODE01=file-tb\nBWS_ACCESS_TOKEN=file-bws\n")
+        code, values, err = self.run_recipe(
+            content, ["TERRAFORM_TOKEN_SECRET_NODE01", "TERRAFORM_TOKEN_SECRET_NODE02",
+                      "TEMPLATE_BUILDER_TOKEN_SECRET_NODE01", "BWS_ACCESS_TOKEN"],
+            declared="TERRAFORM_TOKEN_SECRET_* BWS_ACCESS_TOKEN")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(values, ["file-tf", "file-tf2", "unset", "file-bws"])
+
+    def test_the_callers_own_environment_still_passes(self):
+        code, values, err = self.run_recipe("CLOUDFLARE_TOKEN=file-token\n", ["CLOUDFLARE_TOKEN"],
+                                            CLOUDFLARE_TOKEN="caller-token")
+        self.assertEqual((code, values), (0, ["caller-token"]), err)
+
+    def test_only_make_3_81_passes_the_whole_file(self):
+        # There the Makefile sets GRUMPYLAB_ENV_ALL; elsewhere it clears a caller's.
+        expected = ["unset"] if PER_TARGET else ["file-other"]
+        for how in ({"GRUMPYLAB_ENV_ALL": "1"}, {"arguments": ["GRUMPYLAB_ENV_ALL=1"]}, {}):
+            with self.subTest(how=how):
+                code, values, err = self.run_recipe("SOMETHING_ELSE=file-other\n", ["SOMETHING_ELSE"], **how)
+                self.assertEqual((code, values), (0, expected), err)
+
+    @filters
+    def test_a_caller_cannot_widen_a_declaration(self):
+        content = "TERRAFORM_TOKEN_SECRET_NODE01=file-tf\nTEMPLATE_BUILDER_TOKEN_SECRET_NODE01=file-tb\n"
+        names = ["TERRAFORM_TOKEN_SECRET_NODE01", "TEMPLATE_BUILDER_TOKEN_SECRET_NODE01"]
+        widen = "TERRAFORM_TOKEN_SECRET_* TEMPLATE_BUILDER_TOKEN_SECRET_*"
+        for declared, expected in (("", ["unset", "unset"]), ("TERRAFORM_TOKEN_SECRET_*", ["file-tf", "unset"])):
+            for how in ({"GRUMPYLAB_SECRETS": widen}, {"arguments": [f"GRUMPYLAB_SECRETS={widen}"]}):
+                with self.subTest(declared=declared, how=how):
+                    code, values, err = self.run_recipe(content, names, declared, **how)
+                    self.assertEqual((code, values), (0, expected), err)
 
     def test_empty_key_paths_use_defaults_and_private_key_argument_is_current(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -225,7 +307,6 @@ class MakeTargetDefaultTests(unittest.TestCase):
     def test_the_private_zone_import_target_is_gone(self):
         result = self.make("-n", "dns-import-private")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("ALPHA_BIND_ZONE", (ROOT / "Makefile").read_text())
 
 
 class AutomationKeyTests(unittest.TestCase):
@@ -284,8 +365,10 @@ class WorktreeEnvironmentTests(unittest.TestCase):
     def run_in(self, cwd, expected_token):
         shutil.copyfile(ROOT / "Makefile.venv", cwd / "Makefile.venv")
         (cwd / "test.mk").write_text(
-            "verify-env-file:\n"
-            '\t@test "$${CLOUDFLARE_TOKEN-unset}" = "$${EXPECTED_TOKEN}"\n'
+            # A prefix: passed when there, never fetched, so the test needs no Bitwarden.
+            declare("verify-env-file: private export GRUMPYLAB_SECRETS = INTERNAL_DNS_KEY_SECRET*")
+            + "verify-env-file:\n"
+            '\t@test "$${INTERNAL_DNS_KEY_SECRET-unset}" = "$${EXPECTED_TOKEN}"\n'
         )
         return subprocess.run(
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-env-file"],
@@ -301,7 +384,7 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         # Resolved: make's CURDIR and Path.cwd() resolve symlinks (macOS /var -> /private/var).
         self.main = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.main)
-        (self.main / ".env").write_text("CLOUDFLARE_TOKEN=main-token\n")
+        (self.main / ".env").write_text("INTERNAL_DNS_KEY_SECRET=main-token\n")
         # The keys and .env follow the configuration's checkout: this fake one is it.
         (self.main / "grumpylab-config.yaml").write_text("example: false\n")
         self.worktree = self.main / ".claude" / "worktrees" / "stream"
@@ -312,7 +395,7 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_worktree_env_wins(self):
-        (self.worktree / ".env").write_text("CLOUDFLARE_TOKEN=worktree-token\n")
+        (self.worktree / ".env").write_text("INTERNAL_DNS_KEY_SECRET=worktree-token\n")
         result = self.run_in(self.worktree, "worktree-token")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 

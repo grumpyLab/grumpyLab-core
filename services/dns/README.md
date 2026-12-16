@@ -1,5 +1,7 @@
 # OctoDNS integration
 
+**Kind:** README
+
 > See [`README.md`](../../README.md) for the documentation hub, [`docs/technical-specification.md`](../../docs/technical-specification.md#dns-and-certificate-implementation) for the implementation baseline, and [`docs/data-specification.md`](../../docs/data-specification.md#environment-and-designation-model) for the canonical designation model.
 
 For macOS bootstrap operator environment prerequisites and compose-provider troubleshooting, see [`services/containers/bootstrap/podman-compose/README.md`](../../services/containers/bootstrap/podman-compose/README.md#macos-prerequisites-and-preflight).

@@ -1,5 +1,7 @@
 # podman_bitwarden_secrets
 
+**Kind:** README
+
 The controller retrieves Secrets Manager project secrets and delivers only the
 requested values to root-owned, mode `0600` files on managed hosts. `bws` and the
 machine-account token are needed only on the controller. Ansible suppresses

@@ -67,7 +67,7 @@ class DnsServerConfigTests(unittest.TestCase):
         self.assertEqual((errors, pending), ([], []))
 
     def test_decisions_are_set(self):
-        # The decisions' shape: addresses .17/.18 (VMID 1000 + last octet), recursion,
+        # The decisions' shape: addresses .53/.54 (VMID 1000 + last octet), recursion,
         # and all four internal segments as query sources.
         placed = {vm["name"]: (vm["address"], vm["vmid"]) for vm in self.vms["infra_vms"]}
         self.assertEqual(placed, {"infra01": ("192.0.2.53", 1053), "infra02": ("192.0.2.54", 1054)})
@@ -184,7 +184,7 @@ class DnsServerConfigTests(unittest.TestCase):
 
     def test_rejects_bad_reverse_zones(self):
         self.data["reverse_zones"] = {"from": "nope.example", "networks": ["192.0.2.0/25", "192.0.0.0/16"],
-                                      "ptr_names": {"192.0.2.11": "alpha"}}
+                                      "ptr_names": {"192.0.2.53": "infra01"}}
         errors, _ = self.validate()
         joined = "\n".join(errors)
         for text in ("reverse_zones.from", "must be a /8, /16 or /24", "overlaps", "absolute name"):

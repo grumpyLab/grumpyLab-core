@@ -1,8 +1,9 @@
 # grumpyLab Data Specification
 
+**Kind:** specification  
 **Status:** Accepted modeling baseline  
 **Intended path:** `docs/data-specification.md`  
-**Last updated:** 2026-12-14<br>
+**Last updated:** 2026-12-15<br>
 **Audience:** Operators, maintainers, contributors  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models
 
@@ -72,6 +73,19 @@ The configuration's `metadata/publication/scan-baseline.tsv` holds today's numbe
 | `grumpyLab-config-public` | A repository with an example configuration: the same layout, the three scopes included, with invented data. "Public" means publication. | Yes |
 
 The two directories hold an installation's facts and **MUST NOT** be published as they are (unchecked). A general part of them **MAY** move to a public repository once the lab facts are out of it.
+
+## Document kinds
+
+Every Markdown document **MUST** name its kind in a `**Kind:**` line under its title. A document under review adds "(in review)", and the rules for its kind wait until its review is done. Tool entry points that only point to `AGENTS.md`, generated files, files with front matter (skills) and the backlogs being retired carry no Kind line. [`tests/test_document_kinds.py`](../tests/test_document_kinds.py) checks the kinds, a runbook's audience, and that a specification holds no numbered procedure of more than five commands. Templates are in [`docs/templates/`](./templates/).
+
+| Kind | What it is |
+|---|---|
+| **specification** | Normative rules, written primarily for agents, which **MUST** follow them ([AI-PDLC](./ai-pdlc-specification.md#specifications-first)). Requirements use the RFC 2119 keywords, reasons stay short and next to their rule, and people can read it too. |
+| **runbook** | Steps for people: what the operator runs, clicks and compares, and what to do when a step fails. It links to the specification that explains it; nothing an agent needs is only in a runbook. |
+| **explanation** | Why and how, for people, such as [`ai-methodology.md`](./ai-methodology.md) beside the [AI-PDLC specification](./ai-pdlc-specification.md). It sets no rule: where it and a specification differ, the specification counts. |
+| **README** | What a folder holds and where its rules are. |
+| **record** | Decisions and history, written once and not changed afterwards. |
+| **retire** | A document on its way out: its open items become tickets, and its rules move into a specification. |
 
 ---
 

@@ -1,5 +1,7 @@
 # Secrets
 
+**Kind:** README
+
 Do not store plaintext credentials in this repository.
 
 ## Preferred handling model
@@ -86,7 +88,7 @@ values take precedence over `.env`. Empty values and known placeholders are
 reported and skipped, except explicitly selected `--only` keys, which must be
 populated. Supply the access token at runtime where you can. Keeping it in `.env`
 is allowed only as the [accepted risk](#access-and-integration-prerequisites)
-below, which stays in force until the installation's read-only token is in place.
+below, which an installation records with its conditions.
 
 Use a dedicated bootstrap machine account with **Can read, write** on each
 configured project and a separate runtime account with **Can read**. Do not
@@ -158,11 +160,13 @@ special characters; shell interpolation is not supported.
 
 Make targets and the Proxmox tools fetch a secret when they need it, so `.env` can hold settings and the read token only. **A value in the environment or in `.env` always wins**; only a catalog key that is in neither is fetched, with `BWS_ACCESS_TOKEN`, from the project the [catalog](#two-projects) names. Values stay in memory: nothing is written to `.env` or to disk. Without a token (or, on an agent host, a set that holds the key), or for a key that is not in the catalog, the command stops and names the key.
 
-- **Proxmox tokens** (`*_TOKEN_SECRET_*`): `proxmox_config.token_secret()` fetches the one token a tool asks for. This covers `pve-read`, the template and sandbox targets, `pve-host-key`, `scripts/private-tf` and `scripts/sandbox-host-tf`.
+- **Proxmox tokens** (`*_TOKEN_SECRET_*`): `proxmox_config.token_secret()` fetches the one token a tool asks for. This covers `pve-read`, the template and sandbox targets, `pve-host-key`, `scripts/private-tf` and `scripts/sandbox-host-tf`. Their targets declare the tokens' names as prefixes (`TEMPLATE_BUILDER_TOKEN_SECRET_*`), which pass what the file holds and are never fetched, and `BWS_ACCESS_TOKEN`, so the tool can fetch the rest. A prefix is a whole family's name up to `_SECRET` or `_SECRET_`, so it can't take in another family's names.
 - **Everything else:** each target names what it needs in the `Makefile` (`target: private export GRUMPYLAB_SECRETS = KEY ...`), and [`scripts/operator_env.py`](../scripts/operator_env.py), which every recipe line runs through, fetches the missing ones first. `KEY@FILEVAR` means only when the file in `FILEVAR` is missing: `ansible-keys-prepare` fetches `ANSIBLE_PRIVATE_KEY_B64` only to write a key file that isn't there.
+- **A recipe gets nothing else from the file** (grumpyLab-config-private#341): only what its target declares, and the settings that `SETTINGS` in `scripts/operator_env.py` lists (addresses, names, paths, public keys). The read token, too, serves the fetch and is passed on only to a target that declares it. The caller's own environment is passed as it is, and the toolbox container has no value from the file. A caller can't widen what a target gets: the `Makefile` clears `GRUMPYLAB_SECRETS` and `GRUMPYLAB_ENV_ALL` from the environment and the command line, and only the targets' own declarations set them. A target that stops with a value "not set" that the file holds needs that name declared, or, if it is no secret, added to `SETTINGS`.
 - **Each recipe line fetches on its own,** and there is no cache, so a fetched value never outlives the command. A target with several lines logs in to Bitwarden once per line, and only while `.env` lacks the value.
 - **On an agent host** the agents project's secrets are already in memory: the `agent_host` role's fetch writes them to `/run/grumpylab-agent/secrets`. A key that neither the environment nor `.env` holds comes from that set before Secrets Manager, so the order is: environment, `.env`, the fetched set, Secrets Manager. The agent SSH tools (`scripts/agent-ssh`, the sandbox tools) take `agent-ro.key` and `agent-rw.key` from the set when the checkout's `secrets/runtime` has neither. The toolbox mounts the set's folder read-only, so each daily replacement shows without a recreate. A set whose token has expired, or that lacks a key a command needs, stops it with the key's name and `python3 scripts/agent_secrets.py status`, which shows the set's state and never a value. The operator's machine has no set, and nothing changes there. The code is [`scripts/agent_secrets.py`](../scripts/agent_secrets.py).
-- **Not covered:** make 3.81, macOS's own, has no `private`, so outside the toolbox targets read `.env` only. `scripts/octodns` run directly, outside Make, reads `./.env` only, as before.
+- **Not covered:** make 3.81, macOS's own, has no `private`, so outside the toolbox no target can declare, and every recipe gets the whole file, as before. That is the one use of `GRUMPYLAB_ENV_ALL`, which only the `Makefile` sets, and only there.
+- **`scripts/octodns`** declares its own secrets, whoever calls it: `CLOUDFLARE_EMAIL` and `CLOUDFLARE_TOKEN`, fetched when missing as for the `dns-*` targets, and `INTERNAL_DNS_KEY_SECRET*`, taken from `.env` only.
 
 The code is [`scripts/secrets_runtime.py`](../scripts/secrets_runtime.py). A new target that needs a secret declares it in the `Makefile`, and a test checks every declared name against the catalog.
 
@@ -206,7 +210,7 @@ not integrated into those checks.
 
 Changes to the root `.env` reach the operator as a script, never as hand-edit instructions: it backs up `.env` first (mode `0600`), prints names only, prompts with hidden input for tokens, and is safe to re-run. The rule is in the [access specification](../docs/access-specification.md#secrets-manager-integration).
 
-The recurring cases use the reviewed tool `scripts/env-set` (`make env-set ENV_SET_ARGS='...'`), which follows that rule: it backs up `.env` (`.env.bak-<time>`, mode `0600`) before every write, writes atomically at `0600`, prints names and a status only, prompts for the read token with hidden input unless one is in the environment (Enter keeps the one in `.env`), lets every push ask for the write token, and is safe to re-run. `--dry-run` reports what would change and writes nothing.
+The recurring cases use the reviewed tool `scripts/env-set` (`make env-set ENV_SET_ARGS='...'`), which follows that rule: it backs up `.env` (`.env.bak-<time>`, mode `0600`, in the key folder's `env-backups/`, never beside `.env`) before every write, writes atomically at `0600`, prints names and a status only, prompts for the read token with hidden input unless one is in the environment (Enter keeps the one in `.env`), lets every push ask for the write token, and is safe to re-run. `--dry-run` reports what would change and writes nothing.
 
 | Case | Command (`ENV_SET_ARGS`) |
 |---|---|
@@ -234,7 +238,7 @@ A one-off script is still acceptable for a change the tool does not cover, under
 1. Create a Secrets Manager project and a machine account with access limited to required secrets. Use read-only access for retrieval; use a separately controlled write-capable identity only if automated population is required.
 2. Supply the machine token as `BWS_ACCESS_TOKEN`, either injected at runtime or, as a tactical risk-accepted measure, in the root `.env` (mode `0600`); a runtime value takes precedence. Never put it in command arguments, logs, or Git. Define rotation, revocation, and recovery procedures.
 
-   The stored read-write token is an accepted risk, with conditions: see the installation's private records.
+   A stored token with write access is a risk an installation may accept; it records the conditions in its own private records.
 3. Use the catalog to select workflow keys and fail closed on missing or duplicate values.
 4. Validate permissions, token rotation, and offline recovery. The [Podman role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md) retrieves project keys on the controller using `bws`.
 

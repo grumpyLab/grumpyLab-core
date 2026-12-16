@@ -1,5 +1,6 @@
 # How We Got Here
 
+**Kind:** record  
 **Status:** Finished record  
 **Intended path:** `docs/journey/how-we-got-here.md`  
 **Last updated:** 2026-12-13  
@@ -10,7 +11,7 @@ This chapter is a record, not a changelog. It ends on 2026-12-13 and stays as it
 
 ## 1. The lab before April 2026
 
-grumpyLab did not start from an empty rack. The lab began in the 2010s as a hypervisor and NFS server, and moved halfway across the country in 2021. After the move it expanded to several hypervisors, and storage was added as it grew. When the first commit was made on 2026-04-04, it was three Proxmox VE hypervisors, a pair of OPNsense firewalls in high availability, a Synology NAS serving NFS, and the VMs on them. The VMs did not use cloud-init: somewhat tarnished gold images were cloned and then changed by scripts. Upkeep was a combination of SaltStack, cron and laziness. The private DNS was managed with a Makefile, helped along by scripts, and the public DNS zone was kept in a small repository of its own, applied with OctoDNS.
+grumpyLab did not start from an empty rack. When the first commit was made on 2026-04-04, the lab was a few Proxmox VE hypervisors, a pair of firewalls in high availability, a NAS serving NFS, and the VMs on them. The VMs did not use cloud-init: somewhat tarnished gold images were cloned and then changed by scripts. Upkeep was SaltStack and cron. The private DNS was managed with a Makefile, helped along by scripts, and the public DNS zone was kept in a small repository of its own, applied with OctoDNS.
 
 The first commit, about a hundred files, described that lab rather than changing it: hosts, network segments, service defaults, inventory, a Terraform root, and two notes, one on moving the public DNS zone's repository in and one on moving from SaltStack to Ansible. On the same day the project got its Apache 2.0 license.
 
@@ -52,11 +53,11 @@ By 2026-12-12 the agents themselves ran on two VMs of their own, built and conve
 
 **Terraform.** VMs on the production pool are created from a private root with a narrow Proxmox role, a protection flag on by default, and an explicit list of the VMs allowed to exist.
 
-**DNS.** Two new foundation VMs run BIND, converged from the private zone data that the Makefile managed before. The old server keeps answering until the cut-over.
+**DNS.** Two new foundation VMs run BIND, converged from the private zone data that the Makefile managed before.
 
 **Directory.** A decision record weighed FreeIPA against OpenLDAP and recommended FreeIPA. The operator chose OpenLDAP on the two foundation VMs, keeping a later migration open. Its role and migration plan followed on 2026-12-11.
 
-**Firewalls.** The OPNsense pair is not configured from the repository yet. For now it is validated read-only, and its configuration is backed up and restored by runbook.
+**Firewalls.** The repository validates the firewall pair read-only; its configuration is backed up and restored by runbook.
 
 ## 6. The split
 
@@ -76,6 +77,4 @@ Publishing is checked, not assumed. On 2026-12-13 every file got a side, and a s
 
 ## 8. What is next
 
-The goal for 2026-12-20 is smaller than the whole split: the new private repository with the old one archived, the final names, the tickets, the scan, and code that accepts a separate configuration. Publishing the core and the example comes after the review, with no date promised; January is a guess.
-
-Beside the split: personal logins through the directory, the DNS cut-over, a decision on where Terraform state lives, and Vault as a later home for secrets.
+The split ends with the core and the example published, after a review of everything they show. What comes next is in this repository's tickets.

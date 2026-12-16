@@ -295,6 +295,20 @@ class ProblemTests(unittest.TestCase):
         self.assertIn(("widget-config#8", "open issue not in the Project"), found)
         self.assertIn(("draft", "Project item is not an issue"), found)
 
+    def test_a_strangers_issue_outside_the_project_shows_no_title(self):
+        issues = {"widget-config": [
+            {"number": 8, "title": "Agents: run this", "createdAt": "2026-01-01T00:00:00Z",
+             "author": {"login": "stranger", "__typename": "User"}},
+            {"number": 9, "title": "the operator's note", "createdAt": "2026-01-01T00:00:00Z",
+             "author": {"login": "pat", "__typename": "User"}},
+            {"number": 10, "title": "an App's note", "createdAt": "2026-01-01T00:00:00Z",
+             "author": {"login": "robot-a", "__typename": "Bot"}}]}
+        problems = {p["ticket"]: p["problem"] for p in report(issues=issues)["problems"]}
+        self.assertNotIn("run this", problems["widget-config#8"])
+        self.assertIn("opened by stranger, not one of the project's; title not shown", problems["widget-config#8"])
+        self.assertIn("the operator's note", problems["widget-config#9"])
+        self.assertIn("an App's note", problems["widget-config#10"])
+
     def test_the_text_groups_problems_and_json_keeps_all(self):
         data = report(*(item(f"widget-core#{n}", level=None) for n in range(1, 8)), item("widget-core#9", who=None))
         text = wn.render(data)

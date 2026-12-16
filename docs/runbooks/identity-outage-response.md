@@ -1,5 +1,6 @@
 # Respond to an Identity Server Outage
 
+**Kind:** runbook (in review)  
 **Status:** Active runbook (not yet used in an outage; the recovery steps it links are tested in the agent sandbox)  
 **Intended path:** `docs/runbooks/identity-outage-response.md`  
 **Last updated:** 2026-12-13  
@@ -43,7 +44,7 @@ The two servers hold the same directory, and clients list both. **While one answ
 1. **The server with the newest data first.** If both are down, start the one whose last backup or `contextCSN` is newer. Clients use it as soon as it answers.
 2. **Then the other one,** which copies what it missed from the first. Restart it, or rebuild it if it is lost. Never restore it from its own backup while the first one runs: the first would send its newer entries back, or the restored one would send old ones.
 3. **Entries lost or wrong on both:** go back to a backup on both servers, as the [LDAP runbook](converge-identity-server.md#4-restore-or-rebuild) describes. Every change since that backup is lost.
-4. **Both servers lost with their backups:** there is no copy elsewhere yet. The directory has to be built again from what people still know.
+4. **Both servers lost with their backups:** only an off-server copy helps (the [LDAP runbook](converge-identity-server.md) requires one); without it, the directory has to be built again from what people still know.
 
 ## 4. Afterwards
 

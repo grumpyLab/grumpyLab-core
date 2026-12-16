@@ -1,5 +1,6 @@
 # Onboard a Host on a Standalone Node
 
+**Kind:** runbook (in review)  
 **Status:** Active runbook (each step is the tested workflow it links; this page puts them in order)  
 **Intended path:** `docs/runbooks/onboard-standalone-host.md`  
 **Last updated:** 2026-12-13  

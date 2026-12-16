@@ -20,8 +20,8 @@
           set in metadata/config/private/agent-hosts.yaml, and {{ agent_host_managed_settings }} must exist.
 
     # The checks below compare core files and the managed settings, which are
-    # the configuration's, with one repository's main. Until they know two
-    # repositories (split step 13), the configuration must be in this checkout.
+    # the configuration's, with one repository's main. Until they compare two
+    # repositories, the configuration must be in this checkout.
     - name: Require the configuration in this checkout
       ansible.builtin.assert:
         that: lookup('grumpylab_path', folder='config') == agent_host_repo

@@ -1,5 +1,6 @@
 # Converge the Agent Hosts
 
+**Kind:** runbook (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/runbooks/converge-agent-host.md`  
 **Last updated:** 2026-12-14  
@@ -52,13 +53,13 @@ scripts/agent-login-check workbench01.lab.example.net
 
 ## 4. First use
 
-**Sign in (operator).** The sign-in is the operator's, with the Max plan:
+**Sign in (operator).** The sign-in is the operator's own account:
 
 ```bash
 ssh -t agent@workbench01.lab.example.net '~/.local/bin/claude auth login'
 ```
 
-`claude auth status --text` shows when it ends. Check it at the start of each day: sessions stall once it lapses.
+`claude auth status --text` shows when it ends. Check it before unattended work: sessions stall once it lapses.
 
 **Copy the repository over.** On the host, `~/src/grumpyLab` is the folder for all repositories of the organization, each under its GitHub name. The host has no GitHub access yet, so the repository travels from the operator's workstation as a bundle. `<configuration>` is the name of your configuration's repository.
 

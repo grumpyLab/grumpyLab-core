@@ -1,5 +1,7 @@
 # `agent_host` role
 
+**Kind:** README
+
 > See [`docs/runbooks/converge-agent-host.md`](../../../../docs/runbooks/converge-agent-host.md) for the operator flow and the installation's backlog for what is left out.
 
 Turn a Debian 13 VM into a host for Claude Code sessions that run around the clock. It installs no credential and signs in to nothing; the GitHub App key that `credentials` uses is the operator's to install.

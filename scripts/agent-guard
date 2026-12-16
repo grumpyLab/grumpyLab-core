@@ -94,7 +94,7 @@ LIVE_RECIPE = re.compile(
 MAKE_ASK_NAMES = re.compile(r"converge|agent-access|access-bootstrap|promote|rollback")
 
 SHELL_TOOLS = {"bash", "shell", "run_in_terminal"}
-FILE_TOOLS = {"view", "read", "edit", "create", "write", "Read", "Edit", "Write"}
+FILE_TOOLS = {"view", "read", "edit", "create", "write", "grep", "Read", "Edit", "Write", "Grep"}
 INTERPRETERS = {"python", "python3", "bash", "sh"}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 SHELL_RESERVED_WORDS = {
@@ -280,16 +280,108 @@ def _basename(value):
     return value.replace("\\", "/").rsplit("/", 1)[-1].removeprefix("=").lower()
 
 
+_PROTECTED_NAME_PROBES = (".env", ".env.bak-x", ".env.local", "terraform.tfvars", "terraform.tfvars.json",
+                          "x.auto.tfvars", "x.auto.tfvars.json", "x.tfstate", "x.tfstate.backup", "x.tfplan")
+
+
+def _glob_matches(word, pattern):
+    # As the shell expands it: a wildcard never matches a leading dot.
+    return fnmatch.fnmatchcase(word, pattern) and (not word.startswith(".") or pattern.startswith("."))
+
+
+def _glob_could_be_protected(parts):
+    """Whether a glob, taken one path component at a time, could name a protected file."""
+    if any(_glob_matches(probe, parts[-1]) for probe in _PROTECTED_NAME_PROBES):
+        return True
+    return any(_glob_matches("secrets", first) and _glob_matches("runtime", second)
+               for first, second in zip(parts, parts[1:]))
+
+
+MAX_BRACE_WORDS = 256
+
+
+class _TooManyWords(Exception):
+    pass
+
+
+def _brace_range(inner):
+    """The words of a {x..y[..step]} sequence, or None when inner is not one."""
+    numbers = re.fullmatch(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?", inner)
+    letters = re.fullmatch(r"([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?", inner)
+    if not (numbers or letters):
+        return None
+    match = numbers or letters
+    first, last = (int(match[1]), int(match[2])) if numbers else (ord(match[1]), ord(match[2]))
+    step = abs(int(match[3] or 1)) or 1
+    if abs(last - first) // step >= MAX_BRACE_WORDS:
+        raise _TooManyWords
+    values = range(first, last + 1, step) if first <= last else range(first, last - 1, -step)
+    return [str(value) if numbers else chr(value) for value in values]
+
+
+def _brace_expand(word):
+    """The words the shell's brace expansion makes of word ({a,b}, {1..3}), outermost first."""
+    search = 0
+    while (start := word.find("{", search)) >= 0:
+        depth, commas, end = 0, [], None
+        for index in range(start, len(word)):
+            if word[index] == "{":
+                depth += 1
+            elif word[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+            elif word[index] == "," and depth == 1:
+                commas.append(index)
+        if end is None:
+            return [word]
+        if commas:
+            bounds = [start, *commas, end]
+            choices = [word[a + 1:b] for a, b in zip(bounds, bounds[1:])]
+        else:
+            choices = _brace_range(word[start + 1:end])
+            if choices is None:  # a literal brace, as the shell leaves it
+                search = start + 1
+                continue
+        words, suffixes = [], _brace_expand(word[end + 1:])
+        for choice in choices:
+            for middle in _brace_expand(choice):
+                for suffix in suffixes:
+                    words.append(word[:start] + middle + suffix)
+                    if len(words) > MAX_BRACE_WORDS:
+                        raise _TooManyWords
+        return words
+    return [word]
+
+
 def _is_protected_path(value):
     if not isinstance(value, str):
         return False
-    parts = [part for part in value.replace("\\", "/").split("/") if part not in ("", ".")]
+    if "{" in value:
+        try:
+            words = _brace_expand(value)
+        except _TooManyWords:
+            return True  # too many names to check: refuse rather than guess
+        return any(_is_protected_word(word) for word in words)
+    return _is_protected_word(value)
+
+
+def _is_protected_word(value):
+    # Case-insensitive, as file names are on macOS: .ENV is .env there.
+    folded = value.lower()
+    parts = [part for part in folded.replace("\\", "/").split("/") if part not in ("", ".")]
     if not parts:
         return False
     name = parts[-1]
+    # A word with a colon (a refspec, host:path) is left to the rules for its command.
+    if any(c in value for c in "*?[") and ":" not in value and _glob_could_be_protected(parts):
+        return True  # a glob that could name a protected file: refuse it rather than guess
     return (
         name == ".env"
-        or name == "terraform.tfvars"
+        or (name.startswith(".env.") and name != ".env.example")
+        or name in ("terraform.tfvars", "terraform.tfvars.json")
+        or name.endswith((".auto.tfvars", ".auto.tfvars.json"))
         or name.endswith(".tfstate")
         or ".tfstate." in name
         or (not value.startswith("-") and name.endswith(".tfplan"))
@@ -2083,7 +2175,8 @@ def _parse_tool_args(value):
 def _file_decision(tool_name, args):
     if tool_name not in FILE_TOOLS:
         return None
-    for key in ("path", "file_path", "filePath", "uri"):
+    # Grep reads what its path and glob name; its pattern is text to find, not a file.
+    for key in ("path", "file_path", "filePath", "uri", *(("glob",) if tool_name in ("Grep", "grep") else ())):
         path = args.get(key)
         if isinstance(path, str) and _is_protected_path(path):
             return _deny("protected-path", path)

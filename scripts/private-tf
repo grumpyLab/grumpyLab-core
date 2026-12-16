@@ -340,9 +340,13 @@ def main(argv: list[str], *, tty_path: str = "/dev/tty") -> int:
         print(f"private-tf: {exc.message}", file=sys.stderr)
         return 2
     try:
-        if (TF_DIR / "terraform.tfvars").exists():
-            raise ConfigError(f"{TF_DIR / 'terraform.tfvars'} exists and would override the token from "
-                              "the environment; move it aside")
+        # Terraform loads all of these by itself, and their values beat TF_VAR_*.
+        overrides = sorted(path.name for path in TF_DIR.iterdir()
+                           if path.name in ("terraform.tfvars", "terraform.tfvars.json")
+                           or path.name.endswith((".auto.tfvars", ".auto.tfvars.json")))
+        if overrides:
+            raise ConfigError(f"{', '.join(overrides)} in {TF_DIR} would override the token from "
+                              "the environment; move them aside")
         if command not in OFFLINE:
             _, additions, ca_files = credentials(Config(), env)
             additions["SSL_CERT_FILE"] = ca_bundle(ca_files)

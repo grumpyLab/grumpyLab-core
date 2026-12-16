@@ -1,5 +1,6 @@
 # Attributions
 
+**Kind:** README  
 **Status:** In use; new entries follow the rule below  
 **Intended path:** `docs/attributions.md`  
 **Last updated:** 2026-12-14  

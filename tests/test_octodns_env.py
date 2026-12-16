@@ -24,7 +24,7 @@ def tearDownModule():
 
 
 class OctodnsEnvironmentTests(unittest.TestCase):
-    def run_wrapper(self, file_contents, inherited, expected):
+    def run_wrapper(self, file_contents, inherited, expected, extra=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / ".env").write_text(file_contents)
@@ -33,6 +33,7 @@ class OctodnsEnvironmentTests(unittest.TestCase):
                 "#!/bin/bash\n"
                 '[[ "${CLOUDFLARE_EMAIL-unset}" == "$EXPECTED_EMAIL" ]] || exit 1\n'
                 '[[ "${CLOUDFLARE_TOKEN-unset}" == "$EXPECTED_TOKEN" ]] || exit 1\n'
+                + extra
             )
             tool.chmod(0o700)
             environment = {
@@ -61,13 +62,29 @@ class OctodnsEnvironmentTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0)
 
-    def test_file_values_are_used_when_not_inherited_and_placeholders_are_unset(self):
+    def test_file_values_are_used_when_not_inherited(self):
         result = self.run_wrapper(
-            "CLOUDFLARE_EMAIL=local-email\nCLOUDFLARE_TOKEN=replace-me\n",
+            "CLOUDFLARE_EMAIL=local-email\nCLOUDFLARE_TOKEN=local-token\nOTHER_SERVICE_TOKEN=other\n",
             {},
-            ("local-email", "unset"),
+            ("local-email", "local-token"),
         )
-        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_a_placeholder_is_fetched_and_stops_without_the_read_token(self):
+        # The wrapper declares the Cloudflare pair itself, as the dns-* targets do.
+        result = self.run_wrapper("CLOUDFLARE_EMAIL=local-email\nCLOUDFLARE_TOKEN=replace-me\n", {},
+                                  ("local-email", "unset"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLOUDFLARE_TOKEN", result.stderr.decode())
+
+    def test_a_caller_can_neither_widen_nor_unfilter(self):
+        tool = "[[ \"${OTHER_SERVICE_TOKEN-unset}\" == unset ]] || exit 1\n"
+        for inherited in ({"GRUMPYLAB_SECRETS": "OTHER_SERVICE_TOKEN"}, {"GRUMPYLAB_ENV_ALL": "1"}):
+            with self.subTest(inherited=inherited):
+                result = self.run_wrapper(
+                    "CLOUDFLARE_EMAIL=local-email\nCLOUDFLARE_TOKEN=local-token\nOTHER_SERVICE_TOKEN=other\n",
+                    inherited, ("local-email", "local-token"), extra=tool)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_file_values_are_literal_and_not_executed(self):
         result = self.run_wrapper(

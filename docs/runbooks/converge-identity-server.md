@@ -1,5 +1,6 @@
 # Converge the LDAP Servers
 
+**Kind:** runbook (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/runbooks/converge-identity-server.md`  
 **Last updated:** 2026-12-14  

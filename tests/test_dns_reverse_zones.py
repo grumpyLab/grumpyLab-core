@@ -14,10 +14,10 @@ CONFIG = ROOT / "tests/config"
 RECORDS = {
     "": [{"type": "NS", "values": ["ns1.example.test.", "ns2.example.test."]},
          {"type": "A", "value": "10.0.1.1"}],
-    "alpha": {"type": "A", "value": "10.0.1.11"},
+    "infra01": {"type": "A", "value": "10.0.1.11"},
     "ns1": {"type": "A", "value": "10.0.1.11"},
-    "beta": {"type": "A", "values": ["10.0.1.12", "10.0.2.12"]},
-    "www": {"type": "CNAME", "value": "alpha.example.test."},
+    "infra02": {"type": "A", "values": ["10.0.1.12", "10.0.2.12"]},
+    "www": {"type": "CNAME", "value": "infra01.example.test."},
     "outside": {"type": "A", "value": "192.0.2.1"},
 }
 
@@ -30,19 +30,19 @@ class ReverseZoneTests(unittest.TestCase):
     def test_builds_ptr_records_per_network(self):
         zones = self.zones(["10.0.1.0/24", "10.0.2.0/24"])
         one = zones["1.0.10.in-addr.arpa"]["records"]
-        self.assertEqual(one["11"], {"type": "PTR", "value": "alpha.example.test."})
-        self.assertEqual(one["12"]["value"], "beta.example.test.")
+        self.assertEqual(one["11"], {"type": "PTR", "value": "infra01.example.test."})
+        self.assertEqual(one["12"]["value"], "infra02.example.test.")
         self.assertEqual(one["1"]["value"], "example.test.")
         self.assertEqual(one[""]["type"], "NS")
         self.assertNotIn("outside", str(one))
-        self.assertEqual(zones["2.0.10.in-addr.arpa"]["records"]["12"]["value"], "beta.example.test.")
+        self.assertEqual(zones["2.0.10.in-addr.arpa"]["records"]["12"]["value"], "infra02.example.test.")
         self.assertIn("zones/example.test.yaml", zones["1.0.10.in-addr.arpa"]["source"])
 
     def test_override_and_wider_networks(self):
         zones = self.zones(["10.0.0.0/16"], {"10.0.1.11": "ns1.example.test."})
         records = zones["0.10.in-addr.arpa"]["records"]
         self.assertEqual(records["11.1"]["value"], "ns1.example.test.")
-        self.assertEqual(records["12.2"]["value"], "beta.example.test.")
+        self.assertEqual(records["12.2"]["value"], "infra02.example.test.")
 
     def test_rejects_non_octet_networks(self):
         with self.assertRaises(ValueError):

@@ -1,5 +1,6 @@
 # grumpyLab Technical Specification
 
+**Kind:** specification  
 **Status:** Accepted implementation baseline  
 **Intended path:** `docs/technical-specification.md`  
 **Last updated:** 2026-12-14<br>
@@ -65,7 +66,7 @@ The core holds the code and the rules; a configuration holds one installation's 
 
 ## Network Implementation Guidance
 
-The current private implementation uses segmented RFC1918 ranges to separate management, trusted services, experimental workloads, DMZ exposure, and IoT isolation.
+An installation **SHOULD** segment its networks to separate management, trusted services, experimental workloads, DMZ exposure, and IoT isolation. The example lab's values illustrate the guidance.
 
 Implementation guidance includes:
 
@@ -327,7 +328,7 @@ These checks keep agents to the rules. The security boundary stays the outer fir
 Proxmox pools are trust and lifecycle boundaries: `templates` (cloud templates), `agent-sandbox` (the sandbox host), `production` (workload VMs of the private Terraform root), `foundation` (foundational infrastructure VMs, such as the multi-role DNS/LDAP VMs: operator-applied only, and future unattended identities get no write rights there), and `agent-hosts` (the VMs that agent sessions run on, [below](#agent-hosts-pool)), defined per endpoint in the configuration's `metadata/config/private/proxmox-access.yaml`.
 
 - framework identities **MUST** get VM write rights only through ACLs on a pool, never on `/vms` or `/`
-- legacy hand-built VMs **MUST NOT** be in any pool a framework identity can write to until they are migrated (transitional)
+- VMs not built by the framework **MUST NOT** be in any pool a framework identity can write to
 - every standalone node uses the same standard pool names; a node carries a pool only when it hosts that lifecycle
 
 <a id="agent-hosts-pool"></a>**`agent-hosts`** is for the agent VMs (`workbench01` and `workbench02`). An agent that could write to its own host's pool could roll back, stop or clone that host and the credentials on it, so:

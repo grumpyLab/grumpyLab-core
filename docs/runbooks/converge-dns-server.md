@@ -1,5 +1,6 @@
 # Converge the Private DNS Server
 
+**Kind:** runbook (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/runbooks/converge-dns-server.md`  
 **Last updated:** 2026-12-14  
@@ -10,9 +11,9 @@ The VMs are listed in the configuration's `hosts/infra/infra-vms.yaml` and confi
 
 ## How it fits together
 
-- Each VM hosts several roles, as the older servers (`old-dns-a`, `old-dns-b`) do; the `roles` list in `hosts/infra/infra-vms.yaml` decides its part. A `dns-primary` VM (`infra01`) is primary for each zone in `dns-server.yaml` (in the example lab `lab.example.net`); a `dns-secondary` VM (`infra02`) transfers every zone from the primaries. The `ldap` role has its own playbook ([LDAP runbook](converge-identity-server.md)).
+- Each VM may host several roles; the `roles` list in `hosts/infra/infra-vms.yaml` decides its part. A `dns-primary` VM (`infra01`) is primary for each zone in `dns-server.yaml` (in the example lab `lab.example.net`); a `dns-secondary` VM (`infra02`) transfers every zone from the primaries. The `ldap` role has its own playbook ([LDAP runbook](converge-identity-server.md)).
 - Service names come from the roles: the DNS VMs, primaries first, are `ns1`, `ns2`, … as A records (NS records may not point at a CNAME), and the `ldap` VMs are `ldap<NN>`, numbered from `01`, as CNAMEs. `python3 scripts/dns_server_config.py --names` prints them. They enter the zone at the cut-over, not before.
-- Nothing changes what the older servers serve: they stay authoritative until the operator moves DNS to grumpyLab, at the cut-over (section 4).
+- An installation that moves from existing DNS servers keeps them authoritative until its cut-over (section 4); converging the new VMs changes nothing they serve.
 - Reverse zones (`reverse_zones` in `dns-server.yaml`: in the example lab one per segment, such as `192.0.2.0/24`) are built from the forward zone's A records and seeded the same way. A PTR names the host rather than an alias that shares its address; `ptr_names` overrides that per address, for example to give `ns1`–`ns3` for the name-server addresses. Until the cut-over, changed A records reach them only by re-seeding.
 - On the first converge the zone file is **seeded** from its octoDNS YAML. From then on named owns the file: records change only through octoDNS RFC2136 updates signed with the TSIG key (`INTERNAL_DNS_KEY_*`), never by editing the file or re-running the seed.
 - On a primary, transfers are allowed to localhost, the TSIG key, and the secondaries' addresses, which are also sent NOTIFY. A secondary accepts NOTIFY only from the primaries and takes no updates. Recursion is off unless the profile turns it on.
@@ -55,12 +56,12 @@ scripts/agent-login-check infra01.lab.example.net
 
 ## 4. Cut over octoDNS to RFC2136 (Tier 3)
 
-Before the cut-over: the RFC2136 provider package is installed, the reverse zones are seeded, and whatever else the older servers serve (LDAP, DHCP) has moved.
+Before the cut-over: the RFC2136 provider package is installed, the reverse zones are seeded, and any other service the old servers provide has moved.
 
 1. In the configuration's `services/dns/config.yaml`, uncomment the `internal_rfc2136` provider and change the private zone's target (`lab.example.net.` in the example lab) from `private_yaml` to `internal_rfc2136`.
 2. `make dns-plan`: the server was seeded from the same YAML, so the plan should show **no changes**. Any change is drift between the seed and the source: resolve it before applying.
 3. `make dns-apply`, then `make ansible-validate-dns`.
-4. Point the derived service names (`ns<N>` and `ldap<NN>`; `scripts/dns_server_config.py --names`) at the new VMs in the zone, and move clients and NS delegation to them, when the operator moves DNS to grumpyLab.
+4. Point the derived service names (`ns<N>` and `ldap<NN>`; `scripts/dns_server_config.py --names`) at the new VMs in the zone, and move clients and NS delegation to them.
 
 ## 5. Change records
 

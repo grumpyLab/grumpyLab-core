@@ -1,5 +1,6 @@
 # grumpyLab Architecture Specification
 
+**Kind:** specification  
 **Status:** Accepted baseline  
 **Intended path:** `docs/architecture-specification.md`  
 **Last updated:** 2026-12-14  

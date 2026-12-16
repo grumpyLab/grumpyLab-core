@@ -14,12 +14,25 @@ def events(name):
 
 
 class WorkflowEventTests(unittest.TestCase):
-    def test_validate_runs_once_per_pull_request_commit(self):
-        self.assertEqual(events("validate.yml"), {"push": {"branches": ["main"]}, "pull_request": None})
+    def test_validate_runs_once_per_pull_request_commit_but_not_on_drafts(self):
+        # grumpyLab-config-private#365: a draft is skipped; marking it ready starts the run.
+        self.assertEqual(events("validate.yml"), {
+            "push": {"branches": ["main"]},
+            "pull_request": {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}})
+        job = yaml.safe_load((WORKFLOWS / "validate.yml").read_text())["jobs"]["check"]
+        self.assertEqual(job["if"], "github.event_name != 'pull_request' || !github.event.pull_request.draft")
 
     def test_secret_scan_runs_on_every_push_and_pull_request(self):
-        # docs/access-specification.md, "Leakage prevention".
-        self.assertEqual(events("secret-scan.yml"), {"push": None, "pull_request": None})
+        # docs/access-specification.md, "Leakage prevention": drafts included.
+        workflow = yaml.safe_load((WORKFLOWS / "secret-scan.yml").read_text())
+        self.assertEqual(workflow[True], {"push": None, "pull_request": None})
+        self.assertNotIn("if", workflow["jobs"]["gitleaks"])
+
+    def test_a_newer_push_cancels_a_running_scan_except_on_main(self):
+        concurrency = yaml.safe_load((WORKFLOWS / "secret-scan.yml").read_text())["concurrency"]
+        self.assertIn("github.ref", concurrency["group"])
+        self.assertIn("github.event_name", concurrency["group"])
+        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
 
 
 class IdentityCheckTests(unittest.TestCase):

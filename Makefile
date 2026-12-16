@@ -110,7 +110,8 @@ AGENT_HOST_LIMIT_ARGS = $(if $(AGENT_HOST_LIMIT),--limit "$(AGENT_HOST_LIMIT)")
 # main's commit on GitHub, for a run in the toolbox, which cannot ask GitHub.
 AGENT_HOST_MAIN ?=
 AGENT_HOST_MAIN_ARGS = $(if $(AGENT_HOST_MAIN),-e "agent_host_main=$(AGENT_HOST_MAIN)")
-# ansible.cfg does not check host keys; these runs accept only pinned ones.
+# ansible.cfg does not check host keys; every Make target that logs in to a host with
+# Ansible's key runs through this and accepts only the keys pinned in AGENT_KNOWN_HOSTS.
 PINNED_PLAYBOOK = ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) \
 	--ssh-common-args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$(abspath $(AGENT_KNOWN_HOSTS)) -o GlobalKnownHostsFile=/dev/null"
 PODMAN_SERVICE ?= whoami
@@ -194,13 +195,29 @@ $(foreach name,$(OPERATOR_ENV_VARS),$(eval $(call restore_operator_environment,$
 $(eval $(call save_operator_environment,BWS_ACCESS_TOKEN))
 $(eval $(call restore_operator_environment,BWS_ACCESS_TOKEN))
 
-# The secrets each target needs, other than the Proxmox tokens, which the tools
-# fetch themselves. Whatever neither the environment nor .env holds is fetched
-# from Secrets Manager with the read token before each recipe line
-# (scripts/operator_env.py, secrets/README.md#runtime-retrieval). KEY@FILEVAR:
-# only when the file in FILEVAR is missing. `private` keeps prerequisites from
-# inheriting them; make 3.81 (macOS) lacks it, so there the targets read .env only.
+# The secrets each target needs. A recipe gets from .env only these and the
+# settings scripts/operator_env.py lists (grumpyLab-config-private#341).
+# Whatever neither the environment nor .env holds is fetched from Secrets
+# Manager with the read token before each recipe line
+# (secrets/README.md#runtime-retrieval). KEY@FILEVAR: only when the file in
+# FILEVAR is missing. PREFIX*: every .env name with that start, never fetched.
+# `private` keeps prerequisites from inheriting them. A caller can neither widen
+# a declaration nor turn the filter off: both variables are set here, whatever
+# the environment or the command line says. make 3.81 (macOS) lacks `private`,
+# so there GRUMPYLAB_ENV_ALL is set and every recipe gets all of .env.
+TEMPLATE_TOKEN_TARGETS := template-refresh template-pending template-rollback template-plan template-build \
+	template-test template-promote template-prune template-list template-replicate
+SANDBOX_TOKEN_TARGETS := sandbox-list sandbox-gc sandbox-ssh-config sandbox-host-check sandbox-reset sandbox-host-key \
+	sandbox-baseline sandbox-create sandbox-extend sandbox-destroy sandbox-converge sandbox-up sandbox-down \
+	sandbox-exec sandbox-copy sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-patch-test \
+	sandbox-host-converge
+PROXMOX_TOKEN_PREFIXES := AGENT_RO_TOKEN_SECRET_* HOST_KEY_READER_TOKEN_SECRET_* SANDBOX_OPERATOR_TOKEN_SECRET_* \
+	SANDBOX_TOKEN_SECRET* TEMPLATE_BUILDER_TOKEN_SECRET_* TERRAFORM_TOKEN_SECRET_*
 ifeq ($(filter 3.80 3.81,$(MAKE_VERSION)),)
+override GRUMPYLAB_ENV_ALL :=
+unexport GRUMPYLAB_ENV_ALL
+override GRUMPYLAB_SECRETS :=
+export GRUMPYLAB_SECRETS
 ansible-keys-prepare: private export GRUMPYLAB_SECRETS = ANSIBLE_PRIVATE_KEY_B64@ANSIBLE_PRIVATE_KEY_FILE
 dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN
 dns-server-converge: private export GRUMPYLAB_SECRETS = INTERNAL_DNS_KEY_SECRET
@@ -209,6 +226,26 @@ ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_REA
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
 ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY OPNSENSE_API_SECRET
+# The Proxmox tools take each token from the environment or fetch it themselves
+# (proxmox_config.token_secret), so these targets get their identities' tokens
+# from .env when there (PREFIX*), and the read token to fetch the rest.
+pve-read: private export GRUMPYLAB_SECRETS = AGENT_RO_TOKEN_SECRET_* BWS_ACCESS_TOKEN
+pve-host-key: private export GRUMPYLAB_SECRETS = HOST_KEY_READER_TOKEN_SECRET_* BWS_ACCESS_TOKEN
+# TEMPLATE_TARGET=sandbox (sandbox-host-rebuild) builds with the sandbox's own token.
+$(TEMPLATE_TOKEN_TARGETS): private export GRUMPYLAB_SECRETS = TEMPLATE_BUILDER_TOKEN_SECRET_* \
+	$(if $(filter sandbox,$(TEMPLATE_TARGET)),SANDBOX_TOKEN_SECRET*) BWS_ACCESS_TOKEN
+tf-init-private tf-plan-private tf-apply-private: private export GRUMPYLAB_SECRETS = TERRAFORM_TOKEN_SECRET_* BWS_ACCESS_TOKEN
+# The sandbox tools also read the outer node's firewall as agent-ro (sandbox_host.py).
+$(SANDBOX_TOKEN_TARGETS): private export GRUMPYLAB_SECRETS = SANDBOX_TOKEN_SECRET* SANDBOX_OPERATOR_TOKEN_SECRET_* \
+	AGENT_RO_TOKEN_SECRET_* TERRAFORM_TOKEN_SECRET_* BWS_ACCESS_TOKEN
+# The proxmox_access role keeps each identity's stored token (proxmox-access.yaml).
+# proxmox-converge doesn't include it, so it declares none.
+proxmox-access-bootstrap: private export GRUMPYLAB_SECRETS = $(PROXMOX_TOKEN_PREFIXES) BWS_ACCESS_TOKEN
+# Container secrets come from Secrets Manager (the podman_bitwarden_secrets role).
+podman-deploy: private export GRUMPYLAB_SECRETS = BWS_ACCESS_TOKEN
+else
+# No per-target variables, so no declarations: every recipe gets all of .env, as before.
+export GRUMPYLAB_ENV_ALL := 1
 endif
 
 .PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next check bws-push bws-push-force env-set dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check
@@ -392,7 +429,7 @@ base-converge: ansible-keys-prepare
 
 # The base on the cloud VMs. Tier 3 on production VMs: run with ANSIBLE_CHECK=1 first.
 vm-converge: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
 		-e base_hosts=cloud_vms $(VM_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Check mode (--check --diff) against the primary converge playbooks. A live read: Tier 3 until it connects as agent-ro (Tier 1 catalog in
@@ -401,9 +438,9 @@ vm-converge: ansible-keys-prepare
 # production DNS converge, because check mode can't model a first install; use
 # `make dns-server-converge ANSIBLE_CHECK=1` for the DNS servers.
 ansible-check: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
 		-e base_hosts=cloud_vms --check --diff $(VM_LIMIT_ARGS)
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-podman-host.yml \
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-podman-host.yml \
 		--check --diff $(VM_LIMIT_ARGS)
 
 # Tier 3 on the production hypervisors: run with ANSIBLE_CHECK=1 first.
@@ -429,13 +466,13 @@ ansible-validate-opnsense:
 		$(if $(OPNSENSE_LIMIT),--limit "$(OPNSENSE_LIMIT)")
 
 podman-converge: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)"
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)"
 
 podman-deploy: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
 
 podman-validate: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
 
 podman-logs: ansible-keys-prepare
 	ansible -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) podman_hosts --limit "$(ANSIBLE_LIMIT)" -b -m ansible.builtin.command -a "journalctl -u $(PODMAN_SERVICE).service -n 100 --no-pager"
@@ -446,25 +483,25 @@ podman-logs: ansible-keys-prepare
 # playbooks. The converge reads the update key from INTERNAL_DNS_KEY_*.
 .PHONY: dns-server-converge ansible-validate-dns
 dns-server-converge: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-dns-server.yml \
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-dns-server.yml \
 		$(DNS_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Read-only checks on the DNS servers and their validation clients (uses become
 # on the servers).
 ansible-validate-dns: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/validate-dns-server.yml $(DNS_LIMIT_ARGS)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-dns-server.yml $(DNS_LIMIT_ARGS)
 
 # The ldap role of the same VMs (metadata/config/private/ldap/directory.yaml).
 # Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
 # playbooks.
 .PHONY: identity-server-converge ansible-validate-identity
 identity-server-converge: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/converge-identity-server.yml \
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-identity-server.yml \
 		$(LDAP_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Read-only checks on the LDAP servers (uses become on them).
 ansible-validate-identity: ansible-keys-prepare
-	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) $(ANSIBLE_PLAYBOOK_DIR)/validate-identity-server.yml $(LDAP_LIMIT_ARGS)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-identity-server.yml $(LDAP_LIMIT_ARGS)
 
 # The hosts Claude Code sessions run on (metadata/config/private/agent-hosts.yaml);
 # docs/runbooks/converge-agent-host.md. Tier 3 (live host); sandbox guests use

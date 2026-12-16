@@ -115,8 +115,8 @@ def _line_key(line: str) -> str | None:
 class EnvFile:
     """The .env as lines, so edits keep comments, order, and quoting."""
 
-    def __init__(self, path: Path):
-        self.path = path
+    def __init__(self, path: Path, backup_dir: Path):
+        self.path, self.backup_dir = path, backup_dir
         if not path.exists():
             raise EnvSetError(f"{path} does not exist")
         self.values = read_env(path)  # validates: no duplicates, quoting
@@ -188,7 +188,7 @@ class EnvFile:
     def save(self) -> Path | None:
         if not self.changed:
             return None
-        backup = backup_env(self.path)
+        backup = backup_env(self.path, self.backup_dir)
         atomic_write(self.path, "".join(self.lines))
         self.changed = False
         return backup
@@ -200,11 +200,18 @@ def read_env_line(line: str) -> str:
     return parts[0] if parts else ""
 
 
-def backup_env(path: Path) -> Path:
+def backup_env(path: Path, folder: Path) -> Path:
+    """A full copy of the env file, mode 0600, in the key folder's env-backups/.
+
+    Not beside .env: the copy holds every secret, and the key folder is what the
+    guard and the agents' settings protect (security review, config-private#327, S7).
+    """
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
     stamp = time.strftime("%Y%m%dT%H%M%S")
-    target, n = path.with_name(f"{path.name}.bak-{stamp}"), 1
+    target, n = folder / f"{path.name}.bak-{stamp}", 1
     while target.exists():
-        target, n = path.with_name(f"{path.name}.bak-{stamp}-{n}"), n + 1
+        target, n = folder / f"{path.name}.bak-{stamp}-{n}", n + 1
     atomic_write(target, path.read_text())
     return target
 
@@ -270,7 +277,7 @@ class Context:
     def __init__(self, args: argparse.Namespace, out: Callable[[str], None],
                  prompt: Callable[[str], str], runner: Callable, environ: dict | None):
         self.args, self.out, self.prompt, self.runner, self.environ = args, out, prompt, runner, environ
-        self.env = EnvFile(args.env_file)
+        self.env = EnvFile(args.env_file, args.backup_dir)
 
     def save(self) -> None:
         if self.args.dry_run:
@@ -279,7 +286,7 @@ class Context:
             return
         backup = self.env.save()
         if backup:
-            self.out(f".env backup: {backup.name} (mode 600; delete it once the change is verified)")
+            self.out(f".env backup: {backup.name} in the key folder (mode 600; delete it once the change is verified)")
         else:
             self.out(".env unchanged")
 
@@ -407,8 +414,8 @@ def cmd_fill(ctx: Context) -> int:
         ctx.out("DRY RUN: .env not written")
         return 0
     child = bws_environment(ctx.env, missing, ctx.prompt, "read-only is enough", ctx.environ)
-    backup = backup_env(ctx.args.env_file)
-    ctx.out(f".env backup: {backup.name} (mode 600; delete it once the change is verified)")
+    backup = backup_env(ctx.args.env_file, ctx.args.backup_dir)
+    ctx.out(f".env backup: {backup.name} in the key folder (mode 600; delete it once the change is verified)")
     args = ["--env-file", str(ctx.args.env_file), "--catalog", str(ctx.args.catalog),
             "--write-env", str(ctx.args.env_file)] + [arg for key in missing for arg in ("--only", key)]
     code = ctx.runner("secrets-manager-env.py", args, child)
@@ -578,6 +585,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env-file", type=Path, default=None, help="default: $GRUMPYLAB_ENV_FILE or the repo .env")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
+    parser.add_argument("--backup-dir", type=Path, default=secrets_dir(ROOT) / "env-backups",
+                        help="where the copies of .env go (default: the key folder's env-backups/)")
     parser.add_argument("--dry-run", action="store_true", help="report what would change; write nothing")
     sub = parser.add_subparsers(dest="command", required=True)
 

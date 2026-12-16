@@ -33,7 +33,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from checkout_paths import ConfigError, path, require_live  # noqa: E402
-from work_comments import COMMENT_FIELDS, clean, comments_of, judge, open_claims  # noqa: E402
+from work_comments import COMMENT_FIELDS, account_of, clean, comments_of, judge, open_claims  # noqa: E402
 
 SETTINGS = "metadata/config/private/work-tracking.yaml"
 
@@ -89,7 +89,7 @@ query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(states: OPEN, first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title createdAt }
+      nodes { number title createdAt author { login __typename } }
     }
   }
 }
@@ -353,11 +353,17 @@ def parse(items: list[dict], issues: dict[str, list[dict]], settings: Settings
             if t.holder and t.status != IN_PROGRESS:
                 problems.append(problem(t.key, "has a Holder, but is not In Progress", t.holder))
 
+    # Anyone may open an issue in a public repository: its title reaches the reader only
+    # when one of the project's own accounts wrote it.
+    known = {*settings.accounts, *([settings.operator] if settings.operator else [])}
     for name, nodes in issues.items():
         for node in nodes:
             key = f"{settings.owner}/{name}#{node['number']}"
             if not (key in tickets and tickets[key].in_project):
-                problems.append(problem(key, "open issue not in the Project", clean(node["title"])))
+                author = account_of(node.get("author"))
+                detail = clean(node["title"]) if author in known else \
+                    f"opened by {clean(author) or 'an unknown account'}, not one of the project's; title not shown"
+                problems.append(problem(key, "open issue not in the Project", detail))
 
     for cycle in cycles(tickets):
         problems.append(problem(cycle[0], "blocking cycle", " -> ".join(cycle + cycle[:1])))

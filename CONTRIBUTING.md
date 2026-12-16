@@ -1,10 +1,14 @@
 # Contributing
 
+**Kind:** README
+
 Thank you for looking. Help with words counts as much as help with code.
 
 ## How to help today
 
-- **Ask.** A question in an [issue](https://github.com/grumpyLab/grumpyLab-core/issues) is welcome, even a small one. If something in the plan or the journey is unclear, others will trip over it too.
+**For now, only earlier contributors can open issues and pull requests or comment** (GitHub's interaction limits). There is no other channel for newcomers yet: a vulnerability goes through the [Security tab](./SECURITY.md); anything else has to wait until the limits are lifted. Meanwhile you can read, fork and follow along. The ways to help below are for when you can post.
+
+- **Ask.** Once you can post, a question in an [issue](https://github.com/grumpyLab/grumpyLab-core/issues) is welcome, even a small one. If something in the plan or the journey is unclear, others will trip over it too.
 - **Suggest.** An idea, a tool worth knowing, or a better way to do something the project describes.
 - **Review.** Read [docs/journey.md](./docs/journey.md) and the plans as they appear, and say what looks wrong or risky.
 - **Code:** through a pull request, as below.
@@ -22,7 +26,7 @@ Thank you for looking. Help with words counts as much as help with code.
 - Tests for what it changes, and `make check` passing.
 - A description that says what it changes, why, and **what was not tested**.
 - No AI credit: branch names and commit messages, trailers included, name no AI company, model or product. CI checks this; a tool's own files, such as `CLAUDE.md`, may be named by their path.
-- It follows the specifications in `docs/`. If a change would break one, open an issue first: the specification changes before the code does.
+- It follows the specifications in `docs/`. If a change would break one, raise it in an issue first, once you can post: the specification changes before the code does.
 
 Only the maintainer merges. A review by anyone else, an agent's included, is advice.
 

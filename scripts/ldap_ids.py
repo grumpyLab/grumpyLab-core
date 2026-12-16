@@ -172,7 +172,7 @@ class Ldap:
         # The password is the first stdin line, read through a file descriptor so
         # ldapmodify can still read its LDIF from stdin.
         # Without verification the session is still encrypted, but not authenticated:
-        # an operator decision while the LDAP certificate is expired (see the backlog).
+        # an operator's choice, only while the directory's certificate can't be verified.
         reqcert = "" if self.verify_tls else "export LDAPTLS_REQCERT=allow; "
         script = (reqcert + "IFS= read -r pw; exec 3< <(printf %s \"$pw\"); unset pw; exec "
                   + shlex.join([tool, "-x", *tls, "-H", uri, "-D", dn, "-y", "/dev/fd/3", *args]))

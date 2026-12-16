@@ -22,7 +22,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/agent-access-sudo-grant.sh"
 ROLE = ROOT / "orchestration/ansible/roles/agent_access"
-EXPIRES = "2026-12-14 21:02:00"
+EXPIRES = "2026-01-12 21:02:00"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 loader = importlib.machinery.SourceFileLoader("agent_access_sudo", str(ROOT / "scripts/agent-access-sudo"))
@@ -42,9 +42,9 @@ echo "$name $*" >>"$STUB_LOG"
 case "$name $*" in
   "id -u") echo "${STUB_UID:-0}" ;;
   "date -d +"*) echo "$STUB_EXPIRES" ;;
-  "date "*) echo "CST (UTC-06:00)" ;;
+  "date "*) echo "UTC (UTC+00:00)" ;;
   "hostname -f") echo host.example.test ;;
-  "systemctl show "*) echo "${STUB_NEXT-Mon 2026-12-14 21:02:00 CST}" ;;
+  "systemctl show "*) echo "${STUB_NEXT-Mon 2026-01-12 21:02:00 UTC}" ;;
 esac
 exit 0
 """
@@ -150,7 +150,7 @@ class GrantScriptTests(unittest.TestCase):
     def test_prints_host_expiry_and_revoke(self):
         output = self.run_script("--hours", "8").stdout
         self.assertIn("host:    host.example.test", output)
-        self.assertIn(f"expires: {EXPIRES} CST (UTC-06:00)", output)
+        self.assertIn(f"expires: {EXPIRES} UTC (UTC+00:00)", output)
         self.assertIn("agent-access-sudo-revoke AGENT_SUDO_HOSTS=host.example.test", output)
 
     def test_hours_limits(self):
@@ -315,7 +315,7 @@ class WrapperTests(unittest.TestCase):
 
         def fake(argv, env):
             calls.append((argv, env))
-            return ssh.get("result", (0, f"expires: {EXPIRES} CST (UTC-06:00)\r\n"))
+            return ssh.get("result", (0, f"expires: {EXPIRES} UTC (UTC+00:00)\r\n"))
 
         def toolbox_run(argv, **kwargs):
             calls.append((argv, None))
@@ -412,7 +412,7 @@ class WrapperTests(unittest.TestCase):
             self.assertLessEqual(set(env), set(wrapper.SSH_ENVIRONMENT))
         self.assertTrue(calls[0][0][-1].startswith("bash -c "))
         self.assertTrue(calls[1][0][-1].startswith("sudo -n bash -c "))
-        self.assertIn(f"node01.example.test: granted, until {EXPIRES} CST (UTC-06:00)", output)
+        self.assertIn(f"node01.example.test: granted, until {EXPIRES} UTC (UTC+00:00)", output)
 
     def test_a_terminal_allows_password_prompts(self):
         _, _, calls = self.main("revoke", "--hosts", "gatea", tty=True)
@@ -505,9 +505,9 @@ class WrapperTests(unittest.TestCase):
     def test_report_lines(self):
         def state(**values):
             return wrapper.describe("\n".join(f"{k}={v}" for k, v in values.items()))
-        ends = "Sun 2026-12-13 21:02:00 CST"
+        ends = "Sun 2026-01-11 21:02:00 UTC"
         running = {"LoadState": "loaded", "ActiveState": "active", "NextElapseUSecRealtime": ends,
-                   "Now": "Sun 2026-12-13 09:02:00 CST", "Sudoers": "unreadable"}
+                   "Now": "Sun 2026-01-11 09:02:00 UTC", "Sudoers": "unreadable"}
         self.assertEqual(state(**running), f"sudo ends {ends} (in 12.0 h)")
         self.assertIn("sudoers file is gone", state(**{**running, "Sudoers": "absent"}))
         lapsed = {**running, "NextElapseUSecRealtime": "", "LastTriggerUSec": ends}

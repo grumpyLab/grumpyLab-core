@@ -34,11 +34,11 @@ class PveReadTests(unittest.TestCase):
         return code, out, err
 
     def test_get_with_params_prints_json(self):
-        api = RecordingApi(data=[{"vmid": 1017}])
+        api = RecordingApi(data=[{"vmid": 1053}])
         code, out, _ = self.run_read(["node02", "/cluster/resources", "--param", "type=vm"], api)
         self.assertEqual(code, 0)
         self.assertEqual(api.calls, [("/cluster/resources", {"type": "vm"})])
-        self.assertEqual(json.loads(out[0]), [{"vmid": 1017}])
+        self.assertEqual(json.loads(out[0]), [{"vmid": 1053}])
 
     def test_bad_paths_and_params_are_refused_before_any_request(self):
         api = RecordingApi()

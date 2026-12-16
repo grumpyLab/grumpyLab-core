@@ -128,7 +128,7 @@ class Target:
     stale_vm_hours: float = 6
     pending: list[str] = field(default_factory=list)
     # Replicated target: the target whose `current` templates it copies by
-    # dump and restore (the template pipeline's decision D1), and the storage
+    # dump and restore (the template pipeline's design), and the storage
     # both nodes mount that carries the dump. None on a building target.
     source: str | None = None
     transfer_storage: str | None = None

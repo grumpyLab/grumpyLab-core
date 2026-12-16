@@ -113,7 +113,7 @@ class ReplicateTests(unittest.TestCase):
             acls = targets[node]["identities"]["template-builder"]["acls"]
             vm_acls = [a for a in acls if a["role"].startswith("GrumpylabTemplate")]
             self.assertEqual(vm_acls, [{"path": "/pool/templates", "role": "GrumpylabTemplateReplica"}])
-            # D4 option A, temporary: Datastore.Allocate on the shared store.
+            # Datastore.Allocate on the shared store, which the replication needs.
             self.assertIn({"path": f"/storage/{store}", "role": "PVEDatastoreAdmin"}, acls)
             # The operator's decisions: a foundation pool and terraform@pve on the
             # replicated nodes, no production pool there, and an agent-hosts pool.

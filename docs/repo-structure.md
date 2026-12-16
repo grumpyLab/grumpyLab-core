@@ -1,5 +1,6 @@
 # Repository Structure
 
+**Kind:** specification  
 **Status:** Active contributor guide  
 **Intended path:** `docs/repo-structure.md`  
 **Last updated:** 2026-12-12  

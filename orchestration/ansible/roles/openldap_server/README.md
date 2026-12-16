@@ -1,5 +1,7 @@
 # `openldap_server` role
 
+**Kind:** README
+
 > See [`docs/runbooks/converge-identity-server.md`](../../../../docs/runbooks/converge-identity-server.md) for the operator flow.
 
 Converge one server of a pair that replicates both ways (TODO Phase 13), on a Debian-family host that may also run BIND. It never touches `named`.
@@ -12,7 +14,7 @@ In check mode on a host without OpenLDAP, the role ends after the package step a
 
 The reference is an earlier multi-master OpenLDAP setup. What differs, and why:
 
-| Reference (2019, Ubuntu 16.04) | This role | Why |
+| Reference (an earlier setup) | This role | Why |
 |---|---|---|
 | Replicates `cn=config` too | Ansible owns `cn=config` on each server; only the data replicates | Two owners would undo each other. A bad setting would also reach both servers at once, while Ansible converges one at a time and puts the old configuration back if slapd does not start. |
 | StartTLS between the servers, by name | LDAPS between the servers, by name, with the names in `/etc/hosts` | Public certificates name no private address. With the names in `/etc/hosts` (and in cloud-init's template of it), replication works while DNS, which the same VMs serve, is down. The certificate is always checked (`tls_reqcert=demand`). |

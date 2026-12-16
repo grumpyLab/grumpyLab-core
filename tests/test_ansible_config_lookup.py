@@ -1,4 +1,4 @@
-"""Playbooks and roles find their configuration through one lookup (split step 3).
+"""Playbooks and roles find their configuration through one lookup.
 
 The grumpylab_path lookup and the grumpylab_config inventory plugin in
 orchestration/ansible/plugins resolve paths with scripts/checkout_paths.py, so

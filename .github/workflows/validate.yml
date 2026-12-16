@@ -2,10 +2,14 @@ name: Validate
 
 # A pull request runs this once per commit. `push` on every branch would run it twice.
 # The secret scan keeps both (docs/access-specification.md#leakage-prevention).
+# A draft is skipped: the agent ran make check on its host, and the run comes
+# when the coordinator marks the pull request ready (ready_for_review), and for
+# every push after that (docs/ai-pdlc-specification.md#holding).
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -17,6 +21,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

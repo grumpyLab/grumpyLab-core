@@ -153,7 +153,7 @@ class AnsibleProvisioner:
         return key, (directory / "build_key.pub").read_text().strip()
 
     def ssh_files(self, directory: Path, address: str, user: str, host_key: str, private_key: Path) -> Path:
-        # Build addresses carry their prefix length (192.0.2.61/24); SSH needs the bare IP.
+        # Build addresses carry their prefix length (192.0.2.100/24); SSH needs the bare IP.
         address = address.split("/", 1)[0]
         known_hosts = directory / "known_hosts"
         known_hosts.write_text(f"{address} {host_key}\n")

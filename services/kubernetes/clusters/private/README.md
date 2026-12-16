@@ -1,5 +1,7 @@
 # Kubernetes Cluster Manifests
 
+**Kind:** README
+
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/technical-specification.md`](../../../../docs/technical-specification.md#kubernetes-workflow) for the Kubernetes workflow.
 
 Place the private cluster manifests here.

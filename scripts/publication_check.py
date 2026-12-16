@@ -72,18 +72,18 @@ SOURCES = (
 
 # Generic words that are also names in a lab. They are left to the reader: searched,
 # they would flag every file of the core. Only generic words belong here, never a
-# name of this lab.
+# name of this lab: a lab name listed here would hide that very name from the scan.
 COMMON_WORDS = frozenset("""
-    alpha beta gamma delta epsilon zeta eta theta iota kappa lambda omega
-    test tests testing www mail mailhost smtp imap status grafana prometheus salt cups
-    intranet localhost wireguard ldap dns ntp proxy gateway router firewall
+    gamma delta epsilon eta theta iota kappa lambda omega
+    test tests testing www mail smtp imap status grafana prometheus salt
+    localhost wireguard ldap dns ntp proxy gateway router firewall
     primary private public hybrid shared local default example sandbox templates
     production foundation storage backup backups monitor monitoring
     root admin administrator agent debian ubuntu rocky fedora nobody daemon sudo adm
     users user operator automation ansible terraform cloud-user platform
-    whoami openssh postgresql phpldapadmin ingress argocd hostmaster apt-cache
+    whoami openssh postgresql ingress argocd hostmaster apt-cache
 """.split())
-# The core's own account model (question Q4 of the split map): role names that the
+# The core's own account model: role names that the
 # specifications document, not facts of one lab.
 GENERIC_ACCOUNTS = frozenset({
     "agent-ro", "agent-rw", "sandbox-operator", "template-builder", "host-key-reader",
@@ -101,7 +101,7 @@ PUBLIC_RESOLVERS = frozenset(ipaddress.ip_address(a) for a in (
     "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112",
 ))
 MIN_PREFIX = 16  # a wider network in the configuration is a rule, not a fact
-# Proxmox VE's own MAC prefix: an address under it may be a real guest's (Q11).
+# Proxmox VE's own MAC prefix: an address under it may be a real guest's.
 PROXMOX_OUI = "bc2411"
 
 LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -120,7 +120,7 @@ SECRET_PATTERNS = {
     "private-key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 }
 # A dated decision of the operator: the public text states the rule, the private
-# record keeps the words (D7). Quotes without a date are left to the reader.
+# record keeps the words. Quotes without a date are left to the reader.
 QUOTE = re.compile(r"\boperator\b[^.\n]{0,40}\b20\d\d-\d\d-\d\d\b", re.I)
 REDACTED = frozenset(SECRET_PATTERNS)  # a key is shown by its label, never its text
 
@@ -353,6 +353,12 @@ def walk(node, key: str = "", parent: str = "") -> Iterator[tuple[str, object]]:
             yield from walk(item, key, parent)
 
 
+# Proxmox storage IDs (a node's `storage` list, `transfer_storage`, `datastore_id` ...):
+# an installation names them after its own appliances. Proxmox's own defaults are not lab values.
+STORAGE_FIELD = re.compile(r"(^|_)(storage|datastore_id)(_names)?$")
+DEFAULT_STORAGE = frozenset({"local", "local-lvm", "local-zfs"})
+
+
 def collect_tree(doc, values: LabValues, domains: set[str]) -> None:
     for key, value in walk(doc):
         if key == "hosts" and isinstance(value, dict):
@@ -361,6 +367,8 @@ def collect_tree(doc, values: LabValues, domains: set[str]) -> None:
         if isinstance(value, str):
             if HOST_FIELD.search(key):
                 values.add_host(value, domains)
+            if STORAGE_FIELD.search(key) and value not in DEFAULT_STORAGE:
+                values.add_word(value, "storage")
             if ACCOUNT_FIELD.search(key) and "=" not in value:
                 values.add_word(value.split("@")[0], "account")
             collect_text(value, values, domains)
@@ -459,7 +467,7 @@ def file_names(root: Path, names: Iterable[str]) -> Iterator[tuple[str, int, str
 
 
 # What the scan reads: each yields (file, line, text). Commit data, tickets and
-# pull requests (section 5 of the split record) have commands of their own below.
+# pull requests have commands of their own below.
 TARGETS: dict[str, Callable[[Path, Iterable[str]], Iterator[tuple[str, int, str]]]] = {
     "contents": file_contents,
     "names": file_names,

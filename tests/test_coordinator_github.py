@@ -108,6 +108,64 @@ class MintTests(Folder):
         self.assertNotIn(TOKEN, output.getvalue())
 
 
+@unittest.skipIf(rsa is None, "needs cryptography (the toolbox has it)")
+class ClockTests(Folder):
+    """A refused request is blamed on the clock when GitHub's Date says it's wrong, else on the key."""
+
+    def setUp(self):
+        super().setUp()
+        self.github = FakeGitHub(new_key().public_key(), app=SETTINGS["app"])  # refuses this test's key
+        self.addCleanup(self.github.server.server_close)
+        self.addCleanup(self.github.server.shutdown)
+        self.key = pem(new_key())
+
+    def refusal(self, offset_minutes):
+        later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=offset_minutes)
+        with mock.patch.object(cg, "utc_now", return_value=later), \
+                self.assertRaises(cg.CoordinatorError) as caught:
+            cg.check(SETTINGS, self.key, self.github.url)
+        return str(caught.exception)
+
+    def test_a_slow_clock_is_named_with_the_fix(self):
+        message = self.refusal(-10)
+        self.assertRegex(message, r"this clock is (59[0-9]|60[0-9]) seconds behind GitHub's")
+        self.assertIn("the key may well be fine", message)
+        self.assertIn("chronyc -a makestep", message)
+
+    def test_a_fast_clock_too(self):
+        self.assertIn("seconds ahead of GitHub's", self.refusal(+2))
+
+    def test_a_clock_behind_by_less_than_the_token_lasts_is_not_blamed(self):
+        # The token is valid until nine minutes after this clock's now, so five behind still works.
+        message = self.refusal(-5)
+        self.assertIn("not a key of example-coordinator", message)
+        self.assertNotIn("clock", message)
+
+    def test_the_fix_sets_the_clock_from_the_mac_when_chrony_does_nothing(self):
+        self.assertIn('podman machine ssh "sudo date -u -s @$(date -u +%s)"', self.refusal(-10))
+
+    def test_with_the_right_time_the_key_is_blamed(self):
+        message = self.refusal(0)
+        self.assertIn("not a key of example-coordinator", message)
+        self.assertNotIn("clock", message)
+
+    def test_without_an_answer_the_key_is_blamed(self):
+        with mock.patch.object(cg, "clock_skew", return_value=None), self.assertRaises(cg.CoordinatorError) as caught:
+            cg.check(SETTINGS, self.key, self.github.url)
+        self.assertIn("not a key of", str(caught.exception))
+
+
+class ToolboxHintTests(unittest.TestCase):
+    def test_without_the_toolbox_modules_it_says_to_use_the_toolbox(self):
+        for command, target in (("check", "check"), ("mint", "token")):
+            err = io.StringIO()
+            with mock.patch.dict(sys.modules, {"yaml": None}), mock.patch("sys.stderr", err):
+                self.assertEqual(cg.main([command]), 1)
+            self.assertIn("yaml is not installed here", err.getvalue())
+            self.assertIn(f"scripts/toolbox make coordinator-github-{target}", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+
+
 class SettingsTests(unittest.TestCase):
     def test_the_app_comes_with_the_agents_organization_and_permissions(self):
         settings = cg.app_settings(configuration.TEST_DATA / cg.SETTINGS)  # invented, complete
