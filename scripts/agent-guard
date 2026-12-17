@@ -1570,10 +1570,20 @@ def _question_make(args, depth):
         _question_tier2_make(options, targets, values)
 
 
+# The core's own Makefile, next to this guard: the one that counts when a session
+# runs in a configuration checkout, which has none (config-private#49, D12).
+CORE_MAKEFILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "Makefile")
+
+
 def _is_live_recipe(target, args):
-    """Whether this repository's Makefile lets the target, or one it needs, reach a live host."""
+    """Whether the Makefile in make's directory, or the core's own, lets the target reach a live host."""
     place = next((args[index + 1] for index, arg in enumerate(args[:-1]) if arg in ("-C", "--directory")), ".")
-    text = _read_file(os.path.join(place, "Makefile"))
+    base = _run.directories[-1] if _run and _run.directories and _run.directories[-1] else os.getcwd()
+    makefile = os.path.join(base, place, "Makefile")  # make -f is asked about elsewhere
+    return any(_is_live_in(_read_file(path), target) for path in dict.fromkeys((makefile, CORE_MAKEFILE)))
+
+
+def _is_live_in(text, target):
     if text is None or "PRIVATE_INVENTORY" not in text:
         return False
     text = text.replace("\\\n", " ")
@@ -2157,11 +2167,31 @@ def _question_pipe(producer, reader):
         _ask("unclear-command", "commands piped into a shell: " + " ".join(producer[:2]))
 
 
+# These point the tools at another configuration tree, key folder or secret set,
+# and with it at other host keys and inventory (repository-split.md, risk table).
+REDIRECTING_VARIABLES = re.compile(
+    r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)=(\"[^\"]*\"|'[^']*'|\S*)")
+
+
+def _redirection(command):
+    """A variable set to point the tools elsewhere than the session's own checkout, or None."""
+    own = os.environ.get("CLAUDE_PROJECT_DIR", "")
+    for name, value in REDIRECTING_VARIABLES.findall(command or ""):
+        value = value.strip("\"'")
+        if not own or os.path.realpath(value) != os.path.realpath(own):
+            return f"{name}={value}"
+    return None
+
+
 def decide(command, cwd=None):
     global _run
     _run = _Run(command, cwd or os.getcwd())
     try:
-        return _inspect_text(command) or next(iter(_run.questions), None)
+        decision = _inspect_text(command)
+        redirected = _redirection(command)
+        if redirected:  # asked last: a more specific question comes first
+            _ask("config-redirect", f"{redirected} points the tools at another configuration, host keys or secrets")
+        return decision or next(iter(_run.questions), None)
     except Exception:
         return _deny("parse", "could not parse the command; simplify it or run it yourself")
 

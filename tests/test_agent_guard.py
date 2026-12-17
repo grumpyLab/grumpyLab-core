@@ -1232,3 +1232,37 @@ class ActionRuleTests(AgentGuardTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TwoRepositoryTests(unittest.TestCase):
+    """A session in a configuration checkout, the core beside it (config-private#49, D12)."""
+
+    MAKEFILE = "PRIVATE_INVENTORY = x\nharmless:\n\tansible-playbook -i $(PRIVATE_INVENTORY) site.yml\n"
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        core = self.folder / "core"
+        core.mkdir()
+        (core / "Makefile").write_text(self.MAKEFILE)
+        self.enterContext(mock.patch.object(agent_guard, "CORE_MAKEFILE", str(core / "Makefile")))
+        self.checkout = self.folder / "config"
+        self.checkout.mkdir()
+
+    def test_a_checkout_without_a_makefile_is_judged_by_the_cores(self):
+        decision = agent_guard.decide("make harmless", str(self.checkout))
+        self.assertEqual(decision.rule_id, "make-live")
+
+    def test_make_c_is_read_from_the_commands_directory_not_the_guards(self):
+        (self.checkout / "sub").mkdir()
+        (self.checkout / "sub/Makefile").write_text(self.MAKEFILE.replace("harmless", "quiet"))
+        self.assertEqual(agent_guard.decide("make -C sub quiet", str(self.checkout)).rule_id, "make-live")
+
+    def test_pointing_the_tools_elsewhere_is_asked(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for command in (f"GRUMPYLAB_CONFIG_DIR={self.folder}/other make check", "export GRUMPYLAB_SECRETS_DIR=/tmp/k",
+                            "env GRUMPYLAB_AGENT_SECRETS=/tmp/s make check", "make check GRUMPYLAB_CONFIG_DIR=/x"):
+                with self.subTest(command=command):
+                    self.assertEqual(agent_guard.decide(command, str(self.checkout)).rule_id, "config-redirect")
+            # The session's own checkout, and reading the variable, are fine.
+            self.assertIsNone(agent_guard.decide(f"GRUMPYLAB_CONFIG_DIR={self.checkout} make check", str(self.checkout)))
+            self.assertIsNone(agent_guard.decide("echo $GRUMPYLAB_CONFIG_DIR", str(self.checkout)))
