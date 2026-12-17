@@ -1,10 +1,9 @@
 # Attributions
 
 **Kind:** README  
-**Status:** In use; new entries follow the rule below  
-**Intended path:** `docs/attributions.md`  
-**Last updated:** 2026-12-14  
 **Audience:** Anyone who uses or copies this repository  
+**Last updated:** 2026-12-14  
+**Status:** In use; new entries follow the rule below  
 **Scope:** Whose code the repository contains, who and what inspired it, and the tools it installs
 
 grumpyLab is licensed under the Apache License 2.0 ([`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE)). This page credits the people whose code it contains and who inspired it, lists the public keys it carries, and names the tools it installs. It isn't a complete list of everything that comes from elsewhere. If someone is missing, please report it, so that they can be credited.

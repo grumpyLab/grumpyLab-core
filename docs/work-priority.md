@@ -1,6 +1,11 @@
 # Pulling work: priority and blocking
 
-**Kind:** specification
+**Kind:** specification  
+**Audience:** Agents, and people who read the rules  
+**Last updated:** 2026-12-15  
+**Status:** Accepted  
+**Scope:** Pulling work from the tickets: priority levels, claims, blocking and releasing  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 One list of open tickets for people and agents: `make work-next`. It reads the GitHub Project named in the private configuration (`work-tracking.yaml`) and never writes to it. Three more commands [claim](#claims), [block](#blocked-tickets) and release a ticket.
 

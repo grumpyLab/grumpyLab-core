@@ -1,6 +1,8 @@
 # VM Templates
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 Cloud image templates for Proxmox, built by [`scripts/pve-template`](../../scripts/pve-template) as described in [`docs/vm-template-workflow.md`](../../docs/vm-template-workflow.md).
 

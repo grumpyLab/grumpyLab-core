@@ -166,8 +166,10 @@ class StatusTests(SetTestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("present: yes", run.stdout)
         self.assertNotIn("node-secret-1", run.stdout)
+        # A folder that doesn't exist, not the default: an agent host has a real set there.
         run = subprocess.run([sys.executable, str(ROOT / "scripts/agent_secrets.py"), "status"],
-                             env=os.environ, capture_output=True, text=True)
+                             env={**os.environ, agent_secrets.VARIABLE: str(self.tmp / "absent")},
+                             capture_output=True, text=True)
         self.assertEqual(run.returncode, 1)
         self.assertIn("present: no", run.stdout)
 
@@ -291,6 +293,42 @@ class AgentKeysTests(SetTestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("expired", run.stderr)
         self.assertEqual(run.stdout, "")
+
+    def make_keys(self):
+        """Make's AGENT_KEY_DIR and AGENT_RW_PUBLIC_KEY_FILE for this checkout, and Make's stderr."""
+        show = self.tmp / "show.mk"
+        show.write_text("show-agent-keys:\n\t@echo $(AGENT_KEY_DIR) $(AGENT_RW_PUBLIC_KEY_FILE)\n")
+        # The checkout is its own configuration tree, as an installation's private checkout is.
+        (self.checkout / "grumpylab-config.yaml").write_text("example: false\n")
+        env = {key: value for key, value in os.environ.items() if key not in ("GRUMPYLAB_SECRETS_DIR", "MAKEFLAGS")}
+        run = subprocess.run(["make", "--no-print-directory", "-s", "-f", str(ROOT / "Makefile"), "-f", str(show),
+                              "-C", str(self.checkout), "show-agent-keys"],
+                             env={**env, "GRUMPYLAB_CONFIG_DIR": str(self.checkout), **self.settings},
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return [Path(word) for word in run.stdout.split()], run.stderr
+
+    def test_make_takes_the_keys_from_the_set_when_the_checkout_has_none(self):
+        self.write_set()
+        (folder, public), _ = self.make_keys()
+        self.assertEqual(folder.resolve(), self.folder.resolve())
+        self.assertEqual(public.resolve(), (self.folder / "agent-rw.pub").resolve())
+        self.assertTrue(public.is_file())
+
+    def test_make_keeps_the_checkouts_own_keys(self):
+        self.write_set()
+        own = self.checkout / "secrets/runtime"
+        for name in ("agent-ro.key", "agent-rw.key", "agent-rw.key.pub"):
+            (own / name).write_text("own\n")
+        (folder, public), _ = self.make_keys()
+        self.assertEqual(folder.resolve(), own.resolve())
+        self.assertEqual(public.resolve(), (own / "agent-rw.key.pub").resolve())
+
+    def test_make_falls_back_to_the_checkout_and_says_why_for_an_unusable_set(self):
+        self.write_set(expires="2000-01-01")
+        (folder, _), stderr = self.make_keys()
+        self.assertEqual(folder.resolve(), (self.checkout / "secrets/runtime").resolve())
+        self.assertIn("expired", stderr)
 
     def test_ssh_env_uses_the_set_and_an_explicit_folder_still_wins(self):
         self.write_set()

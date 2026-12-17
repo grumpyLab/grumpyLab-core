@@ -1,6 +1,8 @@
 # `template_provision` role
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`docs/vm-template-workflow.md`](../../../../docs/vm-template-workflow.md) for the template lifecycle.
 

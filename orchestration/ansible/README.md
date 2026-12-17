@@ -1,6 +1,8 @@
 # Ansible in `grumpyLab`
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`README.md`](../../README.md) for the documentation hub, [`docs/technical-specification.md`](../../docs/technical-specification.md#configuration-management-vs-orchestration) for the implementation guidance, and the configuration's `metadata/inventory/README.md` for the inventory source-of-truth model.
 

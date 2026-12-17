@@ -1,10 +1,9 @@
 # Why grumpyLab Exists
 
 **Kind:** explanation  
-**Status:** Accepted  
-**Intended path:** `docs/why.md`  
-**Last updated:** 2026-12-14  
 **Audience:** Anyone deciding whether to read further, use parts of it, or run one  
+**Last updated:** 2026-12-14  
+**Status:** Accepted  
 **Scope:** The problem grumpyLab answers, what it is and isn't for, the choices that shape it, why agents work and a person decides, and what it asks of whoever runs it
 
 ## The problem
@@ -27,7 +26,7 @@ It is not meant to put every workload into Kubernetes, treat containers as the a
 
 **Small blast radius.** The network is divided into trust zones, foundational services such as DNS and the directory run on plain VMs close to the recovery path, and every machine and agent identity can do only what its job needs. A mistake or a compromise should reach as little as possible, and the parts needed to recover should depend on as little as possible.
 
-**Rebuild from nothing.** The goal is that the whole platform can be built again from bare hardware, a Git repository and a few secrets kept offline. It comes from experience of running infrastructure at work, and from wanting automation first, from end to end. Every layer is built so that it can be rebuilt, and only data that cannot be recreated is restored. The [bootstrap order](./bootstrap-order.md) writes down the order of that rebuild, and the full test of the platform is doing it.
+**Rebuild from nothing.** The goal is that the whole platform can be built again from bare hardware, a Git repository and a few secrets kept offline. It comes from experience of building and running critical platform for decades, and from wanting automation first, from end to end. Every layer is built so that it can be rebuilt, and only data that cannot be recreated is restored. The [bootstrap order](./bootstrap-order.md) writes down the order of that rebuild, and the full test of the platform is doing it.
 
 ## Agents work, a person decides
 

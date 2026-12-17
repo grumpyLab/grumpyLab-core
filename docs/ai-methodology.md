@@ -1,10 +1,9 @@
 # AI Methodology
 
 **Kind:** explanation  
-**Status:** Informative guide  
-**Intended path:** `docs/ai-methodology.md`  
-**Last updated:** 2026-12-14  
 **Audience:** Operator, contributors  
+**Last updated:** 2026-12-14  
+**Status:** Informative guide  
 **Scope:** How grumpyLab's agents work: driven by specs, protected by guardrails, in two loops, an outer one for people and an inner one for agents; and why Design and Spec pay off and whatever breaks the inner loop is fixed first
 
 > This guide explains the reasoning. The rules are in [`ai-pdlc-specification.md`](./ai-pdlc-specification.md), and the access tiers they rely on are in [`access-specification.md`](./access-specification.md#access).

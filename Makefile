@@ -89,7 +89,7 @@ PROXMOX_ACCESS_LIMIT ?=
 SANDBOX_CONNECT_USER ?=
 ANSIBLE_CHECK ?=
 ANSIBLE_CHECK_ARGS = $(if $(ANSIBLE_CHECK),--check --diff)
-AGENT_RW_PUBLIC_KEY_ENV = AGENT_RW_SSH_PUBLIC_KEY="$${AGENT_RW_SSH_PUBLIC_KEY:-$$(cat "$(AGENT_RW_SSH_PRIVATE_KEY_FILE).pub")}"
+AGENT_RW_PUBLIC_KEY_ENV = AGENT_RW_SSH_PUBLIC_KEY="$${AGENT_RW_SSH_PUBLIC_KEY:-$$(cat "$(AGENT_RW_PUBLIC_KEY_FILE)")}"
 ANSIBLE_LIMIT ?= podman_hosts
 PROXMOX_LIMIT ?=
 # localhost too: its play sets the checked connection to the nodes
@@ -118,10 +118,16 @@ PODMAN_SERVICE ?= whoami
 # Agent keys live in the gitignored secrets/runtime; a git worktree always uses
 # the main checkout's (the rule is in scripts/checkout_paths.py).
 KEY_CHECKOUT := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" main-checkout "$(WORKDIR)")
-# The agent keys follow the configuration's checkout, like scripts/checkout_paths.py secrets-dir (Agent A, #309).
-AGENT_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
+# The agent keys: the checkout's key folder when it holds them, else an agent host's
+# fetched set (scripts/checkout_paths.py agent-keys-dir). A set that can't be used is
+# reported, and the checkout's folder is used instead.
+AGENT_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" agent-keys-dir "$(WORKDIR)" \
+	|| python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
 AGENT_RO_SSH_PRIVATE_KEY_FILE ?= $(AGENT_KEY_DIR)/agent-ro.key
 AGENT_RW_SSH_PRIVATE_KEY_FILE ?= $(AGENT_KEY_DIR)/agent-rw.key
+# The checkout names the public key agent-rw.key.pub, the fetched set agent-rw.pub.
+AGENT_RW_PUBLIC_KEY_FILE ?= $(firstword $(wildcard $(AGENT_RW_SSH_PRIVATE_KEY_FILE).pub $(basename $(AGENT_RW_SSH_PRIVATE_KEY_FILE)).pub) \
+	$(AGENT_RW_SSH_PRIVATE_KEY_FILE).pub)
 # From the configuration tree: the first jump host and its address (agent-access.yaml),
 # and every standalone node's address (hosts/hypervisors/), read only when used.
 AGENT_ACCESS_JUMP ?= agent-rw@$(shell python3 scripts/agent_access_config.py jump-host)

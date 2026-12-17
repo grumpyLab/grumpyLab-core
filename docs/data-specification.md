@@ -1,11 +1,11 @@
 # grumpyLab Data Specification
 
 **Kind:** specification  
-**Status:** Accepted modeling baseline  
-**Intended path:** `docs/data-specification.md`  
-**Last updated:** 2026-12-15<br>
 **Audience:** Operators, maintainers, contributors  
-**Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models
+**Last updated:** 2026-12-15  
+**Status:** Accepted modeling baseline  
+**Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 > This document is the canonical source for the repo’s metadata and modeling rules.
 > Use [`architecture-specification.md`](./architecture-specification.md) for architectural intent and [`technical-specification.md`](./technical-specification.md) for implementation and operational workflows.
@@ -77,6 +77,15 @@ The two directories hold an installation's facts and **MUST NOT** be published a
 ## Document kinds
 
 Every Markdown document **MUST** name its kind in a `**Kind:**` line under its title. A document under review adds "(in review)", and the rules for its kind wait until its review is done. Tool entry points that only point to `AGENTS.md`, generated files, files with front matter (skills) and the backlogs being retired carry no Kind line. [`tests/test_document_kinds.py`](../tests/test_document_kinds.py) checks the kinds, a runbook's audience, and that a specification holds no numbered procedure of more than five commands. Templates are in [`docs/templates/`](./templates/).
+
+**The header block.** Every document starts with the same block under its title (and its badges, if any). Its fields **MUST** come in this order, one per line:
+
+1. `**Kind:**`, as below;
+2. `**Audience:**`, who reads it;
+3. `**Last updated:**`, a date `YYYY-MM-DD`;
+4. `**Status:**` and `**Scope:**` (one sentence), each where it helps the reader.
+
+A specification **MUST** have Status and Scope, and **MUST** end the block with `**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required`. No other kind has that line. The test checks the block, except in documents under review.
 
 | Kind | What it is |
 |---|---|

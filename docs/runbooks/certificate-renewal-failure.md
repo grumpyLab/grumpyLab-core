@@ -1,17 +1,16 @@
 # Respond to a Failed Certificate Renewal
 
-**Kind:** runbook (in review)  
+**Kind:** runbook  
+**Audience:** Operator  
+**Last updated:** 2026-12-15  
 **Status:** Active runbook  
-**Intended path:** `docs/runbooks/certificate-renewal-failure.md`  
-**Last updated:** 2026-12-14  
-**Audience:** Operators, agents  
-**Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and the order in which services restart
+**Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
 
 Names here are examples: the certificate `dir-a-ldap` for `dir-a.lab.example.net`, on the two directory servers `dir-a` and `dir-b.lab.example.net`. Why the project uses this collection is in the [technical specification](../technical-specification.md#certificates); tiers are in the [same document](../technical-specification.md#access-tiers). The collection's own [runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md) holds the renewing and rolling back. This page adds what is particular to grumpyLab.
 
 ## How much time there is
 
-A certificate is renewed when fewer than `renew_before_days` (45) are left, and validation fails when fewer than 30 are left ([identity servers](converge-identity-server.md#5-certificates)). A renewal that fails once is not urgent: the old certificate stays in use, and the next daily run tries again. Read the date it runs out from the service itself:
+A failed renewal leaves weeks, not hours ([how renewal works](../technical-specification.md#certificates)). Read the date the certificate runs out from the service itself:
 
 ```bash
 openssl s_client -connect dir-a.lab.example.net:636 </dev/null 2>/dev/null | openssl x509 -noout -enddate
@@ -41,7 +40,7 @@ Most `get` failures are the DNS challenge: certbot can't write the `_acme-challe
 
    `"status": "active"` means it is valid. `expired` or `disabled`, or an error, means it must be replaced at Cloudflare. A token owned by an account, not a user, is checked at `/client/v4/accounts/ACCOUNT_ID/tokens/verify` instead.
 2. **May it edit the zone?** The token needs *Zone: DNS: Edit* on the zone of each name in the certificate. A token limited to other zones passes step 1 and still fails the challenge. Cloudflare's dashboard shows its permissions.
-3. **Is it the token the job uses?** The `get` job reads it from its credentials file on the get host, not from `.env`. After replacing a token, update both: the value in Bitwarden (`CLOUDFLARE_TOKEN`, [secrets](../../secrets/README.md#lookup-mapping)) and the get host's file. Storing a token is the operator's.
+3. **Is it the token the job uses?** The `get` job reads it from its credentials file on the get host, not from `.env`. After replacing a token, update both: the value in Bitwarden (`CLOUDFLARE_TOKEN`, [secrets](../../secrets/README.md#lookup-mapping)) and the get host's file.
 4. **Did the record appear?** If the token is fine and the challenge still fails, the record may be written but not seen. `dig +short TXT _acme-challenge.dir-a.lab.example.net @1.1.1.1` during a run shows whether the public resolvers see it.
 
 ## 3. Renew again (Tier 3)
@@ -54,16 +53,15 @@ A key that may have been read by someone is not a renewal: [replace it](https://
 
 `put_and_check` installs one host after the other and puts the old files back by itself if a service does not start or does not send the new certificate. To go back to the previous certificate by hand, use the collection's [roll back](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#roll-back). The next `put` installs the newest certificate again, so fix the cause first.
 
-## 5. Restart order
+## 5. Restart by hand
 
-A service reads its certificate when it starts or reloads, so a new certificate means a restart. The order keeps one copy of each service answering:
+Only when the automatic install can't do it. Keep one copy of each service answering ([order](../technical-specification.md#certificates)):
 
-1. **One server of a pair at a time.** `dir-a` first. Check it serves the new certificate (the `openssl` command above), then `dir-b`. Clients list both, so they carry on through the other one. The certificate list keeps the two servers in separate entries for this reason.
-2. **A single server in its quiet hour.** A service with one copy is down for its restart; restart it when nobody uses it.
-3. **Servers before their clients.** A client that pins the server's CA or certificate changes only once the server serves the new one.
-4. **Never both at once by hand.** If the automatic install failed on the first server, the second still has the old, working certificate. Leave it until the first works.
+1. **A pair:** restart `dir-a`, check it serves the new certificate (the `openssl` command above), then `dir-b`. Never both at once.
+2. **A single server:** restart it in its quiet hour.
+3. **Clients that pin the server's CA or certificate:** change them only once the server serves the new one.
 
-slapd restarts for about a second ([identity servers](converge-identity-server.md#5-certificates)). When both servers are down at once, see [identity outage](identity-outage-response.md).
+When both directory servers are down at once, see [identity outage](identity-outage-response.md).
 
 ## Afterwards
 

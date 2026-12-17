@@ -1,6 +1,8 @@
 # `agent_accounts` role
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/access-specification.md`](../../../../docs/access-specification.md#access) for agent access tiers.
 

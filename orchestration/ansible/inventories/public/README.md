@@ -1,6 +1,8 @@
 # Public Ansible inventory helpers
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../../README.md`](../../README.md) for Ansible guidance, and the configuration's `metadata/inventory/public/README.md` for the inventory source-of-truth model.
 

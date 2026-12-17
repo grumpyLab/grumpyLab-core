@@ -1,6 +1,8 @@
 # `pve_host` role
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`docs/agent-sandbox.md`](../../../../docs/agent-sandbox.md) for the nested sandbox design.
 

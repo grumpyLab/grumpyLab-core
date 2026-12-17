@@ -1,6 +1,8 @@
 # `bind9_server` role
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and [`services/dns/README.md`](../../../../services/dns/README.md) for the octoDNS workflow.
 

@@ -1,10 +1,9 @@
 # Onboard a Host on a Standalone Node
 
-**Kind:** runbook (in review)  
+**Kind:** runbook  
+**Audience:** Operator  
+**Last updated:** 2026-12-15  
 **Status:** Active runbook (each step is the tested workflow it links; this page puts them in order)  
-**Intended path:** `docs/runbooks/onboard-standalone-host.md`  
-**Last updated:** 2026-12-13  
-**Audience:** Operators, agents  
 **Scope:** A new permanent VM on one of the standalone Proxmox VE nodes, from its first line of data to a converged, named and backed-up host
 
 Names here are examples: the new VM is `app01.lab.example.net` at `192.0.2.40`, on the node `node01`. The steps follow the [VM template workflow](../vm-template-workflow.md), which holds the commands' detail. Tiers are in the [technical specification](../technical-specification.md#access-tiers).
@@ -52,7 +51,7 @@ Once cloud-init has finished:
 ```bash
 make vm-converge VM_LIMIT=app01 ANSIBLE_CHECK=1    # review
 make vm-converge VM_LIMIT=app01
-make vm-converge VM_LIMIT=app01 ANSIBLE_CHECK=1    # expect changed=0
+make vm-converge VM_LIMIT=app01                   # second run: expect changed=0
 ```
 
 **Always pass `VM_LIMIT`.** A VM with a platform role converges through that role's playbook instead, which applies the same base. Then check agent access: `scripts/agent-login-check app01.lab.example.net` must print `PASS`.

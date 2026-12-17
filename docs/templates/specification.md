@@ -1,13 +1,13 @@
 # <Subject> Specification
 
 **Kind:** specification  
-**Status:** Draft  
-**Intended path:** `docs/<subject>-specification.md`  
-**Last updated:** YYYY-MM-DD  
 **Audience:** Operators, agents, contributors  
-**Scope:** <What it governs, in one sentence>
+**Last updated:** YYYY-MM-DD  
+**Status:** Draft  
+**Scope:** <What it governs, in one sentence>  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
-> Template for a specification: it explains rules, reasons and how the parts work, for people and agents alike. Copy it to the intended path, replace the `<…>` placeholders, and remove this note. Requirements use RFC 2119 keywords. Step-by-step procedures for people go in a runbook that links here; a specification links to it instead of listing more than a few commands ([grumpyLab-core#128](https://github.com/grumpyLab/grumpyLab-core/issues/128)).
+> Template for a specification: normative rules, written primarily for agents and readable by people; explanation for people goes in a separate document of the kind *explanation*. Copy it to `docs/<subject>-specification.md`, replace the `<…>` placeholders, and remove this note. Requirements use the RFC 2119 keywords in capitals. The header block is the one every document has, plus Status, Scope and Normative ([document kinds](../data-specification.md#document-kinds)). Step-by-step procedures for people go in a runbook that links here; a specification links to it instead of listing more than a few commands ([grumpyLab-core#128](https://github.com/grumpyLab/grumpyLab-core/issues/128)).
 
 ## Purpose
 

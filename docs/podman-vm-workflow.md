@@ -1,10 +1,9 @@
 # Podman VM Workflow
 
 **Kind:** runbook  
-**Status:** Active runbook scaffold  
-**Intended path:** `docs/podman-vm-workflow.md`  
-**Last updated:** 2026-12-06<br>
 **Audience:** Operators, maintainers  
+**Last updated:** 2026-12-06  
+**Status:** Active runbook scaffold  
 **Scope:** Deploying and validating Podman quadlet workloads on VM hosts
 
 This runbook defines the execution path for private Podman workloads on VM hosts.

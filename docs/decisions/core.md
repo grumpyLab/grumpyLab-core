@@ -1,10 +1,9 @@
 # The Core's Decisions
 
 **Kind:** record  
-**Status:** Accepted  
-**Intended path:** `docs/decisions/core.md`  
-**Last updated:** 2026-12-14  
 **Audience:** Operators, maintainers, contributors  
+**Last updated:** 2026-12-14  
+**Status:** Accepted  
 **Scope:** Why the core's architectural decisions were made. The decisions themselves are summarized in the [architecture specification](../architecture-specification.md#architectural-decision-summary); an installation keeps its own records, with its facts, in its private configuration.
 
 Each entry gives the decision, the reasons, and what it costs. Names are those of the invented [example lab](../example-lab.yaml).

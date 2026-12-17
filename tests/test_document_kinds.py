@@ -16,6 +16,14 @@ KINDS = ("specification", "runbook", "explanation", "README", "record", "retire"
 KIND_LINE = re.compile(r"^\*\*Kind:\*\* (?P<kind>\S+)(?P<review> \(in review\))?\s*$")
 # Tool entry points that only point to AGENTS.md.
 ENTRY_POINTS = {"CLAUDE.md", ".github/copilot-instructions.md"}
+# The header block (docs/data-specification.md#document-kinds): Kind, Audience and Last updated
+# on every document, then Status and Scope where present, in this order. A specification has
+# Status and Scope, and states that it is normative.
+COMMON = ("Kind", "Audience", "Last updated")
+OPTIONAL = ("Status", "Scope", "Normative")
+SPECIFICATION = ("Status", "Scope", "Normative")
+NORMATIVE = "Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required"
+HEADER_FIELD = re.compile(r"^\*\*(?P<name>[A-Z][A-Za-z ]*):\*\* (?P<value>.*?)\s*$")
 # A numbered list with more steps that run a command than this is a procedure.
 MAX_COMMAND_STEPS = 5
 
@@ -47,6 +55,43 @@ def kind_lines(text: str) -> list[re.Match | str]:
         if line.startswith("**Kind:**"):
             found.append(KIND_LINE.match(line) or line)
     return found
+
+
+def header(text: str) -> list[tuple[str, str]]:
+    """The header block: the field lines from the Kind line to the first line that is none."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines[:HEAD_LINES]) if line.startswith("**Kind:**")), None)
+    fields = []
+    for line in lines[start:] if start is not None else []:
+        match = HEADER_FIELD.match(line)
+        if not match:
+            break
+        fields.append((match.group("name"), match.group("value")))
+    return fields
+
+
+def header_problems(text: str, kind: str) -> list[str]:
+    """What is wrong with a document's header block, empty if nothing."""
+    fields = header(text)
+    names = [name for name, _ in fields]
+    values = dict(fields)
+    problems = []
+    if tuple(names[:3]) != COMMON:
+        problems.append(f"starts with {names[:3]}, not {list(COMMON)}")
+    rest = names[3:]
+    if rest != [name for name in OPTIONAL if name in rest]:
+        problems.append(f"after the common fields: {rest}; only {list(OPTIONAL)}, in this order")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}|YYYY-MM-DD", values.get("Last updated", "")):
+        problems.append("Last updated is no date (YYYY-MM-DD)")
+    if kind == "specification":
+        missing = [name for name in SPECIFICATION if name not in values]
+        if missing:
+            problems.append(f"a specification also has {missing}")
+        elif values["Normative"] != NORMATIVE:
+            problems.append(f"Normative says {values['Normative']!r}, not {NORMATIVE!r}")
+    elif "Normative" in values:
+        problems.append("only a specification is normative")
+    return problems
 
 
 def command_steps(text: str) -> int:
@@ -87,6 +132,13 @@ class DocumentKindTests(unittest.TestCase):
                 self.assertIsNotNone(match, f"{path}: needs one line '**Kind:** <{'|'.join(KINDS)}>' at the top")
                 self.assertIn(match.group("kind"), KINDS, path)
 
+    def test_every_document_has_the_common_header(self):
+        for path, text, match in self.kinds():
+            if not match or match.group("review"):
+                continue
+            with self.subTest(path=path):
+                self.assertEqual(header_problems(text, match.group("kind")), [], f"{path}: header block")
+
     def test_a_runbook_is_for_people(self):
         for path, text, match in self.kinds():
             if not match or match.group("kind") != "runbook" or match.group("review"):
@@ -105,11 +157,41 @@ class DocumentKindTests(unittest.TestCase):
                 self.assertLessEqual(command_steps(text), MAX_COMMAND_STEPS,
                                      f"{path}: a numbered procedure of commands belongs in a runbook")
 
+    def test_a_specification_states_requirements(self):
+        # grumpyLab-core#134: a specification is normative, so it uses the keywords it announces.
+        for path, text, match in self.kinds():
+            if not match or match.group("kind") != "specification" or match.group("review"):
+                continue
+            with self.subTest(path=path):
+                body = text.split(f"**Normative:** {NORMATIVE}", 1)[-1]
+                self.assertRegex(body, r"\b(MUST|SHOULD|MAY)\b", f"{path}: states no requirement")
+
+    def test_agent_guidelines_point_to_the_specifications(self):
+        # AGENTS.md requires following the specifications; every tool's entry point only points there.
+        agents = (ROOT / "AGENTS.md").read_text()
+        self.assertIn("agents **MUST** follow them", agents)
+        self.assertIn("docs/data-specification.md#document-kinds", agents)
+        self.assertEqual((ROOT / "CLAUDE.md").read_text().strip(), "@AGENTS.md")
+        guidelines = [".github/copilot-instructions.md"] + [path for path in self.docs if path.endswith("/SKILL.md")]
+        for path in guidelines:
+            with self.subTest(path=path):
+                self.assertRegex(self.docs[path], r"\]\((\.\./)*AGENTS\.md\)", f"{path}: points to AGENTS.md")
+
     def test_the_rules_find_what_they_should(self):
         self.assertEqual(command_steps("1. `a`\n2. `b`\n\n   ```\n   x\n   ```\n3. c `d`\nText.\n1. `e`\n"), 3)
         self.assertEqual(command_steps("".join("1. `step`\n" for _ in range(7))), 7)
         self.assertTrue(exempt("x.md", "Generated by `scripts/x.py`.\n"))
         self.assertTrue(exempt("docs/old-backlog.md", "# Old\n"))
+        good = "# T\n\n**Kind:** README  \n**Audience:** People  \n**Last updated:** 2000-01-02\n\nText.\n"
+        self.assertEqual(header_problems(good, "README"), [])
+        self.assertTrue(header_problems(good.replace("**Audience:** People  \n", ""), "README"))
+        self.assertTrue(header_problems(good.replace("2000-01-02", "today"), "README"))
+        self.assertTrue(header_problems(good, "specification"))
+        spec = good.replace("2000-01-02\n", f"2000-01-02  \n**Status:** Accepted  \n**Scope:** S  \n**Normative:** {NORMATIVE}\n")
+        self.assertEqual(header_problems(spec, "specification"), [])
+        self.assertTrue(header_problems(spec, "README"))
+        self.assertTrue(header_problems(spec.replace("**Status:** Accepted  \n**Scope:** S  \n",
+                                                     "**Scope:** S  \n**Status:** Accepted  \n"), "specification"))
         self.assertFalse(exempt("docs/templates/old-backlog.md", "# Old\n"))
         self.assertNotIn(kind_lines("# T\n\n**Kind:** spec\n")[0].group("kind"), KINDS)
         self.assertIsInstance(kind_lines("# T\n\n**Kind:**\n")[0], str)

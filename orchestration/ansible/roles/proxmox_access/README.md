@@ -1,6 +1,8 @@
 # `proxmox_access` role
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`docs/technical-specification.md`](../../../../docs/technical-specification.md#proxmox-api-identities) for the identity model.
 

@@ -1,9 +1,9 @@
 # Journey So Far
 
 **Kind:** record  
-**Status:** Living page  
-**Intended path:** `docs/journey.md`  
-**Audience:** Anyone who finds the repository
+**Audience:** Anyone who finds the repository  
+**Last updated:** 2026-12-15  
+**Status:** Living page
 
 How grumpyLab got here, told in chapters. Each chapter is written once and then left as it is: it records what happened and what it taught, not what is true today. This page lists the chapters in order, and only this list changes.
 

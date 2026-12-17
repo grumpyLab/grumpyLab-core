@@ -1,6 +1,11 @@
 # Naming Standards
 
-**Kind:** specification
+**Kind:** specification (in review)  
+**Audience:** Agents, and people who read the rules  
+**Last updated:** 2026-12-15  
+**Status:** Accepted  
+**Scope:** How directories, repositories, hosts and files are named  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 ## Directory names
 

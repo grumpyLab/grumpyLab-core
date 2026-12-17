@@ -1,11 +1,11 @@
 # grumpyLab Architecture Specification
 
 **Kind:** specification  
-**Status:** Accepted baseline  
-**Intended path:** `docs/architecture-specification.md`  
-**Last updated:** 2026-12-14  
 **Audience:** Operators, maintainers, contributors  
-**Scope:** Architectural goals, intended outcomes, principles, and design biases
+**Last updated:** 2026-12-14  
+**Status:** Accepted baseline  
+**Scope:** Architectural goals, intended outcomes, principles, and design biases  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 > This document is the canonical architecture specification for `grumpyLab`.
 > Use [`README.md`](../README.md) as the documentation hub, [`technical-specification.md`](./technical-specification.md) for implementation guidance, and [`data-specification.md`](./data-specification.md) for metadata and modeling details.

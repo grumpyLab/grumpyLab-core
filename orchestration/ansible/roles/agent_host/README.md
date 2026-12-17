@@ -1,6 +1,8 @@
 # `agent_host` role
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`docs/runbooks/converge-agent-host.md`](../../../../docs/runbooks/converge-agent-host.md) for the operator flow and the installation's backlog for what is left out.
 
@@ -23,7 +25,7 @@ Values for the real hosts are in `metadata/config/private/agent-hosts.yaml`; eve
 
 - **The guardrails' content is the operator's.** This role only installs the files. On a real host the playbook takes them, and `session-title`, only if they are identical to `origin/main`.
 - **The guardrails bind Claude Code, not the account.** A process of the account can run any command without Claude Code, or another copy of it. What limits the account is that it has no sudo and that no Tier 3 credential is on the host.
-- **Sessions name themselves** `<host> · <work>`, so that a list of sessions shows the machine. [`scripts/session-title`](../../../../scripts/session-title) is a hook in the managed settings, because those allow no other hooks. It is no guardrail: it refuses nothing, and when it fails the session goes on without a title. How to use it: [runbook](../../../../docs/runbooks/converge-agent-host.md#session-names).
+- **Sessions name themselves** `<host> · <work>`, so that a list of sessions shows the machine. [`scripts/session-title`](../../../../scripts/session-title) is a hook in the managed settings, because those allow no other hooks. It is no guardrail: it refuses nothing, and when it fails the session goes on without a title. How it names sessions: [specification](../../../../docs/technical-specification.md#agent-hosts).
 - **Claude Code updates itself** inside the account's home, so the role never replaces an installed version. The native installation keeps the version a running session uses; Anthropic's apt repository does not update by itself.
 - **TCP and socket forwarding stay on.** The desktop app's SSH connection reaches its helper through a forwarded socket.
 - **No `useradd` subordinate IDs.** `useradd` gives none to a UID above `UID_MAX` (60000), so the role writes them, from 1000000.

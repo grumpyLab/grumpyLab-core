@@ -405,7 +405,9 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         result = subprocess.run(
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", "print-key"],
             cwd=cwd,
-            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), "TMPDIR": os.environ.get("TMPDIR", str(cwd))},
+            # No fetched set, so that an agent host's own set doesn't decide (tests/test_agent_secrets.py covers it).
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), "TMPDIR": os.environ.get("TMPDIR", str(cwd)),
+                 "GRUMPYLAB_AGENT_SECRETS": str(cwd / "no-fetched-set")},
             capture_output=True,
             check=False,
         )

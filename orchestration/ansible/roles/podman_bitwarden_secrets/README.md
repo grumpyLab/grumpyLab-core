@@ -1,6 +1,8 @@
 # podman_bitwarden_secrets
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 The controller retrieves Secrets Manager project secrets and delivers only the
 requested values to root-owned, mode `0600` files on managed hosts. `bws` and the

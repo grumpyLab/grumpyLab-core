@@ -1,11 +1,11 @@
 # grumpyLab Access Specification
 
 **Kind:** specification  
-**Status:** Canonical source  
-**Intended path:** `docs/access-specification.md`  
-**Last updated:** 2026-12-14  
 **Audience:** Operators, agents  
-**Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from
+**Last updated:** 2026-12-14  
+**Status:** Canonical source  
+**Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 > This document is normative. The keywords **MUST**, **SHOULD**, **MAY**, and **MUST NOT** are to be interpreted in RFC 2119-style usage.
 

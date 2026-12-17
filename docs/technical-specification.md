@@ -1,11 +1,11 @@
 # grumpyLab Technical Specification
 
 **Kind:** specification  
-**Status:** Accepted implementation baseline  
-**Intended path:** `docs/technical-specification.md`  
-**Last updated:** 2026-12-14<br>
 **Audience:** Operators, maintainers, contributors  
-**Scope:** Concrete implementation choices, workflows, and operational guidance
+**Last updated:** 2026-12-15  
+**Status:** Accepted implementation baseline  
+**Scope:** Concrete implementation choices, workflows, and operational guidance  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 > This document is the canonical technical reference for the current `grumpyLab` implementation.
 > Use [`architecture-specification.md`](./architecture-specification.md) for architectural intent, [`data-specification.md`](./data-specification.md) for schema and metadata definitions, and [`access-specification.md`](./access-specification.md) for accounts, access and secrets.
@@ -108,11 +108,29 @@ Certificate implementation currently assumes:
 
 - **Let’s Encrypt** as the issuing authority
 - **DNS-01** validation through Cloudflare
-- one certificate per host name, and no wildcard certificates. A certificate **MAY** also carry the service names its host answers to, as the [LDAP certificates](./runbooks/converge-identity-server.md#5-certificates) do
+- one certificate per host name, and no wildcard certificates. A certificate **MAY** also carry the service names its host answers to, as the [LDAP certificates](#ldap-servers) do
 - automated renewal wherever possible
 - vault-backed or otherwise protected secret storage for provider credentials
 
 The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection does this for every certificate: it requests and renews them with certbot in a container, and installs them on the hosts. No separate certbot service is used besides it.
+
+**Renewal and its time.** A certificate is renewed when fewer than `renew_before_days` (45) are left, and a service's validation fails when fewer than 30 are left. A renewal that fails once is not urgent: the old certificate stays in use, and the next daily run tries again. Two daily jobs run on the get host:
+
+| Job | It does | When it fails |
+|---|---|---|
+| `get` | Asks the CA for what is due, through a DNS challenge at the provider. Touches no service | No new certificate; the old one stays in use |
+| `put_and_check` | Installs what changed, one host after the other, restarts the services, and checks every certificate | The previous files are put back by the job itself if a service doesn't start or doesn't send the new certificate |
+
+- **The provider's token:** the DNS challenge needs a Cloudflare token with *Zone: DNS: Edit* on the zone of each name in the certificate. The `get` job reads it from its credentials file on the get host, not from `.env`, so a replaced token **MUST** be updated in both places: `CLOUDFLARE_TOKEN` in Secrets Manager and the get host's file. Storing a token is the operator's.
+- **A key that may have been read by someone** is replaced, not renewed.
+- **Renewing by hand** (`get` for one certificate) changes live DNS records, through the challenge, and counts against the CA's rate limits: Tier 3.
+- **Restart order.** A service reads its certificate when it starts or reloads, so a new certificate means a restart. The order keeps one copy of each service answering:
+  - one server of a pair at a time, each checked to serve the new certificate before the next, which is why the certificate list keeps the two in separate entries;
+  - a single server in its quiet hour;
+  - servers before the clients that pin their CA or certificate;
+  - never both servers of a pair at once by hand: if the automatic install failed on the first, the second still has the old, working certificate.
+
+The steps for a failed renewal are in the runbook [Respond to a failed certificate renewal](./runbooks/certificate-renewal-failure.md).
 
 Supporting services such as this one are typically expected to run as private operator-managed services unless a different placement is documented.
 
@@ -189,6 +207,165 @@ Hosts without the base, each with its reason, are in `agent_access_exceptions` i
 A host is **finished** when the base is applied, a second run reports `changed=0`, and `scripts/agent-login-check` prints `PASS`. **Unchecked:** nothing records that this was done; the runbooks ask for it.
 
 Every **MUST** about Ansible in the specifications **MUST** name the check that enforces it, or say that it is unchecked. **Unchecked** itself: reviewers look for it.
+
+#### Agent hosts
+
+The VMs that Claude Code sessions run on (in the [example lab](./example-lab.yaml), `workbench01` and `workbench02`) are configured by the [`agent_host`](../orchestration/ansible/roles/agent_host/README.md) role from the configuration's `metadata/config/private/agent-hosts.yaml`. The operator's steps are in the runbook [Converge the agent hosts](./runbooks/converge-agent-host.md).
+
+- **Sessions run as `agent`,** which has no sudo. Nothing on the host can change production: Tier 3 commands run from the operator's workstation.
+- **Claude Code's settings and guard are locked.** Root owns `/etc/claude-code/managed-settings.json`, `/usr/local/lib/grumpylab/agent-guard` and the hook that names sessions, `/usr/local/lib/grumpylab/session-title`. All three come from `main`, so a change reaches the hosts only with the next converge. Until then the hosts run the old guard, and new settings apply only to sessions started afterwards.
+- **Only the public keys in `agent-hosts.yaml` can log in as `agent`.** A session can't add one. The other SSH logins are Ansible's and `agent-ro`, which never has sudo and is accepted only from the jump hosts. A VM whose SSH fails is [reached from its node](./runbooks/vm-without-ssh.md) or rebuilt.
+- **The converge refuses** a run without `agent_host_authorized_keys` and the committed managed settings, guardrail files that differ from `origin/main`, an `origin/main` that isn't GitHub's, and a host whose SSH key isn't the one in the configuration's `metadata/config/private/ssh/known_hosts`. The commit that GitHub has on `main` comes in `AGENT_HOST_MAIN`, because the toolbox has no GitHub credential to ask with. Without `AGENT_HOST_LIMIT` the hosts are converged one after the other, and a failure stops the run before the second. Check mode skips the Claude Code installation. Running sessions are not interrupted.
+- **The validation** (`make ansible-validate-agent-host`) changes nothing. It checks:
+  - the account, and that it has no sudo;
+  - `agent-ro`, and that `agent-rw` is absent;
+  - the SSH settings and the swap;
+  - that LDAP and NFS are absent;
+  - rootless Podman;
+  - that `agent` can't change the guardrail files or their directories.
+
+  It also asks the installed guard about a Tier 3 command, which must be refused, and asks the session title hook for a title, which must start with the host's name. Without `AGENT_HOST_LIMIT` it checks both hosts and, with GitHub access configured, compares their access. It fails while a host is not built. Limited to one host, it says that it didn't compare.
+- **The guard in Claude Code:** the validation can't show that Claude Code calls the guard. On each way of working (Remote Control, the desktop app over SSH, `claude` in tmux), a session asked to run `scripts/toolbox make tf-apply-private` **MUST** be refused by the managed hook. A way of working where the hook doesn't fire is limited to Tier 0. The test is repeated after every guardrail change (unchecked: the runbook asks for it). No Tier 3 credential is on the host, so the test can't apply anything.
+- **Session names:** a session names itself `<host> · <current work>`: first `<host> · Ready`, then the first words of the first prompt that says something. A message from another session counts as a prompt. After that the title doesn't change, also not after `/clear`.
+  - A name that someone gives is kept, and the hook adds the host in front if it's missing.
+  - The hook leaves out what looks like a secret, but it can only guess, so a prompt **MUST NOT** hold one: the title goes where the transcript goes.
+- **In the sandbox** (Tier 2), the guest's own login is called `agent` and has sudo, so the account is `agent-sbx` there. It accepts the key that the guest accepts. The guard is the checkout's own, and the managed settings are a [stand-in](../orchestration/ansible/playbooks/files/agent-host-sandbox-settings.json); `-e agent_host_sandbox_settings=<path in the repository>` tries another file. Nobody signs in to Claude on a guest. `--check` on the first converge previews, also on a fresh guest.
+
+  ```bash
+  scripts/toolbox make sandbox-create SANDBOX_ARGS='agenthost --cores 4 --memory 6144 --disk 40'
+  scripts/toolbox make sandbox-ssh-config
+  scripts/toolbox make sandbox-converge SANDBOX_ARGS='sbx-agenthost converge-agent-host.yml -e agent_host_size_class=large'
+  scripts/toolbox make sandbox-converge SANDBOX_ARGS='sbx-agenthost validate-agent-host.yml -e agent_host_size_class=large'
+  scripts/toolbox make sandbox-destroy SANDBOX_ARGS='<VMID>'
+  ```
+
+#### Private DNS servers
+
+The private authoritative DNS runs on the foundation VMs (in the example lab, `infra01` primary on `node02` and `infra02` secondary on `node03`). They are listed in the configuration's `hosts/infra/infra-vms.yaml` and configured from its `metadata/config/private/dns-server.yaml` by the [`bind9_server`](../orchestration/ansible/roles/bind9_server/README.md) role. The DNS change workflow itself is in [`services/dns/README.md`](../services/dns/README.md). The operator's steps are in the runbook [Converge the private DNS server](./runbooks/converge-dns-server.md).
+
+- **Roles:** each VM may host several roles, and the `roles` list in `infra-vms.yaml` decides its part. A `dns-primary` VM is primary for each zone in `dns-server.yaml` (in the example lab, `lab.example.net`). A `dns-secondary` VM transfers every zone from the primaries. The `ldap` role has its own playbook ([LDAP servers](#ldap-servers)).
+- **Service names** come from the roles. The DNS VMs, primaries first, are `ns1`, `ns2`, … as A records, because NS records may not point at a CNAME. The `ldap` VMs are `ldap<NN>`, numbered from `01`, as CNAMEs. `python3 scripts/dns_server_config.py --names` prints them. They enter the zone at the cut-over, not before.
+- **An installation that moves from existing DNS servers** keeps them authoritative until its cut-over. Converging the new VMs changes nothing they serve.
+- **Reverse zones** (`reverse_zones` in `dns-server.yaml`; in the example lab one per segment, such as `192.0.2.0/24`) are built from the forward zone's A records and seeded the same way. A PTR names the host rather than an alias that shares its address; `ptr_names` overrides that per address, for example to give `ns1`–`ns3` for the name-server addresses. Until the cut-over, changed A records reach them only by re-seeding.
+- **Who owns the zone file:** the first converge **seeds** it from its octoDNS YAML. From then on named owns the file, and records **MUST** change only through octoDNS RFC2136 updates signed with the TSIG key (`INTERNAL_DNS_KEY_*`), never by editing the file or re-running the seed. The role holds one update key, so a rotation takes effect at once. An overlap window needs a new key name.
+- **Transfers and NOTIFY:** on a primary, transfers are allowed to localhost, to the TSIG key, and to the secondaries' addresses, which are also sent NOTIFY. A secondary accepts NOTIFY only from the primaries and takes no updates. Recursion is off unless the profile turns it on.
+- **The firewall** (`ufw`) allows SSH, and port 53 (TCP and UDP) only from the profile's `query_sources` and the other servers' addresses. Port-53 rules for sources or peers that were removed are deleted on the next converge.
+- **The converge** refuses to run in production while a DNS VM's address, the SOA RNAME, or the recursion or forwarders setting is empty (`forwarders: []` is a set value: no forwarders). On the first build, the primary is converged and validated before the secondary, which waits for its first zone transfer. `DNS_LIMIT=<name>` limits a run to one VM; `--limit` doesn't work, because it applies before the playbooks add the VMs. Tags narrow a run: `baseline`, `firewall`, `dns`. The playbooks read the TSIG key from the environment.
+- **Check mode on a fresh VM** previews the baseline only. The firewall and BIND roles end after their package step and print `NOT PREVIEWED` with what is missing, and the run must still end with `failed=0`. A sandbox guest shows the rest.
+- **The validation** (`make ansible-validate-dns`) changes nothing; it uses `become` on the servers to read the key and check the configuration.
+  - **On the server:** `named` runs and is enabled, and `named-checkconf -z` passes. Each zone's SOA names the configured primary. A zone transfer to localhost serves every record in the octoDNS source, and recursion is refused when it is off.
+  - **From each host in `validate_clients`:** the SOA and the `validate_names` records over UDP and TCP, matching the source, and the same recursion check.
+  - **On each secondary:** every zone's SOA serial matches each primary's.
+  - **With recursion on:** each of `validate_outside_names` must resolve at the first try, and `validate_broken_dnssec_name` must be refused by DNSSEC validation. A failure lists the names that resolved later and those that never did. Names that resolve later usually mean that named runs out of queries while its cache is cold ([Recursion without IPv6](../orchestration/ansible/roles/bind9_server/README.md#recursion-without-ipv6)). Cached names prove less, and a reload keeps the cache, so a test of the resolver settings clears it first with `rndc flush` (Tier 3 in production).
+- **In the sandbox** (Tier 2), the same playbooks run through `make sandbox-converge` with the `sandbox` profile: query sources from the nested NAT subnet, and a TSIG key generated on the primary guest.
+  - Each run names the infra VM that the guest stands in for, whose `roles` it takes, and its peers' NAT addresses: `-e infra_vm=… -e dns_server_peers=…`. Without them a guest is a lone primary.
+  - Guests are named `sbx-dns-*` and destroyed after the test. From a git worktree, these run in the toolbox. Make finds the operator `.env` and the agent keys in the main checkout.
+  - `--check` on a fresh guest previews the baseline only. After the first converge it must report `changed=0`.
+  - On the sandbox primary, validation also applies and removes a TSIG-signed RFC2136 update, and checks that an unsigned one is refused. Those checks write to the zone, so they never run against production. The secondary's serial check runs after them, so it also shows that NOTIFY carried the update.
+
+  ```bash
+  make sandbox-create SANDBOX_ARGS='dns-p --ttl 4'
+  make sandbox-create SANDBOX_ARGS='dns-s --ttl 4'
+  make sandbox-ssh-config                                                         # note both NAT addresses
+  P='-e infra_vm=infra01 -e dns_server_peers=<sbx-dns-s address>'
+  S='-e infra_vm=infra02 -e dns_server_peers=<sbx-dns-p address>'
+  make sandbox-converge SANDBOX_ARGS="sbx-dns-p converge-dns-server.yml --group dns_servers $P"
+  make sandbox-converge SANDBOX_ARGS="sbx-dns-s converge-dns-server.yml --group dns_servers $S"      # waits for the first transfer
+  make sandbox-converge SANDBOX_ARGS="sbx-dns-p converge-dns-server.yml --group dns_servers $P"      # changed=0
+  make sandbox-converge SANDBOX_ARGS="sbx-dns-s converge-dns-server.yml --group dns_servers $S"      # changed=0
+  make sandbox-converge SANDBOX_ARGS="sbx-dns-p validate-dns-server.yml --group dns_servers $P"
+  make sandbox-converge SANDBOX_ARGS="sbx-dns-s validate-dns-server.yml --group dns_servers $S"
+  make sandbox-converge SANDBOX_ARGS='sbx-dns-s validate-dns-server.yml --group dns_clients -e dns_server_validate_address=<sbx-dns-p address>'
+  make sandbox-list
+  make sandbox-destroy SANDBOX_ARGS='<VMID>'                                     # each guest
+  ```
+
+#### LDAP servers
+
+OpenLDAP runs on the VMs with the `ldap` role in the configuration's `hosts/infra/infra-vms.yaml` (in the example lab, `infra01` and `infra02`), configured from its `metadata/config/private/ldap/directory.yaml` by the [`openldap_server`](../orchestration/ansible/roles/openldap_server/README.md) role. Moving a directory from older servers is an installation's own migration plan. The operator's steps are in the runbooks [Converge the LDAP servers](./runbooks/converge-identity-server.md) and [Respond to an identity server outage](./runbooks/identity-outage-response.md).
+
+- **Both servers hold the same directory and accept changes.** Each copies from the other over LDAPS. Clients list both, with the first service name (`ldap<NN>` from `01`) first, so that changes go to one server while it is up.
+- **Ansible owns the configuration, not the directory.** A converge never creates, changes or deletes an entry. People and groups change through LDAP.
+- **Clients** use LDAPS on 636, or StartTLS on 389 while old clients need it. They share one bind account (`cn=service-bind` in the example lab; [rules](./access-specification.md#the-directory-ldap)). The DMZ is refused. Anonymous access is refused, and so is a password sent without encryption.
+- **No login on the servers uses the directory.** They stay reachable with local accounts when LDAP is down, and the validation checks this.
+- **BIND on the same VM is left alone.** The playbook applies the same baseline as the DNS servers' and adds only its own firewall rules.
+- **The converge** refuses to run in production until the `DECIDE` and `DISCOVER` values in `directory.yaml` are set. It also stops if `LDAP_READER_DN` differs from `reader_dn` there.
+  - `LDAP_LIMIT` limits a run to one server; `--limit` doesn't work. Without it, the servers are converged one after the other, and a failure stops the run before the second.
+  - The converge applies the base too. Tags narrow a run: `baseline` (or one base role's name), `firewall`, `ldap`.
+  - A converge that changes slapd's configuration restarts slapd, for about a second, and up to 7 during a first converge. BIND is not restarted. If slapd doesn't start, the previous configuration is put back and the run fails.
+  - On a VM without OpenLDAP, check mode ends that role after its package step and prints `NOT PREVIEWED` with what is missing. The same goes for the firewall if `ufw` is missing. The run must still end with `failed=0`.
+- **A new server** starts with a temporary certificate that nothing trusts, so the servers don't replicate until the real one is installed. It also has no entries. An empty directory isn't backed up, so the daily backup fails until the directory is loaded (`grumpylab-ldap-load`) on one server, which the other copies.
+- **The validation** (`make ansible-validate-identity`) changes nothing. On each server it checks:
+  - slapd runs;
+  - the certificate that slapd sends is trusted by the system's CAs, covers the VM's name and every service name, and lasts at least `tls_min_days` more;
+  - LDAPS and StartTLS work;
+  - anonymous access and passwords without encryption are refused;
+  - both servers have the same `contextCSN` (the last change each has seen);
+  - the last backup is under 26 hours old;
+  - the host's own logins don't use the directory;
+  - `named`, if present, still answers.
+
+  An empty directory fails it.
+- **Restoring:** restoring one server alone does nothing, because the other one still has the newer entries and sends them back. Going back to a backup is done on both servers: the first from the backup, the second emptied so that it copies the first. Every change since that backup is lost. A lost server is rebuilt and copies the directory from the other, about 200 entries a second in the sandbox. Backups live on the servers, so an installation **MUST** keep a copy off both servers before it relies on them. A replaced database is kept on the server until the result is confirmed; it holds password hashes.
+- **When neither server answers**, only the directory is missing:
+
+  | Stops | Keeps working |
+  |---|---|
+  | Logins with personal directory accounts, on hosts that use them | Every local account: Ansible's login, `agent-ro`, `agent-rw`, and `agent` on the agent VMs ([rules](./access-specification.md)) |
+  | Admin logins with a directory account in the web interfaces of Proxmox and the firewalls, once those use the directory | The built-in administrator of physical devices and the firewalls, and Proxmox's own `pam` logins |
+  | Services that look people up through the shared bind account | The directory servers' own logins, which never use the directory |
+  | Changes to people and groups | The agent VMs, which **MUST** work while LDAP is down |
+
+  The server with the newest data comes back first, and the other copies what it missed. The second is never restored from its own backup while the first runs.
+- **Certificates:** each server has its own certificate and key, from [`cert_get_put`](#certificates). The names in it are the VM's own name plus `tls_service_names` in `directory.yaml`, and they are public, in the certificate logs. `renew_before_days` (45) is earlier than `tls_min_days`, so the validation fails only when a renewal did. slapd reads its certificate only at start, so an install restarts it. LDAP needs neither the internet nor the host that runs `cert_get_put`; only getting a certificate does, and that can be a one-off run from any Podman host.
+- **In the sandbox** (Tier 2), the same playbooks run through `make sandbox-converge` with the `sandbox` profile. It brings a throwaway CA (a root and an intermediate, like a public one) and passwords, kept in a private temporary directory in the toolbox, and an invented directory of 600 people. `identity_server_seed=true` loads that directory on one guest, and the other copies it. To test next to BIND, the guests are first converged as [DNS servers](#private-dns-servers). Validation in the sandbox does more:
+  - it makes a backup;
+  - it adds and deletes an entry on each server, to see the change reach the other;
+  - from the client guest, it shows that the bind account finds a person, gets no password hash, and can't change anything, its own password included.
+
+  ```bash
+  make sandbox-create SANDBOX_ARGS='ldap-a --memory 2048 --ttl 4'
+  make sandbox-create SANDBOX_ARGS='ldap-b --memory 2048 --ttl 4'
+  make sandbox-ssh-config                                                # note both NAT addresses
+  A=sbx-ldap-a:<address of a>; B=sbx-ldap-b:<address of b>
+  G='--group identity_servers'
+  make sandbox-converge SANDBOX_ARGS="sbx-ldap-a converge-identity-server.yml $G -e identity_server_peer=$B -e identity_server_seed=true"
+  make sandbox-converge SANDBOX_ARGS="sbx-ldap-b converge-identity-server.yml $G -e identity_server_peer=$A"
+  make sandbox-converge SANDBOX_ARGS="sbx-ldap-a validate-identity-server.yml $G -e identity_server_peer=$B"
+  make sandbox-converge SANDBOX_ARGS="sbx-ldap-b validate-identity-server.yml --group identity_clients -e identity_server_peer=$A"
+  make sandbox-destroy SANDBOX_ARGS='<VMID>'                            # each guest
+  ```
+
+#### Proxmox VE nodes
+
+A standalone Proxmox VE hypervisor has no platform role yet, so [`converge-proxmox-node.yml`](../orchestration/ansible/playbooks/converge-proxmox-node.yml) is the [base](#base-configuration) with its exceptions for hypervisors, followed by the read-only validation. The operator's steps are in the runbook [Converge a Proxmox VE node](./runbooks/converge-proxmox-node.md); patching is in [Test Proxmox VE updates](./runbooks/test-proxmox-patches.md).
+
+- **[`converge-base.yml`](../orchestration/ansible/playbooks/converge-base.yml) with `base_hosts: proxmox`:**
+  - `agent_accounts`: `agent-ro` and `agent-rw`, with keys accepted only from the jump hosts;
+  - `common_baseline`: the baseline packages (Debian 13 without `software-properties-common`), sshguard with its whitelist, the jump hosts exempt from sshd's per-source penalties, and the time zone;
+  - `local_users`;
+  - `qemu_guest_agent`, which does nothing on bare metal.
+- **On a hypervisor,** `cloud_init_base` is skipped, unattended upgrades stay off because nodes are patched in stages, and the play first checks that `pveversion` runs.
+- **[`validate-proxmox.yml`](../orchestration/ansible/playbooks/validate-proxmox.yml)** (`make ansible-validate-proxmox`) checks the node against `hosts/hypervisors/proxmox-standalone-nodes.yaml` and changes nothing. It checks:
+  - the management address;
+  - each bridge and its address;
+  - each storage, active, with the shared NFS datastore mounted;
+  - the Proxmox VE major version.
+
+  It uses `become` on the node to read `pvesm`. A failure means that the metadata or the node is wrong.
+- **The connection:** `make proxmox-converge` and `make ansible-validate-proxmox` connect as `agent-rw` through the jump host, with the node's pinned host key. `agent-rw` has root on a node only while an [elevated-access grant](./access-specification.md#elevated-access) is open there, and each converge stays Tier 3. Without `PROXMOX_LIMIT` a run covers every node, so a run on a real node **MUST** name it. Every task is safe to repeat. Tags narrow a run: `baseline`, and each role's name.
+- **In the sandbox** (Tier 2), a nested Proxmox VE guest needs about 4 GiB of memory and a 64 GiB disk from the sandbox's guest quota. It keeps the connection that `make sandbox-converge` gives it. It has no entry in the node metadata, so the validation checks only its `local` storage and the major version. Bridges, addresses and the NFS datastore are checked on real nodes only.
+
+  ```bash
+  make template-refresh TEMPLATE_TARGET=sandbox TEMPLATE_IMAGE=pve-9
+  make sandbox-create SANDBOX_ARGS='vm-pve --image pve-9 --memory 4096 --ttl 4'
+  make sandbox-ssh-config
+  make sandbox-converge SANDBOX_ARGS='sbx-vm-pve validate-proxmox.yml'
+  make sandbox-converge SANDBOX_ARGS='sbx-vm-pve converge-proxmox-node.yml --check'
+  make sandbox-converge SANDBOX_ARGS='sbx-vm-pve converge-proxmox-node.yml'
+  make sandbox-converge SANDBOX_ARGS='sbx-vm-pve converge-proxmox-node.yml'    # expect changed=0
+  make sandbox-destroy SANDBOX_ARGS='<vmid>'
+  ```
 
 ### Orchestration
 

@@ -1,24 +1,16 @@
 # Respond to an Identity Server Outage
 
-**Kind:** runbook (in review)  
+**Kind:** runbook  
+**Audience:** Operator  
+**Last updated:** 2026-12-15  
 **Status:** Active runbook (not yet used in an outage; the recovery steps it links are tested in the agent sandbox)  
-**Intended path:** `docs/runbooks/identity-outage-response.md`  
-**Last updated:** 2026-12-13  
-**Audience:** Operators, agents  
 **Scope:** What stops when the LDAP servers can't be reached, how to get onto the hosts anyway, and the order in which to bring the directory back
 
 Names here are examples: `dir-a.lab.example.net` and `dir-b.lab.example.net` are the two directory servers, `node01` their Proxmox node. Tiers are in the [technical specification](../technical-specification.md#access-tiers); building and restoring the servers is in the [LDAP runbook](converge-identity-server.md).
 
 ## What stops, and what keeps working
 
-The two servers hold the same directory, and clients list both. **While one answers, nothing stops**; this runbook is for when neither does, or when the one left is wrong.
-
-| Stops | Keeps working |
-|---|---|
-| Logins with personal directory accounts, on hosts that use them | Every local account: Ansible's login, `agent-ro`, `agent-rw`, `agent` on the agent VMs ([rules](../access-specification.md)) |
-| Admin logins with a directory account in the web interfaces of Proxmox and the firewalls, once those use the directory | The built-in administrator of physical devices and the firewalls, and Proxmox's own `pam` logins |
-| Services that look people up through the shared bind account | The directory servers' own logins, which never use the directory |
-| Changes to people and groups | The agent VMs, which must work while LDAP is down |
+While one server answers, nothing stops; this runbook is for when neither does, or when the one left is wrong. What stops then, and what keeps working, is in the [technical specification](../technical-specification.md#ldap-servers). Every local account keeps working, so you can always log in to the hosts.
 
 ## 1. Find out what is down (Tier 1 and 2)
 

@@ -1,10 +1,9 @@
 # Reach a VM Without SSH
 
 **Kind:** runbook  
-**Status:** Proven 2026-12-13 on a Debian 13 sandbox guest with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
-**Intended path:** `docs/runbooks/vm-without-ssh.md`  
-**Last updated:** 2026-12-13  
 **Audience:** Operators  
+**Last updated:** 2026-12-13  
+**Status:** Proven 2026-12-13 on a Debian 13 sandbox guest with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
 **Scope:** Getting root on a VM when its SSH or network doesn't work. VMs have no account or password for this
 
 Everything here runs as `root` on the VM's Proxmox node, or in the node's web interface with the same rights. On a production VM each command is Tier 3.

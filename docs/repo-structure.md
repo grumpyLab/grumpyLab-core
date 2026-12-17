@@ -1,11 +1,11 @@
 # Repository Structure
 
-**Kind:** specification  
-**Status:** Active contributor guide  
-**Intended path:** `docs/repo-structure.md`  
-**Last updated:** 2026-12-12  
+**Kind:** specification (in review)  
 **Audience:** Contributors, maintainers, operators  
-**Scope:** Repository placement guidance, concern boundaries, and decision rules
+**Last updated:** 2026-12-12  
+**Status:** Active contributor guide  
+**Scope:** Repository placement guidance, concern boundaries, and decision rules  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 > Use [`README.md`](../README.md) as the navigation hub, [`architecture-specification.md`](./architecture-specification.md) for architectural intent, and [`technical-specification.md`](./technical-specification.md) for the implementation baseline, and [`access-specification.md`](./access-specification.md) for accounts, access and secrets. This document is the contributor-focused placement guide.
 

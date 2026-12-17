@@ -1,6 +1,8 @@
 # Contributing
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 Thank you for looking. Help with words counts as much as help with code.
 

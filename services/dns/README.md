@@ -1,6 +1,8 @@
 # OctoDNS integration
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 > See [`README.md`](../../README.md) for the documentation hub, [`docs/technical-specification.md`](../../docs/technical-specification.md#dns-and-certificate-implementation) for the implementation baseline, and [`docs/data-specification.md`](../../docs/data-specification.md#environment-and-designation-model) for the canonical designation model.
 

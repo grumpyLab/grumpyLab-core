@@ -1,6 +1,8 @@
 # Tests
 
-**Kind:** README
+**Kind:** README  
+**Audience:** Operators, agents and contributors working in this folder  
+**Last updated:** 2026-12-15
 
 `make test` runs every test here; `make check` runs them with the other gates.
 

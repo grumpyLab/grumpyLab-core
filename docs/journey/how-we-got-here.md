@@ -1,10 +1,9 @@
 # How We Got Here
 
 **Kind:** record  
-**Status:** Finished record  
-**Intended path:** `docs/journey/how-we-got-here.md`  
-**Last updated:** 2026-12-13  
 **Audience:** Anyone who finds the repository; new agent sessions; the operator, later  
+**Last updated:** 2026-12-13  
+**Status:** Finished record  
 **Scope:** How grumpyLab got here, from April to December 2026: turning points, mistakes and what they taught
 
 This chapter is a record, not a changelog. It ends on 2026-12-13 and stays as it is; [Journey So Far](../journey.md) lists it with any chapter that follows. The repositories that carry grumpyLab from now on start with a fresh history, so this chapter stands in for the history they lack.
