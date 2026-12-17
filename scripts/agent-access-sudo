@@ -50,7 +50,7 @@ import sys
 from typing import NamedTuple
 
 from agent_access_config import jump_hosts, read_mappings
-from checkout_paths import require_live, tree
+from checkout_paths import redirect, require_live, tree
 
 TREE = tree()
 KNOWN_HOSTS = TREE / "metadata/config/private/ssh/known_hosts"
@@ -309,7 +309,10 @@ def change(action: str, hosts: list[Host], script_args: list[str], args: argpars
     if in_toolbox and by_ansible:
         key_file = os.environ.get("ANSIBLE_PRIVATE_KEY_FILE", "")
         if key_file and not os.path.isabs(key_file):
-            key_file = str(TREE.core / key_file)
+            # As .env means it: the configuration's checkout when it is beside the core.
+            key_file = redirect(key_file, TREE.core)
+            if not os.path.isabs(key_file):
+                key_file = str(TREE.core / key_file)
         if not key_file or not os.path.isfile(key_file):
             raise UsageError("Ansible's key file is missing; run this through make, which prepares it")
         if action == "grant" and "--dry-run" not in script_args:

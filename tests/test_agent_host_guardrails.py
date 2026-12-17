@@ -1,4 +1,4 @@
-"""The converge compares each guardrail with main of the repository it comes from (config-private#394)."""
+"""The converge compares each guardrail with main of the repository it comes from (a configuration beside the core)."""
 
 import json
 import os
@@ -19,7 +19,7 @@ PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 class GuardrailCheckoutTests(unittest.TestCase):
     def test_every_installed_file_must_be_the_one_on_main(self):
         # Each checkout that holds guardrails is compared with its own main
-        # (config-private#394): the core's guard and hook, the configuration's settings.
+        # The core's guard and hook, the configuration's settings.
         tasks = yaml.safe_load((PLAYBOOKS / "tasks/agent-host-settings.yml").read_text())
         block = next(b["block"] for b in tasks if "Use the settings of a real host" == b["name"])
         names = [t["name"] for t in block]

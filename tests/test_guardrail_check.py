@@ -82,7 +82,7 @@ class CheckTests(unittest.TestCase):
 
 class RoleTests(unittest.TestCase):
     def test_each_file_is_asked_from_its_own_repository(self):
-        # config-private#394: the guard is the core's, the managed settings the configuration's.
+        # A configuration beside the core: the guard is the core's, the managed settings the configuration's.
         config = {"repository": "osprey/config", "files": [
             {"installed": "/x/agent-guard", "path": "scripts/agent-guard", "repository": "osprey/core"},
             {"installed": "/x/managed-settings.json", "path": "claude/managed-settings.json"}]}
