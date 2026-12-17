@@ -2,11 +2,11 @@
 
 **Kind:** explanation  
 **Audience:** Operator, contributors  
-**Last updated:** 2026-12-14  
+**Last updated:** 2026-12-16  
 **Status:** Informative guide  
 **Scope:** How grumpyLab's agents work: driven by specs, protected by guardrails, in two loops, an outer one for people and an inner one for agents; and why Design and Spec pay off and whatever breaks the inner loop is fixed first
 
-> This guide explains the reasoning. The rules are in [`ai-pdlc-specification.md`](./ai-pdlc-specification.md), and the access tiers they rely on are in [`access-specification.md`](./access-specification.md#access).
+> This guide explains the reasoning. The rules are in [`ai-pdlc-specification.md`](./ai-pdlc-specification.md), and the access tiers they rely on are in [`access-specification.md`](./access-specification.md#access-tiers).
 
 ## Spec driven, guardrail protected
 
@@ -14,6 +14,15 @@ Two things allow agents to work alone:
 
 - **Specs drive the work.** The [specifications](../AGENTS.md#canonical-sources) say what is built and which rules hold. For each piece of work, the goal, the limits and the done criteria are written down before an agent starts to build, and whatever is still open is marked as open. A request that would break a specification is stopped and raised, not worked around, and approval checks the result against what was written.
 - **Guardrails protect the lab.** Every action that the work needs has an [access tier](./access-specification.md#access-tiers). A [hook](./access-specification.md#agent-access-requirements) checks an agent's commands before they run, and lets them pass, asks or refuses. On the lab's systems, agents use accounts of their own with limited rights. Only the operator applies Terraform to production and [merges](./access-specification.md#who-approves-what). Agents may propose a change to a guardrail, never make one.
+
+<a id="the-four-access-tiers"></a>**The four access tiers**, in short (the rules are in the [access specification](./access-specification.md#access-tiers)):
+
+- **Tier 0, local:** the repository, the toolbox and CI. Agents work freely.
+- **Tier 1, observe:** live systems, read only. Agents read as their own read-only account without asking; other read-only access needs the operator's grant.
+- **Tier 2, bounded change:** only what belongs to the agents: the sandbox and the template pool. Agents change it without asking.
+- **Tier 3, platform change:** anything shared or in production. The operator approves each exact command.
+
+The inner loop runs at Tier 0-2; everything at Tier 3 goes to the outer loop.
 
 Specs say where the work should go; guardrails limit the damage when it goes wrong. Neither replaces the other.
 
@@ -45,7 +54,7 @@ So the work runs in two loops, one inside the other:
 ```
 
 - **The outer loop is for people.** They design, set the architecture and the limits, and approve what comes out. Each turn costs a person's time, so it should turn only for what needs a person.
-- **The inner loop is for agents.** They plan, build, test and correct themselves at Tier 0-2, without asking anyone. It turns as often as it needs to.
+- **The inner loop is for agents.** They plan, build, test and correct themselves at [Tier 0-2](#the-four-access-tiers), without asking anyone. It turns as often as it needs to.
 
 **The agent acts first, the person second.** The habit from working by hand is the reverse: a person works out each step, tunes the details, carries the output to the next step, and uses the agent as a faster keyboard. That puts the person inside the inner loop. Everything then moves at the speed of one person, who gets stuck in one detail while the rest waits. Here the agent works out the steps and brings back a result or a question with a recommendation, and the person is free to look across all the work.
 
@@ -66,6 +75,15 @@ The inner loop is only as fast as its longest wait. When an agent stops for a pe
 - an unattended run (overnight, or while the operator does something else) produces nothing after the first stop.
 
 Ten small questions spread across a day cost far more than the same ten answered together in one sitting. Most of this methodology is about turning scattered stops into a short, ordered list the operator clears in one go.
+
+## A quick answer while working, the full gate before a push
+
+An agent tests after every change, often dozens of times in one task. If each test waits four minutes for the full check, the waiting becomes most of the work. So there are two checks.
+
+- **`make check-fast`** answers in seconds. It runs the quick checks and the tests that concern what changed. It is for working.
+- **`make check`** runs everything, and is the gate. It comes before every push, because a draft pull request isn't checked by CI, so the agent's own run is the only gate.
+
+The fast check can miss what the full one finds: a slow test, a lint rule, or an effect on a part that seemed unrelated. That is the trade: quick answers while working, and the full gate before a push. The full check got faster too, by running its parts side by side, and by making the slowest tests start fewer Ansible runs. The [technical specification](./technical-specification.md#validation-gates) lists what each check runs and how long it takes.
 
 ## Why Design and Spec are the investment
 

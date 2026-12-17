@@ -9,13 +9,14 @@
     that: agent_host_remote_control_dir is match('^[^/].*') and '..' not in agent_host_remote_control_dir
     fail_msg: Set agent_host_remote_control_dir to a checkout under the account's home (or agent_host_github_checkouts).
 
+# 0700, as ~/.config is on a new account: only the account itself reads them.
 - name: Create the account's systemd folders
   ansible.builtin.file:
     path: "{{ agent_host_home }}/{{ item }}"
     state: directory
     owner: "{{ agent_host_user }}"
     group: "{{ agent_host_user }}"
-    mode: "0755"
+    mode: "0700"
   loop:
     - .config
     - .config/systemd
@@ -34,6 +35,8 @@
     label: "{{ item.unit }}"
 
 # What `systemctl --user enable` would do; the account's systemd reads it at its next start.
+# In check mode the unit file may not exist yet, so the link is forced there: the
+# run reports the change instead of failing. A real run links only to a written file.
 - name: Enable the ones that are on
   ansible.builtin.file:
     src: "{{ agent_host_home }}/.config/systemd/user/{{ item.unit }}"
@@ -42,6 +45,7 @@
     owner: "{{ agent_host_user }}"
     group: "{{ agent_host_user }}"
     follow: false
+    force: "{{ ansible_check_mode }}"
   loop: "{{ _agent_host_autostart }}"
   when: item.enabled | bool
   loop_control:

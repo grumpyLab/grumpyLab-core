@@ -1,17 +1,19 @@
 # Repository Structure
 
-**Kind:** specification (in review)  
+**Kind:** specification  
 **Audience:** Contributors, maintainers, operators  
 **Last updated:** 2026-12-12  
 **Status:** Active contributor guide  
 **Scope:** Repository placement guidance, concern boundaries, and decision rules  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
-> Use [`README.md`](../README.md) as the navigation hub, [`architecture-specification.md`](./architecture-specification.md) for architectural intent, and [`technical-specification.md`](./technical-specification.md) for the implementation baseline, and [`access-specification.md`](./access-specification.md) for accounts, access and secrets. This document is the contributor-focused placement guide.
+> Use [`README.md`](../README.md) as the navigation hub, [`architecture-specification.md`](./architecture-specification.md) for architectural intent, and [`technical-specification.md`](./technical-specification.md) for the implementation baseline, and [`access-specification.md`](./access-specification.md) for accounts, access and secrets. This specification says where each concern lives.
 
 `grumpyLab` is organized by concern so contributors can quickly tell the difference between **what exists**, **how a node should look**, and **how changes are coordinated**.
 
 ## Top-level concerns
+
+Each concern **MUST** live in its top-level directory:
 
 - `iac/` — declarative infrastructure state and provisioning
 - `orchestration/` — cross-system workflows, GitOps sync, and day-2 jobs
@@ -71,17 +73,18 @@ In `grumpyLab`, this is primarily represented by:
 | Runtime services | What workloads should run? | Kubernetes manifests, container definitions, DNS zones | `services/` |
 | Facts and inventory | What systems exist and how are they categorized? | YAML metadata and inventory | `hosts/`, `virtual-machines/`, `metadata/` |
 
-## Rules of thumb for contributors
+## Placement rules
 
-- **If it configures a node**, it is configuration management.
-- **If it coordinates multiple systems or ordered steps**, it is orchestration.
-- **If it describes what exists**, it belongs under metadata, host files, or VM definitions.
-- Name hypervisor metadata to match reality: use explicit standalone naming for independent nodes, and reserve `*cluster*.yaml` for true clustered hypervisors.
-- **If it declares a workload or service endpoint**, it belongs under `services/`.
-- Keep `metadata/inventory/` minimal: grouping, connection endpoints, and only the Ansible-specific variables needed for execution.
-- Keep richer architectural facts out of inventory unless Ansible truly requires them.
+- What configures a node **MUST** be configuration management (roles).
+- What coordinates several systems or ordered steps **MUST** be orchestration.
+- What describes what exists **MUST** go under `metadata/`, `hosts/` or `virtual-machines/`.
+- What declares a workload or service endpoint **MUST** go under `services/`.
+- Hypervisor metadata **MUST** be named for what it describes: standalone names for independent nodes, and `*cluster*.yaml` only for clustered hypervisors.
+- `metadata/inventory/` **SHOULD** stay minimal: grouping, connection endpoints, and only the Ansible variables that execution needs. Richer architectural facts **SHOULD NOT** be in the inventory unless Ansible needs them.
 
 ## Short decision tree
+
+The placement rules, as questions:
 
 ```text
 Start

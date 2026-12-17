@@ -15,7 +15,7 @@
 
 ## Environment and Designation Model
 
-Every service, host, or higher-level definition should use explicit environment and designation metadata.
+Every service, host, or higher-level definition **SHOULD** use explicit environment and designation metadata.
 
 | Designation | Meaning | Typical examples |
 |---|---|---|
@@ -23,7 +23,7 @@ Every service, host, or higher-level definition should use explicit environment 
 | `private` | Internal-only systems and services | `vault.lab.example.net`, `grafana.lab.example.net` |
 | `hybrid` | Services spanning public and private responsibilities | DNS, email, edge ingress, some observability flows |
 
-`hybrid` should be used when a service crosses trust zones, publishes across both domains, or has distinct internal and external operational concerns.
+`hybrid` **SHOULD** be used when a service crosses trust zones, publishes across both domains, or has distinct internal and external operational concerns.
 
 The designation is about reach only. Who may read a file is a separate question, answered under [Publication](#publication).
 
@@ -46,7 +46,7 @@ These rules cover everything in a public repository, not only its files: file na
 | **2** | What describes this lab **MUST** stay private. What another lab could use **MAY** be public. In doubt, it **MUST** stay private. | Every tracked file has a side in the configuration's `metadata/publication/sides.tsv`: `core`, `config-public` or `split` are published, `private` is not. A file without a side fails `make check` ([publication check](#publication-check)). Whether a side is right is the reviewer's judgment. |
 | **3** | The content listed below **MUST NOT** be published. | `gitleaks` finds many kinds of secret, in CI and before a commit, but not all, so a planted file of each kind must prove its rule before a repository is published. The [lab-value scan](#publication-check) finds names, addresses, MAC addresses, accounts, keys, password hashes and dated quotes in published files. Habits, weaknesses and undated quotes are left to the review before publishing. |
 
-Never published:
+Never published (rule 3):
 
 - real host names, also short ones without their domain
 - real addresses, accounts and keys
@@ -54,7 +54,7 @@ Never published:
 - open weaknesses
 - this lab's Terraform roots, and any Terraform state
 
-Public examples use invented values instead: the [example lab](./example-lab.yaml)'s. One known exception: commits show the operator's e-mail address.
+Public examples **MUST** use invented values instead: the [example lab](./example-lab.yaml)'s. One known exception: commits show the operator's e-mail address.
 
 Where tickets go follows from these rules, and is specified with the [tickets](./ai-pdlc-specification.md#where-a-ticket-lives).
 
@@ -147,11 +147,11 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `metadata/config/private/proxmox-access.yaml` | Proxmox pools, custom roles, identities, ACLs, and token secret names |
 | `metadata/config/private/agent-sandbox.yaml` | Agent sandbox host, firewall, NAT network, guest limits |
 | `metadata/config/private/terraform-private.yaml` | Private Terraform root: provider node and identity |
-| `metadata/config/private/commit-identity.yaml` | Agent identities, and the names that branches and commits must not hold ([identity](ai-pdlc-specification.md#identity)) |
+| `metadata/config/private/commit-identity.yaml` | Agent identities, and the names that branches and commits **MUST NOT** hold ([identity](ai-pdlc-specification.md#identity)) |
 | `metadata/networks/segments.yaml` | Segment CIDRs, firewall gateways, VM resolvers and search domain, Proxmox bridges |
 | `metadata/publication/` | The side of every tracked file and the lab-value baseline ([publication check](#publication-check)) |
 
-Execution inventory should remain minimal. Richer intent belongs in `hosts/`, `virtual-machines/`, and shared metadata files.
+Execution inventory **SHOULD** remain minimal. Richer intent **SHOULD** go in `hosts/`, `virtual-machines/`, and shared metadata files.
 
 Image, placement, access, sandbox, and size-class files are validated together by `make config-validate`. Values that are not yet known are left empty with a `DISCOVER:` or `DECIDE:` comment; validation reports them as pending rather than failing, and tools refuse operations that need them.
 
@@ -163,7 +163,7 @@ Image, placement, access, sandbox, and size-class files are validated together b
 
 ## Required Host and Service Properties
 
-Richer host and service records should include these properties when applicable:
+Richer host and service records **SHOULD** include these properties when applicable:
 
 | Property | Purpose |
 |---|---|
@@ -209,14 +209,14 @@ A node's capacity is in its entry in `hosts/hypervisors/` under `capacity`: `cpu
 
 ## Inheritance and Override Order
 
-Configuration and metadata should inherit in this order:
+Configuration and metadata **MUST** inherit in this order:
 
 1. `metadata/config/shared/`
 2. scope-specific overrides under `metadata/config/{public,private,hybrid}/`
 3. platform or role overlays from `hosts/` or `virtual-machines/`
 4. host- or service-specific overrides
 
-Host-specific values **must win** over broader defaults.
+Host-specific values **MUST** win over broader defaults.
 
 ---
 
@@ -238,7 +238,7 @@ Moved to the [access specification](./access-specification.md#account-uid-and-gi
 
 ## Required Operational Metadata
 
-Every service definition should describe its operational posture, including:
+Every service definition **SHOULD** describe its operational posture, including:
 
 - owner
 - designation
@@ -266,4 +266,4 @@ Common classification patterns include:
 | utility application services | `private` | `podman` or `kubernetes` |
 | public endpoints | `public` | provider-native, DMZ, or public Kubernetes |
 
-Use these as defaults, then document exceptions explicitly.
+These are the defaults; an exception **MUST** be documented with its reason.

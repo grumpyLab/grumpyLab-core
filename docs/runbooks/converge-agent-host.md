@@ -95,7 +95,7 @@ ssh -t agent@workbench01.lab.example.net tmux new -A -s main
 
 A tmux session outlives the SSH connection, but not a reboot. Don't forward the SSH agent; the host refuses it.
 
-**Name a session yourself** when its first prompt says little or the work changes: `/rename workbench01 · Ticket drafts`, or at the start:
+**Name a session yourself** when `<host> · <agent>` says too little or the work changes: `/rename workbench01 · Ticket drafts`, or at the start:
 
 ```bash
 claude --remote-control "$(hostname -s) · Ticket drafts"
@@ -105,11 +105,11 @@ claude --remote-control "$(hostname -s) · Ticket drafts"
 
 Do this after the first converge with the title hook, and after a Claude Code update that changes titles. How names are made is in the [specification](../technical-specification.md#agent-hosts). Only a signed-in session can show these:
 
-1. A session without a name, started with Remote Control, shows `<host> · Ready` and then the new title on claude.ai/code, not only in the terminal.
+1. A session without a name, started with Remote Control, shows `<host> · <agent>` (for example `workbench01 · Agent A`) on claude.ai/code, not only in the terminal, and keeps it after the first prompt.
 2. A session started with `claude --remote-control "<host> · <work>"` keeps that name, also after the first prompt.
 3. The same without the host in the name: claude.ai/code shows the host in front, or at least the name as given.
 4. A session that `claude remote-control` (server mode) opens, and one opened by the desktop app over SSH, get a title too.
-5. A first prompt sent by another session gives that message's words, not its wrapper.
+5. A name that already ends with the host, such as `Agent A · workbench01`, doesn't get the host a second time.
 6. After `/rename` and after a rename on claude.ai/code, the next prompt leaves the name alone, apart from the host in front.
 
 If one fails, start sessions with an explicit name until the hook is fixed.

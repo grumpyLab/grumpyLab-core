@@ -1,6 +1,14 @@
 """The toolbox and Remote Control start again after a reboot (roles/agent_host/tasks/autostart.yml)."""
 
+import getpass
+import grp
+import json
+import os
 from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
 import unittest
 
 import jinja2
@@ -53,6 +61,63 @@ class AutostartTests(unittest.TestCase):
         self.assertIs(config["agent_host_autostart_toolbox"], True)
         self.assertIs(config["agent_host_autostart_remote_control"], True)
         self.assertTrue(config["agent_host_github_checkouts"])
+
+
+class AutostartPlayTests(unittest.TestCase):
+    """The tasks in a real play against a home folder of the test's own (grumpyLab-config-private#362)."""
+
+    def setUp(self):
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("needs ansible-playbook")
+        self.user = getpass.getuser()
+        try:
+            grp.getgrnam(self.user)
+        except KeyError:
+            self.skipTest(f"the tasks set the group {self.user!r}, which this machine lacks")
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.home = self.folder / "home"
+        self.home.mkdir()
+
+    def run_tasks(self, *options):
+        play = [{"hosts": "localhost", "gather_facts": False, "tasks": [{
+            "ansible.builtin.include_role": {"name": "agent_host", "tasks_from": "autostart"}}]}]
+        (self.folder / "play.yml").write_text(json.dumps(play))
+        (self.folder / "vars.json").write_text(json.dumps({
+            "agent_host_home": str(self.home), "agent_host_user": self.user,
+            "agent_host_autostart_toolbox": True, "agent_host_autostart_remote_control": False}))
+        (self.folder / "ansible.cfg").write_text(f"[defaults]\nroles_path = {ROLE.parent}\n")
+        run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", "@vars.json", *options,
+                              "play.yml"], cwd=self.folder, capture_output=True, text=True,
+                             env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"),
+                                  "ANSIBLE_NOCOLOR": "1"})
+        return run.returncode, " ".join((run.stdout + run.stderr).split())
+
+    def mode(self, relative):
+        return stat.S_IMODE((self.home / relative).stat().st_mode)
+
+    def test_check_mode_on_a_new_host_runs_to_the_end(self):
+        # The unit files don't exist yet: the link is reported, not refused.
+        code, shown = self.run_tasks("--check")
+        self.assertEqual(code, 0, shown)
+        self.assertIn("Enable the ones that are on", shown)
+        self.assertRegex(shown, r"changed=[1-9]")
+        self.assertFalse((self.home / ".config").exists())
+
+    def test_the_folders_stay_private(self):
+        (self.home / ".config").mkdir(mode=0o700)
+        code, shown = self.run_tasks()
+        self.assertEqual(code, 0, shown)
+        for relative in (".config", ".config/systemd", ".config/systemd/user",
+                         ".config/systemd/user/default.target.wants"):
+            self.assertEqual(self.mode(relative), 0o700, relative)
+        link = self.home / ".config/systemd/user/default.target.wants/grumpylab-toolbox.service"
+        self.assertTrue(link.is_symlink() and link.resolve().is_file())
+        self.assertFalse((self.home / ".config/systemd/user/default.target.wants/"
+                          "grumpylab-remote-control.service").exists())
+        code, shown = self.run_tasks()
+        self.assertEqual(code, 0, shown)
+        self.assertIn("changed=0", shown)
 
 
 if __name__ == "__main__":

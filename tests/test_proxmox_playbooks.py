@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """Render the expressions in validate-proxmox.yml with Ansible's templating,
 so the checks are exercised without a Proxmox host."""
 

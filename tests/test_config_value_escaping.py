@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """Configuration values that go into files on hosts can't add lines or settings there
 (config-private#337, security review S16).
 
@@ -9,6 +10,7 @@
 """
 
 from pathlib import Path
+import itertools
 import sys
 import unittest
 
@@ -39,15 +41,18 @@ def passes(conditions: list[str], variables: dict) -> bool:
 class GitIdentityTests(unittest.TestCase):
     CHECKS = checks("agent_host", "credentials.yml", "Validate the GitHub settings")
     BASE = {
-        "inventory_hostname": "workbench01",
         "agent_host_github_org": "example-org",
         "agent_host_github_api_url": "https://api.github.com",
         "agent_host_github_permissions": {"contents": "write"},
     }
 
+    HOSTS = (f"workbench{number:02d}" for number in itertools.count(1))
+
     def ok(self, name, email="3000001+example-agent-a[bot]@users.noreply.github.com"):
-        identities = {"workbench01": {"name": name, "email": email}}
-        return passes(self.CHECKS, {**self.BASE, "agent_host_git_identities": identities})
+        # A host of its own per case, so the replay runs all of them in one play.
+        host = next(self.HOSTS)
+        identities = {host: {"name": name, "email": email}}
+        return passes(self.CHECKS, {**self.BASE, "inventory_hostname": host, "agent_host_git_identities": identities})
 
     def test_a_plain_name_and_an_app_address_pass(self):
         self.assertTrue(self.ok("Agent A"))

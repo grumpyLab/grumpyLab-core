@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-14  
+**Last updated:** 2026-12-15  
 **Status:** Accepted baseline  
 **Scope:** Architectural goals, intended outcomes, principles, and design biases  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -18,9 +18,7 @@
 
 ## Purpose and Scope
 
-`grumpyLab` is a **Git-driven, automation-first home lab platform** built to support SRE education, operational discipline, and repeatable infrastructure management. This specification defines **why** the platform exists, **what outcomes it is intended to produce**, and **which architectural biases guide decisions**.
-
-This document deliberately excludes tool-by-tool workflows, detailed runbooks, and schema-heavy metadata definitions. Those now live in the companion technical and data specifications.
+`grumpyLab` is a **Git-driven, automation-first home lab platform** built to support SRE education, operational discipline, and repeatable infrastructure management. This specification sets the platform's goals, principles, layers, designations, placement rules and repositories. Tool workflows are in the [technical specification](./technical-specification.md), data models in the [data specification](./data-specification.md), and the operator's steps in runbooks. Why the platform exists and what it trades off, for people, is in the explanation [`why.md`](./why.md).
 
 ---
 
@@ -30,15 +28,7 @@ The documentation set is part of the platform architecture and **MUST** remain i
 
 ### Metadata expectations
 
-Canonical documents under `docs/` and the repository `README.md` **SHOULD** include a short metadata block near the top containing:
-
-- **Status**
-- **Intended path**
-- **Last updated**
-- **Audience**
-- **Scope**
-
-For the canonical specifications, this metadata is effectively required because it clarifies document role and ownership. For lightweight scaffold READMEs, the full metadata block **MAY** be omitted if the file stays short and clearly points to the canonical source of truth.
+Every document **MUST** start with the header block that the data specification defines, and **MUST** say its kind ([document kinds](./data-specification.md#document-kinds)).
 
 ### Consistency rules
 
@@ -70,7 +60,7 @@ The platform **MUST**:
 
 ### Intended outcomes
 
-A successful `grumpyLab` implementation produces these outcomes:
+A `grumpyLab` installation **SHOULD** produce these outcomes:
 
 - infrastructure can be rebuilt or reasoned about from Git history
 - foundational dependencies remain understandable and recoverable under partial failure
@@ -80,7 +70,7 @@ A successful `grumpyLab` implementation produces these outcomes:
 
 ### Non-goals
 
-The platform is **not** intended to:
+The platform **MUST NOT**:
 
 - force all workloads into Kubernetes
 - treat containers as the correct runtime for every service
@@ -94,10 +84,10 @@ The platform is **not** intended to:
 
 ### Core principles
 
-- **Infrastructure as Code first**
-- **Everything automated and version-controlled**
-- **Separation of concerns is mandatory**
-- **Metadata drives consistency and reuse**
+- **Infrastructure MUST be defined as code first.**
+- **Everything MUST be automated and version-controlled.**
+- **Concerns MUST be kept separate** (the four below).
+- **Metadata SHOULD drive consistency and reuse.**
 - **Foundational dependencies SHOULD remain simple and independently recoverable**
 - **Runtime placement SHOULD reflect failure-domain impact**
 - **Every service MUST have an operational model, not just a deployment artifact**
@@ -119,7 +109,7 @@ This distinction is foundational to the repo layout and operating model.
 
 ## Layered Operating Model
 
-The platform is built and recovered in dependency layers. A layer depends only on lower-numbered layers. The ordered paths through them (build from scratch, failure recovery, and AI-PDLC enablement), their components, and their status are in [`bootstrap-order.md`](./bootstrap-order.md).
+The platform is built and recovered in dependency layers. A layer **MUST** depend only on lower-numbered layers. The ordered paths through them (build from scratch, failure recovery, and AI-PDLC enablement), their components, and their status are in [`bootstrap-order.md`](./bootstrap-order.md).
 
 | Layer | Purpose |
 |---|---|
@@ -165,7 +155,7 @@ The private environment is intentionally segmented into multiple trust zones. At
 
 ### Foundational bias
 
-Foundational services such as **DNS**, **LDAP**, and similar control-plane dependencies are **biased to virtual machines** rather than avoidable container chains.
+Foundational services such as **DNS**, **LDAP**, and similar control-plane dependencies **SHOULD** run on virtual machines rather than in avoidable container chains.
 
 This bias exists because such services benefit from:
 
@@ -175,7 +165,7 @@ This bias exists because such services benefit from:
 
 ### Non-foundational bias
 
-Non-foundational private services are generally **biased to Podman or Kubernetes** when containerization improves lifecycle management, packaging, or portability.
+Non-foundational private services **SHOULD** run on Podman or Kubernetes when containerization improves lifecycle management, packaging, or portability.
 
 Examples include observability tools, routine utilities, and application-adjacent services that are useful but not required to bring the base platform back online.
 
@@ -187,7 +177,7 @@ These runtime choices are biases, not absolutes. A different placement **MAY** b
 
 Unlike the runtime biases above, the number of instances is a rule:
 
-- A redundant service that is built or rebuilt **MUST** run two instances, not three. A third instance or service name that exists from before is retired when the service is rebuilt, not when its DNS moves.
+- A redundant service that is built or rebuilt **MUST** run two instances, not three. A third instance or service name that exists from before **MUST** be retired when the service is rebuilt, not when its DNS moves.
 - Private DNS is the one exception and **MUST** run three servers: two primary-segment VMs (`infra01` as `ns1`, primary; `infra02` as `ns2`, secondary) and one in the DMZ (`dmz-dns01` as `ns3`, secondary).
 
 The foundation VMs that carry DNS and LDAP are defined in the configuration's `hosts/infra/infra-vms.yaml`.
@@ -201,7 +191,7 @@ While a framework-managed system replaces an existing one:
 - A drift check of the repository copy against the live system **MUST** precede seeding the replacement from that copy.
 - The rule ends for a system when its replacement is promoted and live; from then on the repository is the source of truth.
 
-Each migration records its instance of this rule in its work backlog: which live system is the reference, and until when.
+Each migration **MUST** record its instance of this rule in its work backlog: which live system is the reference, and until when.
 
 ---
 
@@ -216,33 +206,21 @@ The platform is divided between repositories by what they hold, not by who may r
 | An installation's configuration | Private | Everything that describes that installation: hosts, addresses, inventory, decision records, and its tickets. It names the core commit it uses. |
 
 - **Designations don't decide the repository.** A `public` service's facts are as private as any other's; what may be published is a rule of the [data specification](./data-specification.md#publication).
-- **Shareable components** get a repository of their own, named `grumpyLab-<kind>-<name>`, once they are useful without the platform, testable alone, and need releases of their own. Until then they stay in the core.
-- A change that needs both sides goes to the core first, then to the configurations.
+- **Shareable components** **SHOULD** get a repository of their own, named `grumpyLab-<kind>-<name>`, once they are useful without the platform, testable alone, and need releases of their own. Until then they stay in the core.
+- A change that needs both sides **MUST** go to the core first, then to the configurations.
 
 ---
 
 ## Design Biases and Tradeoffs
 
-`grumpyLab` explicitly favors:
+When choices conflict, a design **SHOULD** favor:
 
 - **clarity over novelty**
 - **recoverability over maximal abstraction**
 - **documented boundaries over informal convention**
 - **tool specialization over one-tool-does-everything designs**
 
-Specific tradeoffs include:
-
-1. **Segmentation influenced by protocol reality**  
-   Continued use of **NFSv3** has influenced the current multi-segment network design. Dual-homed storage and multi-homed hypervisors increase complexity, but they preserve isolation and operational clarity.
-
-2. **VM bias for foundational services**  
-   Foundational services are intentionally kept close to the recovery path rather than placed deep inside secondary orchestration dependencies.
-
-3. **Automation-first governance**  
-   The repo prioritizes Git-reviewed, repeatable workflows rather than ad hoc operator state, even when manual action might feel faster in the moment.
-
-4. **Separation of design, implementation, and data modeling**  
-   Architecture guidance, technical procedures, and metadata schemas are now maintained separately to reduce drift and ambiguity.
+The tradeoffs that follow from them, such as the multi-segment network that NFSv3 shaped, are explained in [`why.md`](./why.md#the-choices-that-shape-it).
 
 ---
 
@@ -250,13 +228,14 @@ Specific tradeoffs include:
 
 The platform **MUST** preserve explicit trust boundaries between management, storage, workload, DMZ, and untrusted paths.
 
-Security expectations include:
+The platform **MUST** have:
 
 - least-privilege access control
 - deny-by-default boundaries where trust changes
 - separation of human and machine identities
-- automated baseline hardening for hosts
 - secure handling of secrets and credentials
+
+Hosts **SHOULD** get automated baseline hardening: SHOULD, because the [base](./technical-specification.md#base-configuration) lists hosts without it, each with its reason.
 
 Public-service authentication **MUST NOT** depend on private identity availability.
 
@@ -264,9 +243,7 @@ The rules that implement this for accounts, access and secrets are in the [acces
 
 ### Source-Control Secret Exposure Controls
 
-Because this platform is Git-driven, secret leakage prevention in source control is part of the trust-boundary model.
-
-Architecture expectations:
+Because this platform is Git-driven, secret leakage prevention in source control is part of the trust-boundary model:
 
 - repository changes **MUST** be guarded by automated secret leak prevention in both local commit flow and CI review flow
 - controls **MUST** fail closed on findings before merge for protected branches
@@ -294,16 +271,15 @@ Architecture expectations:
 
 ## Final Normative Summary
 
-The architecture defined here preserves these core truths:
+The rules above, in short:
 
-- an installation has one **public** domain and one **private** domain, kept apart (in the example lab `example.net` and `lab.example.net`)
-- the core holds no fact of one installation; each installation keeps its own in its configuration
+- an installation **MUST** have one **public** domain and one **private** domain, kept apart (in the example lab `example.net` and `lab.example.net`)
+- the core **MUST NOT** hold a fact of one installation; each installation keeps its own in its configuration
 - services **MUST** be classified as `public`, `private`, or `hybrid`
 - the platform **MUST** stay automation-first and Git-driven
-- foundational services are **biased to VMs** for recovery and lifecycle clarity
-- redundant services run **two** instances; private DNS runs **three**
-- while a system is migrated, its live state is the source of truth until the replacement is promoted and live
-- non-foundational private services are **biased to Podman or Kubernetes** where appropriate
+- foundational services **SHOULD** run on VMs, for recovery and lifecycle clarity
+- redundant services **MUST** run **two** instances; private DNS runs **three**
+- while a system is migrated, its live state **MUST** be treated as the source of truth until the replacement is promoted and live
+- non-foundational private services **SHOULD** run on Podman or Kubernetes where that helps
 - provisioning, configuration management, orchestration, runtime delivery, and metadata modeling **MUST NOT** be collapsed into one concern
-- observability, validation, and recovery are part of the architecture, not afterthoughts
-- local pre-commit and CI secret scanning are mandatory controls before public release
+- observability, validation, and recovery **MUST** be part of the architecture, not afterthoughts

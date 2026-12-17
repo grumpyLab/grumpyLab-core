@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """Render the OS-family name maps in common_baseline and local_users with
 Ansible's own templating, so the expressions are checked without a host."""
 

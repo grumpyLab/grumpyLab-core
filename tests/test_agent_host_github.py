@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """The agent host's GitHub access: token service, credential helper and gh wrapper.
 
 Runs against a local stand-in for GitHub's API with a key made in the test; no

@@ -50,6 +50,7 @@ An agent **MUST NOT** start Build ⇄ Test until:
 - **Tier 1 reads.** [Reads as `agent-ro`](./access-specification.md#reads-as-agent-ro) have standing approval, so an agent **SHOULD** settle a live fact with one instead of queuing it. Any other live read **MUST** run only from the [Tier 1 catalog](./access-specification.md#tier-1-catalog) under the operator's [grant](./access-specification.md#grants); without one, the agent **MUST** queue it as a `DISCOVER` item. A session that needs such reads **SHOULD** request the grant at its start, naming the catalog entries or hosts.
 - **Deferral.** An unknown value **MUST** be left empty with a `DISCOVER:` (live fact) or `DECIDE:` (operator choice) comment, never guessed. `make config-validate` **SHOULD** report it as pending; tools **MUST** refuse operations that need it. The agent **MUST** queue it in the backlog and continue with independent work.
 - **Gates.** Agents **MUST NOT** run a Tier 3 action without a [grant](./access-specification.md#grants) for that exact command, replace one with a lower-tier equivalent, or edit their own guardrails. Proposed changes to [`.claude/settings.json`](../.claude/settings.json), [`.github/hooks/`](../.github/hooks/), [`scripts/agent-guard`](../scripts/agent-guard), the managed settings of the agent hosts (the file that the configuration's `agent_host_managed_settings` names, installed root-owned as `/etc/claude-code/managed-settings.json`), or the root-owned guard copy on the agent hosts (`/usr/local/lib/grumpylab/agent-guard`, installed from `scripts/agent-guard`) **MUST** go in the backlog for the operator.
+- **Checks.** <a id="checks"></a> While working, an agent **SHOULD** run `make check-fast` after each change: the quick gates and the tests related to the change, in seconds. Before every push, and before a PR leaves draft, it **MUST** run the full `make check` and **MUST NOT** push when it fails: drafts skip CI, so for a draft that run is the only gate. `check-fast` passing never stands in for `check` ([what each runs](./technical-specification.md#validation-gates)).
 - **Plan first.** A Terraform plan or Ansible check-mode run **MUST** precede every apply; a second run **MUST** report no changes (unchecked: the runbooks ask for both).
 - **Failures.** Build and test tooling **SHOULD** collect guest diagnostics before destroying a failed VM. Each fix **SHOULD** be its own commit stating symptom, cause, and fix. Commits **MUST** state what is unverified live.
 - **Secrets.** Agents **MUST** name Secrets Manager keys, and only the operator stores the values ([`secrets/README.md`](../secrets/README.md)).
@@ -166,11 +167,18 @@ When validation passes, the agent **MUST** push the branch and open the PR with 
 
 A change to a guardrail is opened by the operator; an agent **MUST NOT** open one ([gates](#in-the-loop)).
 
+### Scope and number
+
+- A PR **MUST** cover one ticket, not one finding or one step of it.
+- Up to three related tickets **MAY** share one PR when they are of the same area and kind, with one commit per ticket and every ticket number in the title. Guardrails, secrets, workflows, work that needs a rehearsal or an operator decision, and work that other work waits on **MUST NOT** share a PR.
+- An agent **MUST NOT** have more than two PRs open. The operator **MAY** allow one more, for one named PR.
+- Work that builds on an open PR **MUST** go into that PR, or wait as a pushed branch until its base is merged. A PR **MUST NOT** wait on another open PR in the same repository.
+
 ### Holding
 
 - When a coordinator reviews the work, every PR an agent opens **MUST** start on hold: a draft titled `HOLD until the Coordinator has read it: `. Only the coordinator takes that mark off: after reading the last commit, it marks the PR ready for review, which starts the Validate run that drafts skip; once the checks are green, it removes the label and the title's `HOLD`. A later push puts it back on. The agent guard refuses to open a PR that is not a draft; it does not check the title, the label or who takes the mark off.
 - A PR that must wait **MUST** be marked when it is opened, or as soon as anyone finds out, also if it is only for an hour. Whoever finds it marks it at once, then tells its owner.
-- One that depends on another **MUST** be titled `HOLD until PR n is merged: `, with the repository's name if it is a different one.
+- One that needs a PR in another repository merged first **MUST** be titled `HOLD until <repository> PR n is merged: `.
 - While live work needs an unchanged `main` checkout, every open PR that would disturb it **MUST** be on hold too.
 - Otherwise the owner **SHOULD** take the mark off, title and label together, when the condition is met, after a fresh check against `main`, and say so.
 - The operator **MUST NOT** be asked in a message to wait with a merge. Messages **MUST** name only PRs that are ready.
@@ -178,7 +186,9 @@ A change to a guardrail is opened by the operator; an agent **MUST NOT** open on
 ### Merging
 
 - Only the operator merges. Agents **MUST NOT** merge a PR or enable auto-merge.
-- A request to merge **MUST** list only ready PRs, each with the repository's full name, the number, the title and one command.
+- While the operator is attended, a PR **MUST** be lifted as soon as it is ready: read, marked ready, checks green, hold removed.
+- A request to merge **MUST** list only ready PRs, each with the repository's full name, the number and the title. Two or more **MUST** go to the operator as one command that merges them in order and stops at the first error.
+- While the operator is unattended, the PRs that got ready meanwhile **MUST** go to the operator as one such request when the operator is back.
 - A PR that another replaces **MUST** be closed with a link to its successor.
 - After the merge, the owner **MUST** close the ticket with its result, and **SHOULD** remove the branch and its worktree.
 

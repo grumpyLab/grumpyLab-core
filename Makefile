@@ -45,12 +45,13 @@ unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR
 # does an example for any goal not in OFFLINE_TARGETS: a new target counts as one
 # that reaches a live system until it is listed here.
 OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox tf-check \
-	test ansible-syntax ansible-lint yaml-lint secret-scan check bootstrap-order config-validate config-check dns-install \
-	venv show-venv clean-venv
+	test ansible-syntax ansible-lint yaml-lint secret-scan check check-fast test-changed bootstrap-order config-validate \
+	config-check dns-install venv show-venv clean-venv
 # Goals that need no installation's configuration: in a core alone they use its
 # test data, so `make help` works on a fresh clone. Every other goal stops there.
 NO_CONFIG_TARGETS := help venv show-venv clean-venv tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox \
-	tf-check test ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check check
+	tf-check test ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check check \
+	check-fast test-changed
 # make check, the validation gate, has its own lookup: the checkout's own
 # configuration, or the core's test data. It ignores GRUMPYLAB_CONFIG_DIR, so a
 # real configuration can't reach the log of a public core's CI. Its parts, run
@@ -254,14 +255,15 @@ else
 export GRUMPYLAB_ENV_ALL := 1
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next check bws-push bws-push-force env-set dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check
 
 help:
 	@echo "Available targets:"
 	@echo "  make show-tree"
 	@echo "  make show-venv"
 	@echo "  make clean-venv"
-	@echo "  make check                 (all local validation gates; no live infrastructure)"
+	@echo "  make check                 (all local validation gates, the gate before every push; about 4 min)"
+	@echo "  make check-fast            (while working: the quick gates and the tests related to the change; seconds)"
 	@echo "  make test"
 	@echo "  make tf-fmt"
 	@echo "  make tf-check              (tf-fmt-check + tf-validate-private + tf-validate-sandbox)"
@@ -300,7 +302,7 @@ help:
 	@echo "  make agent-access-bootstrap [AGENT_ACCESS_LIMIT=node01] [AGENT_ACCESS_CONNECT_USER=agent-rw]"
 	@echo "  make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the agent accounts, on running VMs)"
 	@echo "  make agent-access-unseed   (remove the temporary root key)"
-	@echo "  make agent-access-sudo-grant AGENT_SUDO_HOSTS='HOST ...' HOURS=N [AGENT_SUDO_OPERATOR=NAME] [DRY_RUN=1]   (Tier 3; agent-rw sudo for 1-72 h: operator login on the nodes and jump host, Ansible on VMs)"
+	@echo "  make agent-access-sudo-grant AGENT_SUDO_HOSTS='HOST ...' HOURS=N [AGENT_SUDO_OPERATOR=NAME] [AGENT_SUDO_VIA=JUMP] [DRY_RUN=1]   (Tier 3; agent-rw sudo for 1-72 h: operator login on the nodes and jump host, or one login through JUMP; Ansible on VMs)"
 	@echo "  make agent-access-sudo-revoke AGENT_SUDO_HOSTS='HOST ...' | agent-access-sudo-report [AGENT_SUDO_HOSTS='HOST ...']   (report: Tier 1)"
 	@echo "  make template-refresh [TEMPLATE_IMAGE=...] [TEMPLATE_TARGET=...|TEMPLATE_ARGS=--all-targets]   (build + test what changed)"
 	@echo "  make template-pending   (what template-promote would move) | template-promote (Tier 3, the whole batch)"
@@ -576,7 +578,8 @@ agent-access-converge: ansible-keys-prepare
 # blocks its own renewal, and through Ansible on VMs. HOURS counts only on the
 # command line, never from the environment. Run on the operator's machine; the
 # script hands the VMs to the toolbox, where this prepares Ansible's key.
-AGENT_SUDO_FLAGS = --hosts "$(AGENT_SUDO_HOSTS)" $(if $(AGENT_SUDO_OPERATOR),--operator "$(AGENT_SUDO_OPERATOR)") $(if $(DRY_RUN),--dry-run)
+AGENT_SUDO_FLAGS = --hosts "$(AGENT_SUDO_HOSTS)" $(if $(AGENT_SUDO_OPERATOR),--operator "$(AGENT_SUDO_OPERATOR)") \
+	$(if $(AGENT_SUDO_VIA),--via "$(AGENT_SUDO_VIA)") $(if $(DRY_RUN),--dry-run)
 AGENT_SUDO_PREREQUISITES = $(if $(filter 1,$(GRUMPYLAB_TOOLBOX)),ansible-keys-prepare)
 
 agent-access-sudo-grant: $(AGENT_SUDO_PREREQUISITES)
@@ -820,6 +823,11 @@ endif
 work-next: venv
 	@$(PYTHON) scripts/work_next.py $(WORK_ARGS)
 
+# Compare the GitHub setup recorded in metadata/config/private/github.yaml with GitHub
+# (docs/technical-specification.md#the-github-organization). Read-only, on the host.
+github-check: venv
+	@$(PYTHON) scripts/github_check.py
+
 # Claim, block or release one ticket (docs/work-priority.md#pulling-a-ticket): the
 # only commands that write to the Project. On the host too. The texts go through
 # the environment as they are, like SANDBOX_ARGS.
@@ -836,9 +844,25 @@ work-claim work-block work-release: export WORK_OPERATOR := $(value OPERATOR)
 work-claim work-block work-release: venv
 	@$(PYTHON) scripts/work_ticket.py $(patsubst work-%,%,$@)
 
-check: test tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check
+# The full gate (docs/technical-specification.md#validation-gates). tf-check first, alone,
+# since some tests use the same Terraform roots; then the other parts side by side,
+# each part's output printed whole when it ends, and every part run even if one fails.
+CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check
+check: tf-check
+	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target $(CHECK_PARTS)
 	@echo "All local validation gates passed."
 	@$(PYTHON) scripts/agent-key-expiry
+
+# While working: the parts that take seconds, and the tests related to what changed
+# since origin/main, slow modules left out (scripts/run-tests.py --changed --skip-slow).
+# Not a gate: `make check` runs before every push.
+CHECK_FAST_PARTS := tf-check ansible-syntax yaml-lint secret-scan publication-check example-names-check test-changed
+check-fast:
+	@$(MAKE) --no-print-directory -j$(words $(CHECK_FAST_PARTS)) --keep-going --output-sync=target $(CHECK_FAST_PARTS)
+	@echo "Quick checks passed. Before a push: make check."
+
+test-changed:
+	python3 scripts/run-tests.py --changed --skip-slow
 
 bootstrap-order:
 	@cat docs/bootstrap-order.md
