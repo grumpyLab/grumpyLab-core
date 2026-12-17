@@ -498,7 +498,7 @@ class CoreDirTests(unittest.TestCase):
 
 
 class EnvFileTests(unittest.TestCase):
-    """config-private#394: a configuration beside the core keeps its .env in its own checkout."""
+    """A configuration beside the core keeps its .env in its own checkout."""
 
     def test_the_env_file_follows_the_configuration(self):
         with tempfile.TemporaryDirectory() as folder:
