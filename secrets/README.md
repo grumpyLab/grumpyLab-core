@@ -52,7 +52,7 @@ The Podman role retrieves Secrets Manager values on the controller, and the push
 
 ### Two projects
 
-The catalog (`metadata/config/shared/secrets-manager-catalog.yaml`) says which Bitwarden project each key belongs to. A plain name belongs to the **main** project; `{name: KEY, project: agents}` belongs to the **agents** project. The list of agents keys is decided in the installation's decision records, and a test keeps the catalog equal to it.
+The catalog (`metadata/config/shared/secrets-manager-catalog.yaml`) says which Bitwarden project each key belongs to. A plain name belongs to the **main** project, `grumpyLab-main`; `{name: KEY, project: agents}` belongs to the **agents** project, `grumpyLab-agents`. The catalog uses the labels `main` and `agents`, not the projects' names. The list of agents keys is decided in the installation's decision records, and a test keeps the catalog equal to it.
 
 | Setting | Project | When it is empty |
 |---|---|---|
@@ -92,9 +92,11 @@ populated. Supply the access token at runtime where you can. Keeping it in `.env
 is allowed only as the [accepted risk](#access-and-integration-prerequisites)
 below, which an installation records with its conditions.
 
-Use a dedicated bootstrap machine account with **Can read, write** on each
-configured project and a separate runtime account with **Can read**. Do not
-create either account without approval. Use at most three accounts in total;
+Use a dedicated bootstrap machine account, `grumpylab-bootstrap` on the
+operator's workstation, with **Can read, write** on both projects, and a
+separate read-only account for the agent hosts, `grumpylab-agents-read`, with
+**Can read** on `grumpyLab-agents` only. The third account is kept free. Do not
+create an account without approval. Use at most three accounts in total;
 the [Free plan](https://bitwarden.com/help/secrets-manager-plans/) allows up
 to two users, three projects, and three machine accounts. Check the actual
 subscription and existing capacity first. Bitwarden's
@@ -126,9 +128,13 @@ The equivalent all-key Make entrypoints are `make bws-push` and
 ### Read-only retrieval
 
 Grant a separate runtime machine account **Can read** on each configured project and provide
-its token through a protected runtime input, never Git. The
-[accepted risk](#access-and-integration-prerequisites) also covers a token in
-`.env`. With shell tracing disabled, for example:
+its token through a protected runtime input, never Git. On the agent hosts that
+account is `grumpylab-agents-read`, which reads `grumpyLab-agents` only. On
+the operator's workstation the stored token may instead come from
+`grumpylab-bootstrap`, and then it can write: that is the
+[accepted risk](#access-and-integration-prerequisites), which also covers a
+token in `.env`. An installation that takes it records so in its private
+records, with the ticket that ends it. With shell tracing disabled, for example:
 
 ```bash
 set +x

@@ -10,11 +10,17 @@ The tests never get the operator's Secrets Manager settings, which Make and the
 toolbox pass on, nor an agent host's fetched set: a test that misses a key must
 fail, not fetch the real one.
 
-Usage: scripts/run-tests.py [-j JOBS] [PATTERN]
+Usage: scripts/run-tests.py [-j JOBS] [--slowest N] [--changed] [--skip-slow] [PATTERN]
+
+--changed runs only the modules related to what changed since the branch left
+origin/main (committed or not): a module that changed itself, or whose text names
+a changed file by its path or file name. --skip-slow leaves out the modules
+marked SLOW_MARK, and says which. `make check-fast` uses both; `make check` neither.
 """
 from __future__ import annotations
 
 import argparse
+import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import io
@@ -25,7 +31,60 @@ import time
 from typing import MutableMapping
 import unittest
 
-TESTS = Path(__file__).resolve().parents[1] / "tests"
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+# A module that takes more than about 20 seconds says so with this line, so that
+# `make check-fast` can leave it out; `make check` always runs it.
+SLOW_MARK = "# check-fast: slow"
+
+
+class GitError(Exception):
+    """git could not answer; the message says what it said."""
+
+
+def git(*args: str) -> str:
+    # safe.directory: in CI's toolbox, root reads a checkout that another user owns.
+    run = subprocess.run(["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), *args],
+                         capture_output=True, text=True, check=False)
+    if run.returncode:
+        raise GitError(f"git {' '.join(args)} failed ({run.returncode}): {run.stderr.strip() or 'no message'}")
+    return run.stdout
+
+
+def changed_files(base: str = "origin/main") -> list[str]:
+    """The files changed since the branch left base, committed, staged or not, and new ones."""
+    fork = git("merge-base", base, "HEAD").strip()
+    names = set(git("diff", "--name-only", fork).split())
+    names |= set(git("ls-files", "--others", "--exclude-standard").split())
+    return sorted(names)
+
+
+def names_for(changed: list[str], tracked: list[str] | None = None) -> set[str]:
+    """What a test module would name a changed file by: its path, its file name when
+    no other file has it, a script's module name, and a role's name. `tracked` is the
+    repository's file list, from git unless given."""
+    counts: dict[str, int] = {}
+    for name in (git("ls-files").split() if tracked is None else tracked):
+        counts[Path(name).name] = counts.get(Path(name).name, 0) + 1
+    names = set()
+    for path in changed:
+        parts = Path(path).parts
+        names.add(path)
+        if counts.get(Path(path).name, 0) <= 1:
+            names.add(Path(path).name)
+        if parts[0] == "scripts" and path.endswith(".py"):
+            names.add(Path(path).stem)
+        if "roles" in parts[:-1]:
+            names.add(parts[parts.index("roles") + 1])
+    return names
+
+
+def related(module: Path, changed: list[str], names: set[str]) -> bool:
+    """Whether a test module changed itself or names one of the changed files."""
+    if f"tests/{module.name}" in changed:
+        return True
+    text = module.read_text(errors="replace")
+    return any(name in text for name in names)
 
 
 def drop_operator_settings(environ: MutableMapping[str, str]) -> None:
@@ -58,11 +117,34 @@ def main() -> int:
     # The CPUs this process may use; macOS has no affinity call.
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
     parser.add_argument("-j", "--jobs", type=int, default=cpus)
+    parser.add_argument("--slowest", type=int, default=0, metavar="N",
+                        help="then list the N slowest modules with their seconds")
+    parser.add_argument("--changed", action="store_true", help="only the modules related to what changed")
+    parser.add_argument("--skip-slow", action="store_true", help=f"leave out modules marked {SLOW_MARK!r}")
     parser.add_argument("pattern", nargs="?", default="test*.py")
     args = parser.parse_args()
 
     # Largest files first: they hold the slowest modules, which then start early.
     modules = sorted(TESTS.glob(args.pattern), key=lambda p: (-p.stat().st_size, p.name))
+    if args.changed:
+        try:
+            changed = changed_files()
+            names = names_for(changed)
+        except GitError as exc:
+            print(f"run-tests: --changed needs git to list the changed files, and it couldn't: {exc}. "
+                  "Run `make check` instead.", file=sys.stderr)
+            return 2
+        modules = [module for module in modules if related(module, changed, names)]
+        if not modules:
+            print(f"No test module is related to the {len(changed)} changed files; `make check` runs them all.")
+            return 0
+    if args.skip_slow:
+        slow = [module.stem for module in modules if SLOW_MARK in module.read_text(errors="replace")]
+        modules = [module for module in modules if module.stem not in slow]
+        if slow:
+            print(f"Left out as slow, run by `make check`: {', '.join(sorted(slow))}")
+        if not modules:
+            return 0
     if not modules:
         print(f"no test modules match {args.pattern}", file=sys.stderr)
         return 1
@@ -90,6 +172,10 @@ def main() -> int:
             failed.append(name)
             print(f"===== {name}\n{output}", file=sys.stderr)
 
+    if args.slowest:
+        print(f"The {args.slowest} slowest modules:")
+        for name, count, _, _, _, seconds, _ in sorted(results, key=lambda r: -r[5])[:args.slowest]:
+            print(f"  {seconds:7.1f} s  {name} ({count} tests)")
     print(f"Ran {ran} tests in {elapsed:.3f}s ({len(modules)} modules, {args.jobs} jobs)")
     if failed:
         print(f"FAILED (failures={failures}, errors={errors}): {', '.join(failed)}")

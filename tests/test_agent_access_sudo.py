@@ -429,6 +429,62 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Usage: agent-access-sudo-grant.sh --hours N", result.stdout)
 
+    def relay_output(self, *codes):
+        hosts = ("node01.example.test", "node02.example.test", "gatea.example.test")
+        return "".join(f"expires: {EXPIRES} UTC (UTC+00:00)\r\n== relay: {host} exit {code}\r\n"
+                       for host, code in zip(hosts, codes))
+
+    def test_via_a_jump_host_is_one_login(self):
+        # grumpyLab-config-private#382: one sudo password for the nodes and the jump host.
+        status, output, calls = self.main("grant", "--hosts", "node01 node02 gatea", "--hours", "8",
+                                          "--via", "gatea", "--operator", "someone",
+                                          result=(0, self.relay_output(0, 0, 0)))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(len(calls), 1)
+        argv = calls[0][0]
+        self.assertEqual(argv[-2], "someone@gatea.example.test")
+        self.assertTrue(argv[-1].startswith("sudo -n bash -c "))
+        for name in ("node01.example.test", "node02.example.test", "StrictHostKeyChecking=yes", "BatchMode=yes"):
+            self.assertIn(name, argv[-1])
+        for host in ("node01", "node02", "gatea"):
+            self.assertIn(f"{host}.example.test: granted, until {EXPIRES} UTC (UTC+00:00)", output)
+
+    def test_via_reports_each_host(self):
+        status, output, _ = self.main("revoke", "--hosts", "node01 node02", "--via", "gatea",
+                                      result=(0, self.relay_output(0, 255)))
+        self.assertEqual(status, 1)
+        self.assertIn("node01.example.test: revoked", output)
+        self.assertIn("node02.example.test: FAILED (exit 255)", output)
+        status, output, _ = self.main("revoke", "--hosts", "node01 node02", "--via", "gatea", result=(255, ""))
+        self.assertEqual((status, output.count("not reached through gatea, exit 255")), (1, 2))
+
+    def test_via_takes_only_a_jump_host(self):
+        status, output, calls = self.main("grant", "--hosts", "node01", "--hours", "8", "--via", "node02")
+        self.assertEqual((status, calls), (2, []))
+        self.assertIn("--via takes a jump host", output)
+
+    def test_the_relay_runs_the_script_and_checks_host_keys(self):
+        via = wrapper.Host("gatea", "gatea.example.test", wrapper.OPERATOR_SUDO)
+        node = wrapper.Host("node01", "node01.example.test", wrapper.ROOT_LOGIN)
+        argv = wrapper.relay_argv(via, [node, via], SCRIPT.read_text(), ["--help"], None, False)
+        command = argv[-1].removeprefix("sudo -n ")
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "ssh-args"
+            fake = Path(folder) / "ssh"
+            # Stands in for root's ssh on the jump host: records its options, runs the command here.
+            fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{log}"\nbash -c "${{@: -1}}"\n')
+            fake.chmod(0o755)
+            result = subprocess.run(["sh", "-c", command], capture_output=True, text=True,
+                                    env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
+            recorded = log.read_text().split()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("Usage: agent-access-sudo-grant.sh --hours N"), 2)
+        marks = wrapper.relay_results(result.stdout, [node, via])
+        self.assertEqual({host: code for host, (code, _) in marks.items()},
+                         {"node01.example.test": 0, "gatea.example.test": 0})
+        for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "root@node01.example.test"):
+            self.assertIn(option, recorded)
+
     def test_one_failed_host_does_not_stop_the_rest(self):
         status, output, calls = self.main("grant", "--hosts", "node01 node02", "--hours", "8", result=(255, ""))
         self.assertEqual((status, len(calls)), (1, 2))

@@ -142,6 +142,55 @@ class SubjectTests(unittest.TestCase):
         self.check("-----BEGIN " + "PRIVATE KEY-----\nabc def ghi", "")
 
 
+class AgentNameTests(unittest.TestCase):
+    """grumpyLab-core#140: `<host> · <agent>` by default, from the host's Git identity."""
+
+    def title(self, event="UserPromptSubmit", title=None, text="open a terminal"):
+        data = {"hook_event_name": event, "source": "startup", "prompt": text}
+        return session_title.new_title(data | ({"session_title": title} if title else {}), HOST, "Agent B")
+
+    def test_the_agent_names_the_session(self):
+        self.assertEqual(self.title("SessionStart"), "vm07 · Agent B")
+        self.assertEqual(self.title(), "vm07 · Agent B")
+        self.assertEqual(self.title(title=READY), "vm07 · Agent B")
+        self.assertEqual(self.title(title="vm07 · Agent B"), "")
+
+    def test_an_explicit_name_still_wins(self):
+        self.assertEqual(self.title(title="Ticket drafts"), "vm07 · Ticket drafts")
+        self.assertEqual(self.title(title="vm07 · Ticket drafts"), "")
+
+    def test_the_host_is_never_doubled(self):
+        for given in ("Agent B · vm07", "Agent B · VM07", "work on vm07 "):
+            with self.subTest(given=given):
+                self.assertEqual(self.title(title=given), "")
+        self.assertEqual(self.title(title="Agent B · vm070"), "vm07 · Agent B · vm070")
+        # Without an agent name too.
+        self.assertEqual(prompt("x", title="Agent B · vm07"), "")
+
+    def test_without_the_identity_it_is_as_before(self):
+        self.assertEqual(start(), READY)
+        self.assertEqual(prompt("Draft the tickets"), "vm07 · Draft the tickets")
+
+    def test_the_name_comes_from_the_user_section(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gitconfig"
+            cases = {
+                "[user]\n\tname = Agent B\n\temail = b@example.net\n": "Agent B",
+                '[core]\n\tname = Other\n[user]\n\tname = "Agent A"\n': "Agent A",
+                "[core]\n\tname = Other\n": "",
+                "[user]\n\tname = $(reboot)\n": "",
+                "[user]\n\tname = " + "x" * 50 + "\n": "",
+            }
+            for text, expected in cases.items():
+                with self.subTest(text=text):
+                    path.write_text(text)
+                    self.assertEqual(session_title.agent_name(str(path)), expected)
+            self.assertEqual(session_title.agent_name(str(Path(folder) / "missing")), "")
+            path.write_bytes(b"\xff\xfe[user]")
+            self.assertEqual(session_title.agent_name(str(path)), "")
+
+
 class ProcessTests(unittest.TestCase):
     """As Claude Code runs it: any input, exit code 0, no message."""
 
@@ -151,8 +200,10 @@ class ProcessTests(unittest.TestCase):
     def test_answer(self):
         result = self.run_hook(json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "Draft the tickets"}).encode())
         output = json.loads(result.stdout)["hookSpecificOutput"]
+        # On an agent host the Git identity names it; elsewhere the prompt's words do.
+        name = session_title.agent_name() or "Draft the tickets"
         self.assertEqual(output, {"hookEventName": "UserPromptSubmit",
-                                  "sessionTitle": f"{session_title.host_name()} · Draft the tickets"})
+                                  "sessionTitle": f"{session_title.host_name()} · {name}"})
         self.assertEqual((result.returncode, result.stderr), (0, b""))
 
     def test_odd_input_is_silent(self):

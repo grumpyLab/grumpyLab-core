@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Time-limited sudo for agent-rw: grant it, revoke it, or report when it ends.
 
-  agent-access-sudo grant  --hosts 'HOST ...' --hours N [--operator NAME] [--dry-run]
-  agent-access-sudo revoke --hosts 'HOST ...' [--operator NAME] [--dry-run]
+  agent-access-sudo grant  --hosts 'HOST ...' --hours N [--operator NAME] [--via JUMP] [--dry-run]
+  agent-access-sudo revoke --hosts 'HOST ...' [--operator NAME] [--via JUMP] [--dry-run]
   agent-access-sudo report [--hosts 'HOST ...']
 
 grant and revoke are Tier 3 (docs/technical-specification.md#elevated-access):
@@ -20,6 +20,14 @@ agent credential, so it works when every agent grant has lapsed:
 
 A password is asked for by ssh or sudo on the terminal; without a terminal only
 keys and passwordless sudo work.
+
+With --via JUMP (one of the jump hosts) the Proxmox nodes are reached through it:
+one login to the jump host as the operator, one sudo, and from there root's own
+SSH to each node, with BatchMode and StrictHostKeyChecking=yes against the jump
+host root's known hosts, so a node whose key isn't there already is refused. That
+is the path the jump host's root has anyway; it adds no trust. The jump host
+itself, if named, is granted in the same session. Without --via, or when the jump
+host is down, each node is reached directly, as before.
 
 report is a Tier 1 read as agent-ro (docs/technical-specification.md#tier-1-catalog).
 
@@ -75,6 +83,27 @@ REPORT_COMMAND = (
     f"elif [ -e {SUDOERS_FILE} ]; then echo Sudoers=present; else echo Sudoers=absent; fi"
 )
 EXPIRES = re.compile(r"expires: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[^'\"\r\n]*)")
+
+# Runs as root on the jump host for --via: the grant script on the jump host
+# itself if it is named, then on each node over root's own SSH, which must
+# already trust the node's key. One marker line per host carries its exit code.
+RELAY_SCRIPT = r'''
+self=$1; script=$2; shift 2
+hosts=()
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do hosts+=("$1"); shift; done
+shift
+command=$(printf '%q ' bash -c "$script" agent-access-sudo-grant.sh "$@")
+for host in "${hosts[@]}"; do
+  if [ "$host" = "$self" ]; then
+    bash -c "$script" agent-access-sudo-grant.sh "$@" </dev/null
+  else
+    ssh -n -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=15 \
+      -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes "root@$host" "$command"
+  fi
+  echo "== relay: $host exit $?"
+done
+'''
+RELAY_MARK = re.compile(r"^== relay: (\S+) exit (\d+)\r?$", re.MULTILINE)
 
 
 class UsageError(ValueError):
@@ -173,6 +202,28 @@ def pinned_hosts(path: Path | None = None) -> set[str]:
 
 def ssh_argv(host: Host, script: str, script_args: list[str], operator: str | None, terminal: bool) -> list[str]:
     """The ssh command that runs the grant script as root on one host."""
+    return ssh_to(host, ["bash", "-c", script, GRANT_SCRIPT.name, *script_args], operator, terminal)
+
+
+def relay_argv(via: Host, hosts: list[Host], script: str, script_args: list[str], operator: str | None,
+               terminal: bool) -> list[str]:
+    """The one ssh command that grants on the given hosts through the jump host via."""
+    command = ["bash", "-c", RELAY_SCRIPT, "relay", via.fqdn, script, *(host.fqdn for host in hosts),
+               "--", *script_args]
+    return ssh_to(via, command, operator, terminal)
+
+
+def relay_results(output: str, hosts: list[Host]) -> dict[str, tuple[int, str]]:
+    """Each relayed host's exit code and output, from the relay's marker lines."""
+    results, start = {}, 0
+    for mark in RELAY_MARK.finditer(output):
+        results[mark[1]] = (int(mark[2]), output[start:mark.start()])
+        start = mark.end()
+    return {host.fqdn: results[host.fqdn] for host in hosts if host.fqdn in results}
+
+
+def ssh_to(host: Host, command: list[str], operator: str | None, terminal: bool) -> list[str]:
+    """ssh to one host that runs command as root: directly, or with sudo as the operator."""
     # The operator's own ~/.ssh/config still supplies the key and login name, but
     # cannot change the address, the trusted host keys, or reuse a connection.
     options = [f"HostName={host.fqdn}", f"HostKeyAlias={host.fqdn}", "StrictHostKeyChecking=yes",
@@ -183,7 +234,6 @@ def ssh_argv(host: Host, script: str, script_args: list[str], operator: str | No
         options.append("BatchMode=yes")
     # The script travels as an argument, so standard input stays the terminal
     # for a sudo password. It holds no secrets.
-    command = ["bash", "-c", script, GRANT_SCRIPT.name, *script_args]
     if host.login == OPERATOR_SUDO:
         command = ["sudo", *([] if terminal else ["-n"]), *command]
         login = f"{operator}@{host.fqdn}" if operator else host.fqdn
@@ -241,7 +291,9 @@ def hand_to_toolbox(action: str, hosts: list[Host], args: argparse.Namespace) ->
 def change(action: str, hosts: list[Host], script_args: list[str], args: argparse.Namespace) -> int:
     in_toolbox = os.environ.get("GRUMPYLAB_TOOLBOX") == "1"
     operator = args.operator
+    via = resolve_via(args.via)
     by_ssh = [host for host in hosts if host.login != ANSIBLE]
+    relayed = [host for host in by_ssh if via and (host.login == ROOT_LOGIN or host == via)]
     by_ansible = [host for host in hosts if host.login == ANSIBLE]
     if in_toolbox and by_ssh:
         raise UsageError(f"run {action} for {', '.join(h.name for h in by_ssh)} on the operator's machine, "
@@ -250,7 +302,7 @@ def change(action: str, hosts: list[Host], script_args: list[str], args: argpars
         raise UsageError(f"invalid operator login {operator!r}")
     if operator and operator.startswith("agent-"):
         raise UsageError("use the operator's own login, not an agent account")
-    unpinned = [host.fqdn for host in hosts if host.fqdn not in pinned_hosts()]
+    unpinned = [host.fqdn for host in hosts + ([via] if relayed else []) if host.fqdn not in pinned_hosts()]
     if unpinned:
         raise UsageError(f"no pinned host key for {', '.join(unpinned)} in {KNOWN_HOSTS}")
     key_file = ""
@@ -270,7 +322,22 @@ def change(action: str, hosts: list[Host], script_args: list[str], args: argpars
     ansible_env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True"}
     results: dict[str, str] = {}
     failed = False
-    for host in by_ssh + (by_ansible if in_toolbox else []):
+    done = "dry run, nothing changed" if "--dry-run" in script_args else "revoked" if action == "revoke" else "granted"
+    if relayed:
+        print(f"== {via.fqdn}: {action} {' '.join(script_args)} on {', '.join(h.name for h in relayed)}, "
+              "one login", flush=True)
+        status, output = run_teed(relay_argv(via, relayed, script, script_args, operator, terminal), ssh_env)
+        each = relay_results(output, relayed)
+        for host in relayed:
+            code, text = each.get(host.fqdn, (status or 255, ""))
+            if code != 0 or host.fqdn not in each:
+                failed = True
+                reason = f"exit {code}" if host.fqdn in each else f"not reached through {via.name}, exit {status}"
+                results[host.fqdn] = f"FAILED ({reason}); check this host before relying on it"
+                continue
+            expires = EXPIRES.search(text)
+            results[host.fqdn] = f"{done}{f', until {expires[1]}' if expires else ''}"
+    for host in [h for h in by_ssh if h not in relayed] + (by_ansible if in_toolbox else []):
         print(f"== {host.fqdn}: {action} {' '.join(script_args)}", flush=True)
         if host.login == ANSIBLE:
             status, output = run_teed(playbook_argv(host, script_args, key_file), ansible_env)
@@ -281,7 +348,6 @@ def change(action: str, hosts: list[Host], script_args: list[str], args: argpars
             results[host.fqdn] = f"FAILED (exit {status}); check this host before relying on it"
             continue
         expires = EXPIRES.search(output)
-        done = "dry run, nothing changed" if "--dry-run" in script_args else "revoked" if action == "revoke" else "granted"
         results[host.fqdn] = f"{done}{f', until {expires[1]}' if expires else ''}"
     if results:
         print("\nSummary")
@@ -290,6 +356,16 @@ def change(action: str, hosts: list[Host], script_args: list[str], args: argpars
     if by_ansible and not in_toolbox:
         failed = hand_to_toolbox(action, by_ansible, args) != 0 or failed
     return 1 if failed else 0
+
+
+def resolve_via(name: str | None) -> Host | None:
+    """The jump host named by --via, or nothing."""
+    if not name:
+        return None
+    host = next((h for h in known_hosts().values() if name in (h.name, h.fqdn)), None)
+    if host is None or host.login != OPERATOR_SUDO:
+        raise UsageError(f"--via takes a jump host, not {name!r}")
+    return host
 
 
 def describe(output: str) -> str:
@@ -353,6 +429,7 @@ def main(argv: list[str]) -> int:
             command.add_argument("--hours", default="", help=f"1-{MAX_HOURS}; there is no default")
         if action != "report":
             command.add_argument("--operator", help="login on the jump host (default: ssh's own choice)")
+            command.add_argument("--via", help="reach the Proxmox nodes through this jump host, with one login")
             command.add_argument("--dry-run", action="store_true",
                                  help="log in and check, but change nothing")
     args = parser.parse_args(argv)

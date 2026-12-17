@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """Check mode on a host that does not have the packages yet: the roles' own
 conditions, run in real plays against localhost. Only the modules that would
 change the host are replaced."""

@@ -4,7 +4,7 @@
 # Roles: agent-ro (Tier 1, never sudo) and agent-rw (Tiers 2-3, time-boxed
 # sudo). Run once per account. Creates a local account whose UID/GID match its LDAP placeholder, with its
 # home under /local/home (never an NFS home), installs the agent's public key
-# restricted to the agent's source address, and for rw optionally grants time-boxed
+# in a root-owned file, restricted to the agent's source address, and for rw optionally grants time-boxed
 # passwordless sudo that removes itself, even across reboots.
 #
 # Run as root on the jump host; --dry-run prints every change without making it.
@@ -29,6 +29,9 @@ SUDO_HOURS=0
 SKIP_LDAP_CHECK=0
 ACTION="setup"
 DRY_RUN=0
+# Root-owned keys, one file per account; the same path as the agent_access role.
+ROOT_KEYS_DIR="/etc/ssh/authorized_keys.d"
+SSHD_CONFIG="/etc/ssh/sshd_config"
 
 usage() {
   cat <<EOF
@@ -56,8 +59,10 @@ Setup options:
 
 Revocation:
   --revoke-sudo            Remove the sudo grant and its expiry timer now
-  --disable                Remove sudo and authorized_keys, set a nologin shell;
-                           the account and its UID stay reserved
+  --disable                Remove sudo, expire the account, set a nologin shell and
+                           remove its keys; the account and its UID stay
+                           reserved (to enable it again: usermod --expiredate '' --shell
+                           /bin/bash, then setup)
 EOF
 }
 
@@ -87,6 +92,24 @@ put_file() {
   chown "$owner:$group" "$tmp"
   chmod "$mode" "$tmp"
   mv -f "$tmp" "$path"
+}
+
+# Run a command as the agent account. Writes inside its home go through this, so
+# that a symlink the account planted there leads nowhere it couldn't write itself.
+as_agent() {
+  setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --clear-groups -- "$@"
+}
+
+# Refuse a home or .ssh that the account could have pointed elsewhere: root
+# never writes through it, and an operator looks before anything changes.
+check_agent_home() {
+  local path
+  for path in "$HOME_DIR" "$HOME_DIR/.ssh"; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    [[ ! -L "$path" ]] || die "$path is a symlink; nothing was changed. Look at it and replace it with a directory by hand."
+    [[ -d "$path" ]] || die "$path is not a directory; nothing was changed."
+    [[ "$(stat -c %u "$path")" == "$AGENT_UID" ]] || die "$path is not owned by UID $AGENT_UID; nothing was changed."
+  done
 }
 
 # Append LINE to an account database through vipw/vigr so the shadow-utils
@@ -143,6 +166,7 @@ validate_common() {
   [[ -n "$AGENT_USER" ]] || AGENT_USER="agent-${AGENT_ROLE}"
   [[ "$AGENT_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid --user: $AGENT_USER"
   SUDOERS_FILE="/etc/sudoers.d/90-grumpylab-${AGENT_USER}"
+  SSHD_DROPIN="/etc/ssh/sshd_config.d/10-grumpylab-agent-${AGENT_USER}.conf"
   EXPIRY_UNIT="grumpylab-${AGENT_USER}-sudo-expiry"
 }
 
@@ -269,24 +293,53 @@ setup_home_and_key() {
   local options=() prefix
   run install -d -m 0755 -o root -g root "$HOME_BASE"
   if [[ ! -d "$HOME_DIR" ]]; then
-    run install -d -m 0750 -o "$AGENT_UID" -g "$AGENT_GID" "$HOME_DIR"
-    if [[ -d /etc/skel ]]; then
-      run cp -a /etc/skel/. "$HOME_DIR/"
-      run chown -R "$AGENT_UID:$AGENT_GID" "$HOME_DIR"
-      # Copying skel/. also copies its directory mode; restore 0750.
-      run chmod 0750 "$HOME_DIR"
-    fi
+    # Root fills the new home while root still owns it; the account gets it afterwards.
+    run install -d -m 0700 -o root -g root "$HOME_DIR"
+    [[ ! -d /etc/skel ]] || run cp -a /etc/skel/. "$HOME_DIR/"
+    run chown -R "$AGENT_UID:$AGENT_GID" "$HOME_DIR"
+    # Copying skel/. also copies its directory mode; set 0750.
+    run chmod 0750 "$HOME_DIR"
   fi
-  run install -d -m 0700 -o "$AGENT_UID" -g "$AGENT_GID" "$HOME_DIR/.ssh"
+  check_agent_home
 
   ((NO_SOURCE_RESTRICTION)) || options+=("from=\"${SOURCE_CIDR}\"")
   [[ -z "$KEY_EXPIRY" ]] || options+=("expiry-time=\"${KEY_EXPIRY}\"")
   options+=(no-agent-forwarding no-X11-forwarding)
   prefix="$(IFS=,; printf '%s' "${options[*]}") "
-  put_file "$HOME_DIR/.ssh/authorized_keys" 0600 "$AGENT_UID" "$AGENT_GID" \
-    "# ${MANAGED_MARKER}; replaced on each run
+  install_root_keys "# ${MANAGED_MARKER}; replaced on each run
 $(printf '%s\n' "${PUBKEYS[@]/#/$prefix}")"
   log "installed $(ssh-keygen -lf "$PUBKEY_FILE" | awk '{print $2}' | paste -sd ' ' -)"
+}
+
+# The keys and their options live in a root-owned file that sshd reads for this
+# account alone, so the account can change neither (config-private#378). The key
+# file comes first and the drop-in that points sshd at it second, checked with
+# sshd -t before the reload, so no login is lost on the switch. An earlier
+# ~/.ssh/authorized_keys stays where it is, unread; removing the drop-in and
+# reloading sshd goes back to it.
+install_root_keys() {
+  local content="$1"
+  local previous=""
+  grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" \
+    || die "$SSHD_CONFIG does not include /etc/ssh/sshd_config.d/*.conf; nothing was changed"
+  [[ ! -L "$ROOT_KEYS_DIR" ]] || die "$ROOT_KEYS_DIR is a symlink; nothing was changed"
+  run install -d -m 0755 -o root -g root "$ROOT_KEYS_DIR"
+  put_file "$ROOT_KEYS_DIR/$AGENT_USER" 0644 root root "$content"
+  [[ ! -f "$SSHD_DROPIN" ]] || previous="$(cat "$SSHD_DROPIN")"
+  put_file "$SSHD_DROPIN" 0644 root root "# ${MANAGED_MARKER}
+Match User ${AGENT_USER}
+    AuthorizedKeysFile ${ROOT_KEYS_DIR}/%u"
+  ((DRY_RUN)) && return
+  if ! sshd -t; then
+    if [[ -n "$previous" ]]; then
+      put_file "$SSHD_DROPIN" 0644 root root "$previous"
+    else
+      rm -f "$SSHD_DROPIN"
+    fi
+    die "sshd -t refused the configuration; $SSHD_DROPIN is as it was and sshd was not reloaded"
+  fi
+  systemctl reload ssh 2>/dev/null || systemctl reload sshd
+  log "sshd reads ${AGENT_USER}'s keys from $ROOT_KEYS_DIR/$AGENT_USER only"
 }
 
 revoke_sudo() {
@@ -295,6 +348,26 @@ revoke_sudo() {
   run systemctl daemon-reload || true
   run rm -f "$SUDOERS_FILE"
   log "sudo grant for $AGENT_USER removed"
+}
+
+disable_account() {
+  local entry
+  entry="$(files_passwd "$AGENT_USER")"
+  [[ -n "$entry" ]] || die "no local account $AGENT_USER"
+  IFS=: read -r _ _ AGENT_UID AGENT_GID _ HOME_DIR _ <<<"$entry"
+  # Lock the account first, whatever its home looks like, so nothing the account
+  # placed there can stop it: an expired account logs in with no key, and a
+  # nologin shell runs nothing.
+  run usermod --expiredate 1 --shell /usr/sbin/nologin "$AGENT_USER"
+  # The root-owned key file goes; the drop-in stays, so an old file in the home
+  # is not read again.
+  run rm -f "$ROOT_KEYS_DIR/$AGENT_USER"
+  if (check_agent_home); then
+    run as_agent rm -f "$HOME_DIR/.ssh/authorized_keys"
+  else
+    warn "$HOME_DIR/.ssh/authorized_keys was left in place (see above); sshd doesn't read it and the account is locked"
+  fi
+  log "$AGENT_USER disabled; account and UID remain reserved"
 }
 
 grant_sudo() {
@@ -372,11 +445,7 @@ main() {
       ;;
     disable)
       revoke_sudo
-      home="$(files_passwd "$AGENT_USER" | cut -d: -f6)"
-      [[ -n "$home" ]] || die "no local account $AGENT_USER"
-      run rm -f "$home/.ssh/authorized_keys"
-      run usermod -s /usr/sbin/nologin "$AGENT_USER"
-      log "$AGENT_USER disabled; account and UID remain reserved"
+      disable_account
       ;;
     setup)
       validate_setup
@@ -396,4 +465,8 @@ main() {
   esac
 }
 
-main "$@"
+# Sourced by the tests for its functions; run, it does the work. Piped to
+# `bash -s` (as the runbook does over ssh) there is no BASH_SOURCE, so $0 stands in.
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
+  main "$@"
+fi

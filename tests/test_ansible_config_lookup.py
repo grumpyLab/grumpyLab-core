@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """Playbooks and roles find their configuration through one lookup.
 
 The grumpylab_path lookup and the grumpylab_config inventory plugin in

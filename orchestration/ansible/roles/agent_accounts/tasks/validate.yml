@@ -11,7 +11,7 @@
     cmd: |
       id -u {{ agent_accounts_item.user }}
       id -nG {{ agent_accounts_item.user }}
-      cut -d' ' -f2- {{ agent_accounts_shared.agent_access_home_base }}/{{ agent_accounts_item.user }}/.ssh/authorized_keys
+      cut -d' ' -f2- /etc/ssh/authorized_keys.d/{{ agent_accounts_item.user }}
   loop: "{{ agent_accounts_list }}"
   loop_control:
     loop_var: agent_accounts_item
@@ -27,6 +27,26 @@
     fail_msg: "{{ item.agent_accounts_item.user }} differs from the repository; converge the host again."
     quiet: true
   loop: "{{ agent_accounts_found.results }}"
+  loop_control:
+    label: "{{ item.agent_accounts_item.user }}"
+
+# The file alone says nothing about sshd: check the setting sshd takes for each account.
+- name: Read which keys file sshd uses for each account
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T, -C, "user={{ agent_accounts_item.user }},host=check.invalid,addr=127.0.0.1"]
+  loop: "{{ agent_accounts_list }}"
+  loop_control:
+    loop_var: agent_accounts_item
+    label: "{{ agent_accounts_item.user }}"
+  register: agent_accounts_sshd
+  changed_when: false
+
+- name: Assert that sshd reads each account's keys only from the root-owned file
+  ansible.builtin.assert:
+    that: "'authorizedkeysfile /etc/ssh/authorized_keys.d/%u' in item.stdout_lines"
+    fail_msg: "sshd doesn't read {{ item.agent_accounts_item.user }}'s keys from /etc/ssh/authorized_keys.d; converge the host again."
+    quiet: true
+  loop: "{{ agent_accounts_sshd.results }}"
   loop_control:
     label: "{{ item.agent_accounts_item.user }}"
 

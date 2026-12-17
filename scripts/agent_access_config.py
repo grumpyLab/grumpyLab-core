@@ -106,7 +106,30 @@ def jump_addresses(access: dict, hosts: list[str]) -> dict[str, str]:
     return {name: str(address) for name, address in addresses.items()}
 
 
-USAGE = "usage: agent_access_config.py jump-host | jump-address | node-addresses"
+def jump_host_sources(access: dict, account: str) -> list[str]:
+    """Where the jump host accepts the account's key from (agent_access_jump_host_sources).
+
+    Each entry is an address or network with its prefix, as sshd's from= takes it.
+    """
+    import ipaddress
+
+    sources = access.get("agent_access_jump_host_sources") or {}
+    if not isinstance(sources, dict):
+        raise ValueError("agent_access_jump_host_sources must map account names to lists of networks")
+    networks = sources.get(account)
+    if not isinstance(networks, list) or not networks:
+        raise ValueError(f"agent_access_jump_host_sources has no list for {account}")
+    for network in networks:
+        if "/" not in network:
+            raise ValueError(f"agent_access_jump_host_sources: {account}: {network!r} needs a prefix, such as /32")
+        try:
+            ipaddress.ip_network(network)
+        except ValueError:
+            raise ValueError(f"agent_access_jump_host_sources: {account}: {network!r} is not a network") from None
+    return networks
+
+
+USAGE = "usage: agent_access_config.py jump-host | jump-address | node-addresses | jump-sources ACCOUNT"
 
 
 def main(argv: list[str]) -> int:
@@ -115,12 +138,14 @@ def main(argv: list[str]) -> int:
       jump-host        the first agent jump host
       jump-address     that jump host's address (agent_access_jump_addresses)
       node-addresses   every standalone Proxmox node's ansible_endpoint, space separated
+      jump-sources ACCOUNT  where the jump host accepts ACCOUNT's key from, comma separated
     """
     import sys
 
     from checkout_paths import path
 
-    if len(argv) != 1 or argv[0] not in ("jump-host", "jump-address", "node-addresses"):
+    if not ((len(argv) == 1 and argv[0] in ("jump-host", "jump-address", "node-addresses"))
+            or (len(argv) == 2 and argv[0] == "jump-sources")):
         print(USAGE, file=sys.stderr)
         return 2
     try:
@@ -138,6 +163,9 @@ def main(argv: list[str]) -> int:
             print(" ".join(addresses))
             return 0
         access = read_mappings(path("metadata/config/private/agent-access.yaml").read_text())
+        if argv[0] == "jump-sources":
+            print(",".join(jump_host_sources(access, argv[1])))
+            return 0
         hosts = jump_hosts(access)
         if argv[0] == "jump-host":
             print(hosts[0])

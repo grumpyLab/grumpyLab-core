@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """The play check of Templar-rendered test expressions (tests/ansible_play.py, core#99)."""
 
 from pathlib import Path

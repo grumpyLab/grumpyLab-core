@@ -96,27 +96,31 @@ def _run(cases: list[tuple[dict, object]]) -> list[tuple[bool, object]]:
         hosts[name] = {**variables, "ansible_connection": "local", "render_case": number, "render_facts": facts}
     with tempfile.TemporaryDirectory(prefix="ansible-render-") as tmp:
         folder = Path(tmp)
-        tasks = [{"name": "Facts", "render_facts": {"facts": "{{ render_facts }}"}}]
+        # One play per case, limited to its own host: a case's tasks never run, even as
+        # skipped, on the other hosts, so the run grows with the number of cases, not its square.
+        facts = {"name": "Facts", "render_facts": {"facts": "{{ render_facts }}"}}
+        give_back = {"name": "Return", "ansible.builtin.copy": {
+            "content": "{{ {'ok': rendered_value is defined, 'value': rendered_value | default(None), "
+                       "'error': (lookup('ansible.builtin.vars', 'render_' ~ render_case).msg | default(''))}"
+                       " | to_json }}",
+            "dest": f"{folder}/{{{{ render_case }}}}.json", "mode": "0600"}}
+        plays = []
         for number, (_, expression) in enumerate(cases):
             if isinstance(expression, Condition):
                 # True when the condition holds; false only when it was evaluated and didn't, so an
                 # error still leaves no value and reports its message.
-                tasks += [{"name": f"Condition case {number}", "ansible.builtin.set_fact": {"rendered_value": True},
-                           "when": f"render_case == {number} and ({expression})", "ignore_errors": True,
-                           "register": f"render_{number}"},
-                          {"name": f"Condition case {number} is false", "ansible.builtin.set_fact": {"rendered_value": False},
-                           "when": f"render_case == {number} and render_{number} is skipped"}]
+                tasks = [{"name": f"Condition case {number}", "ansible.builtin.set_fact": {"rendered_value": True},
+                          "when": f"({expression})", "ignore_errors": True, "register": f"render_{number}"},
+                         {"name": f"Condition case {number} is false", "ansible.builtin.set_fact": {"rendered_value": False},
+                          "when": f"render_{number} is skipped"}]
             else:
-                tasks.append({"name": f"Render case {number}", "ansible.builtin.set_fact": {"rendered_value": expression},
-                              "when": f"render_case == {number}", "ignore_errors": True, "register": f"render_{number}"})
-        tasks.append({"name": "Return", "ansible.builtin.copy": {
-            "content": "{{ {'ok': rendered_value is defined, 'value': rendered_value | default(None), "
-                       "'error': (lookup('ansible.builtin.vars', 'render_' ~ render_case).msg | default(''))}"
-                       " | to_json }}",
-            "dest": f"{folder}/{{{{ render_case }}}}.json", "mode": "0600"}})
+                tasks = [{"name": f"Render case {number}", "ansible.builtin.set_fact": {"rendered_value": expression},
+                          "ignore_errors": True, "register": f"render_{number}"}]
+            plays.append({"name": f"Case {number}", "hosts": names[number], "gather_facts": False,
+                          "tasks": [facts, *tasks, give_back]})
         (folder / "library").mkdir()
         (folder / "library/render_facts.py").write_text(FACTS_MODULE)
-        (folder / "play.yml").write_text(json.dumps([{"hosts": "all", "gather_facts": False, "tasks": tasks}]))
+        (folder / "play.yml").write_text(json.dumps(plays))
         (folder / "inventory.json").write_text(json.dumps({"all": {"hosts": hosts, "children": groups}}))
         (folder / "ansible.cfg").write_text("[defaults]\nretry_files_enabled = False\n")
         run = subprocess.run(

@@ -1,6 +1,6 @@
 # Naming Standards
 
-**Kind:** specification (in review)  
+**Kind:** specification  
 **Audience:** Agents, and people who read the rules  
 **Last updated:** 2026-12-15  
 **Status:** Accepted  
@@ -9,14 +9,14 @@
 
 ## Directory names
 
-- Prefer fully spelled-out directory names where readability improves navigation.
-- Use `metadata/` instead of shortened forms like `meta/`.
-- Use `virtual-machines/` instead of abbreviated directory names when practical.
-- Keep filenames descriptive and aligned to the system they document.
+- Directory names **SHOULD** be spelled out where that makes navigation easier.
+- The metadata directory **MUST** be `metadata/`, not a shortened form like `meta/`.
+- The VM directory **SHOULD** be `virtual-machines/`, not an abbreviation.
+- File names **SHOULD** be descriptive and match the system they document.
 
 ## Repository names
 
-The platform's repositories are `grumpyLab-core`, `grumpyLab-config-public` and `grumpyLab-config-private`. A shareable component gets a repository of its own named `grumpyLab-<kind>-<name>`; a name without a kind is part of the platform.
+The platform's repositories are `grumpyLab-core`, `grumpyLab-config-public` and `grumpyLab-config-private`. A shareable component's repository **MUST** be named `grumpyLab-<kind>-<name>`; a name without a kind is part of the platform.
 
 | Kind | For | Example |
 |---|---|---|
@@ -25,16 +25,16 @@ The platform's repositories are `grumpyLab-core`, `grumpyLab-config-public` and 
 | `terraform` | Terraform modules | — |
 | `tool` | Standalone programs | — |
 
-- `<name>` is exactly what people install, so `cert_get_put` keeps its underscores and an image is named as it is pulled.
-- `<kind>` says what people install, not everything the component uses inside. A collection that runs other projects' images and publishes none is `ansible`; an image of its own gets its own `container` repository. If one product ships both, it is named after the part people start with.
+- `<name>` **MUST** be exactly what people install, so `cert_get_put` keeps its underscores and an image is named as it is pulled.
+- `<kind>` **MUST** say what people install, not everything the component uses inside. A collection that runs other projects' images and publishes none is `ansible`; an image of its own gets its own `container` repository. If one product ships both, it **MUST** be named after the part people start with.
 - Exception: a module in Terraform's public registry, which requires a name that starts with `terraform-`.
-- Exception: `.github-private`, whose name GitHub fixes. It holds only the start page for the organization's members, stays private, and gets no code or tickets.
+- Exception: `.github-private`, whose name GitHub fixes. It holds only the start page for the organization's members, **MUST** stay private, and **MUST NOT** get code or tickets.
 
 ## DNS safety rule
 
-Do **not** rename existing DNS hostnames, records, aliases, or FQDNs during repository cleanups.
+Existing DNS host names, records, aliases and FQDNs **MUST NOT** be renamed during repository cleanups.
 
-Examples that must remain unchanged include, with the [example lab](../../docs/example-lab.yaml)'s names:
+Examples that **MUST** remain unchanged include, with the [example lab](../../docs/example-lab.yaml)'s names:
 
 - the hypervisor nodes (`node01`, `node02`, `node03`)
 - the storage appliance (`nas01`)

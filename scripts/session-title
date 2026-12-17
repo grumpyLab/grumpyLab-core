@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Claude Code hook on the agent hosts: name a session `<host> · <current work>`.
+"""Claude Code hook on the agent hosts: name a session `<host> · <agent>`.
 
 Runs on SessionStart and UserPromptSubmit, from the managed settings:
 
-- no title yet: `<host> · Ready` at the start, then a few words of the first prompt
-  that says something;
-- a title that someone gave: kept, with the host put in front if it is missing.
+- no title yet: `<host> · <agent>`, the agent's name from the host's Git identity
+  (`user.name` in /etc/gitconfig, which the agent_host role writes);
+- without that identity, as before: `<host> · Ready` at the start, then a few words
+  of the first prompt that says something;
+- a title that someone gave: kept, with the host put in front unless it already
+  starts or ends with it.
 
-It reads its input and the machine's name, and nothing else. It never holds up a
+It reads its input, the machine's name and /etc/gitconfig, and nothing else. It never holds up a
 session: whatever goes wrong, it prints nothing and exits 0. Claude Code shows a
 title with the same effect as /rename, so the title this hook gives comes back as
 `session_title`, and only READY is ever replaced.
@@ -53,11 +56,33 @@ SECRET_VALUE = re.compile(
     r"|://[^\s/@]+@"                              # credentials in a URL
 )
 ISSUE = re.compile(r"[\w./-]*#[0-9]+\W*")
+GITCONFIG = "/etc/gitconfig"
+AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 
 
 def host_name() -> str:
     name = os.uname().nodename.split(".")[0]
     return name if re.fullmatch(r"[A-Za-z0-9-]{1,40}", name) else ""
+
+
+def agent_name(path: str = GITCONFIG) -> str:
+    """`user.name` from the host's Git configuration, or nothing if it is missing or odd."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            text = file.read(65536)
+    except (OSError, UnicodeError):
+        return ""
+    section = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.strip("[]").strip().lower()
+        elif section == "user":
+            match = re.fullmatch(r"name\s*=\s*(.*?)\s*", line)
+            if match:
+                name = match[1].strip('"')
+                return name if AGENT_NAME.fullmatch(name) else ""
+    return ""
 
 
 def clean(text: str) -> str:
@@ -149,7 +174,7 @@ def subject(prompt: str) -> str:
     return ""
 
 
-def new_title(data: dict, host: str) -> str:
+def new_title(data: dict, host: str, agent: str = "") -> str:
     """The title to set, or nothing to leave the session as it is."""
     event = data.get("hook_event_name")
     if event == "SessionStart":
@@ -162,15 +187,21 @@ def new_title(data: dict, host: str) -> str:
         return ""
 
     ready = f"{host}{SEPARATOR}{READY}"
+    default = f"{host}{SEPARATOR}{agent}" if agent else ""
     current = data.get("session_title") or ""
     if not isinstance(current, str):
         return ""
-    if current and current != ready:
-        if re.match(rf"{re.escape(host)}(?![A-Za-z0-9])", current, re.IGNORECASE):
+    if current and current not in (ready, default):
+        # A name that already starts or ends with the host doesn't get it twice.
+        if (re.match(rf"{re.escape(host)}(?![A-Za-z0-9])", current, re.IGNORECASE)
+                or re.search(rf"(?<![A-Za-z0-9]){re.escape(host)}\s*$", current, re.IGNORECASE)):
             return ""
         if len(current) > MAX_GIVEN_TITLE or any(unicodedata.category(c) in ("Cc", "Cs") for c in current):
             return ""
         return f"{host}{SEPARATOR}{current}"
+
+    if default:
+        return "" if current == default else default
 
     words = ""
     if event == "UserPromptSubmit" and isinstance(data.get("prompt"), str):
@@ -182,7 +213,7 @@ def new_title(data: dict, host: str) -> str:
 
 def main() -> None:
     data = json.loads(sys.stdin.buffer.read())
-    title = new_title(data, host_name())
+    title = new_title(data, host_name(), agent_name())
     if title:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": data["hook_event_name"], "sessionTitle": title}}), flush=True)

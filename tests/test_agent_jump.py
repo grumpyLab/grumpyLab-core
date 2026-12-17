@@ -62,6 +62,35 @@ class SettingTests(unittest.TestCase):
         self.assertEqual(setting(text), expected)
 
 
+class JumpHostSourceTests(unittest.TestCase):
+    """Where the jump host accepts each account's key from (config-private#378)."""
+
+    def sources(self, text, account="agent-rw"):
+        return agent_access_config.jump_host_sources(agent_access_config.read_mappings(text), account)
+
+    def test_a_flow_list_per_account_is_read(self):
+        text = "agent_access_jump_host_sources:\n  agent-ro: [192.0.2.10/32]\n  agent-rw: [192.0.2.10/32, 198.51.100.0/24]\n"
+        self.assertEqual(self.sources(text), ["192.0.2.10/32", "198.51.100.0/24"])
+        self.assertEqual(self.sources(text, "agent-ro"), ["192.0.2.10/32"])
+
+    def test_a_missing_account_or_a_bad_network_is_refused(self):
+        for text, message in (("agent_access_jump_host_sources:\n  agent-ro: [192.0.2.10/32]\n", "no list for agent-rw"),
+                              ("agent_access_jump_host_sources:\n  agent-rw: [192.0.2.10]\n", "needs a prefix"),
+                              ("agent_access_jump_host_sources:\n  agent-rw: [192.0.2.300/32]\n", "is not a network"),
+                              ("agent_access_jump_host_sources:\n  agent-rw: [192.0.2.1/24]\n", "is not a network")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                self.sources(text)
+
+    def test_the_real_setting_names_both_accounts(self):
+        access = agent_access_config.read_mappings(
+            configuration.path("metadata/config/private/agent-access.yaml").read_text())
+        if "agent_access_jump_host_sources" not in access:
+            self.skipTest("this configuration has no jump host sources")
+        for account in ("agent-ro", "agent-rw"):
+            with self.subTest(account=account):
+                self.assertTrue(agent_access_config.jump_host_sources(access, account))
+
+
 class ValidateTests(unittest.TestCase):
     """make config-validate refuses a list that would break every connection."""
 

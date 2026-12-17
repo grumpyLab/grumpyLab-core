@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-14  
+**Last updated:** 2026-12-15  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -23,12 +23,12 @@ Names and addresses here are those of the invented [example lab](./example-lab.y
 
 Private infrastructure uses **LDAP-backed** identity patterns, implemented with `OpenLDAP` on the foundation VMs (ADR-009 in the [architecture specification](./architecture-specification.md#architectural-decision-summary)). Public services instead use provider-native identity, service accounts, API keys, or scoped tokens.
 
-Implementation expectations:
+The implementation:
 
-- public auth flows must remain independent from private LDAP availability
-- least privilege applies to both human and machine identities
-- MFA should be enabled where the provider or service supports it
-- break-glass access must be documented and tightly controlled
+- **MUST** keep public authentication flows independent from private LDAP availability;
+- **MUST** apply least privilege to both human and machine identities;
+- **MUST** enable MFA where the provider or service supports it;
+- **MUST** document break-glass access and keep it tightly controlled.
 
 ### Logins on hosts
 
@@ -108,7 +108,7 @@ Three different accounts are called `agent`: the two above, and `agent@pve` belo
 | Directory administrator, `cn=admin` | Changes to the directory |
 | Directory reader, `cn=directory-reader` | `make ldap-ids-plan`; replication between the directory servers; [never on a client](#the-directory-ldap) |
 | Directory bind account, `cn=service-bind` | Lookups by every client ([rules](#the-directory-ldap)); no write access, no password hashes |
-| Bitwarden machine accounts | Adding and reading secrets, each limited to the projects it needs |
+| Bitwarden machine accounts | Adding and reading secrets, each limited to the projects it needs: `grumpylab-bootstrap` (the operator's workstation, read and write on `grumpyLab-main` and `grumpyLab-agents`) and `grumpylab-agents-read` (the agent hosts, read-only on `grumpyLab-agents`) |
 | Cloudflare token | Public DNS and certificates |
 | OPNsense API user, read-only | Firewall checks |
 | GitHub Apps, one per agent | Repository work of each agent, the coordinator included, each with its own App and key: tokens of at most one hour, no workflow files, no administration ([rules](#github-apps)) |
@@ -180,7 +180,7 @@ An index of existing rules; the linked text is the rule. These standing approval
 | Creating a private repository in the organization, for a ticket | The operator, per repository | [Creating a repository](./ai-pdlc-specification.md#creating-a-repository) |
 | Changing an agent guardrail | The operator only | [AI-PDLC gates](./ai-pdlc-specification.md#in-the-loop) |
 | Changing how a secret is sourced or injected | The operator, in a decision record | [Secrets Manager integration](#secrets-manager-integration) |
-| Adding a key to the agents project | The operator, in a decision record | [Secrets Manager integration](#secrets-manager-integration) |
+| Adding a key to the agents project (`grumpyLab-agents`) | The operator, in a decision record | [Secrets Manager integration](#secrets-manager-integration) |
 | Creating a Bitwarden machine account | The operator | [Bootstrap push](../secrets/README.md#bootstrap-push) |
 
 ### Access tiers
@@ -290,6 +290,7 @@ Time-bound elevated access, such as passwordless sudo for `agent-rw` or the temp
 - the grant names the hosts and a duration of at most 72 hours, with one exception, [the sandbox host](#standing-sudo);
 - the expiry **MUST** be persistent: it is enforced on the host and survives a reboot (the `agent_access` role's expiry timer), and the expiry time is recorded in the work backlog;
 - renewal **SHOULD NOT** depend on a grant that may have lapsed; `make agent-access-sudo-grant` renews `agent-rw` sudo over the operator's own login on the Proxmox nodes and the jump host, and through Ansible, with Ansible's login, on VMs ([Granting sudo](../orchestration/ansible/roles/agent_access/README.md#granting-sudo)). The agent VMs never get it;
+- the grant **MAY** reach the Proxmox nodes through a jump host, with one login and one sudo there (`AGENT_SUDO_VIA`), over the jump host root's own SSH to the nodes. That path exists anyway, so it adds no trust; host keys **MUST** still be checked strictly, and the direct path stays as the fallback;
 - a grant on a VM that holds the LDAP directory reaches the whole directory: root there can read and change every person's account in it, not only that host. The command says so before it runs, and the operator decides at each grant.
 
 How to grant, renew and revoke it is in the [`agent_access` README](../orchestration/ansible/roles/agent_access/README.md#granting-sudo).
@@ -349,19 +350,19 @@ How to grant, renew and revoke it is in the [`agent_access` README](../orchestra
 
 The repository baseline for secret leakage prevention is intentionally shared between local development and CI.
 
-Implementation expectations:
+The implementation **MUST**:
 
 - use a repository-local gitleaks configuration as the single policy source for local and CI scanning
 - enforce local commit-time scanning through pre-commit hooks
 - enforce CI scanning on both `push` and `pull_request` events
 - run CI scans against full reachable git history before public release readiness checks
-- fail CI on findings and publish SARIF results for security visibility: as a workflow artifact always, and to GitHub code scanning when it is enabled for the repository (public, or private with GitHub Advanced Security); an unavailable code-scanning upload must not mask the scan result
+- fail CI on findings and publish SARIF results for security visibility: as a workflow artifact always, and to GitHub code scanning when it is enabled for the repository (public, or private with GitHub Advanced Security); an unavailable code-scanning upload **MUST NOT** mask the scan result
 - keep scan output redacted and avoid printing raw secret values in CI logs
 
 Operational notes:
 
-- local hook and CI behavior must remain aligned so developers see failures before review
-- repository examples such as `.env.example` and `terraform.tfvars.example` remain non-secret templates
+- local hook and CI behavior **MUST** remain aligned so developers see failures before review
+- repository examples such as `.env.example` and `terraform.tfvars.example` **MUST** remain non-secret templates
 - operator secret resolution uses protected local inputs and Bitwarden Secrets Manager
 
 Operator guidance:
@@ -390,16 +391,16 @@ Changes to the root `.env`:
 
 Keys and accounts:
 
-- Use one Secrets Manager secret per sensitive value. The key is the **exact, case-sensitive environment variable name** consumed by the relevant workflow.
-- Avoid duplicate keys, restrict each machine account to the required projects, and never create secret keys that could alter shell or program behavior (for example `PATH` or `LD_PRELOAD`).
+- Each sensitive value **MUST** be one Secrets Manager secret. The key is the **exact, case-sensitive environment variable name** consumed by the relevant workflow.
+- Keys **MUST NOT** be duplicated, each machine account **MUST** be restricted to the projects it needs, and secret keys that could alter shell or program behavior (for example `PATH` or `LD_PRELOAD`) **MUST NOT** be created.
 
-While the stored token can write, a leak of `.env` exposes the whole project, survives rotation of individual secrets until the token is revoked, and allows secrets to be changed. So keep `.env` at mode `0600`, set an expiry on the token, and revoke it immediately if `.env` may have been exposed.
+While the stored token can write, a leak of `.env` exposes the whole project, survives rotation of individual secrets until the token is revoked, and allows secrets to be changed. So `.env` **MUST** be kept at mode `0600`, the token **MUST** have an expiry, and it **MUST** be revoked immediately if `.env` may have been exposed.
 
 ### Secret references
 
 `metadata/config/shared/secrets-manager-catalog.yaml` lists exact, case-sensitive Secrets Manager keys corresponding to consumer environment variables. The push and retrieval helpers use this catalog.
 
-Keep secret values and machine access tokens out of metadata and Git. See [`../secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager) for lookup behavior and operator guidance.
+Secret values and machine access tokens **MUST** be kept out of metadata and Git. See [`../secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager) for lookup behavior and operator guidance.
 
 ### Per-node variable names
 
@@ -408,11 +409,11 @@ Environment variable and Secrets Manager key names that repeat per node or per h
 ### SSH key handling
 
 - Private keys **MUST NOT** be stored in user home directories.
-- Private keys for repo-driven automation are materialized only under `secrets/runtime/` (or a non-home explicit override path).
-- Runtime key files are gitignored and must remain untracked.
-- All Ansible CLI invocations should explicitly pass `--private-key "$ANSIBLE_PRIVATE_KEY_FILE"`.
-- Template creation must explicitly pass `--sshkey "$TEMPLATE_SSHKEY"`.
-- Public keys written by template workflows on managed Proxmox hosts are allowed for future access bootstrapping.
+- Private keys for repo-driven automation **MUST** be materialized only under `secrets/runtime/` (or a non-home explicit override path).
+- Runtime key files are gitignored and **MUST** remain untracked.
+- All Ansible CLI invocations **SHOULD** explicitly pass `--private-key "$ANSIBLE_PRIVATE_KEY_FILE"`.
+- Template creation **MUST** explicitly pass `--sshkey "$TEMPLATE_SSHKEY"`.
+- Template workflows **MAY** write public keys on managed Proxmox hosts, for future access bootstrapping.
 
 ### Classes of secret
 
@@ -483,4 +484,4 @@ The agent guard reads the commands in the repository it runs in, but work spans 
 
 - the guard **MUST** treat a command as reaching a live system when it does so through either repository: a Make target of the core run with a configuration, or a script of the configuration;
 - protected paths (runtime keys, `.env`, Terraform state and plans) **MUST** be refused in the configuration's tree as in the core's;
-- the guard's rules and settings are the operator's to change in both repositories, never an agent's.
+- the guard's rules and settings are the operator's to change in both repositories, and an agent **MUST NOT** change them.

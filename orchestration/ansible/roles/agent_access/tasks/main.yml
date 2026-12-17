@@ -133,19 +133,125 @@
     group: "{{ agent_access_user }}"
     mode: "0750"
 
-- name: Install the agent keys, accepted only from the allowed sources
-  ansible.posix.authorized_key:
-    user: "{{ agent_access_user }}"
-    # Check mode cannot look up the home of an account it would create.
-    path: "{{ agent_access_home }}/.ssh/authorized_keys"
-    # All in one value: exclusive removes every key that is not in it.
-    key: "{{ agent_access_public_keys | join('\n') }}"
-    key_options: >-
+# The keys live in a root-owned file, not in the account's own ~/.ssh: there the
+# account could add a key without from= and expiry-time= (security review,
+# config-private#327, S9). sshd reads them through a Match block, as on the agent hosts.
+- name: Require that sshd reads its drop-in folder
+  ansible.builtin.command:
+    argv: [grep, -Eq, '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf', /etc/ssh/sshd_config]
+  register: agent_access_sshd_include
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: agent_access_sshd_include.rc != 0
+
+- name: Create the directory for root-owned authorized keys
+  ansible.builtin.file:
+    path: /etc/ssh/authorized_keys.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the agent keys, root-owned, accepted only from the allowed sources
+  ansible.builtin.copy:
+    dest: "/etc/ssh/authorized_keys.d/{{ agent_access_user }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{% for key in agent_access_public_keys %}{{ _options }} {{ key }}\n{% endfor %}"
+  vars:
+    _options: >-
       {{ (['from="' ~ (agent_access_key_sources | join(',')) ~ '"']
           + (['expiry-time="' ~ agent_access_key_expiry ~ '"'] if agent_access_key_expiry | length > 0 else [])
           + ['no-agent-forwarding', 'no-X11-forwarding']) | join(',') }}
-    exclusive: true
-    state: present
+
+# sshd uses the first value it reads, so 10- comes before cloud-init's 50-. The old file
+# goes only after sshd has reloaded and is shown to read the new one, so no failure
+# in between leaves the account without a key that sshd reads.
+- name: Point sshd at the root-owned keys, and prove it
+  block:
+    - name: Let sshd read this account's keys only from there
+      ansible.builtin.copy:
+        dest: "/etc/ssh/sshd_config.d/10-grumpylab-agent-{{ agent_access_user }}.conf"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (agent_access): {{ agent_access_user }}'s keys are root's to change.
+          Match User {{ agent_access_user }}
+              AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
+        validate: /usr/sbin/sshd -t -f %s
+        backup: true  # a rewritten drop-in can be put back as it was
+      register: agent_access_sshd_dropin
+
+    - name: Test the whole SSH server configuration
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t]
+      changed_when: false
+      check_mode: false  # read-only
+
+    - name: Show which keys file sshd uses for the account
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T, -C, "user={{ agent_access_user }},host=check.invalid,addr={{ agent_access_key_sources[0] | default('127.0.0.1') }}"]
+      register: agent_access_sshd_effective
+      changed_when: false
+      check_mode: false  # read-only
+      when: not ansible_check_mode
+
+    - name: Require the root-owned keys file
+      ansible.builtin.assert:
+        that: "'authorizedkeysfile /etc/ssh/authorized_keys.d/%u' in agent_access_sshd_effective.stdout_lines"
+        fail_msg: "sshd would not read /etc/ssh/authorized_keys.d/{{ agent_access_user }} for {{ agent_access_user }}; nothing was reloaded or removed."
+        quiet: true
+      when: not ansible_check_mode
+  rescue:
+    # The running sshd may already use a drop-in from an earlier run, and the old file may
+    # be gone: put back what was there, and remove only a drop-in that this run created.
+    - name: Put back the drop-in as it was before this run
+      ansible.builtin.copy:
+        src: "{{ agent_access_sshd_dropin.backup_file }}"
+        dest: "/etc/ssh/sshd_config.d/10-grumpylab-agent-{{ agent_access_user }}.conf"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+      when: agent_access_sshd_dropin.backup_file is defined
+
+    - name: Remove a drop-in that this run created
+      ansible.builtin.file:
+        path: "/etc/ssh/sshd_config.d/10-grumpylab-agent-{{ agent_access_user }}.conf"
+        state: absent
+      when: (agent_access_sshd_dropin is changed) and (agent_access_sshd_dropin.backup_file is not defined)
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: "The SSH server check failed for {{ agent_access_user }}; sshd's settings are as before this run, and nothing was reloaded or removed."
+
+# The unit is ssh.service on Debian and sshd.service on Red Hat; reload the one the host has.
+- name: Find the SSH server's unit
+  ansible.builtin.command:
+    argv: [systemctl, list-unit-files, --no-legend, ssh.service, sshd.service]
+  register: agent_access_sshd_units
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Look for the account's own authorized_keys
+  ansible.builtin.stat:
+    path: "{{ agent_access_home }}/.ssh/authorized_keys"
+  register: agent_access_old_keys
+
+# Also when the drop-in was already there: an earlier run may have stopped before reloading.
+- name: Reload the SSH server now, before anything is removed
+  ansible.builtin.systemd_service:
+    name: "{{ agent_access_sshd_units.stdout_lines | map('split') | map('first') | first }}"
+    state: reloaded
+  when: agent_access_sshd_dropin is changed or agent_access_old_keys.stat.exists
+
+# The keys the account kept itself are no longer read; remove them so nobody takes them for the list.
+- name: Remove the account's own authorized_keys
+  ansible.builtin.file:
+    path: "{{ agent_access_home }}/.ssh/authorized_keys"
+    state: absent
 
 - name: Grant time-boxed sudo
   when: agent_access_sudo_hours | int > 0

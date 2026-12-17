@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """The lookup rules for the Makefile, agent-ssh, operator_env and proxmox_config:
 where the configuration is (GRUMPYLAB_CONFIG_DIR), and where the keys are."""
 
@@ -377,8 +378,10 @@ class CheckConfigTests(unittest.TestCase):
                               capture_output=True, text=True, check=False)
 
     def variable(self, result, name):
-        [value] = [line.split(":=", 1)[1].strip() for line in result.stdout.splitlines()
-                   if line.startswith(f"{name} :=")]
+        # `make check` runs its parts in a sub-make, which --dry-run still starts and -p
+        # prints too; it inherits the variable, so every copy must agree.
+        [value] = {line.split(":=", 1)[1].strip() for line in result.stdout.splitlines()
+                   if line.startswith(f"{name} :=")}
         return value
 
     def test_who_has_a_configuration_of_its_own(self):

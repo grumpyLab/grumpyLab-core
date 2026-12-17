@@ -1,3 +1,4 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """The converge layers (orchestration/ansible/layers.yml): each role in one layer,
 no service without the base, and a limit binds every play, imported ones too."""
 

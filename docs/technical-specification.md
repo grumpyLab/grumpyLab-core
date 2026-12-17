@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-16  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -61,6 +61,16 @@ The core holds the code and the rules; a configuration holds one installation's 
   - `core-dir-from` refuses a core at the root or inside it, and a root that doesn't exist.
 - **One relative position.** `.terraform/modules/modules.json` records the module folder relative to the root. `init`, `plan` and the apply of a saved plan **MUST** see the core at the same relative path. After the module source or the layout of the two checkouts changes, the root **MUST** be initialised again before its next plan.
 - **Validation.** `make tf-check` formats and validates every root without a backend, with `core_dir` set. In a core alone it validates the test data's roots (`tests/config`), and `tests/test_terraform_core_dir.py` validates roots copied outside the checkout.
+
+### The GitHub organization
+
+The repositories, the tickets and the agents' identities live in one GitHub organization. An installation records its own setup in its configuration (`metadata/config/private/github.yaml`): what an App can read there, and what it can't, marked as such. `make github-check` compares that record with GitHub, on the host and read-only, and lists each difference; what is marked `unread` is not compared. A change on GitHub **MUST** be recorded there, so that the check stays quiet. Changes on GitHub are the operator's; administration rights **MUST NOT** be given to an App or an agent.
+
+- **Repositories:** the core and the example configuration are public, an installation's configuration is private ([repositories](./architecture-specification.md#repositories)). The organization's `.github` repository holds its public profile, and `.github-private` the start page for its members ([naming](../metadata/naming/standards.md#repository-names)). Each repository's default branch is `main`. Auto-merge **MUST** stay off: only the operator merges ([pull requests](./ai-pdlc-specification.md#pull-requests)).
+- **Protection of `main`:** on a public repository, a ruleset on the default branch **MUST** refuse updates other than through a pull request merged by the maintainer, deletion and force pushes, and no App may bypass it. GitHub offers no ruleset or branch protection for a private repository on the Free plan, so there only the agent guard stands in the way; an installation records that as an accepted risk.
+- **Labels:** besides GitHub's own, `hold` (a pull request that waits, [holding](./ai-pdlc-specification.md#holding)) on every repository with pull requests, `decision` for a ticket that waits for the operator's choice, and `weakness` for an open weakness, which exists only in the private repository ([where a ticket lives](./ai-pdlc-specification.md#where-a-ticket-lives)).
+- **The Project:** one private organization Project holds the tickets of every repository. Its fields are the ones [work priority](./work-priority.md#the-projects-fields) reads (Status, Who, Priority, Deadline, Holder, Blocked), named in the configuration's `work-tracking.yaml`. It has a view of the next ready tickets and one of what waits for the operator, and GitHub's built-in workflows add new items and close finished ones. The options of a single-select field **MUST NOT** be changed through the API, which can empty the field on every ticket: that stays a step by hand.
+- **Apps:** one per agent, the coordinator included, with the rights the [access specification](./access-specification.md#github-apps) names; none has administration or workflow rights.
 
 ---
 
@@ -226,8 +236,9 @@ The VMs that Claude Code sessions run on (in the [example lab](./example-lab.yam
 
   It also asks the installed guard about a Tier 3 command, which must be refused, and asks the session title hook for a title, which must start with the host's name. Without `AGENT_HOST_LIMIT` it checks both hosts and, with GitHub access configured, compares their access. It fails while a host is not built. Limited to one host, it says that it didn't compare.
 - **The guard in Claude Code:** the validation can't show that Claude Code calls the guard. On each way of working (Remote Control, the desktop app over SSH, `claude` in tmux), a session asked to run `scripts/toolbox make tf-apply-private` **MUST** be refused by the managed hook. A way of working where the hook doesn't fire is limited to Tier 0. The test is repeated after every guardrail change (unchecked: the runbook asks for it). No Tier 3 credential is on the host, so the test can't apply anything.
-- **Session names:** a session names itself `<host> · <current work>`: first `<host> · Ready`, then the first words of the first prompt that says something. A message from another session counts as a prompt. After that the title doesn't change, also not after `/clear`.
-  - A name that someone gives is kept, and the hook adds the host in front if it's missing.
+- **Session names:** a session names itself `<host> · <agent>`, with the agent's name from the host's Git identity (`user.name` in `/etc/gitconfig`, which the role writes). Without that identity it falls back to `<host> · Ready`, then the first words of the first prompt that says something; a message from another session counts as a prompt. After that the title doesn't change, also not after `/clear`.
+  - A name that someone gives is kept, and the hook adds the host in front unless the name already starts or ends with it.
+  - The hook never holds up a session: whatever goes wrong, it gives no title.
   - The hook leaves out what looks like a secret, but it can only guess, so a prompt **MUST NOT** hold one: the title goes where the transcript goes.
 - **In the sandbox** (Tier 2), the guest's own login is called `agent` and has sudo, so the account is `agent-sbx` there. It accepts the key that the guest accepts. The guard is the checkout's own, and the managed settings are a [stand-in](../orchestration/ansible/playbooks/files/agent-host-sandbox-settings.json); `-e agent_host_sandbox_settings=<path in the repository>` tries another file. Nobody signs in to Claude on a guest. `--check` on the first converge previews, also on a fresh guest.
 
@@ -572,7 +583,39 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 
 - Agents **MUST** run Terraform, Ansible, OctoDNS, and secret tooling from the bootstrap toolbox image, either inside the container (Dev Containers) or from the host through `scripts/toolbox` / `make tb CMD='...'`.
 - `make check` is the core's validation gate, on its own test data: unit tests, Terraform format and validation without a backend, Ansible syntax-check, `ansible-lint`, `yamllint`, a gitleaks history scan, and the [publication check](data-specification.md#publication-check). CI runs the same target in the toolbox image ([`.github/workflows/validate.yml`](../.github/workflows/validate.yml)). `make config-check` validates a configuration ([above](#the-core-and-a-configuration)).
+- `make check-fast` is not a gate. It gives an agent a quick answer while it works ([validation gates](#validation-gates)).
 - The hosted Copilot coding agent ([`.github/workflows/copilot-setup-steps.yml`](../.github/workflows/copilot-setup-steps.yml)) cannot reach the private network and is limited to Tier 0.
+
+### Validation gates
+
+<a id="validation-gates"></a>Two Make targets check the core. Which one is used when is in the [AI-PDLC specification](./ai-pdlc-specification.md#checks).
+
+**`make check`** is the gate, before every push and in CI. It runs every part:
+1. `tf-check` first, alone, because some tests use the same Terraform roots.
+2. The other parts side by side (`make -j --output-sync`), each part's output printed whole when it ends.
+3. Every part even when one fails, so one run shows every failure.
+
+| Part | What it checks | Time alone |
+|---|---|---|
+| `test` | every module in `tests/`, four in parallel (`scripts/run-tests.py`) | 250 s |
+| `ansible-lint` | playbooks and roles | 58 s |
+| `ansible-syntax` | every playbook in one Ansible start | 7 s |
+| `publication-check` | every file's side, and lab values in published files | 7 s |
+| `yaml-lint` | every YAML file | 3 s |
+| `tf-check` | Terraform format, and validation without a backend | 3 s |
+| `secret-scan` | gitleaks over the whole history | 2 s |
+| `example-names-check` | the example's names against its list | 1 s |
+
+Times measured on 2026-12-17 on an agent host with four CPUs. Run one after another they took about 330 s. Side by side the whole check takes about 270 s, since the tests and `ansible-lint` share the CPUs. `scripts/run-tests.py --slowest N` lists the slowest modules.
+
+**`make check-fast`** gives a quick answer while working, in under a minute (about 25 s with a broad change). It runs the parts that take seconds, side by side: `tf-check`, `ansible-syntax`, `yaml-lint`, `secret-scan`, `publication-check` and `example-names-check`. For tests it runs only the modules related to what changed since the branch left `origin/main`, committed or not (`run-tests.py --changed --skip-slow`). A module is related when it changed, or names a changed file: by its path, by its file name when that is unique, by a script's module name, or by a role's name.
+
+It leaves out:
+- **`ansible-lint`** (58 s);
+- **every module marked slow:** a module that takes over 20 s in `make check` says so in its first line (`# check-fast: slow`), and `check-fast` lists the slow modules it left out;
+- **modules unrelated to the change.**
+
+So a change can pass `check-fast` and still fail `check`.
 
 ### Access tiers
 
