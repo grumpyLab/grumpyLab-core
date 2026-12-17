@@ -23,9 +23,12 @@ keys and passwordless sudo work.
 
 With --via JUMP (one of the jump hosts) the Proxmox nodes are reached through it:
 one login to the jump host as the operator, one sudo, and from there root's own
-SSH to each node, with BatchMode and StrictHostKeyChecking=yes against the jump
-host root's known hosts, so a node whose key isn't there already is refused. That
-is the path the jump host's root has anyway; it adds no trust. The jump host
+SSH to each node, with BatchMode and StrictHostKeyChecking=yes against the nodes'
+keys pinned in this repository (metadata/config/private/ssh/known_hosts). They go
+to the jump host for that run only, in a temporary file that root's ssh uses
+instead of any of its own and that is removed afterwards: trust stays in the
+repository, nothing is added to root's files there, and a node not pinned here is
+refused (config-private#392). The jump host
 itself, if named, is granted in the same session. Without --via, or when the jump
 host is down, each node is reached directly, as before.
 
@@ -85,10 +88,14 @@ REPORT_COMMAND = (
 EXPIRES = re.compile(r"expires: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[^'\"\r\n]*)")
 
 # Runs as root on the jump host for --via: the grant script on the jump host
-# itself if it is named, then on each node over root's own SSH, which must
-# already trust the node's key. One marker line per host carries its exit code.
+# itself if it is named, then on each node over root's own SSH, which trusts only
+# the node keys this repository pins, given for this run in a temporary file.
+# One marker line per host carries its exit code.
 RELAY_SCRIPT = r'''
-self=$1; script=$2; shift 2
+self=$1; script=$2; known=$3; shift 3
+known_file=$(mktemp) || exit 1
+trap 'rm -f "$known_file"' EXIT
+printf '%s\n' "$known" > "$known_file"
 hosts=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do hosts+=("$1"); shift; done
 shift
@@ -98,6 +105,7 @@ for host in "${hosts[@]}"; do
     bash -c "$script" agent-access-sudo-grant.sh "$@" </dev/null
   else
     ssh -n -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=15 \
+      -o UserKnownHostsFile="$known_file" -o GlobalKnownHostsFile=/dev/null \
       -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes "root@$host" "$command"
   fi
   echo "== relay: $host exit $?"
@@ -200,6 +208,17 @@ def pinned_hosts(path: Path | None = None) -> set[str]:
             for name in fields[0].split(",")}
 
 
+def pinned_lines(names: list[str], path: Path | None = None) -> str:
+    """The pinned known_hosts lines for these host names, and no others."""
+    wanted = set(names)
+    lines = []
+    for line in (path or KNOWN_HOSTS).read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and not fields[0].startswith(("#", "@")) and wanted & set(fields[0].split(",")):
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def ssh_argv(host: Host, script: str, script_args: list[str], operator: str | None, terminal: bool) -> list[str]:
     """The ssh command that runs the grant script as root on one host."""
     return ssh_to(host, ["bash", "-c", script, GRANT_SCRIPT.name, *script_args], operator, terminal)
@@ -208,7 +227,8 @@ def ssh_argv(host: Host, script: str, script_args: list[str], operator: str | No
 def relay_argv(via: Host, hosts: list[Host], script: str, script_args: list[str], operator: str | None,
                terminal: bool) -> list[str]:
     """The one ssh command that grants on the given hosts through the jump host via."""
-    command = ["bash", "-c", RELAY_SCRIPT, "relay", via.fqdn, script, *(host.fqdn for host in hosts),
+    known = pinned_lines([host.fqdn for host in hosts if host != via])
+    command = ["bash", "-c", RELAY_SCRIPT, "relay", via.fqdn, script, known, *(host.fqdn for host in hosts),
                "--", *script_args]
     return ssh_to(via, command, operator, terminal)
 
