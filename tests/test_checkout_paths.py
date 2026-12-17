@@ -496,5 +496,44 @@ class CoreDirTests(unittest.TestCase):
         self.assertIn("is not a folder", result.stderr)
 
 
+
+class EnvFileTests(unittest.TestCase):
+    """config-private#394: a configuration beside the core keeps its .env in its own checkout."""
+
+    def test_the_env_file_follows_the_configuration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config"
+            config.mkdir()
+            (config / "grumpylab-config.yaml").write_text("example: false\n")
+            (config / ".env").write_text("FAKE=1\n")  # a stand-in, never read here
+            found = checkout_paths.env_file(ROOT, {"GRUMPYLAB_CONFIG_DIR": str(config)})
+            self.assertEqual(found, config / ".env")
+            worktree = config / ".claude/worktrees/w"
+            worktree.mkdir(parents=True)
+            (worktree / "grumpylab-config.yaml").write_text("example: false\n")
+            self.assertEqual(checkout_paths.env_file(ROOT, {"GRUMPYLAB_CONFIG_DIR": str(worktree)}), config / ".env")
+        self.assertIsNone(checkout_paths.env_file(ROOT, {}))
+        self.assertIsNone(checkout_paths.env_file(ROOT, {"GRUMPYLAB_CONFIG_DIR": str(checkout_paths.CORE)}))
+
+    def test_make_uses_it_and_a_callers_file_still_wins(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config"
+            config.mkdir()
+            (config / "grumpylab-config.yaml").write_text("example: false\n")
+            env = {**os.environ, "GRUMPYLAB_CONFIG_DIR": str(config), "MAKEFLAGS": ""}
+            env.pop("GRUMPYLAB_ENV_FILE", None)
+            def make_values(extra):
+                result = subprocess.run(["make", "-s", "-p", "-n", "help"], cwd=ROOT, env={**env, **extra},
+                                        capture_output=True, text=True)
+                values = {}
+                for line in result.stdout.splitlines():
+                    for sep in (" := ", " = "):
+                        if sep in line and line.split(sep, 1)[0] in ("OPERATOR_ENV_FILE", "GRUMPYLAB_ENV_FILE"):
+                            values.setdefault(line.split(sep, 1)[0], line.split(sep, 1)[1])
+                return values
+            self.assertEqual(make_values({})["OPERATOR_ENV_FILE"], str(config / ".env"))
+            self.assertEqual(make_values({"GRUMPYLAB_ENV_FILE": "/elsewhere/env"})["GRUMPYLAB_ENV_FILE"], "/elsewhere/env")
+
+
 if __name__ == "__main__":
     unittest.main()

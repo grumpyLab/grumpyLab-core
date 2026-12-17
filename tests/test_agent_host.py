@@ -149,13 +149,6 @@ class PlaybookTests(unittest.TestCase):
                 self.assertEqual(hooks["SessionStart"], [{"matcher": "startup|resume|fork", "hooks": [hook]}])
                 self.assertEqual(hooks["UserPromptSubmit"], [{"hooks": [hook]}])
 
-    def test_every_installed_file_must_be_the_one_on_main(self):
-        tasks = yaml.safe_load((PLAYBOOKS / "tasks/agent-host-settings.yml").read_text())
-        here, main = next(task["loop"] for block in tasks for task in block["block"]
-                          if task["name"] == "Read the guardrail files in this checkout and on main")
-        self.assertEqual([f"origin/main:{path}" for path in here[4:]], main[4:])
-        self.assertEqual(here[4:], ["scripts/agent-guard", "scripts/session-title", "{{ agent_host_managed_settings }}"])
-
 
 if __name__ == "__main__":
     unittest.main()

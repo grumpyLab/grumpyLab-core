@@ -71,6 +71,12 @@ agent_host_bws_sha256:
 # Without a repository it is not installed. It needs the GitHub access above.
 agent_host_guardrail_repository: ""
 agent_host_guardrail_settings_path: ""
+# The core's repository, whose main holds the guard and the session-title hook,
+# when it isn't the one above (a configuration beside the core). Empty: the same.
+agent_host_guardrail_core_repository: ""
+# The configuration checkout that the core's tools use on the host, exported as
+# GRUMPYLAB_CONFIG_DIR to login shells (tasks/config-dir.yml). Empty: not set.
+agent_host_config_dir: ""
 agent_host_guardrail_check_every: 6h
 
 # What starts again after a reboot (tasks/autostart.yml): the toolbox container
