@@ -295,19 +295,28 @@ def agent_keys_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path
     return fetched.ssh_keys() if fetched.exists() else own
 
 
-def redirect(value: str, root: Path) -> str:
-    """A configured key path, moved to the main checkout if it names a worktree's own key folder.
+def redirect(value: str, root: Path, environ: Mapping[str, str] | None = None) -> str:
+    """A configured key path from .env, made to mean what the configuration means by it.
 
-    `.env` may hold `secrets/runtime` as a relative path, which means the main
-    checkout's folder. Every other path is returned unchanged.
+    `.env` may hold `secrets/runtime` as a relative path, which means the key
+    folder of the configuration's main checkout (secrets_dir). With
+    GRUMPYLAB_CONFIG_DIR naming another tree than this core, every relative path
+    is taken from that configuration's main checkout, where its .env is, and
+    returned absolute. Otherwise, in a worktree, only a path in the key folder
+    moves to the main checkout's; an absolute path, and any path in one checkout
+    that holds both, is returned unchanged.
     """
-    if main_checkout(root) is None:
+    environ = os.environ if environ is None else environ
+    if Path(value).is_absolute():
+        return value
+    beside = env_file(root, environ)
+    if beside is None and main_checkout(root) is None:
         return value
     try:
         inside = (root / value).relative_to(root / RUNTIME)
     except ValueError:
-        return value
-    return str(secrets_dir(root) / inside)
+        return str(beside.parent / value) if beside is not None else value
+    return str(secrets_dir(root, environ) / inside)
 
 
 USAGE = ("usage: checkout_paths.py main-checkout|secrets-dir|agent-keys-dir|env-file|core-dir-from ROOT | config-dir"

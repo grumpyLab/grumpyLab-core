@@ -535,5 +535,43 @@ class EnvFileTests(unittest.TestCase):
             self.assertEqual(make_values({"GRUMPYLAB_ENV_FILE": "/elsewhere/env"})["GRUMPYLAB_ENV_FILE"], "/elsewhere/env")
 
 
+
+class BesideKeyPathTests(unittest.TestCase):
+    """Relative key paths from .env mean the configuration's checkout when it is beside the core."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        self.config = folder / "config"
+        self.config.mkdir()
+        (self.config / "grumpylab-config.yaml").write_text("example: false\n")
+        self.environ = {"GRUMPYLAB_CONFIG_DIR": str(self.config)}
+
+    def test_relative_paths_go_to_the_configuration(self):
+        runtime = self.config / "secrets/runtime"
+        for value, expected in (("secrets/runtime", runtime), ("secrets/runtime/ansible-automation.key",
+                                                                runtime / "ansible-automation.key"),
+                                ("keys/other.pub", self.config / "keys/other.pub")):
+            with self.subTest(value=value):
+                self.assertEqual(checkout_paths.redirect(value, ROOT, self.environ), str(expected))
+
+    def test_absolute_paths_and_one_checkout_stay(self):
+        self.assertEqual(checkout_paths.redirect("/abs/key", ROOT, self.environ), "/abs/key")
+        # One checkout holding both, outside any worktree: nothing moves.
+        alone = self.config.parent / "alone"
+        alone.mkdir()
+        self.assertEqual(checkout_paths.redirect("secrets/runtime", alone, {}), "secrets/runtime")
+
+    def test_a_recipe_gets_the_configurations_key_folder(self):
+        import operator_env
+        values = {"GRUMPYLAB_KEY_DIR": "secrets/runtime", "ANSIBLE_PRIVATE_KEY_FILE": "secrets/runtime/a.key"}
+        with mock.patch.dict(os.environ, self.environ):
+            env = operator_env.recipe_environment(dict(self.environ), values, ROOT, add_secrets=lambda *a: None)
+        runtime = self.config / "secrets/runtime"
+        self.assertEqual(env["GRUMPYLAB_KEY_DIR"], str(runtime))
+        self.assertEqual(env["ANSIBLE_PRIVATE_KEY_FILE"], str(runtime / "a.key"))
+        self.assertEqual(env["ANSIBLE_PUBLIC_KEY_FILE"], str(runtime / "ansible-automation.pub"))
+
+
 if __name__ == "__main__":
     unittest.main()
