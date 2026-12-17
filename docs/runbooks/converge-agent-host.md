@@ -26,6 +26,8 @@ scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST
 scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)"
 ```
 
+**A configuration beside the core:** run these from the core's checkout, with `GRUMPYLAB_CONFIG_DIR` set to the configuration's, and add the configuration repository's commit on main: `AGENT_HOST_CONFIG_MAIN="$(git -C "$GRUMPYLAB_CONFIG_DIR" ls-remote origin refs/heads/main | cut -f1)"`. The guard and the session-title hook are compared with the core's main, the managed settings with the configuration's.
+
 Run the second command again: it must report `changed=0`. Then the same for `workbench02`. Check mode skips the Claude Code installation, so its preview of a new host shows less than the real run does.
 
 ## 3. Validate

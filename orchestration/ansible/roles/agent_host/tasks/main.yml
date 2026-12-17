@@ -57,6 +57,10 @@
 - name: Start the toolbox and Remote Control again after a reboot
   ansible.builtin.import_tasks: autostart.yml
 
+- name: Tell login shells where the configuration is
+  ansible.builtin.import_tasks: config-dir.yml
+  when: agent_host_config_dir | length > 0
+
 # Before the credentials, which come last; it asks GitHub through the account's
 # gh, which the GitHub part installs. Until then a run is skipped, not failed.
 - name: Report a guardrail that differs from main

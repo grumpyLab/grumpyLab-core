@@ -7,9 +7,12 @@
     that:
       - agent_host_guardrail_repository is match('^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$')
       - agent_host_guardrail_settings_path | length > 0
+      - agent_host_guardrail_core_repository | length == 0
+        or agent_host_guardrail_core_repository is match('^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$')
     fail_msg: >-
       Set agent_host_guardrail_repository (ORG/REPO, whose main holds the guardrails) and
-      agent_host_guardrail_settings_path (the managed settings' path in it).
+      agent_host_guardrail_settings_path (the managed settings' path in it), and
+      agent_host_guardrail_core_repository (ORG/REPO of the core) or nothing.
 
 - name: Install the check
   ansible.builtin.copy:
@@ -27,8 +30,10 @@
     mode: "0644"
     content: >-
       {{ {'repository': agent_host_guardrail_repository,
-          'files': [{'installed': agent_host_guard_dir ~ '/agent-guard', 'path': 'scripts/agent-guard'},
-                    {'installed': agent_host_guard_dir ~ '/session-title', 'path': 'scripts/session-title'},
+          'files': [{'installed': agent_host_guard_dir ~ '/agent-guard', 'path': 'scripts/agent-guard',
+                     'repository': agent_host_guardrail_core_repository or agent_host_guardrail_repository},
+                    {'installed': agent_host_guard_dir ~ '/session-title', 'path': 'scripts/session-title',
+                     'repository': agent_host_guardrail_core_repository or agent_host_guardrail_repository},
                     {'installed': agent_host_settings_dir ~ '/managed-settings.json',
                      'path': agent_host_guardrail_settings_path}]} | to_nice_json }}
 

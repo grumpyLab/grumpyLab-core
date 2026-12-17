@@ -9,7 +9,10 @@ which GitHub gives without the content. It changes nothing.
 The settings are in /etc/grumpylab/guardrail-check.json, written by the
 agent_host role (tasks/guardrail-check.yml):
 
-  {"repository": "ORG/REPO", "files": [{"installed": PATH, "path": PATH_IN_REPO}, ...]}
+  {"repository": "ORG/REPO", "files": [{"installed": PATH, "path": PATH_IN_REPO, "repository": ORG/REPO}, ...]}
+
+A file's own "repository" wins over the top one: the guard is the core's, the
+managed settings are the configuration's.
 
 Exit 0: every file is the one on main. 1: a file differs, and each one is named.
 2: the settings, a file or main could not be read. Lines starting "<4>" reach
@@ -50,14 +53,17 @@ def check(config: dict, read: Callable[[str], bytes], ask: Callable[[str, str], 
           out: Callable[[str], None]) -> int:
     stale = 0
     for entry in config["files"]:
-        here, there = blob_sha(read(entry["installed"])), ask(config["repository"], entry["path"])
+        repository = entry.get("repository") or config["repository"]
+        here, there = blob_sha(read(entry["installed"])), ask(repository, entry["path"])
         if here != there:
             stale += 1
-            out(f"<4>STALE: {entry['installed']} is not main's {entry['path']} ({here[:12]}, main has {there[:12]}). "
+            out(f"<4>STALE: {entry['installed']} is not main's {entry['path']} in {repository} "
+                f"({here[:12]}, main has {there[:12]}). "
                 "Converge the agent host from main: docs/runbooks/converge-agent-host.md")
     if stale:
         return 1
-    out(f"Every guardrail is the one on main of {config['repository']} ({len(config['files'])} files).")
+    repositories = sorted({entry.get("repository") or config["repository"] for entry in config["files"]})
+    out(f"Every guardrail is the one on main of {', '.join(repositories)} ({len(config['files'])} files).")
     return 0
 
 

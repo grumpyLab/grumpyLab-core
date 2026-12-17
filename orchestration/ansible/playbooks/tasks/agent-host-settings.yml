@@ -19,37 +19,50 @@
           {{ inventory_hostname }} must be in hosts/agents/agent-vms.yaml, agent_host_authorized_keys must be
           set in metadata/config/private/agent-hosts.yaml, and {{ agent_host_managed_settings }} must exist.
 
-    # The checks below compare core files and the managed settings, which are
-    # the configuration's, with one repository's main. Until they compare two
-    # repositories, the configuration must be in this checkout.
-    - name: Require the configuration in this checkout
-      ansible.builtin.assert:
-        that: lookup('grumpylab_path', folder='config') == agent_host_repo
-        fail_msg: >-
-          The agent host's guardrail check needs the configuration in this checkout for now
-          (GRUMPYLAB_CONFIG_DIR unset), until the guard knows a configuration of its own.
+    # The guardrails are compared with main of the repository each comes from:
+    # the guard and the session-title hook with this checkout (the core), the
+    # managed settings with the configuration's checkout. One checkout holding
+    # both is checked once, as before. A checkout that has not fetched would
+    # pass with an old guard, so each origin/main must be GitHub's. The toolbox
+    # has no GitHub credential: there, the caller passes each commit
+    # (agent_host_main for the core, agent_host_config_main for the configuration).
+    - name: Name the checkouts that hold the guardrails
+      ansible.builtin.set_fact:
+        agent_host_guardrail_checkouts: >-
+          {{ [{'dir': agent_host_repo, 'main': agent_host_main | default('', true),
+               'files': ['scripts/agent-guard', 'scripts/session-title', agent_host_managed_settings]}]
+             if _config == agent_host_repo else
+             [{'dir': agent_host_repo, 'main': agent_host_main | default('', true),
+               'files': ['scripts/agent-guard', 'scripts/session-title']},
+              {'dir': _config, 'main': agent_host_config_main | default('', true),
+               'files': [agent_host_managed_settings]}] }}
+      vars:
+        _config: "{{ lookup('grumpylab_path', folder='config') }}"
 
-    # A checkout that has not fetched would pass with an old guard, so its
-    # origin/main must be GitHub's. The toolbox has no GitHub credential: there,
-    # the caller passes the commit as agent_host_main.
     - name: Ask GitHub for the commit on main
       ansible.builtin.command:
         argv: [git, -c, safe.directory=*, ls-remote, origin, refs/heads/main]
-        chdir: "{{ agent_host_repo }}"
+        chdir: "{{ item.dir }}"
       environment:
         GIT_TERMINAL_PROMPT: "0"
+      loop: "{{ agent_host_guardrail_checkouts }}"
+      loop_control:
+        label: "{{ item.dir }}"
       register: agent_host_ls_remote
       delegate_to: localhost
       become: false
       changed_when: false
       check_mode: false
       failed_when: false
-      when: not agent_host_main | default('')
+      when: not item.main
 
-    - name: Read the commit of this checkout's origin/main
+    - name: Read the commit of each checkout's origin/main
       ansible.builtin.command:
         argv: [git, -c, safe.directory=*, rev-parse, --verify, origin/main]
-        chdir: "{{ agent_host_repo }}"
+        chdir: "{{ item.dir }}"
+      loop: "{{ agent_host_guardrail_checkouts }}"
+      loop_control:
+        label: "{{ item.dir }}"
       register: agent_host_origin_main
       delegate_to: localhost
       become: false
@@ -60,24 +73,39 @@
       ansible.builtin.assert:
         that:
           - _main is match('^[0-9a-f]{40}$')
-          - _main == agent_host_origin_main.stdout
+          - _main == _here
         fail_msg: >-
-          {{ 'origin/main here is ' ~ agent_host_origin_main.stdout ~ ', but main on GitHub is ' ~ _main ~ '. Run git fetch and update the checkout.'
+          {{ item.0.dir ~ ': origin/main here is ' ~ _here ~ ', but main on GitHub is ' ~ _main ~ '. Run git fetch and update the checkout.'
              if _main is match('^[0-9a-f]{40}$') else
-             'GitHub cannot be asked for the commit on main from here. Pass AGENT_HOST_MAIN; see docs/runbooks/converge-agent-host.md.' }}
-      vars:
-        _main: "{{ agent_host_main | default('', true) or (agent_host_ls_remote.stdout | default('')).split('\t')[0] }}"
-
-    - name: Read the guardrail files in this checkout and on main
-      ansible.builtin.command:
-        argv: "{{ item }}"
-        chdir: "{{ agent_host_repo }}"
-      loop:
-        - [git, -c, safe.directory=*, hash-object, scripts/agent-guard, scripts/session-title, "{{ agent_host_managed_settings }}"]
-        - [git, -c, safe.directory=*, rev-parse, "origin/main:scripts/agent-guard", "origin/main:scripts/session-title", "origin/main:{{ agent_host_managed_settings }}"]
+             item.0.dir ~ ': GitHub cannot be asked for the commit on main from here. Pass AGENT_HOST_MAIN (and AGENT_HOST_CONFIG_MAIN for a configuration beside the core); see docs/runbooks/converge-agent-host.md.' }}
+      loop: "{{ agent_host_guardrail_checkouts | zip(agent_host_ls_remote.results, agent_host_origin_main.results) | list }}"
       loop_control:
-        label: "{{ item.3 }}"
-      register: agent_host_guardrails
+        label: "{{ item.0.dir }}"
+      vars:
+        _main: "{{ item.0.main or (item.1.stdout | default('')).split('\t')[0] }}"
+        _here: "{{ item.2.stdout }}"
+
+    - name: Read the guardrail files in each checkout
+      ansible.builtin.command:
+        argv: "{{ ['git', '-c', 'safe.directory=*', 'hash-object'] + item.files }}"
+        chdir: "{{ item.dir }}"
+      loop: "{{ agent_host_guardrail_checkouts }}"
+      loop_control:
+        label: "{{ item.dir }}"
+      register: agent_host_guardrails_here
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Read the same files on each checkout's main
+      ansible.builtin.command:
+        argv: "{{ ['git', '-c', 'safe.directory=*', 'rev-parse'] + (item.files | map('regex_replace', '^', 'origin/main:') | list) }}"
+        chdir: "{{ item.dir }}"
+      loop: "{{ agent_host_guardrail_checkouts }}"
+      loop_control:
+        label: "{{ item.dir }}"
+      register: agent_host_guardrails_main
       delegate_to: localhost
       become: false
       changed_when: false
@@ -85,10 +113,13 @@
 
     - name: Refuse guardrails that are not the ones on main
       ansible.builtin.assert:
-        that: agent_host_guardrails.results[0].stdout == agent_host_guardrails.results[1].stdout
+        that: item.0.stdout == item.1.stdout
         fail_msg: >-
-          scripts/agent-guard, scripts/session-title or {{ agent_host_managed_settings }} differs from
-          origin/main. Converge from an up-to-date checkout of main.
+          {{ item.0.item.files | join(', ') }} in {{ item.0.item.dir }} differs from origin/main.
+          Converge from an up-to-date checkout of main.
+      loop: "{{ agent_host_guardrails_here.results | zip(agent_host_guardrails_main.results) | list }}"
+      loop_control:
+        label: "{{ item.0.item.dir }}"
 
     - name: Take the swap size from the VM's size class
       ansible.builtin.set_fact:

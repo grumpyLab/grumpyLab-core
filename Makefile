@@ -110,7 +110,10 @@ AGENT_HOST_LIMIT ?=
 AGENT_HOST_LIMIT_ARGS = $(if $(AGENT_HOST_LIMIT),--limit "$(AGENT_HOST_LIMIT)")
 # main's commit on GitHub, for a run in the toolbox, which cannot ask GitHub.
 AGENT_HOST_MAIN ?=
-AGENT_HOST_MAIN_ARGS = $(if $(AGENT_HOST_MAIN),-e "agent_host_main=$(AGENT_HOST_MAIN)")
+# For a configuration beside the core: the commit on main of the configuration's repository.
+AGENT_HOST_CONFIG_MAIN ?=
+AGENT_HOST_MAIN_ARGS = $(if $(AGENT_HOST_MAIN),-e "agent_host_main=$(AGENT_HOST_MAIN)") \
+	$(if $(AGENT_HOST_CONFIG_MAIN),-e "agent_host_config_main=$(AGENT_HOST_CONFIG_MAIN)")
 # ansible.cfg does not check host keys; every Make target that logs in to a host with
 # Ansible's key runs through this and accepts only the keys pinned in AGENT_KNOWN_HOSTS.
 PINNED_PLAYBOOK = ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) \
@@ -149,7 +152,10 @@ TOOLBOX_CONTAINER := grumpylab-bootstrap-toolbox
 # (hosts/agents/agent-vms.yaml).
 PODMAN_MACHINE_CPUS := 4
 PODMAN_MACHINE_MEMORY_MIB := 4096
-ROOT_ENV_FILE := $(WORKDIR)/.env
+# A configuration beside the core keeps its .env in its own main checkout, as
+# its keys (checkout_paths.py env-file); otherwise this checkout's, as before.
+CONFIG_ENV_FILE := $(shell python3 "$(WORKDIR)/scripts/checkout_paths.py" env-file "$(WORKDIR)" 2>/dev/null)
+ROOT_ENV_FILE := $(or $(CONFIG_ENV_FILE),$(WORKDIR)/.env)
 ROOT_ENV_EXAMPLE := $(WORKDIR)/.env.example
 LEGACY_BOOTSTRAP_ENV_FILE := $(BOOTSTRAP_COMPOSE_DIR)/.env
 
@@ -159,7 +165,7 @@ ANSIBLE_PRIVATE_KEY_ARG = --private-key "$${ANSIBLE_PRIVATE_KEY_FILE}"
 # works where the worktree's host gitdir is not visible.
 WORKTREE_MARKER := /.claude/worktrees/
 MAIN_CHECKOUT := $(if $(findstring $(WORKTREE_MARKER),$(WORKDIR)),$(firstword $(subst $(WORKTREE_MARKER), ,$(WORKDIR))))
-OPERATOR_ENV_FILE := $(if $(or $(wildcard $(ROOT_ENV_FILE)),$(if $(MAIN_CHECKOUT),,none)),$(ROOT_ENV_FILE),$(MAIN_CHECKOUT)/.env)
+OPERATOR_ENV_FILE := $(if $(CONFIG_ENV_FILE),$(CONFIG_ENV_FILE),$(if $(or $(wildcard $(ROOT_ENV_FILE)),$(if $(MAIN_CHECKOUT),,none)),$(ROOT_ENV_FILE),$(MAIN_CHECKOUT)/.env))
 GRUMPYLAB_ENV_FILE ?= $(OPERATOR_ENV_FILE)
 export GRUMPYLAB_ENV_FILE
 

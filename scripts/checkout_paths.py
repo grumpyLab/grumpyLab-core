@@ -265,6 +265,22 @@ def secrets_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path:
     return (main_checkout(base) or base) / RUNTIME
 
 
+def env_file(root: Path, environ: Mapping[str, str] | None = None) -> Path | None:
+    """The operator's env file of a configuration beside the core, or None.
+
+    With GRUMPYLAB_CONFIG_DIR naming another tree than this core, the file in
+    that configuration's main checkout, as secrets_dir finds its keys. Otherwise
+    None: Make keeps its own rule (this checkout's, or its main checkout's).
+    """
+    environ = os.environ if environ is None else environ
+    if CONFIG_VARIABLE not in environ or Path(environ[CONFIG_VARIABLE]).resolve() == CORE.resolve():
+        return None
+    config = config_dir(environ)
+    if config.resolve() == CORE.resolve():
+        return None
+    return (main_checkout(config) or config) / ".env"
+
+
 def agent_keys_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path:
     """The folder of the agent SSH keys: the checkout's key folder, or an agent host's fetched set.
 
@@ -294,7 +310,7 @@ def redirect(value: str, root: Path) -> str:
     return str(secrets_dir(root) / inside)
 
 
-USAGE = ("usage: checkout_paths.py main-checkout|secrets-dir|agent-keys-dir|core-dir-from ROOT | config-dir"
+USAGE = ("usage: checkout_paths.py main-checkout|secrets-dir|agent-keys-dir|env-file|core-dir-from ROOT | config-dir"
          " | live-config-dir | offline-config-dir | check-config-dir | own-configuration | path RELATIVE")
 
 
@@ -303,6 +319,9 @@ def main(argv: list[str]) -> int:
     if command in ("main-checkout", "secrets-dir") and len(args) == 1:
         root = Path(args[0])
         print((main_checkout(root) or "") if command == "main-checkout" else secrets_dir(root))
+    elif command == "env-file" and len(args) == 1:
+        found = env_file(Path(args[0]))
+        print(found or "")
     elif command == "agent-keys-dir" and len(args) == 1:
         try:
             print(agent_keys_dir(Path(args[0])))

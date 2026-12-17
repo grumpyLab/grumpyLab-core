@@ -81,6 +81,35 @@ class CheckTests(unittest.TestCase):
 
 
 class RoleTests(unittest.TestCase):
+    def test_each_file_is_asked_from_its_own_repository(self):
+        # config-private#394: the guard is the core's, the managed settings the configuration's.
+        config = {"repository": "osprey/config", "files": [
+            {"installed": "/x/agent-guard", "path": "scripts/agent-guard", "repository": "osprey/core"},
+            {"installed": "/x/managed-settings.json", "path": "claude/managed-settings.json"}]}
+        asked, lines = [], []
+        code = CHECK.check(config, lambda path: b"same", lambda repository, path: asked.append((repository, path))
+                           or CHECK.blob_sha(b"same"), lines.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(asked, [("osprey/core", "scripts/agent-guard"), ("osprey/config", "claude/managed-settings.json")])
+        self.assertIn("osprey/config, osprey/core", lines[-1])
+
+    def test_the_core_repository_names_the_guard_and_the_hook(self):
+        tasks = yaml.safe_load((ROLE / "tasks/guardrail-check.yml").read_text())
+        [settings] = [t for t in tasks if t["name"] == "Name the repository and the files to compare"]
+        text = settings["ansible.builtin.copy"]["content"]
+        self.assertEqual(text.count("agent_host_guardrail_core_repository or agent_host_guardrail_repository"), 2)
+
+    def test_login_shells_get_the_configuration_checkout(self):
+        tasks = yaml.safe_load((ROLE / "tasks/config-dir.yml").read_text())
+        [write] = [t for t in tasks if "ansible.builtin.copy" in t]
+        self.assertEqual(write["ansible.builtin.copy"]["dest"], "/etc/profile.d/grumpylab-config.sh")
+        self.assertIn("export GRUMPYLAB_CONFIG_DIR={{ agent_host_config_dir | quote }}", write["ansible.builtin.copy"]["content"])
+        main = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        [step] = [t for t in main if t.get("ansible.builtin.import_tasks") == "config-dir.yml"]
+        self.assertEqual(step["when"], "agent_host_config_dir | length > 0")
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertEqual((defaults["agent_host_config_dir"], defaults["agent_host_guardrail_core_repository"]), ("", ""))
+
     def test_it_compares_the_files_that_the_converge_requires_on_main(self):
         tasks = yaml.safe_load((ROLE / "tasks/guardrail-check.yml").read_text())
         [settings] = [t for t in tasks if t["name"] == "Name the repository and the files to compare"]
@@ -88,9 +117,10 @@ class RoleTests(unittest.TestCase):
         for path in ("'scripts/agent-guard'", "'scripts/session-title'", "agent_host_guardrail_settings_path"):
             self.assertIn(path, text)
         playbook = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/tasks/agent-host-settings.yml").read_text())
-        here, _ = next(task["loop"] for block in playbook for task in block["block"]
-                       if task["name"] == "Read the guardrail files in this checkout and on main")
-        self.assertEqual(here[4:6], FILES)
+        [name] = [task for block in playbook for task in block["block"]
+                  if task["name"] == "Name the checkouts that hold the guardrails"]
+        for path in FILES:
+            self.assertIn(f"'{path}'", name["ansible.builtin.set_fact"]["agent_host_guardrail_checkouts"])
 
     def test_the_units_run_it_as_the_account_on_a_schedule(self):
         environment = jinja2.Environment(undefined=jinja2.StrictUndefined)

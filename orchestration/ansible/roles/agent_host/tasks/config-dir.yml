@@ -1,0 +1,18 @@
+---
+# The core's tools find the configuration through GRUMPYLAB_CONFIG_DIR
+# (scripts/checkout_paths.py); login shells on the host get it from here.
+- name: Validate the configuration checkout's path
+  ansible.builtin.assert:
+    that:
+      - agent_host_config_dir is match('^/[^\\s"\'$`\\\\]+$')
+    fail_msg: agent_host_config_dir must be an absolute path without spaces or quotes.
+
+- name: Tell login shells where the configuration is
+  ansible.builtin.copy:
+    dest: /etc/profile.d/grumpylab-config.sh
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (agent_host role, tasks/config-dir.yml)
+      export GRUMPYLAB_CONFIG_DIR={{ agent_host_config_dir | quote }}
