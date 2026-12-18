@@ -313,6 +313,20 @@ class GhTests(Folder):
         self.assertEqual(code, 1)
         self.assertIn("gh is not installed", text)
 
+    def test_another_checkouts_wrapper_is_not_taken_for_the_installed_gh(self):
+        other = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copy2(cg.SHIMS / "gh", other / "gh")
+        installed = self.environ["PATH"].split(os.pathsep)[1]
+        write_token(self.folder, 30)
+        self.environ["PATH"] = os.pathsep.join([str(cg.SHIMS), str(other), installed])
+        _, execute, _ = self.call(["pr", "list"])
+        self.assertEqual(execute.call_args.args[0], str(self.gh))
+        self.environ["PATH"] = os.pathsep.join([str(other), str(cg.SHIMS)])
+        code, execute, text = self.call(["pr", "list"])
+        self.assertEqual(code, 1)
+        execute.assert_not_called()
+        self.assertIn("gh is not installed", text)
+
 
 class SessionEnvTests(Folder):
     def test_a_session_gets_the_apps_gh_and_git_helper_and_not_the_operators(self):
