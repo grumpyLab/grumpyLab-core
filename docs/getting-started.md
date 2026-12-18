@@ -57,7 +57,7 @@ git clone https://github.com/grumpyLab/grumpyLab-config-public.git
 export GRUMPYLAB_CONFIG_DIR="$PWD/grumpyLab-config-public"
 ```
 
-Put the `export` line in your shell's profile, so that every shell has it. On macOS with zsh that is `~/.zshenv`, which non-interactive shells read too, not `~/.zshrc`.
+Put the `export` line in the startup file that non-interactive shells read too, so that every shell has it: for zsh `~/.zshenv`, not `~/.zshrc`; for bash `~/.profile`, which only login shells read (non-interactive bash reads only the file `BASH_ENV` names).
 
 ## Your own configuration
 
