@@ -472,11 +472,16 @@ class WrapperTests(unittest.TestCase):
             log = Path(folder) / "ssh-args"
             fake = Path(folder) / "ssh"
             # Stands in for root's ssh on the jump host: records its options, runs the command here.
-            fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{log}"\nbash -c "${{@: -1}}"\n')
+            known = Path(folder) / "known-copy"
+            # It also keeps a copy of the known-hosts file it was given, before the relay removes it.
+            fake.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{log}"\n'
+                            f'for a in "$@"; do case $a in UserKnownHostsFile=*) cp "${{a#*=}}" "{known}";; esac; done\n'
+                            'bash -c "${@: -1}"\n')
             fake.chmod(0o755)
             result = subprocess.run(["sh", "-c", command], capture_output=True, text=True,
                                     env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
             recorded = log.read_text().split()
+            copied = known.read_text()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("Usage: agent-access-sudo-grant.sh --hours N"), 2)
         marks = wrapper.relay_results(result.stdout, [node, via])
@@ -484,6 +489,13 @@ class WrapperTests(unittest.TestCase):
                          {"node01.example.test": 0, "gatea.example.test": 0})
         for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "root@node01.example.test"):
             self.assertIn(option, recorded)
+        # Only the repository's pinned keys, and only for the relayed node; the file is gone afterwards.
+        self.assertIn("GlobalKnownHostsFile=/dev/null", recorded)
+        given = next(option.split("=", 1)[1] for option in recorded if option.startswith("UserKnownHostsFile="))
+        self.assertFalse(Path(given).exists())
+        self.assertEqual(copied, wrapper.pinned_lines(["node01.example.test"]) + "\n")
+        self.assertIn("node01.example.test", copied)
+        self.assertNotIn("gatea.example.test", copied)
 
     def test_one_failed_host_does_not_stop_the_rest(self):
         status, output, calls = self.main("grant", "--hosts", "node01 node02", "--hours", "8", result=(255, ""))
