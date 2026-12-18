@@ -2,9 +2,9 @@
 
 **Kind:** specification  
 **Audience:** Agents, operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-17  
 **Status:** Accepted baseline  
-**Scope:** Rules for agent-delivered work: lifecycle, entry gate, deferral, backlog, loop disruptions, identity, hand-off, pull requests, and parallel work  
+**Scope:** Rules for agent-delivered work: lifecycle, entry gate, deferral, backlog, loop disruptions, identity, hand-off, pull requests, parallel work, and sessions  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 This is the workflow specification: how work goes from the ticket to the merge.
@@ -19,6 +19,7 @@ This is the workflow specification: how work goes from the ticket to the merge.
 | Under which name an agent works | [Identity](#identity) |
 | Opening, holding and merging | [Pull requests](#pull-requests) |
 | Several sessions at once | [Parallel work](#parallel-work) |
+| Which kind of session gets what | [Sessions](#sessions) |
 
 ## Lifecycle
 
@@ -201,3 +202,19 @@ When several agent sessions work at once, usually under a coordinating session:
 - No more than three sessions **SHOULD** write at once.
 - Briefs **SHOULD** repeat the constraints that bind the work (this specification, access tiers, guardrails, output style), since a session sees only its brief.
 - Operator approvals **SHOULD** be batched, and decisions **MUST** be relayed between sessions only with the operator's words quoted. A grant is relayed only as the [access specification](./access-specification.md#grants) allows.
+
+## Sessions
+
+**The coordinator uses every kind of session, and an agent that may wait on the operator says so first.** Decided by the operator on 2026-12-17.
+
+| Kind | Where | Used for |
+|---|---|---|
+| The coordinating session | The operator's machine | Planning, briefs, review |
+| Sub-sessions | Started by the coordinator on the operator's machine, each in its own worktree | Repository work |
+| Agent-host sessions | Agent A, Agent B | Work that must run on an agent host; repository work when free |
+| Subagents | Inside a session | Reads and reviews |
+
+- **Who gets what.** The coordinator **SHOULD** actively use every kind. Work that must run on an agent host (converges, host checks, toolboxes) **SHOULD** go to the agent hosts first. Repository-only work **SHOULD** go to sub-sessions by default; the agent hosts **MAY** take it when they are free. Independent pieces **SHOULD** run in parallel, within [parallel work](#parallel-work). The coordinator weighs the usage budget, but **SHOULD NOT** leave ready work idle.
+- **Sub-sessions.** A sub-session **MUST** follow the same rules as an agent: the Coordinator [identity](#identity), PRs opened as drafts [on hold](#holding), review by the coordinator, and only the operator [merges](#merging).
+- **Announce prompts.** Before any step that may stop at a permission prompt or a question for the operator, an agent-host session **MUST** first send the coordinator one line: "About to ask the operator for X (why)". When the prompt is refused, or still waiting, it **MUST** say so. Those prompts show only in the agent host's own session, which the coordinator cannot read, so a waiting agent looks the same as a working one. A sub-session's prompts show in the operator's app, and need no announcement.
+- **Silence check.** After giving an agent work, the coordinator **MUST** tell the operator which agent has gone quiet when it has sent nothing for 20 minutes.
