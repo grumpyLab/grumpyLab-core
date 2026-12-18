@@ -1,8 +1,49 @@
 ---
+# The settings, then a profile per label (an inventory group this host is in, sorted),
+# then the host's own profile: a host gets its DHCP part from the configuration alone.
 - name: Merge udhcpd profile with base settings
   ansible.builtin.set_fact:
-    udhcpd_effective_config: "{{ udhcpd_settings | combine(udhcpd_profiles.get(udhcpd_profile, {}), recursive=True) }}"
+    udhcpd_effective_config: >-
+      {{ ([udhcpd_settings]
+          + (group_names | sort | select('in', udhcpd_profiles) | map('extract', udhcpd_profiles) | list)
+          + [udhcpd_profiles.get(udhcpd_profile, {})])
+         | combine(recursive=True) }}
   when: udhcpd_manage | bool
+
+# Addresses compared as lists of numbers, so the role needs no extra collection.
+- name: Validate this server's range and reservations
+  vars:
+    cfg: "{{ udhcpd_effective_config }}"
+    start: "{{ cfg.range_start.split('.') | map('int') | list }}"
+    end: "{{ cfg.range_end.split('.') | map('int') | list }}"
+    leases: "{{ cfg.static_leases | default([]) }}"
+    lease_ips: "{{ leases | map(attribute='ip') | list }}"
+    lease_macs: "{{ leases | map(attribute='mac') | map('lower') | list }}"
+  ansible.builtin.assert:
+    that:
+      - start <= end
+      - lease_ips | length == lease_ips | unique | length
+      - lease_macs | length == lease_macs | unique | length
+      - lease_ips | map('split', '.') | map('map', 'int') | map('list') | select('ge', start) | select('le', end) | list | length == 0
+    fail_msg: >-
+      udhcpd on {{ inventory_hostname }}: the range must run from start to end, and no address or MAC
+      may be reserved twice or reserved inside the dynamic range.
+  when: udhcpd_manage | bool
+
+- name: Refuse dynamic ranges that overlap another server's
+  vars:
+    mine: "{{ [udhcpd_effective_config.range_start, udhcpd_effective_config.range_end] | map('split', '.') | map('map', 'int') | map('list') | list }}"
+    other: "{{ hostvars[item].udhcpd_effective_config }}"
+    theirs: "{{ [other.range_start, other.range_end] | map('split', '.') | map('map', 'int') | map('list') | list }}"
+  ansible.builtin.assert:
+    that:
+      - mine[1] < theirs[0] or theirs[1] < mine[0]
+    fail_msg: "udhcpd: the dynamic ranges of {{ inventory_hostname }} and {{ item }} overlap"
+    quiet: true
+  loop: "{{ ansible_play_hosts | difference([inventory_hostname]) }}"
+  when:
+    - udhcpd_manage | bool
+    - hostvars[item].udhcpd_effective_config is defined
 
 - name: Install udhcpd package
   ansible.builtin.package:
