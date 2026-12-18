@@ -562,6 +562,25 @@ class BesideKeyPathTests(unittest.TestCase):
         alone.mkdir()
         self.assertEqual(checkout_paths.redirect("secrets/runtime", alone, {}), "secrets/runtime")
 
+    def test_key_file_on_the_command_line(self):
+        """make agent-github-key KEY_FILE=...: relative means the configuration's, absolute stays."""
+        script = ROOT / "scripts/checkout_paths.py"
+        for value, environ, expected in (
+                ("secrets/runtime/app.pem", self.environ, self.config / "secrets/runtime/app.pem"),
+                ("keys/app.pem", self.environ, self.config / "keys/app.pem"),
+                ("/abs/app.pem", self.environ, Path("/abs/app.pem")),
+                ("/abs/app.pem", {}, Path("/abs/app.pem"))):
+            with self.subTest(value=value, beside=bool(environ)):
+                self.assertEqual(checkout_paths.key_path(value, ROOT, environ), str(expected))
+                env = {k: v for k, v in os.environ.items() if k != "GRUMPYLAB_CONFIG_DIR"}
+                result = subprocess.run([sys.executable, str(script), "key-path", value, str(ROOT)],
+                                        env={**env, **environ}, capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), str(expected))
+        # One checkout holding both: relative to it, as before.
+        alone = self.config.parent / "alone"
+        alone.mkdir()
+        self.assertEqual(checkout_paths.key_path("x/app.pem", alone, {}), str(alone / "x/app.pem"))
+
     def test_a_recipe_gets_the_configurations_key_folder(self):
         import operator_env
         values = {"GRUMPYLAB_KEY_DIR": "secrets/runtime", "ANSIBLE_PRIVATE_KEY_FILE": "secrets/runtime/a.key"}

@@ -530,11 +530,13 @@ ansible-validate-agent-host: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-agent-host.yml $(AGENT_HOST_LIMIT_ARGS) $(AGENT_HOST_MAIN_ARGS)
 
 # The operator's: one agent host's GitHub App key, which only root on that host can read.
-# KEY_FILE lies in the checkout's gitignored secrets/runtime/, which the toolbox sees.
+# KEY_FILE lies in the gitignored secrets/runtime/, which the toolbox sees. A relative
+# KEY_FILE means the configuration's main checkout, as in .env (checkout_paths.py key-path).
 .PHONY: agent-github-key agent-github-key-remove agent-secrets-token
 agent-github-key: ansible-keys-prepare
 	@[[ -n "$(AGENT_VM)" && -n "$(KEY_FILE)" ]] || { echo "Usage: make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem" >&2; exit 1; }
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/install-github-app-key.yml --limit "$(AGENT_VM)" -e github_key_file="$(abspath $(KEY_FILE))"
+	key_file="$$(python3 scripts/checkout_paths.py key-path '$(KEY_FILE)' '$(WORKDIR)')" && \
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/install-github-app-key.yml --limit "$(AGENT_VM)" -e github_key_file="$$key_file"
 
 agent-github-key-remove: ansible-keys-prepare
 	@[[ -n "$(AGENT_VM)" ]] || { echo "Usage: make agent-github-key-remove AGENT_VM=NAME" >&2; exit 1; }

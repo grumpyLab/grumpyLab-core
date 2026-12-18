@@ -35,6 +35,7 @@ is expired or lacks a key is an error, not a fall back to an empty folder.
   checkout_paths.py live-config-dir          the same, refused for an example
   checkout_paths.py path RELATIVE            a path of the core or the configuration
   checkout_paths.py core-dir-from ROOT       the core, relative to a Terraform root
+  checkout_paths.py key-path VALUE ROOT      a key path the operator gives, made absolute
 
 Standard library only: make and the recipe shell run it with the host's python3.
 """
@@ -319,8 +320,18 @@ def redirect(value: str, root: Path, environ: Mapping[str, str] | None = None) -
     return str(secrets_dir(root, environ) / inside)
 
 
+def key_path(value: str, root: Path, environ: Mapping[str, str] | None = None) -> str:
+    """A key path the operator gives on the command line (KEY_FILE), made absolute.
+
+    A relative one means what it means in .env (redirect): the configuration's
+    main checkout when GRUMPYLAB_CONFIG_DIR names another tree, otherwise `root`.
+    """
+    return os.path.abspath(Path(root) / redirect(value, Path(root), environ))
+
+
 USAGE = ("usage: checkout_paths.py main-checkout|secrets-dir|agent-keys-dir|env-file|core-dir-from ROOT | config-dir"
-         " | live-config-dir | offline-config-dir | check-config-dir | own-configuration | path RELATIVE")
+         " | live-config-dir | offline-config-dir | check-config-dir | own-configuration | path RELATIVE"
+         " | key-path VALUE ROOT")
 
 
 def main(argv: list[str]) -> int:
@@ -347,6 +358,8 @@ def main(argv: list[str]) -> int:
         print(require_live() if command == "live-config-dir" else config_dir())
     elif command == "core-dir-from" and len(args) == 1:
         print(core_dir_from(args[0]))
+    elif command == "key-path" and len(args) == 2 and args[0]:
+        print(key_path(args[0], Path(args[1])))
     elif command == "path" and len(args) == 1:
         print(path(args[0]))
     else:
