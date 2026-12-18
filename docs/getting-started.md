@@ -31,6 +31,8 @@ Keep the repositories side by side in one folder: the configuration's guard hook
 curl -fsSL https://raw.githubusercontent.com/grumpyLab/grumpyLab-core/main/scripts/get-started | sh
 ```
 
+Options go after `sh -s --`, for example `curl … | sh -s -- --private grumpyLab-config-private`.
+
 To read it first, which is the better habit with any script from the internet:
 
 ```bash
