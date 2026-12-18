@@ -8,6 +8,14 @@
 
 grumpyLab runs a home lab as code. Terraform creates the virtual machines on Proxmox VE, Ansible configures the hosts, and a container toolbox holds every tool that both need. Most of the writing and testing is done by AI agents, under written specifications, a command guard and a disposable test environment. One person decides and merges.
 
+## Getting started
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/grumpyLab/grumpyLab-core/main/scripts/get-started | sh
+```
+
+It makes a `grumpyLab/` folder with the core and the example configuration side by side. [docs/getting-started.md](./docs/getting-started.md) explains each repository and the folder, shows how to read the script before running it or clone by hand, and gives the first checks.
+
 ## What this repository holds
 
 `grumpyLab-core` is the part another lab could use:
@@ -23,7 +31,7 @@ The facts of one particular lab are not part of it: its host names, addresses, a
 
 **The code is here.** It was published after a review, so that nothing describing the lab it was built for is published with it.
 
-To begin, read [the bootstrap order](./docs/bootstrap-order.md). The core reads a configuration from the folder that the setting `GRUMPYLAB_CONFIG_DIR` names ([configuration tree](./docs/data-specification.md#configuration-tree)); [`grumpyLab-config-public`](https://github.com/grumpyLab/grumpyLab-config-public) is one to try it with.
+To begin, follow [getting started](./docs/getting-started.md), then read [the bootstrap order](./docs/bootstrap-order.md). The core reads a configuration from the folder that the setting `GRUMPYLAB_CONFIG_DIR` names ([configuration tree](./docs/data-specification.md#configuration-tree)); [`grumpyLab-config-public`](https://github.com/grumpyLab/grumpyLab-config-public) is one to try it with.
 
 Why the project exists is told in [docs/why.md](./docs/why.md), and how it got here in [docs/journey.md](./docs/journey.md). [docs/attributions.md](./docs/attributions.md) credits the work it includes or builds on.
 
