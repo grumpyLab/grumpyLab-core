@@ -1,4 +1,5 @@
 #!/bin/sh
 # gh in the coordinator's sessions: the coordinator's GitHub App, never the
 # operator's login (scripts/coordinator_github.py). First in PATH there only.
+# grumpylab-coordinator-gh-wrapper: real_gh skips any gh with this line.
 exec python3 "$(dirname "$0")/../coordinator_github.py" gh "$@"

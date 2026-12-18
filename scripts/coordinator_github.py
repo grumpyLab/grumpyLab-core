@@ -131,14 +131,26 @@ def ensure_token(folder: Path, root: Path = ROOT, run=subprocess.run) -> dict:
 
 # --- On the workstation: gh, Git and the session's environment (standard library only) ---
 
+WRAPPER_MARKER = b"grumpylab-coordinator-gh-wrapper"
+
+
+def is_wrapper(candidate: Path) -> bool:
+    """Whether this gh is a coordinator wrapper, from this checkout or another one."""
+    try:
+        with candidate.open("rb") as handle:
+            return WRAPPER_MARKER in handle.read(4096)
+    except OSError:
+        return False
+
+
 def real_gh(environ: dict) -> str:
-    """The installed gh: the first in PATH that isn't the coordinator's own."""
+    """The installed gh: the first in PATH that isn't a coordinator wrapper of any checkout."""
     for folder in environ.get("PATH", "").split(os.pathsep):
         candidate = Path(folder or ".") / "gh"
         if folder and Path(folder).resolve() != SHIMS.resolve() and os.access(candidate, os.X_OK) \
-                and candidate.is_file():
+                and candidate.is_file() and not is_wrapper(candidate):
             return str(candidate)
-    raise CoordinatorError("gh is not installed (no gh in PATH besides scripts/coordinator-bin)")
+    raise CoordinatorError("gh is not installed (no gh in PATH besides coordinator wrappers in scripts/coordinator-bin)")
 
 
 def status_text(folder: Path) -> str:
