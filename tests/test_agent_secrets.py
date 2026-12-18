@@ -288,8 +288,11 @@ class AgentKeysTests(SetTestCase):
 
     def test_the_shell_helper_fails_with_the_message(self):
         self.write_set(expires="2000-01-01")
+        # Without GRUMPYLAB_CONFIG_DIR: a configuration given from outside has a key folder of its own,
+        # which would be used instead of the fetched set.
+        env = {key: value for key, value in os.environ.items() if key != checkout_paths.CONFIG_VARIABLE}
         run = subprocess.run([sys.executable, str(ROOT / "scripts/checkout_paths.py"), "agent-keys-dir",
-                              str(self.checkout)], env={**os.environ, **self.settings}, capture_output=True, text=True)
+                              str(self.checkout)], env={**env, **self.settings}, capture_output=True, text=True)
         self.assertEqual(run.returncode, 1)
         self.assertIn("expired", run.stderr)
         self.assertEqual(run.stdout, "")
