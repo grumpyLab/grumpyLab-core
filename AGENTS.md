@@ -62,6 +62,7 @@ These apply when several sessions work at once, usually under a coordinating ses
 - Guardrails are the operator's to change: `.claude/settings*.json`, `.github/hooks/`, `scripts/agent-guard`, the apply gate in `scripts/private-tf`, and on the agent hosts the managed settings (`metadata/config/private/claude/managed-settings.json`) and the root-owned guard copy ([list](docs/ai-pdlc-specification.md#in-the-loop)). Agents **MUST NOT** change them; a change is proposed to the operator.
 - Shared files **MUST** have one writer at a time: the specifications, the `Makefile`, and the files a configuration names as shared.
 - Each PR **MUST** cover one ticket, or up to three related ones, and an agent **MUST NOT** have more than two open ([scope and number](docs/ai-pdlc-specification.md#scope-and-number)).
+- Before a step that may stop at a permission prompt or a question for the operator, an agent-host session **MUST** first tell the coordinator in one line what it is about to ask and why, and say so when the prompt is refused or still waiting ([sessions](docs/ai-pdlc-specification.md#sessions)).
 - Agents **MUST NOT** start parallel reviewer subagents unless the coordinator asks for them. One careful read is the default.
 - Reports and PR texts **MUST** be short: what changed, what was tested, and what was not.
 - The coordinator keeps the coordination record outside the repository, where every session can read it.
