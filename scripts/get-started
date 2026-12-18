@@ -1,0 +1,111 @@
+#!/bin/sh
+# Set up a grumpyLab working folder: the core and a configuration, side by side.
+#
+#   curl -fsSL https://raw.githubusercontent.com/grumpyLab/grumpyLab-core/main/scripts/get-started | sh
+#   sh get-started [--dir PATH] [--private REPO] [--profile]
+#
+# It makes the folder (default ./grumpyLab) and clones grumpyLab-core and
+# grumpyLab-config-public into it. With --private REPO it also clones that
+# configuration, and uses it; without, it tries grumpyLab-config-private quietly
+# and uses the public example if that can't be reached. It can be run again:
+# an existing clone is fetched, never reset, and one with uncommitted changes is
+# left alone. It needs git only, never sudo, and reads or writes no secret.
+# It prints the GRUMPYLAB_CONFIG_DIR line and the next commands; --profile adds
+# that line to your shell profile, after asking. See docs/getting-started.md.
+set -eu
+
+BASE="${GRUMPYLAB_GIT_BASE:-https://github.com/grumpyLab}"
+DIR="./grumpyLab"
+PRIVATE=""
+PROFILE=0
+
+say() { printf 'get-started: %s\n' "$*"; }
+die() { printf 'get-started: %s\n' "$*" >&2; exit 1; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dir) [ "$#" -ge 2 ] || die "--dir needs a path"; DIR="$2"; shift 2 ;;
+    --private) [ "$#" -ge 2 ] || die "--private needs a repository name"; PRIVATE="$2"; shift 2 ;;
+    --profile) PROFILE=1; shift ;;
+    -h|--help) printf '%s\n' "usage: get-started [--dir PATH] [--private REPO] [--profile]" \
+                 "Clones grumpyLab-core and a configuration side by side; see docs/getting-started.md."; exit 0 ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+case "$PRIVATE" in
+  *[!A-Za-z0-9._-]*) die "--private takes a repository name, such as grumpyLab-config-private" ;;
+esac
+
+command -v git >/dev/null 2>&1 || die "git is needed; install it and run this again"
+
+mkdir -p "$DIR"
+DIR="$(cd "$DIR" && pwd)"
+problems=0
+
+# Clone a repository, or fetch an existing clone without touching its files.
+get() {
+  name="$1"; dest="$DIR/$name"
+  if [ -d "$dest/.git" ]; then
+    if [ -n "$(git -C "$dest" status --porcelain)" ]; then
+      say "$name: has uncommitted changes; left alone"
+    elif git -C "$dest" fetch --quiet origin; then
+      say "$name: fetched (your branch is unchanged; merge when you are ready)"
+    else
+      say "$name: fetch failed; left as it was"; problems=1
+    fi
+  elif [ -e "$dest" ]; then
+    say "$name: $dest exists and is not a git clone; left alone"; problems=1
+  elif git clone --quiet "$BASE/$name.git" "$dest"; then
+    say "$name: cloned"
+  else
+    say "$name: clone failed"; problems=1
+  fi
+}
+
+# Whether a repository answers without asking for credentials.
+reachable() {
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true git ls-remote --quiet "$BASE/$1.git" >/dev/null 2>&1
+}
+
+get grumpyLab-core
+get grumpyLab-config-public
+CONFIG="$DIR/grumpyLab-config-public"
+if [ -n "$PRIVATE" ]; then
+  get "$PRIVATE"
+  CONFIG="$DIR/$PRIVATE"
+elif [ -d "$DIR/grumpyLab-config-private/.git" ] || reachable grumpyLab-config-private; then
+  get grumpyLab-config-private
+  CONFIG="$DIR/grumpyLab-config-private"
+fi
+[ -d "$CONFIG/.git" ] || CONFIG="$DIR/grumpyLab-config-public"
+
+command -v podman >/dev/null 2>&1 || say "Podman is not installed: the toolbox needs it, with a compose provider (docs/getting-started.md)"
+
+line="export GRUMPYLAB_CONFIG_DIR=\"$CONFIG\""
+if [ "$PROFILE" = 1 ]; then
+  case "${SHELL:-}" in *zsh) profile="$HOME/.zshenv" ;; *) profile="$HOME/.profile" ;; esac
+  if [ -f "$profile" ] && grep -qF "$line" "$profile"; then
+    say "$profile already has the line"
+  else
+    answer=""
+    # Asked on the terminal, since curl | sh gives the script no input of its own.
+    if [ -r /dev/tty ]; then
+      printf 'Add this line to %s?\n  %s\n[y/N] ' "$profile" "$line" >/dev/tty
+      read -r answer </dev/tty || answer=""
+    fi
+    case "$answer" in
+      y|Y) printf '\n# grumpyLab: the configuration the core reads\n%s\n' "$line" >> "$profile"; say "added to $profile" ;;
+      *) say "$profile not changed" ;;
+    esac
+  fi
+fi
+
+cat <<EOF
+
+Next:
+  $line
+  cd "$DIR/grumpyLab-core"
+  GRUMPYLAB_CONFIG_HOST_DIR="\$GRUMPYLAB_CONFIG_DIR" make bootstrap-quickstart   # the toolbox, with the configuration mounted (needs Podman)
+  scripts/toolbox make config-check
+EOF
+exit "$problems"
