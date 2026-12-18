@@ -2,7 +2,7 @@
 
 **Kind:** explanation  
 **Audience:** Operator, contributors  
-**Last updated:** 2026-12-16  
+**Last updated:** 2026-12-17  
 **Status:** Informative guide  
 **Scope:** How grumpyLab's agents work: driven by specs, protected by guardrails, in two loops, an outer one for people and an inner one for agents; and why Design and Spec pay off and whatever breaks the inner loop is fixed first
 
@@ -57,6 +57,8 @@ So the work runs in two loops, one inside the other:
 - **The inner loop is for agents.** They plan, build, test and correct themselves at [Tier 0-2](#the-four-access-tiers), without asking anyone. It turns as often as it needs to.
 
 **The agent acts first, the person second.** The habit from working by hand is the reverse: a person works out each step, tunes the details, carries the output to the next step, and uses the agent as a faster keyboard. That puts the person inside the inner loop. Everything then moves at the speed of one person, who gets stuck in one detail while the rest waits. Here the agent works out the steps and brings back a result or a question with a recommendation, and the person is free to look across all the work.
+
+**One session coordinates.** With several sessions at once, one of them coordinates: it plans, hands work to the other sessions, reviews what they deliver and reports to the operator, so the operator deals with one session instead of many. It runs with a "Coordinator" output style for the coding tool, one file, `coordinator.md`, published with install notes and a one-line install command at <https://gist.github.com/jdkelleher/d6a9a163959183107c860799f822a134>. The file is generic: the project's own rules stay in [`AGENTS.md`](../AGENTS.md) and the [AI-PDLC specification](./ai-pdlc-specification.md), whose [Sessions](./ai-pdlc-specification.md#sessions) section says which kind of session gets which work.
 
 **A failed try is cheaper than a question.** An agent that fails twice and succeeds the third time has cost a little machine time. An agent that stops to ask has cost a person's attention, and waits until they have some. So the agent tries, reads the failure, and tries again.
 
