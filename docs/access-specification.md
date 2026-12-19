@@ -206,6 +206,13 @@ Reads as `agent-ro` have the operator's standing approval, so that discovery cos
 - a denied action **MUST NOT** be tried again by other means, such as another account, path or host
 - the login **MUST NOT** be used to go on to another host or account, to open a tunnel, or to change anything
 
+`make agent-host-status` also shows the permission prompt each agent session waits on. On the host, the managed hook `pending-prompt` writes it to a file that only `agent-ro`'s group may read. Each entry **MUST** hold only:
+- the tool, the session and the folder;
+- for a shell command, the program and at most its subcommand words;
+- for a file tool, the path.
+
+The hook **MUST NOT** write an argument, option value, file content or environment value. It keeps only words known to be safe, instead of looking for secrets ([how](./technical-specification.md#agent-hosts)).
+
 ### The sandbox host
 
 All work on the agent sandbox host and its guests has the operator's standing approval: for the sandbox host (`testbed01`, VM `1070` on `node01`) and the guests on it, and for nothing else on that node:

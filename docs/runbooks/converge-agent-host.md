@@ -26,7 +26,7 @@ scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST
 scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)"
 ```
 
-**A configuration beside the core:** run these from the core's checkout, with `GRUMPYLAB_CONFIG_DIR` set to the configuration's, and add the configuration repository's commit on main: `AGENT_HOST_CONFIG_MAIN="$(git -C "$GRUMPYLAB_CONFIG_DIR" ls-remote origin refs/heads/main | cut -f1)"`. The guard and the session-title hook are compared with the core's main, the managed settings with the configuration's.
+**A configuration beside the core:** run these from the core's checkout, with `GRUMPYLAB_CONFIG_DIR` set to the configuration's, and add the configuration repository's commit on main: `AGENT_HOST_CONFIG_MAIN="$(git -C "$GRUMPYLAB_CONFIG_DIR" ls-remote origin refs/heads/main | cut -f1)"`. The guard and the hooks are compared with the core's main, the managed settings with the configuration's.
 
 Run the second command again: it must report `changed=0`. Then the same for `workbench02`. A converge reloads the account's systemd when it changed a unit, but never restarts Remote Control. So when it changed the service's unit (for example its permission mode), restart Remote Control once on each host, as the account, when no session is working:
 
@@ -57,7 +57,7 @@ scripts/agent-login-check workbench01.lab.example.net
 make agent-host-status AGENT_HOST_LIMIT=workbench01
 ```
 
-It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes and worktrees, tmux and the uptime. The host's own timer writes it every `agent_host_status_every` (two minutes by default), so it is at most that old; a status older than three of its runs means the timer stopped. What the host wrote is printed without control characters, so it can't steer your terminal. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.
+It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook, the pending-prompt hook and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes and worktrees, tmux and the uptime. Under "waiting on" it shows each permission prompt a session waits on: the tool, the program and its subcommand (such as `make certificates-put`, never the arguments), how long it has waited, and the session and its folder. This is read when the prompt opens, not every two minutes. The host's own timer writes it every `agent_host_status_every` (two minutes by default), so it is at most that old; a status older than three of its runs means the timer stopped. What the host wrote is printed without control characters, so it can't steer your terminal. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.
 
 ## 4. First use
 

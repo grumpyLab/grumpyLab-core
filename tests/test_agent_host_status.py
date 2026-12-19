@@ -206,9 +206,16 @@ class TaskTests(unittest.TestCase):
         folders = self.task("Create the folders the status needs")["ansible.builtin.file"]
         self.assertEqual((folders["owner"], folders["mode"]), ("root", "0755"))
         self.assertIn("{{ agent_host_status_file | dirname }}", self.task("Create the folders the status needs")["loop"])
-        status = self.task("Create the status file, the account's")["ansible.builtin.file"]
-        self.assertEqual((status["owner"], status["mode"], status["state"]),
-                         ("{{ agent_host_user }}", "0644", "touch"))
+        task = self.task("Create the status file and the prompts file, the account's")
+        status = task["ansible.builtin.file"]
+        self.assertEqual((status["owner"], status["mode"], status["group"], status["state"]),
+                         ("{{ agent_host_user }}", "{{ item.mode }}", "{{ item.group }}", "touch"))
+        # The prompts file is readable by the status reader's own group alone (core#191).
+        self.assertEqual(task["loop"], [
+            {"path": "{{ agent_host_status_file }}", "group": "{{ agent_host_user }}", "mode": "0644"},
+            {"path": "{{ agent_host_prompts_file }}", "group": "{{ agent_host_status_reader }}", "mode": "0640"}])
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertEqual(defaults["agent_host_status_reader"], READER.USER)
 
     def test_no_sudo_and_the_home_is_not_opened(self):
         for task in self.tasks():
@@ -227,10 +234,22 @@ class TaskTests(unittest.TestCase):
         self.assertFalse(READER.STATUS_FILE.startswith(defaults["agent_host_home"] + "/"))
         self.assertEqual(defaults["agent_host_status_every"], "2min")
         self.assertEqual(READER.DEFAULT_INTERVAL, 120)  # the default above, 2min
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        environment.filters["dirname"] = os.path.dirname
+        prompts = environment.from_string(defaults["agent_host_prompts_file"]).render(defaults)
+        self.assertEqual(prompts, READER.PROMPTS_FILE)
 
-    def test_the_configuration_names_the_interval(self):
-        content = self.task("Name what the status reads")["ansible.builtin.copy"]["content"]
+    def test_the_configuration_names_the_interval_and_the_prompts_file(self):
+        task = self.task("Name what the status reads")
+        content = task["ansible.builtin.copy"]["content"]
         self.assertIn("'every': agent_host_status_every", content)
+        self.assertIn("'prompts': agent_host_prompts_file", content)
+        self.assertIn("'pending-prompt': agent_host_guard_dir ~ '/pending-prompt'", task["vars"]["_agent_host_status_files"])
+
+    def test_the_prompts_file_must_sit_beside_the_status(self):
+        that = self.task("Validate the status file's place")["ansible.builtin.assert"]["that"]
+        self.assertIn("agent_host_prompts_file | dirname == agent_host_status_file | dirname", that)
+        self.assertIn("agent_host_prompts_file != agent_host_status_file", that)
 
     def test_the_place_check_refuses_the_home_and_shared_folders(self):
         that = self.task("Validate the status file's place")["ansible.builtin.assert"]["that"]
@@ -278,7 +297,60 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual((now, status["claude_version"]), (1060, "2.1.345"))
         self.assertEqual(calls, [["/core/scripts/agent-ssh", "-o", "ConnectTimeout=15",
                                   "agent-ro@workbench01.lab.example.net",
-                                  "date +%s; cat /var/lib/grumpylab/agent-host-status.json"]])
+                                  "date +%s; cat /var/lib/grumpylab/agent-host-status.json || exit; "
+                                  "printf '\\n\\036\\n'; cat /var/lib/grumpylab/agent-host-prompts.json 2>/dev/null; "
+                                  "exit 0"]])
+        self.assertIsNone(status["waiting"])  # no separator: a host from before #184
+
+    def prompts(self, *entries, session="1a2b3c4d5e6f"):
+        return json.dumps({"sessions": {session: list(entries)}, "updated_at": 1000})
+
+    def test_a_waiting_prompt_is_shown_not_warned_about(self):
+        entry = {"id": "x", "tool": "Bash", "what": "make template-test", "since": 1000, "subagent": False,
+                 "cwd": "/home/agent/src/osprey/osprey-core"}
+        output = "1060\n" + json.dumps(self.status()) + READER.SEPARATOR + self.prompts(entry)
+        run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=output, stderr="")  # noqa: E731
+        now, status = READER.read("h", Path("s"), run)
+        self.assertEqual(READER.warnings(now, status), [])
+        self.assertIn("  waiting on  Bash: make template-test (60 s, session 1a2b3c4d in "
+                      "/home/agent/src/osprey/osprey-core)", READER.report("workbench01", now, status))
+
+    def test_nothing_waiting_and_an_empty_new_file(self):
+        for prompts in ("", "{}\n", json.dumps({"sessions": {}})):
+            with self.subTest(prompts=prompts):
+                output = "1060\n" + json.dumps(self.status()) + READER.SEPARATOR + prompts
+                run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=output, stderr="")  # noqa: E731
+                now, status = READER.read("h", Path("s"), run)
+                self.assertIn("  waiting on  nothing", READER.report("workbench01", now, status))
+        self.assertEqual(READER.waiting_lines(1060, None), ["  waiting on  ? (no prompts file: converge the host)"])
+
+    def test_a_bad_prompts_file_keeps_the_rest_of_the_status(self):
+        """core#191: caught mid-rewrite, or cut short on a full disk."""
+        for bad in ('{"sess', "\x00\x00", "[1,"):
+            with self.subTest(bad=bad):
+                output = "1060\n" + json.dumps(self.status()) + READER.SEPARATOR + bad
+                run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=output, stderr="")  # noqa: E731
+                now, status = READER.read("h", Path("s"), run, sleep=lambda _: None)
+                lines = READER.report("workbench01", now, status)
+                self.assertIn("  waiting on  ? (unreadable)", lines)
+                self.assertIn("  claude      2.1.345", lines)
+                self.assertEqual(READER.warnings(now, status), [])
+
+    def test_what_a_prompt_says_is_printed_without_control_characters(self):
+        entry = {"tool": "Bash\x1b[2J", "what": "rm x\r\x1b[1A\x07", "since": 1000, "cwd": "/x\x9b31m"}
+        output = "1060\n" + json.dumps(self.status()) + READER.SEPARATOR + self.prompts(entry, session="s\x1b]0;x")
+        run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=output, stderr="")  # noqa: E731
+        now, status = READER.read("h", Path("s"), run)
+        shown = "\n".join(READER.report("workbench01", now, status))
+        self.assertNotRegex(shown, r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+        self.assertIn("waiting on  Bash?[2J: rm x??[1A?", shown)
+
+    def test_odd_prompt_entries_are_skipped_or_shown_with_a_question_mark(self):
+        self.assertEqual(READER.waiting('{"sessions": [1]}'), [])
+        self.assertEqual(READER.waiting('[1]'), [])
+        entries = READER.waiting(json.dumps({"sessions": {"a": [1, {"since": "soon"}], "b": "x"}}))
+        self.assertEqual(entries, [{"since": "soon", "session": "a"}])
+        self.assertEqual(READER.waiting_lines(1060, entries), ["  waiting on  ? (?, session a)"])
 
     def test_a_half_written_file_is_read_again_once(self):
         answers = iter(["1060\n{\"generated", "1061\n" + json.dumps(self.status())])

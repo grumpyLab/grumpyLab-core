@@ -15,10 +15,12 @@
       - agent_host_claude_channel in ['stable', 'latest']
       - agent_host_guard_src | length > 0
       - agent_host_session_title_src | length > 0
+      - agent_host_pending_prompt_src | length > 0
       - agent_host_managed_settings_src | length > 0
     fail_msg: >-
       Set the account's UID (65536-99999), at least one public key, the SSH users,
-      the swap size, and the sources of the guard, the session title hook and the managed settings; see the role's README.
+      the swap size, and the sources of the guard, the session title hook, the pending-prompt hook
+      and the managed settings; see the role's README.
   vars:
     _public_key: '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|ssh-rsa) [A-Za-z0-9+/=]+( .*)?$'
 

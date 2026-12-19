@@ -6,8 +6,9 @@
 The host's own timer writes the status (roles/agent_host/tasks/host-status.yml),
 because the account's home is private. This logs in as agent-ro through the jump
 host (scripts/agent-ssh), accepting only host keys pinned in
-metadata/config/private/ssh/known_hosts, reads that one file and prints it with
-its age. A Tier 1 read: it changes nothing.
+metadata/config/private/ssh/known_hosts, reads that file and the permission
+prompts sessions wait on (grumpyLab-core#184), and prints them with their age.
+A waiting prompt is shown, not warned about. A Tier 1 read: it changes nothing.
 
 Exit codes: 0 every host read and well, 1 a host unreadable, stale or with a
 warning, 2 wrong use.
@@ -25,8 +26,15 @@ import unicodedata
 from checkout_paths import ConfigError, require_live, tree
 
 USER = "agent-ro"
-# The role's default, agent_host_status_file (tests check that they agree).
+# The role's defaults, agent_host_status_file and agent_host_prompts_file (tests
+# check that they agree). The second holds the permission prompts sessions wait on,
+# which the managed hook scripts/pending-prompt writes (grumpyLab-core#184).
 STATUS_FILE = "/var/lib/grumpylab/agent-host-status.json"
+PROMPTS_FILE = "/var/lib/grumpylab/agent-host-prompts.json"
+# Between the two files in what the host sends: a control character, which JSON
+# never holds unescaped.
+SEPARATOR = "\n\x1e\n"
+UNREADABLE = "unreadable"
 # Older than three of the timer's runs means it stopped. The status says how often
 # it runs (interval_seconds, from agent_host_status_every); a status without it
 # is judged by the role's default, 2 min, and no interval counts as more than a day.
@@ -86,17 +94,38 @@ def stale_after(status: dict) -> int:
     return RUNS_BEFORE_STALE * min(interval, LONGEST_INTERVAL)
 
 
+def waiting(text: str | None) -> list | str | None:
+    """The prompts file as a list, one entry per prompt; None when the host sent none,
+    UNREADABLE when it is not JSON (caught while the hook rewrote it, or cut short on a
+    full disk), which must not hide the rest of the status."""
+    if text is None:
+        return None
+    try:
+        prompts = json.loads(text) if text.strip() else {}  # a new file is empty
+    except ValueError:
+        return UNREADABLE
+    sessions = prompts.get("sessions") if isinstance(prompts, dict) else None
+    if not isinstance(sessions, dict):
+        return []
+    return [dict(entry, session=session) for session, entries in sorted(sessions.items())
+            if isinstance(entries, list) for entry in entries if isinstance(entry, dict)]
+
+
 def parse(output: str) -> tuple[int, dict]:
-    """The host's clock on the first line, then the status file."""
+    """The host's clock on the first line, then the status file, then the prompts file."""
     first, _, rest = output.partition("\n")
-    status = scrub(json.loads(rest))
+    rest, found, prompts = rest.partition(SEPARATOR)
+    status = json.loads(rest)
     if not isinstance(status, dict):
         raise ValueError("the status is not a JSON object")
-    return int(first.strip()), status
+    status["waiting"] = waiting(prompts if found else None)
+    return int(first.strip()), scrub(status)
 
 
 def read(target: str, agent_ssh: Path, runner=subprocess.run, sleep=time.sleep) -> tuple[int, dict]:
-    command = f"date +%s; cat {STATUS_FILE}"
+    # The prompts file is optional: a host converged before #184 has none.
+    command = (f"date +%s; cat {STATUS_FILE} || exit; printf '\\n\\036\\n'; "
+               f"cat {PROMPTS_FILE} 2>/dev/null; exit 0")
     for attempt in (1, 2):
         result = runner([str(agent_ssh), "-o", "ConnectTimeout=15", f"{USER}@{target}", command],
                         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
@@ -145,6 +174,26 @@ def warnings(now: int, status: dict) -> list[str]:
     return found
 
 
+def waiting_lines(now: int, entries) -> list[str]:
+    """What each session's permission prompt asks, as the hook wrote it (the program and its subcommand only)."""
+    if entries is None:
+        return ["  waiting on  ? (no prompts file: converge the host)"]
+    if not isinstance(entries, list):
+        return ["  waiting on  ? (unreadable)"]
+    if not entries:
+        return ["  waiting on  nothing"]
+    lines = []
+    for entry in entries:
+        since = entry.get("since")
+        waited = duration(now - since) if isinstance(since, int) and not isinstance(since, bool) else "?"
+        where = f" in {entry['cwd']}" if entry.get("cwd") else ""
+        who = "a subagent of session" if entry.get("subagent") else "session"
+        command = f": {entry['what']}" if entry.get("what") else ""
+        lines.append(f"  waiting on  {entry.get('tool') or '?'}{command} ({waited}, {who} "
+                     f"{str(entry.get('session'))[:8]}{where})")
+    return lines
+
+
 def report(host: str, now: int, status: dict) -> list[str]:
     lines = [f"{host}: status {duration(age(now, status))} old, "
              f"up {duration(status.get('uptime_seconds'))}"]
@@ -172,6 +221,7 @@ def report(host: str, now: int, status: dict) -> list[str]:
     lines.append("  tmux        " + (", ".join(
         f"{s['name']} ({s.get('windows')} windows{', attached' if s.get('attached') else ''})" for s in sessions)
         or "none"))
+    lines += waiting_lines(now, status.get("waiting"))
     lines += [f"  WARNING: {line}" for line in warnings(now, status)]
     return lines
 

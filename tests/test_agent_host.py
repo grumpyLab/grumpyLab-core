@@ -19,6 +19,8 @@ PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 ROLE = ROOT / "orchestration/ansible/roles/agent_host"
 CONFIG = configuration.path("metadata/config/private/agent-hosts.yaml")
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample operator"
+# Where scripts/pending-prompt runs, besides UserPromptSubmit (grumpyLab-core#184).
+PROMPT_EVENTS = {"PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"}
 
 
 
@@ -139,15 +141,26 @@ class PlaybookTests(unittest.TestCase):
     def test_managed_settings_name_sessions_and_keep_the_guard(self):
         directory = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["agent_host_guard_dir"]
         managed = configuration.path(yaml.safe_load(CONFIG.read_text())["agent_host_managed_settings"])
-        for path in (managed, PLAYBOOKS / "files/agent-host-sandbox-settings.json"):
+        sandbox = PLAYBOOKS / "files/agent-host-sandbox-settings.json"
+        for path in (managed, sandbox):
             with self.subTest(path=path.name):
                 hooks = json.loads(path.read_text())["hooks"]
-                self.assertEqual(set(hooks), {"PreToolUse", "SessionStart", "UserPromptSubmit"})
+                # A configuration's settings are the operator's: they take the
+                # pending-prompt hook in full or, until they do, not at all.
+                with_prompt = path == sandbox or bool(PROMPT_EVENTS & set(hooks))
+                events = {"PreToolUse", "SessionStart", "UserPromptSubmit"} | (PROMPT_EVENTS if with_prompt else set())
+                self.assertEqual(set(hooks), events)
+                # The guard alone on PreToolUse (grumpyLab-core#184 changes no guard).
+                self.assertEqual(len(hooks["PreToolUse"]), 1)
+                self.assertEqual(len(hooks["PreToolUse"][0]["hooks"]), 1)
                 self.assertIn("agent-guard", hooks["PreToolUse"][0]["hooks"][0]["command"])
                 # No onFailure: a hook that fails must not stop a prompt.
                 hook = {"type": "command", "command": f"/usr/bin/python3 -I {directory}/session-title", "timeout": 5}
+                prompt = {"type": "command", "command": f"/usr/bin/python3 -I {directory}/pending-prompt", "timeout": 5}
                 self.assertEqual(hooks["SessionStart"], [{"matcher": "startup|resume|fork", "hooks": [hook]}])
-                self.assertEqual(hooks["UserPromptSubmit"], [{"hooks": [hook]}])
+                self.assertEqual(hooks["UserPromptSubmit"], [{"hooks": [hook, prompt] if with_prompt else [hook]}])
+                for event in PROMPT_EVENTS & events:
+                    self.assertEqual(hooks[event], [{"hooks": [prompt]}], event)
 
 
 if __name__ == "__main__":
