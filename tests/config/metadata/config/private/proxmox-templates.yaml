@@ -13,6 +13,8 @@ targets:
     image_cache_storage: nfs-nas01-vms
     snippets_storage: nfs-nas01-vms
     template_storage: local-lvm
+    # Cloud-init's default user in every template: the Ansible login.
+    login_user: deploy
     vmid_block:
       start: 9100
       end: 9199
@@ -77,6 +79,8 @@ targets:
     image_cache_storage: local
     snippets_storage: local
     template_storage: local
+    # The sandbox guests' login (agent-sandbox.yaml inner.guest.user).
+    login_user: agent
     vmid_block:
       start: 9000
       end: 9099

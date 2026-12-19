@@ -32,12 +32,27 @@ class SandboxTests(unittest.TestCase):
         start = self.inner["vmid_range"]["start"]
         self.assertEqual(guest.vmid, start)
         config = self.api.vms[start]["config"]
+        # A template built before logins were baked in still needs ciuser.
         self.assertEqual(config["ciuser"], self.inner["guest"]["user"])
         self.assertIn(f"bridge={self.inner['nat']['bridge']}", config["net0"])
         self.assertIn("sandbox", self.api.tags(start))
         self.assertEqual(parse_expiry(self.api.tags(start)),
                          NOW + dt.timedelta(hours=self.inner["ttl"]["default_hours"]))
         self.assertEqual(self.api.vms[start]["status"], "running")
+
+    def test_a_template_with_the_login_baked_in_gives_no_ciuser(self):
+        user = self.inner["guest"]["user"]
+        self.api.vms[9000]["config"]["tags"] += f";login-{user}"
+        guest = self.service.create("web", public_key=KEY)
+        config = self.api.vms[guest.vmid]["config"]
+        self.assertNotIn("ciuser", config)
+        self.assertIn("sshkeys", config)
+
+    def test_a_template_with_another_login_is_refused_before_cloning(self):
+        self.api.vms[9000]["config"]["tags"] += ";login-someone-else"
+        with self.assertRaisesRegex(SandboxError, "logs in as someone-else"):
+            self.service.create("web", public_key=KEY)
+        self.assertEqual(self.service.guests(), [])
 
     def test_create_refusals(self):
         with self.assertRaises(SandboxError):

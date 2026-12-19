@@ -94,8 +94,10 @@ resource "proxmox_virtual_environment_vm" "vm" {
       }
     }
 
+    # From a template with the login baked in, only the keys: they go to
+    # cloud-init's default user, which is that login.
     user_account {
-      username = var.cloud_init_user
+      username = var.cloud_init_login_from_template ? null : var.cloud_init_user
       keys     = [var.ssh_public_key]
     }
 

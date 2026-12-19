@@ -4,7 +4,11 @@
     that:
       - template_provision_package_manager in ['apt', 'dnf']
       - template_provision_build_user | length > 0
-    fail_msg: Set template_provision_package_manager (apt or dnf) and template_provision_build_user.
+      - template_provision_login_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - template_provision_login_user != template_provision_build_user
+    fail_msg: >-
+      Set template_provision_package_manager (apt or dnf), template_provision_build_user, and
+      template_provision_login_user (a login name other than the build user).
 
 - name: Wait for first-boot cloud-init to finish
   ansible.builtin.command: cloud-init status --wait
@@ -48,6 +52,26 @@
   when: template_provision_package_manager == 'dnf'
   ansible.builtin.command: dnf clean all
   changed_when: true
+
+# Every clone's cloud-init creates this login, with the clone's SSH keys and
+# sudo, instead of the image's own default user. Where system_info belongs
+# (cloud-init 24.2+ deprecates it in user-data and vendor-data); lists in it,
+# such as the image's groups for that user, stay as the image sets them.
+- name: Bake in the login as cloud-init's default user
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/90-grumpylab-login.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by the template build (template_provision). Clones get no ciuser.
+      system_info:
+        default_user:
+          name: {{ template_provision_login_user }}
+          gecos: Cloud-init login
+          lock_passwd: true
+          shell: /bin/bash
+          sudo: ["ALL=(ALL) NOPASSWD:ALL"]
 
 # Everything below makes each clone unique and removes build access. It runs
 # last: the build connection stays open through Ansible's control socket.

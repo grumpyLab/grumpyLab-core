@@ -3,7 +3,7 @@
 **Kind:** runbook (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/vm-template-workflow.md`  
-**Last updated:** 2026-12-14  
+**Last updated:** 2026-12-19  
 **Audience:** Operators, maintainers, agents  
 **Scope:** Cloud image templates, Terraform Full Clone provisioning, and Ansible baseline convergence
 
@@ -53,7 +53,7 @@ Omit `TEMPLATE_IMAGE` to act on every image enabled for the target; add `TEMPLAT
 
 A derived image (`pve-9`) is cloned from its base image's newest `tested` or `current` template, tagged `base-<VMID>`, and runs its `build_playbook` first, so one refresh can rebuild a base and everything derived from it. A failed build is destroyed unless `TEMPLATE_ARGS=--keep-failed`.
 
-`test` full-clones the newest candidate as its mirrored test VMID (`9101` is tested as `8101`), boots it, verifies cloud-init, the OS family, the services, name resolution, and unique host keys over SSH, destroys the clone, and tags the template `tested`, or `failed` if any check fails.
+`test` full-clones the newest candidate as its mirrored test VMID (`9101` is tested as `8101`), boots it without `ciuser`, logs in as the login the build baked in (its `login-` tag, the target's `login_user`), verifies that cloud-init finished with no error or deprecation, the OS family, the services, name resolution, and unique host keys over SSH, destroys the clone, and tags the template `tested`, or `failed` if any check fails.
 
 Refresh promotes automatically. For templates left `tested`, `template-pending` lists, for each image, the newest `tested` template that is newer than `current`, and `template-promote` (Tier 3: the agent runs it only after the operator approves the exact command) moves all of them at once and retires the previous ones. A derived template moves only with the base it was built from. `TEMPLATE_IMAGE=<id> TEMPLATE_ARGS='--vmid N'` promotes one specific template. Promotion does not touch running VMs: the `proxmox-vm` module ignores clone-source changes.
 
@@ -94,7 +94,7 @@ make tf-plan-private
 make tf-apply-private
 ```
 
-The module enforces Full Clone behavior (`clone.full = true`) and supplies cloud-init data for user, network, and DNS settings.
+The module enforces Full Clone behavior (`clone.full = true`) and supplies cloud-init data for the SSH key, network, and DNS settings. With `cloud_init_login_from_template = true` it sets no `ciuser`, and the key goes to the login baked into the template ([specification](technical-specification.md#cloud-template-lifecycle)); set it only once every image the root uses has a `current` template with a `login-` tag. Without it, the VM gets `cloud_init_user` as `ciuser`, and cloud-init reports the deprecated `user:` string.
 
 ## Phase 3: Converge with Ansible
 

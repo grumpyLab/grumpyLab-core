@@ -47,6 +47,24 @@ class AnsibleLoginTests(unittest.TestCase):
         modules = len(re.findall(r'^module "', flat, re.M))
         self.assertEqual(flat.count("cloud_init_user = local.cloud_init_user"), modules)
 
+    def test_the_templates_bake_in_the_login_that_ansible_uses(self):
+        self.check_template_login(CONFIG)
+
+    @configuration.real_configuration
+    def test_the_real_templates_bake_in_the_login_that_ansible_uses(self):
+        self.check_template_login(configuration.CONFIG)
+
+    def check_template_login(self, config):
+        # A VM from a template with a login- tag gets no ciuser
+        # (cloud_init_login_from_template): its login is the one baked in, which
+        # must be Ansible's. The sandbox target bakes in the guests' login instead.
+        defaults = yaml.safe_load((config / "metadata/config/shared/defaults/hosts.yaml").read_text())
+        targets = yaml.safe_load((config / "metadata/config/private/proxmox-templates.yaml").read_text())["targets"]
+        building = {name: t for name, t in targets.items() if t.get("kind") == "hypervisor" and "source" not in t}
+        self.assertTrue(building)
+        for name, target in building.items():
+            self.assertEqual(target.get("login_user"), defaults["host_defaults"]["ansible_user"], name)
+
     def test_the_inventory_logs_in_as_the_configured_login(self):
         self.check_login(CONFIG)
         defaults = yaml.safe_load((CONFIG / "metadata/config/shared/defaults/hosts.yaml").read_text())

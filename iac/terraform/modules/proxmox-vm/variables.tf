@@ -67,6 +67,13 @@ variable "cloud_init_user" {
   type        = string
 }
 
+variable "cloud_init_login_from_template" {
+  description = "The clone source carries cloud_init_user as cloud-init's default user (a template with a login- tag), so the VM gets no ciuser, whose `user:` string cloud-init reports as deprecated"
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "cores" {
   description = "Number of vCPU cores"
   type        = number

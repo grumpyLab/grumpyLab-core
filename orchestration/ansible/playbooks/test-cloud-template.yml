@@ -10,33 +10,34 @@
     template_test_os_family: ""
     # A public name the clone must resolve (the image vendor's index host).
     template_test_dns_name: ""
-    # The clone's cloud-init login (ciuser), and accounts the template must
-    # not carry (the build user).
+    # The clone's cloud-init login (the login baked into the template), and
+    # accounts the template must not carry (the build user).
     template_test_login_user: ""
     template_test_absent_users: []
     template_test_families:
       debian: Debian
       rhel: RedHat
   tasks:
-    # rc 2 is "done with recoverable errors": Proxmox renders ciuser as the
-    # deprecated string `user:` key, which cloud-init 22.2+ reports that way.
-    - name: Wait for cloud-init to finish without errors
+    # Clones get no ciuser (its `user:` string is deprecated), so cloud-init
+    # must finish clean: rc 2, "done with recoverable errors", fails too.
+    - name: Wait for cloud-init to finish
       ansible.builtin.command: cloud-init status --wait
       register: template_test_cloud_init
       changed_when: false
-      failed_when: template_test_cloud_init.rc not in [0, 2]
+      failed_when: false
 
-    - name: Read cloud-init's recoverable errors
+    - name: Read cloud-init's errors and deprecations
       ansible.builtin.command: cloud-init status --long
       register: template_test_cloud_init_long
       changed_when: false
       failed_when: false
-      when: template_test_cloud_init.rc == 2
+      when: template_test_cloud_init.rc != 0
 
-    - name: Report cloud-init's recoverable errors
-      ansible.builtin.debug:
-        var: template_test_cloud_init_long.stdout_lines
-      when: template_test_cloud_init.rc == 2
+    - name: Require cloud-init to finish without errors or deprecations
+      ansible.builtin.assert:
+        that: template_test_cloud_init.rc == 0
+        fail_msg: "{{ (template_test_cloud_init_long.stdout_lines | default([])) | join('; ') }}"
+        quiet: true
 
     - name: Check the operating system family
       ansible.builtin.assert:

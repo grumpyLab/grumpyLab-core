@@ -80,19 +80,27 @@ class TemplateServiceTests(unittest.TestCase):
         vm = self.api.vms[template.vmid]
         self.assertTrue(vm["template"])
         self.assertEqual(self.api.tags(template.vmid), set(ci.template_tags(
-            self.config.image("debian-13"), "20251117-2299", DIGEST, dt.date(2026, 12, 8), "candidate")))
+            self.config.image("debian-13"), "20251117-2299", DIGEST, dt.date(2026, 12, 8), "candidate",
+            login="deploy")))
+        self.assertIn("login-deploy", self.api.tags(template.vmid))
         config = vm["config"]
         self.assertTrue(config["scsi0"].startswith(f"{self.target.template_storage}:0,import-from="
                                                    f"{self.target.image_cache_storage}:import/debian-13-"))
         self.assertEqual(config["pool"], self.target.template_pool)
         self.assertNotIn("ipconfig0", config)
         self.assertNotIn("sshkeys", config)
+        # The build's own login is not left on the template for its clones.
+        self.assertNotIn("ciuser", config)
         self.assertIn(DIGEST, config["description"])
         # .200 is used by another VM in the block? No: VMID 100 is outside the block, so .200 is free.
         self.assertEqual(self.provisioner.runs[0]["address"], "192.0.2.200/24")
         self.assertEqual(self.provisioner.runs[0]["user"], "debian")
         self.assertEqual(self.provisioner.runs[0]["host_key"], "ssh-ed25519 AAAAFAKEKEY0")
         self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_package_manager"], "apt")
+        self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_login_user"], "deploy")
+        # The build VM logs in as the image's user, also on a base that already has the login baked in.
+        built = [c[2] for c in self.api.calls if c[1].endswith("/qemu") and c[2].get("vmid") == template.vmid]
+        self.assertEqual(built[-1]["ciuser"], "debian")
 
     def test_vmids_follow_node_image_generation(self):
         block = self.target.vmid_block
@@ -108,18 +116,25 @@ class TemplateServiceTests(unittest.TestCase):
         self.assertTrue(any(p.endswith(f"/qemu/{second.vmid}/clone") for p in self.api.paths("POST")))
         self.assertTrue(any(c[2].get("newid") == clone for c in self.api.calls if c[1].endswith("/clone")))
 
-    def test_test_clone_logs_in_as_a_distinct_user(self):
+    def test_test_clone_logs_in_as_the_baked_login_without_ciuser(self):
         self.build()
         self.service.test("debian-13")
         run = self.provisioner.runs[-1]
-        self.assertEqual(run["user"], "tmpltest")
-        self.assertEqual(run["vars"]["template_test_login_user"], "tmpltest")
+        self.assertEqual(run["user"], "deploy")
+        self.assertEqual(run["vars"]["template_test_login_user"], "deploy")
         self.assertEqual(run["vars"]["template_test_absent_users"], ["debian"])
         configs = [c[2] for c in self.api.calls if c[1].endswith("/config") and "template-test" in str(c[2].get("tags"))]
-        self.assertEqual(configs[-1]["ciuser"], "tmpltest")
+        self.assertNotIn("ciuser", configs[-1])
         # The build itself still connects as the image's default user.
         self.assertEqual(self.provisioner.runs[0]["user"], "debian")
         self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_build_user"], "debian")
+
+    def test_a_template_built_before_logins_were_baked_in_is_not_tested(self):
+        template = self.build()
+        self.api.vms[template.vmid]["config"]["tags"] = ";".join(
+            sorted(t for t in self.api.tags(template.vmid) if not t.startswith("login-")))
+        with self.assertRaisesRegex(RuntimeError, "no login- tag"):
+            self.service.test("debian-13")
 
     def test_image_is_downloaded_once_and_rebuild_is_skipped(self):
         self.build()

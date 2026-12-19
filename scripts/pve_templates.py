@@ -43,9 +43,6 @@ DIAGNOSTIC_FILES = [
     ("/etc/netplan/50-cloud-init.yaml", 40, None),
 ]
 AGENT_SSH_CONFIG = tree() / "metadata/config/private/ssh/agent_ssh_config"
-# Cloud-init login on template test clones; distinct from every image's
-# default user so the test can check the build user was removed.
-TEST_LOGIN_USER = "tmpltest"
 
 
 @dataclass
@@ -387,10 +384,9 @@ class TemplateService:
         self.log(f"built candidate {name} ({vmid})")
         return TemplateVm(vmid, name, set(self._tags(image, item, built, "candidate")), self.node)
 
-    @staticmethod
-    def _tags(image: dict, item: PlanItem, built: dt.date, lifecycle: str) -> list[str]:
+    def _tags(self, image: dict, item: PlanItem, built: dt.date, lifecycle: str) -> list[str]:
         return ci.template_tags(image, item.version, item.digest, built, lifecycle,
-                                base_vmid=item.base.vmid if item.base else None)
+                                base_vmid=item.base.vmid if item.base else None, login=self.target.login_user)
 
     def ensure_cached(self, resolved: ci.Resolved) -> str:
         storage = self.target.image_cache_storage
@@ -454,6 +450,7 @@ class TemplateService:
             "boot": "order=scsi0",
             **self._hardware_params(image),
             **self._cloudinit_params(image, address, public_key, item),
+            **self._build_login(image),
         }
         # PVE checks tags on create against /vms/<vmid> before the VM joins its
         # pool, so a pool-scoped token cannot set them there; set them after.
@@ -472,8 +469,16 @@ class TemplateService:
         }, timeout=1800)
 
     def _configure(self, vmid: int, image: dict, address: str, public_key: str, name: str, item: PlanItem) -> None:
-        params = {**self._hardware_params(image), **self._cloudinit_params(image, address, public_key, item)}
+        params = {**self._hardware_params(image), **self._cloudinit_params(image, address, public_key, item),
+                  **self._build_login(image)}
         self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", params)
+
+    @staticmethod
+    def _build_login(image: dict) -> dict:
+        """A build VM logs in as the image's own user, also when its base template
+        already carries the target's login as cloud-init's default user. The
+        build removes that user again; templates keep no ciuser."""
+        return {"ciuser": image["guest"]["default_user"]}
 
     def _resize(self, vmid: int, image: dict) -> None:
         size = (image.get("defaults") or {}).get("disk_gib")
@@ -538,6 +543,7 @@ class TemplateService:
             "template_provision_services": provision.get("services") or [],
             "template_provision_upgrade": bool(provision.get("upgrade", True)),
             "template_provision_build_user": user,
+            "template_provision_login_user": self.target.login_user,
         }
 
     def _shutdown(self, vmid: int, timeout: float = 600) -> None:
@@ -558,7 +564,7 @@ class TemplateService:
         if item.base:
             details.update({"base": f"{item.base.name} ({item.base.vmid})", "base_sha": item.base.sha})
         self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {
-            "delete": "ipconfig0,sshkeys,cicustom,nameserver,searchdomain",
+            "delete": "ipconfig0,sshkeys,cicustom,nameserver,searchdomain,ciuser",
             "tags": ci.tags_value(self._tags(image, item, built, "candidate")),
             "description": ci.provenance(details),
         })
@@ -583,6 +589,12 @@ class TemplateService:
             raise RuntimeError(f"{image_id}: no candidate template to test")
         template = candidates[-1]
         image = self.config.image(image_id)
+        # The test logs in as the login baked into the template; a template
+        # built before logins were baked in has none to log in as.
+        login = ci.tag_value(template.tags, "login")
+        if not login:
+            raise RuntimeError(f"{image_id}: {template.name} ({template.vmid}) has no login- tag; it was built "
+                               "before the login was baked in, so build a new one")
         clone_id = ci.test_vmid(template.vmid, self.target.vmid_block, self.target.test_vmid_block)
         if clone_id in self.used_vmids():
             raise RuntimeError(f"test clone VMID {clone_id} is in use (a stale test clone?); destroy it first")
@@ -597,13 +609,13 @@ class TemplateService:
                 created = True
                 params = self._cloudinit_params(image, address, public_key, PlanItem(image_id, "test", ""))
                 params["tags"] = ci.tags_value(["template-test", ci.tag_safe(f"img-{image_id}")])
-                # A login user other than the image's default, so the test can
-                # tell that the build user did not survive into the template.
-                params["ciuser"] = TEST_LOGIN_USER
+                # No ciuser: cloud-init's default user is the template's login,
+                # which differs from the image's own user (Config.validate), so
+                # the test can tell that the build user did not survive.
                 self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{clone_id}/config", params)
                 self._start(clone_id)
                 host_key = self.read_host_key(clone_id)
-                user = TEST_LOGIN_USER
+                user = login
                 self.provisioner.provision(address, user, host_key, private_key, {
                     "template_test_login_user": user,
                     "template_test_absent_users": [image["guest"]["default_user"]],

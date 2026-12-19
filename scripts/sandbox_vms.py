@@ -132,15 +132,30 @@ class SandboxService:
                 return guest
         raise SandboxError(f"no sandbox guest with VMID {vmid}")
 
-    def template_for(self, image_id: str) -> int:
+    def template_for(self, image_id: str) -> tuple[int, set[str]]:
+        """The current template of an image: its VMID and tags."""
         current = []
         for vm in self.api.get(f"/nodes/{self.node}/qemu") or []:
             tags = ci.parse_tags(vm.get("tags"))
             if vm.get("template") and {"template", "current", ci.tag_safe(f"img-{image_id}")} <= tags:
-                current.append(int(vm["vmid"]))
+                current.append((int(vm["vmid"]), tags))
         if len(current) != 1:
             raise SandboxError(f"expected one current template for {image_id} in the sandbox, found {len(current)}")
         return current[0]
+
+    def _login(self, image_id: str, tags: set[str]) -> dict:
+        """Cloud-init settings for the guest's login. A template with a login-
+        tag creates it as cloud-init's default user, so the guest gets no ciuser
+        (whose `user:` string cloud-init reports as deprecated); an older
+        template still needs ciuser."""
+        user = self.inner["guest"]["user"]
+        login = ci.tag_value(tags, "login")
+        if login is None:
+            return {"ciuser": user}
+        if login != user:
+            raise SandboxError(f"the current {image_id} template logs in as {login}, not {user} "
+                               "(agent-sandbox.yaml inner.guest.user); rebuild it")
+        return {}
 
     # Lifecycle ---------------------------------------------------------------
 
@@ -164,7 +179,8 @@ class SandboxService:
         full_name = f"sbx-{name}"
         if any(g.name == full_name for g in guests):
             raise SandboxError(f"a sandbox guest named {full_name} already exists")
-        source = self.template_for(image_id)
+        source, source_tags = self.template_for(image_id)
+        login = self._login(image_id, source_tags)
         expires = self.now() + dt.timedelta(hours=ttl)
         tags = ["sandbox", ci.tag_safe(f"img-{image_id}"), expiry_tag(expires)]
         if owner:
@@ -176,7 +192,7 @@ class SandboxService:
                 "memory": memory_mib,
                 "net0": f"virtio,bridge={self.inner['nat']['bridge']}",
                 "ipconfig0": "ip=dhcp",
-                "ciuser": guest_cfg["user"],
+                **login,
                 "sshkeys": parse.quote(public_key.strip() + "\n", safe=""),
                 "tags": ci.tags_value(tags),
                 "description": f"Agent sandbox guest; expires {expires.isoformat()}",

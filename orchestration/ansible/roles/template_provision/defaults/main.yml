@@ -7,10 +7,14 @@ template_provision_services: []
 template_provision_upgrade: true
 # Default cloud user the build connected as; its authorized_keys is removed.
 template_provision_build_user: ""
+# The target's login (proxmox-templates.yaml login_user), baked in as
+# cloud-init's default user in /etc/cloud/cloud.cfg.d: each clone's cloud-init
+# creates it with the clone's SSH keys, so VMs need no ciuser (whose `user:`
+# string cloud-init reports as deprecated).
+template_provision_login_user: ""
 # Remove the build user (UID 1000 on every catalog image), its home, and
 # cloud-init's sudoers entry as the build's last step, so templates carry no
-# login account. Each clone's cloud-init creates its own configured user
-# (ciuser, or the image's default user when none is set).
+# login account. Each clone's cloud-init creates the login anew.
 template_provision_remove_build_user: true
 # Seconds to wait for first-boot cloud-init before provisioning.
 template_provision_cloud_init_timeout: 900
