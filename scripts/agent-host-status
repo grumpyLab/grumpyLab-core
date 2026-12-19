@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Show the agent hosts' session status, read as agent-ro (grumpyLab-core#174).
+
+  agent-host-status [HOST[,HOST...]] [--json]     default: every host in agent_hosts
+
+The host's own timer writes the status (roles/agent_host/tasks/host-status.yml),
+because the account's home is private. This logs in as agent-ro through the jump
+host (scripts/agent-ssh), accepting only host keys pinned in
+metadata/config/private/ssh/known_hosts, reads that one file and prints it with
+its age. A Tier 1 read: it changes nothing.
+
+Exit codes: 0 every host read and well, 1 a host unreadable, stale or with a
+warning, 2 wrong use.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from checkout_paths import ConfigError, require_live, tree
+
+USER = "agent-ro"
+# The role's default, agent_host_status_file (tests check that they agree).
+STATUS_FILE = "/var/lib/grumpylab/agent-host-status.json"
+# The timer writes every 2 min; older than three runs means it stopped.
+STALE_SECONDS = 360
+GROUP = "agent_hosts"
+SERVICE_NAMES = {"grumpylab-remote-control.service": "remote-control", "grumpylab-toolbox.service": "toolbox"}
+
+
+def pinned_name(name: str, known_hosts: Path) -> str | None:
+    """The first name on the pinned line that lists `name`: the FQDN, so a short name works too."""
+    for line in known_hosts.read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and not fields[0].startswith(("#", "@")) and name in fields[0].split(","):
+            return fields[0].split(",")[0]
+    return None
+
+
+def inventory_hosts(inventory: Path) -> list[str]:
+    import yaml  # the venv's; only needed without a limit
+
+    data = yaml.safe_load(inventory.read_text()) or {}
+    group = ((data.get("all") or {}).get("children") or {}).get(GROUP) or {}
+    return list((group.get("hosts") or {}).keys())
+
+
+def parse(output: str) -> tuple[int, dict]:
+    """The host's clock on the first line, then the status file."""
+    first, _, rest = output.partition("\n")
+    return int(first.strip()), json.loads(rest)
+
+
+def read(target: str, agent_ssh: Path, runner=subprocess.run, sleep=time.sleep) -> tuple[int, dict]:
+    command = f"date +%s; cat {STATUS_FILE}"
+    for attempt in (1, 2):
+        result = runner([str(agent_ssh), "-o", "ConnectTimeout=15", f"{USER}@{target}", command],
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            lines = result.stderr.strip().splitlines()
+            raise RuntimeError(lines[-1] if lines else f"ssh exited {result.returncode}")
+        try:
+            return parse(result.stdout)
+        except ValueError:
+            if attempt == 2:
+                raise RuntimeError(f"{STATUS_FILE} is empty or not JSON; has the timer run since the converge?")
+            sleep(1)  # caught while the timer rewrote it
+    raise AssertionError("unreachable")
+
+
+def duration(seconds: int | None) -> str:
+    if seconds is None:
+        return "?"
+    if seconds < 120:
+        return f"{seconds} s"
+    if seconds < 7200:
+        return f"{seconds // 60} min"
+    days, rest = divmod(seconds, 86400)
+    return (f"{days} d " if days else "") + f"{rest // 3600} h {rest % 3600 // 60} min"
+
+
+def warnings(now: int, status: dict) -> list[str]:
+    found = []
+    age = now - int(status.get("generated_at", 0))
+    if age > STALE_SECONDS:
+        found.append(f"the status is {duration(age)} old: is grumpylab-agent-host-status.timer running?")
+    if status.get("remote_control_question"):
+        found.append("Remote Control is failing on its first-use question: once, as the account in a terminal, "
+                     "run ~/.local/bin/claude remote-control in the sessions' folder, answer y, then Ctrl-C "
+                     "(docs/runbooks/converge-agent-host.md, section 6)")
+    for unit, state in (status.get("services") or {}).items():
+        if state.get("loaded") == "loaded" and state.get("active") not in ("active", None):
+            found.append(f"{unit} is {state.get('active')}/{state.get('sub')}")
+    for name, digest in (status.get("files") or {}).items():
+        if digest is None:
+            found.append(f"{name} is missing or unreadable")
+    for entry in status.get("checkouts") or []:
+        if entry.get("error"):
+            found.append(f"{entry['path']}: {entry['error']}")
+    return found
+
+
+def report(host: str, now: int, status: dict) -> list[str]:
+    lines = [f"{host}: status {duration(now - int(status.get('generated_at', 0)))} old, "
+             f"up {duration(status.get('uptime_seconds'))}"]
+    lines.append(f"  claude      {status.get('claude_version') or '?'}")
+    for unit, state in (status.get("services") or {}).items():
+        name = SERVICE_NAMES.get(unit, unit)
+        if state.get("loaded") != "loaded":
+            lines.append(f"  {name:<11} not installed")
+            continue
+        lines.append(f"  {name:<11} {state.get('active')}/{state.get('sub')}, restarts {state.get('restarts')}, "
+                     f"in {state.get('working_directory') or '?'}")
+    lines.append(f"  first use   {'WAITING for its question' if status.get('remote_control_question') else 'ok'}")
+    for name, digest in (status.get("files") or {}).items():
+        lines.append(f"  sha256      {name}: {digest[:16] if digest else 'missing'}")
+    for entry in status.get("checkouts") or []:
+        if entry.get("error"):
+            lines.append(f"  checkout    {entry['path']}: {entry['error']}")
+            continue
+        state = "clean" if not entry.get("changed") else f"{entry['changed']} changed"
+        if entry.get("untracked"):
+            state += f", {entry['untracked']} untracked"
+        lines.append(f"  checkout    {entry['path']}: {entry.get('branch')} {entry.get('commit')}, {state}, "
+                     f"{entry.get('worktrees')} worktrees")
+    sessions = status.get("tmux") or []
+    lines.append("  tmux        " + (", ".join(
+        f"{s['name']} ({s.get('windows')} windows{', attached' if s.get('attached') else ''})" for s in sessions)
+        or "none"))
+    lines += [f"  WARNING: {line}" for line in warnings(now, status)]
+    return lines
+
+
+def main(argv: list[str], runner=subprocess.run) -> int:
+    as_json = "--json" in argv
+    names = [name for arg in argv if arg != "--json" for name in arg.split(",") if name]
+    if any(name.startswith("-") for name in names):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    try:
+        paths = tree()
+        require_live(paths)
+    except ConfigError as exc:
+        print(f"agent-host-status: GRUMPYLAB_CONFIG_DIR {exc}", file=sys.stderr)
+        return 2
+    known_hosts = paths / "metadata/config/private/ssh/known_hosts"
+    names = names or inventory_hosts(paths / "metadata/inventory/private/hosts.yml")
+    if not names:
+        print(f"agent-host-status: no hosts in {GROUP}", file=sys.stderr)
+        return 2
+    failed, collected = False, {}
+    for name in names:
+        target = pinned_name(name, known_hosts)
+        if target is None:
+            failed = True
+            print(f"{name}: no pinned host key in metadata/config/private/ssh/known_hosts; pin it first "
+                  "(make pve-host-key)")
+            continue
+        try:
+            now, status = read(target, paths / "scripts/agent-ssh", runner)
+        except RuntimeError as exc:
+            failed = True
+            print(f"{name}: not read: {exc}")
+            continue
+        failed |= bool(warnings(now, status))
+        if as_json:
+            collected[name] = dict(status, age_seconds=now - int(status.get("generated_at", 0)))
+        else:
+            print("\n".join(report(name, now, status)))
+    if as_json:
+        print(json.dumps(collected, indent=2, sort_keys=True))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

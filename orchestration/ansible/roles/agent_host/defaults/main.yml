@@ -95,6 +95,11 @@ _agent_host_autostart:
   - {unit: grumpylab-toolbox.service, enabled: "{{ agent_host_autostart_toolbox | bool }}"}
   - {unit: grumpylab-remote-control.service, enabled: "{{ agent_host_autostart_remote_control | bool }}"}
 
+# The session status agent-ro reads (tasks/host-status.yml, make agent-host-status):
+# the account's timer writes it this often, to this file outside its home.
+agent_host_status_file: /var/lib/grumpylab/agent-host-status.json
+agent_host_status_every: 2min
+
 agent_host_claude_channel: stable
 agent_host_claude_url: https://downloads.claude.ai/claude-code-releases
 

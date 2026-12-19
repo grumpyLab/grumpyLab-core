@@ -68,6 +68,10 @@
 - name: Start the toolbox and Remote Control again after a reboot
   ansible.builtin.import_tasks: autostart.yml
 
+# After autostart, which creates the account's systemd folders.
+- name: Write the session status for agent-ro
+  ansible.builtin.import_tasks: host-status.yml
+
 # Before the credentials, which come last; it asks GitHub through the account's
 # gh, which the GitHub part installs. Until then a run is skipped, not failed.
 - name: Report a guardrail that differs from main

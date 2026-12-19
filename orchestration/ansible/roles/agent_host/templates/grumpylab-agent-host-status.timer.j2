@@ -1,0 +1,12 @@
+# {{ ansible_managed }} (agent_host role, tasks/host-status.yml)
+[Unit]
+Description=Write this host's session status every {{ agent_host_status_every }}
+
+[Timer]
+# The account's systemd starts at boot (it lingers), so this is soon after a boot.
+OnStartupSec=30s
+OnUnitActiveSec={{ agent_host_status_every }}
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
