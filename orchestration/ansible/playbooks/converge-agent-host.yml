@@ -42,6 +42,7 @@
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
     agent_host_guard_src: "{{ agent_host_repo }}/scripts/agent-guard"
     agent_host_session_title_src: "{{ agent_host_repo }}/scripts/session-title"
+    agent_host_workspace_settings_src: "{{ agent_host_repo }}/.claude/settings.json"
     # The agents project (secrets/README.md#two-projects); while it is not set, the fetch is left out.
     agent_host_secrets_project_id: "{{ lookup('ansible.builtin.env', 'BWS_PROJECT_ID_AGENTS') }}"
     agent_host_secrets_keys: >-

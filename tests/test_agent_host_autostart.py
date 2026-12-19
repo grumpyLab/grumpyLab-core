@@ -136,3 +136,69 @@ class AutostartPlayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkspaceTests(unittest.TestCase):
+    """Sessions open in the folder that holds the checkouts (grumpyLab-core#166, tasks/workspace.yml)."""
+
+    def test_sessions_open_in_the_checkouts_parent_by_default(self):
+        defaults = (ROLE / "defaults/main.yml").read_text()
+        self.assertIn("agent_host_remote_control_dir: \"{{ (agent_host_github_checkouts | first).path | dirname", defaults)
+
+    def test_the_folder_is_prepared_before_the_service_is_installed(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [t.get("ansible.builtin.import_tasks") for t in tasks]
+        self.assertLess(names.index("workspace.yml"), names.index("autostart.yml"))
+        workspace = next(t for t in tasks if t.get("ansible.builtin.import_tasks") == "workspace.yml")
+        self.assertEqual(workspace["when"], "agent_host_autostart_remote_control | bool")
+
+    def test_claude_md_only_imports_the_checkouts_in_the_folder(self):
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+        environment.filters.update(dirname=os.path.dirname, basename=os.path.basename)
+        text = environment.from_string((ROLE / "templates/workspace-CLAUDE.md.j2").read_text()).render(
+            ansible_managed="x", agent_host_remote_control_dir="src/osprey",
+            agent_host_github_checkouts=[{"path": "src/osprey/osprey-config"}, {"path": "src/osprey/osprey-core"},
+                                         {"path": "src/elsewhere/other"}])
+        imports = [line for line in text.splitlines() if line.startswith("@")]
+        self.assertEqual(imports, ["@osprey-config/AGENTS.md", "@osprey-core/AGENTS.md"])
+
+    def test_the_playbook_takes_the_permissions_from_the_core(self):
+        playbook = (ROOT / "orchestration/ansible/playbooks/converge-agent-host.yml").read_text()
+        self.assertIn('agent_host_workspace_settings_src: "{{ agent_host_repo }}/.claude/settings.json"', playbook)
+        workspace = (ROLE / "tasks/workspace.yml").read_text()
+        self.assertIn(".permissions }}", workspace)
+        self.assertNotIn("hooks", workspace.split("Give sessions the core's permissions")[1].split("- name:")[0])
+
+
+class TrustFolderTests(unittest.TestCase):
+    SCRIPT = ROLE / "files/claude-trust-folder"
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.settings = self.home / ".claude.json"
+
+    def run_script(self, *args):
+        result = subprocess.run(["python3", "-I", str(self.SCRIPT), *args], capture_output=True, text=True,
+                                env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, check=False)
+        return result
+
+    def test_marks_the_folder_and_keeps_the_rest(self):
+        self.settings.write_text(json.dumps({"userID": "u", "projects": {"/x": {"allowedTools": []}}}))
+        self.assertEqual(self.run_script("/home/agent/src/osprey").stdout.strip(), "changed")
+        data = json.loads(self.settings.read_text())
+        self.assertIs(data["projects"]["/home/agent/src/osprey"]["hasTrustDialogAccepted"], True)
+        self.assertEqual(data["userID"], "u")
+        self.assertEqual(data["projects"]["/x"], {"allowedTools": []})
+        self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
+        self.assertEqual(self.run_script("/home/agent/src/osprey").stdout.strip(), "unchanged")
+
+    def test_creates_the_file_when_there_is_none(self):
+        self.assertEqual(self.run_script("/home/agent/src/osprey/").stdout.strip(), "changed")
+        self.assertIn("/home/agent/src/osprey", json.loads(self.settings.read_text())["projects"])
+
+    def test_check_writes_nothing(self):
+        self.assertEqual(self.run_script("/home/agent/src/osprey", "--check").stdout.strip(), "changed")
+        self.assertFalse(self.settings.exists())
+
+    def test_refuses_a_relative_folder(self):
+        self.assertNotEqual(self.run_script("src/osprey").returncode, 0)

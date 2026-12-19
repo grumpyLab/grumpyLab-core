@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+"""Mark one folder as trusted in the account's ~/.claude.json, as accepting the
+trust question in a session would (agent_host role, tasks/workspace.yml).
+
+Usage: claude-trust-folder FOLDER [--check]. Prints "changed" or "unchanged".
+With --check it writes nothing. Other entries of the file stay as they are.
+"""
+import json
+import os
+import sys
+import tempfile
+
+
+def main(argv):
+    if not argv or argv[0].startswith("-") or not os.path.isabs(argv[0]):
+        sys.exit("usage: claude-trust-folder FOLDER [--check]")
+    folder, check = os.path.normpath(argv[0]), "--check" in argv[1:]
+    path = os.path.join(os.path.expanduser("~"), ".claude.json")
+    try:
+        with open(path) as file:
+            data = json.load(file)
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
+        sys.exit(f"{path} is not the settings file this expects")
+    project = data.setdefault("projects", {}).setdefault(folder, {})
+    if project.get("hasTrustDialogAccepted") is True:
+        print("unchanged")
+        return
+    project["hasTrustDialogAccepted"] = True
+    if not check:
+        handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude.json.")
+        with os.fdopen(handle, "w") as file:
+            json.dump(data, file, indent=2)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    print("changed")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

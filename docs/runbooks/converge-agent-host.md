@@ -87,9 +87,9 @@ On each way of working in [section 6](#6-ways-to-work), ask a session to run `sc
 
 | For | How |
 |---|---|
-| Unattended work | `claude remote-control` in tmux, driven from claude.ai or the mobile app. The first use asks for confirmation in a terminal. Transcripts are stored by Anthropic while it is connected. |
+| Unattended work | The account's `grumpylab-remote-control.service`: `claude remote-control` in server mode, in the folder that holds the checkouts, driven from claude.ai or the mobile app. The converge installs and enables it; start it with `systemctl --user start grumpylab-remote-control.service`. Its very first use on a host asks for a confirmation in a terminal: run `claude remote-control` once by hand there, answer, and stop it. Transcripts are stored by Anthropic while it is connected. |
 | Hands-on work | The desktop app's SSH connection to `agent@workbench01.lab.example.net`. Its sign-in can end while the workstation sleeps. |
-| Fallback | `claude` in tmux |
+| Fallback | `claude` in tmux, for watching or a short task; never a second Remote Control next to the service |
 
 ```bash
 ssh -t agent@workbench01.lab.example.net tmux new -A -s main
