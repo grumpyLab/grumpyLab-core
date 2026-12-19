@@ -51,13 +51,17 @@
 # folder, and a checkout's record covers the worktrees the agents make of it
 # (grumpyLab-core#177). All of them are inside the account's home; the script
 # refuses anything else.
+# One line: in a folded block a more-indented line keeps its newline, and the
+# shell then ran --check as a command of its own after a run that wrote
+# (grumpyLab-core#183). --check comes first, so it can't be cut off.
 - name: Trust the folder and the checkouts ahead of the first session
   ansible.builtin.script:
-    cmd: >-
-      claude-trust-folder {{ ([agent_host_remote_control_dir] + agent_host_github_checkouts | map(attribute='path') | list)
-                             | map('regex_replace', '^', agent_host_home ~ '/') | map('quote') | join(' ') }}
-      {{ '--check' if ansible_check_mode else '' }}
+    cmd: "claude-trust-folder {{ '--check ' if ansible_check_mode else '' }}{{ _agent_host_trusted | map('quote') | join(' ') }}"
     executable: /usr/bin/python3
+  vars:
+    _agent_host_trusted: >-
+      {{ ([agent_host_remote_control_dir] + agent_host_github_checkouts | map(attribute='path') | list)
+         | map('regex_replace', '^', agent_host_home ~ '/') | list }}
   become: true
   become_user: "{{ agent_host_user }}"
   check_mode: false

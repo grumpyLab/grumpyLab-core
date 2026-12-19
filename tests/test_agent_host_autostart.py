@@ -1,11 +1,13 @@
 """The toolbox and Remote Control start again after a reboot (roles/agent_host/tasks/autostart.yml)."""
 
+import ast
 import getpass
 import grp
 import json
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -238,13 +240,47 @@ class WorkspaceTests(unittest.TestCase):
 
 
 class TrustTaskTests(unittest.TestCase):
-    def test_the_folder_and_every_checkout_are_trusted_under_the_home(self):
+    def task(self):
         tasks = yaml.safe_load((ROLE / "tasks/workspace.yml").read_text())
-        trust = next(t for t in tasks if t["name"] == "Trust the folder and the checkouts ahead of the first session")
-        command = trust["ansible.builtin.script"]["cmd"]
-        self.assertIn("[agent_host_remote_control_dir] + agent_host_github_checkouts | map(attribute='path')", command)
-        self.assertIn("map('regex_replace', '^', agent_host_home ~ '/')", command)
-        self.assertEqual(trust["become_user"], "{{ agent_host_user }}")
+        return next(t for t in tasks if t["name"] == "Trust the folder and the checkouts ahead of the first session")
+
+    def command(self, home, check_mode):
+        """The task's command as Ansible renders it, with the same filters."""
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        environment.filters.update(quote=shlex.quote, regex_replace=lambda value, pattern, replacement:
+                                   re.sub(pattern, replacement, value))
+        values = {"agent_host_remote_control_dir": "src/osprey", "agent_host_home": str(home),
+                  "agent_host_github_checkouts": [{"path": "src/osprey/osprey-core"},
+                                                  {"path": "src/osprey/osprey config"}],
+                  "ansible_check_mode": check_mode}
+        trust = self.task()
+        folders = environment.from_string(trust["vars"]["_agent_host_trusted"]).render(values)
+        values["_agent_host_trusted"] = ast.literal_eval(folders)
+        return environment.from_string(trust["ansible.builtin.script"]["cmd"]).render(values)
+
+    def test_the_folder_and_every_checkout_are_trusted_under_the_home(self):
+        self.assertEqual(self.task()["become_user"], "{{ agent_host_user }}")
+        command = shlex.split(self.command("/home/agent", False))
+        self.assertEqual(command, ["claude-trust-folder", "/home/agent/src/osprey", "/home/agent/src/osprey/osprey-core",
+                                   "/home/agent/src/osprey/osprey config"])
+
+    def test_check_mode_is_one_line_and_writes_nothing(self):
+        """grumpyLab-core#183: --check landed on a line of its own, after a run that wrote."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            command = self.command(home, True)
+            self.assertNotIn("\n", command)
+            words = shlex.split(command)
+            self.assertEqual(words[:2], ["claude-trust-folder", "--check"])
+            run = subprocess.run(["python3", "-I", str(ROLE / "files" / words[0]), *words[1:]], capture_output=True,
+                                 text=True, env={"HOME": str(home), "PATH": os.environ["PATH"]}, check=False)
+            self.assertEqual((run.returncode, run.stdout.strip()), (0, "changed"), run.stderr)
+            self.assertFalse((home / ".claude.json").exists())
+            # The real run writes what the preview said it would.
+            command = shlex.split(self.command(home, False))
+            subprocess.run(["python3", "-I", str(ROLE / "files" / command[0]), *command[1:]], check=True,
+                           capture_output=True, env={"HOME": str(home), "PATH": os.environ["PATH"]})
+            self.assertEqual(len(json.loads((home / ".claude.json").read_text())["projects"]), 3)
 
 
 class TrustFolderTests(unittest.TestCase):
