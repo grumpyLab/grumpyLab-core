@@ -4,8 +4,13 @@ The role's own expressions, from its task file, are evaluated as a play would an
 replayed through a real play at the end (tests/ansible_play.py).
 """
 
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 import yaml
@@ -83,6 +88,38 @@ class ValidationTests(unittest.TestCase):
 
 def tearDownModule():
     RECORDER.check()
+
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class CheckModeTests(unittest.TestCase):
+    """grumpyLab-core#162: a check run on a host without udhcpd skips the service instead of failing."""
+
+    def test_a_fresh_host_previews_without_the_service(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [t["name"] for t in tasks]
+        self.assertLess(names.index("Read the installed packages (check mode)"), names.index("Ensure udhcpd service state"))
+        # package_facts needs the host's package manager, which this test host may lack:
+        # the service task runs alone, with no packages known, as on a fresh host.
+        steps = [t for t in tasks if t["name"] == "Ensure udhcpd service state"]
+        with tempfile.TemporaryDirectory() as folder:
+            play = [{"hosts": "localhost", "gather_facts": False, "tasks": steps, "vars": {
+                "udhcpd_manage": True, "udhcpd_service_name": "udhcpd-not-installed",
+                "udhcpd_package_name": "udhcpd-not-installed", "udhcpd_effective_config": {"enabled": True}}}]
+            path = Path(folder) / "play.yml"
+            path.write_text(json.dumps(play))
+            (Path(folder) / "ansible.cfg").write_text("[defaults]\n")
+            run = subprocess.run(["ansible-playbook", "--check", "-i", "localhost,", "-c", "local", str(path)],
+                                 cwd=folder, capture_output=True, text=True,
+                                 env={**os.environ, "ANSIBLE_CONFIG": str(Path(folder) / "ansible.cfg"),
+                                      "ANSIBLE_NOCOLOR": "1"})
+        shown = " ".join((run.stdout + run.stderr).split())
+        self.assertEqual(run.returncode, 0, shown)
+        self.assertRegex(shown, r"TASK \[Ensure udhcpd service state\] \*+ skipping")
+
+    def test_the_restart_handler_has_the_same_condition(self):
+        [handler] = yaml.safe_load((ROLE / "handlers/main.yml").read_text())
+        self.assertIn("not ansible_check_mode or udhcpd_package_name in ansible_facts.packages", handler["when"])
 
 
 if __name__ == "__main__":

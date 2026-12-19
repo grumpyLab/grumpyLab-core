@@ -3,3 +3,5 @@
   ansible.builtin.service:
     name: "{{ udhcpd_service_name }}"
     state: restarted
+  # In check mode on a fresh host the package is only pretended (tasks/main.yml).
+  when: not ansible_check_mode or udhcpd_package_name in ansible_facts.packages | default({})

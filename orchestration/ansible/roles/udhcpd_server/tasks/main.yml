@@ -71,9 +71,20 @@
   when: udhcpd_manage | bool
   notify: Restart udhcpd
 
+# Check mode only pretends to install the package, so on a fresh host there is
+# no udhcpd service to preview yet: the service and its restart are skipped
+# there, and everything before them is still previewed.
+- name: Read the installed packages (check mode)
+  ansible.builtin.package_facts:
+  when:
+    - udhcpd_manage | bool
+    - ansible_check_mode
+
 - name: Ensure udhcpd service state
   ansible.builtin.service:
     name: "{{ udhcpd_service_name }}"
     state: "{{ 'started' if udhcpd_effective_config.enabled | bool else 'stopped' }}"
     enabled: "{{ udhcpd_effective_config.enabled | bool }}"
-  when: udhcpd_manage | bool
+  when:
+    - udhcpd_manage | bool
+    - not ansible_check_mode or udhcpd_package_name in ansible_facts.packages | default({})
