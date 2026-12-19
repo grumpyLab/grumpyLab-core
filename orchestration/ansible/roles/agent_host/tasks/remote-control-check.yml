@@ -1,0 +1,30 @@
+---
+# Remote Control's first use asks "Enable Remote Control? (y/n)" once per account,
+# which a service can't answer: it fails and is tried again every minute. Read-only,
+# as root, through the account's systemd and the journal of this boot; a host
+# without the account's systemd yet reads nothing and gets no warning.
+- name: Read Remote Control's state and its last lines
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [systemctl, --user, "--machine={{ agent_host_user }}@.host", show, grumpylab-remote-control.service,
+       --property=ActiveState]
+    # A field match: --user-unit would add the caller's own _UID, root's, and find nothing.
+    - [journalctl, --boot, _SYSTEMD_USER_UNIT=grumpylab-remote-control.service, --lines=20, --no-pager, --output=cat]
+  loop_control:
+    label: "{{ item[0] }}"
+  register: agent_host_remote_control_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Warn when Remote Control waits for its one-time question
+  when:
+    - agent_host_remote_control_read.results[0].stdout | default('') is search('^ActiveState=(activating|failed)$', multiline=true)
+    - agent_host_remote_control_read.results[1].stdout | default('') is search('Enable Remote Control')
+  ansible.builtin.debug:
+    msg: >-
+      warning: {{ inventory_hostname }}: grumpylab-remote-control.service is failing on Remote Control's
+      first-use question. Once, as {{ agent_host_user }} in a terminal:
+      cd ~/{{ agent_host_remote_control_dir }} && ~/.local/bin/claude remote-control, answer y,
+      then end it with Ctrl-C. The service takes over at its next try, within a minute.

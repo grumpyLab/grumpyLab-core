@@ -55,3 +55,8 @@
   when: not (item.enabled | bool)
   loop_control:
     label: "{{ item.unit }}"
+
+
+- name: Warn about a Remote Control that waits for its first-use question
+  ansible.builtin.import_tasks: remote-control-check.yml
+  when: agent_host_autostart_remote_control | bool

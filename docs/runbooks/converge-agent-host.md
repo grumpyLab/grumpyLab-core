@@ -87,7 +87,7 @@ On each way of working in [section 6](#6-ways-to-work), ask a session to run `sc
 
 | For | How |
 |---|---|
-| Unattended work | The account's `grumpylab-remote-control.service`: `claude remote-control` in server mode, in the folder that holds the checkouts, driven from claude.ai or the mobile app. The converge installs and enables it; start it with `systemctl --user start grumpylab-remote-control.service`. Its very first use on a host asks for a confirmation in a terminal: run `claude remote-control` once by hand there, answer, and stop it. Transcripts are stored by Anthropic while it is connected. |
+| Unattended work | The account's `grumpylab-remote-control.service`: `claude remote-control` in server mode, in the folder that holds the checkouts, driven from claude.ai or the mobile app. The converge installs and enables it; start it with `systemctl --user start grumpylab-remote-control.service`. Its very first use on a host asks "Enable Remote Control? (y/n)", which the service can't answer: it fails and is tried again every minute, and the converge warns about it. Answer once by hand in a terminal on the host, as the account: `cd ~/src/grumpyLab && ~/.local/bin/claude remote-control` (the full path, since a shell without a login has no `~/.local/bin` on its path), answer `y`, and stop it with Ctrl-C; the service takes over at its next try. Transcripts are stored by Anthropic while it is connected. |
 | Hands-on work | The desktop app's SSH connection to `agent@workbench01.lab.example.net`. Its sign-in can end while the workstation sleeps. |
 | Fallback | `claude` in tmux, for watching or a short task; never a second Remote Control next to the service |
 
