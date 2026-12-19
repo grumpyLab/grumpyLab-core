@@ -39,6 +39,16 @@ bind9_server_transfer_retries: 30
 # An empty mapping disables updates.
 bind9_server_update_key: {}
 
+# DNSSEC signing on a primary, with one of BIND's built-in policies: none (no
+# signing), default (a CSK, ECDSAP256SHA256, NSEC, keys that do not expire) or
+# insecure (signed zones are taken back to unsigned in steps; use it before none,
+# so validators never see a zone lose its signatures at once). Signing is inline:
+# the zone file stays unsigned, named keeps the signed copy (db.<zone>.signed)
+# beside it, and secondaries transfer the signed zone. named makes the keys in
+# bind9_server_dnssec_key_dir; they never leave the primary (README.md).
+bind9_server_dnssec_policy: none
+bind9_server_dnssec_key_dir: /var/lib/bind/keys
+
 # With recursion on: whether named may ask other name servers over IPv6. Keep it
 # false on a host without working IPv6, or while ufw_ipv6 is false: each failed
 # IPv6 attempt counts against max-recursion-queries, so first lookups fail with

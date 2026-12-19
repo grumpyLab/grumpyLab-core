@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-19
 
 > See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and [`services/dns/README.md`](../../../../services/dns/README.md) for the octoDNS workflow.
 
@@ -13,9 +13,16 @@ Converge a private authoritative BIND 9 server (TODO Phase 12) on a Debian-famil
 - writes `named.conf.local`. With `bind9_server_role: primary` (the default), each zone is `primary`: RFC2136 updates are allowed only with the TSIG update key, and transfers only to that key, localhost, and `bind9_server_secondaries`, which are also sent NOTIFY. With `bind9_server_role: secondary`, each zone is `secondary`, transferred from `bind9_server_primaries` into named's cache directory; NOTIFY is accepted only from those primaries, there is no update key, and the role waits for each zone's first transfer;
 - writes the update key from the controller (`no_log`), or generates a throwaway one on the host when `generate: true` (sandbox only);
 - seeds each zone file once from its octoDNS YAML (`force: false`, checked with `named-checkzone`); afterwards named owns the file and records change through octoDNS RFC2136 updates;
+- with `bind9_server_dnssec_policy` set on a primary, signs each zone inline with that built-in policy ([DNSSEC keys](#dnssec-keys));
 - runs `named-checkconf -z` before named reloads, then enables and starts `named`.
 
 In check mode on a host without BIND, the role ends after the package step and says what was not previewed.
+
+## DNSSEC keys
+
+`bind9_server_dnssec_policy: default` gives each zone one combined signing key (CSK, ECDSAP256SHA256) that does not expire, with NSEC. named makes the keys itself in `bind9_server_dnssec_key_dir` (`/var/lib/bind/keys`, `bind:bind`, mode 0750) and keeps the signed copy as `db.<zone>.signed` beside the unsigned file, so RFC2136 updates and the seed stay as they were. Secondaries need no keys: they transfer the signed zone.
+
+The private keys never leave the primary, and the role neither backs them up nor restores them. A rebuilt primary makes new keys, so every DS record or trust anchor for its zones must then be replaced; until that is done, validators refuse the zones. To stop signing, set `insecure` first and `none` only once the zones are served unsigned.
 
 ## Recursion without IPv6
 

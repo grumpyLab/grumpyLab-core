@@ -126,6 +126,24 @@ class DnsServerConfigTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertFalse(any("forwarders" in item for item in pending))
 
+    def test_dnssec_policy(self):
+        production = self.data["profiles"]["production"]
+        for policy in dns_server_config.DNSSEC_POLICIES:
+            production["dnssec_policy"] = policy
+            errors, _ = self.validate()
+            self.assertEqual(errors, [], policy)
+        self.data["profiles"]["sandbox"]["dnssec_policy"] = "fast"
+        errors, _ = self.validate()
+        self.assertTrue(any("sandbox.dnssec_policy: use none, default, insecure" in e for e in errors))
+        self.data["profiles"]["sandbox"]["dnssec_policy"] = "default"
+        # Two primaries would each sign with their own keys.
+        self.vms["infra_vms"][1]["roles"] = ["dns-primary"]
+        errors, _ = self.validate()
+        self.assertTrue(any("exactly one dns-primary VM" in e and "not 2" in e for e in errors))
+        production["dnssec_policy"] = "none"
+        errors, _ = self.validate()
+        self.assertFalse(any("dnssec_policy" in e for e in errors))
+
     def test_rejects_malformed_values(self):
         production = self.data["profiles"]["production"]
         production.update(address="192.0.2.53", soa_rname="no-dot", query_sources=["300.0.0.0/8"],

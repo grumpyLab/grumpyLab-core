@@ -23,6 +23,11 @@ zone "{{ zone.name }}" {
     allow-update { none; };
     allow-transfer { localhost; grumpylab-secondaries; };
 {%   endif %}
+{%   if bind9_server_dnssec_policy != 'none' %}
+    dnssec-policy {{ bind9_server_dnssec_policy }};
+    inline-signing yes;
+    key-directory "{{ bind9_server_dnssec_key_dir }}";
+{%   endif %}
 {%   if bind9_server_secondaries | length > 0 %}
     also-notify { {% for address in bind9_server_secondaries %}{{ address }}; {% endfor %}};
 {%   endif %}
