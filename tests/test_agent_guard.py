@@ -1266,3 +1266,81 @@ class TwoRepositoryTests(unittest.TestCase):
             # The session's own checkout, and reading the variable, are fine.
             self.assertIsNone(agent_guard.decide(f"GRUMPYLAB_CONFIG_DIR={self.checkout} make check", str(self.checkout)))
             self.assertIsNone(agent_guard.decide("echo $GRUMPYLAB_CONFIG_DIR", str(self.checkout)))
+
+    def test_an_offline_check_on_an_own_worktree_is_not_asked(self):
+        """config-private#405, choice B: only config-check, tf-check and check, only on an own worktree."""
+        tree = self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        (tree / "deeper").mkdir()
+        elsewhere = self.folder / "other/.claude/worktrees/branch"
+        elsewhere.mkdir(parents=True)
+        (self.folder / "link").symlink_to(elsewhere)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for command in (f"GRUMPYLAB_CONFIG_DIR={tree} make config-check",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make tf-check",
+                            f"GRUMPYLAB_CONFIG_DIR='{tree}' scripts/toolbox make config-check check"):
+                with self.subTest(command=command):
+                    self.assertIsNone(agent_guard.decide(command, str(self.checkout)))
+            for command in (
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-up",              # not an offline check
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make check sandbox-up",        # one target too many
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make check; make sandbox-up",  # a second command
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make check && rm -rf x",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} bash -c 'make check'",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make check FOO=$(id)",
+                    f"GRUMPYLAB_CONFIG_DIR={tree}/deeper make check",            # not a worktree itself
+                    f"GRUMPYLAB_CONFIG_DIR={tree}/.. make check",                # the worktrees folder
+                    f"GRUMPYLAB_CONFIG_DIR={elsewhere} make check",              # another checkout's worktree
+                    f"GRUMPYLAB_CONFIG_DIR={self.folder}/link make check",       # a link out
+                    f"GRUMPYLAB_SECRETS_DIR={tree} make check",                  # secrets never
+                    f"GRUMPYLAB_CONFIG_DIR={tree} GRUMPYLAB_SECRETS_DIR=/tmp/k make check"):
+                with self.subTest(command=command):
+                    self.assertIsNotNone(agent_guard.decide(command, str(self.checkout)))
+
+
+class OrganizationFolderTests(unittest.TestCase):
+    """A session in the folder that holds the checkouts (grumpyLab-core#166)."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "org"
+        self.config = self.folder / "config"
+        self.core = self.folder / "core"
+        for checkout in (self.config, self.core):
+            checkout.mkdir(parents=True)
+            (checkout / ".git").mkdir()
+        (self.folder / "notes").mkdir()                      # a folder, not a checkout
+        worktree = self.config / ".claude/worktrees/branch"
+        worktree.mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: elsewhere\n")  # a worktree has a .git file
+        self.worktree = worktree
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())) / "theirs"
+        (outside / ".git").mkdir(parents=True)
+        (self.folder / "linked").symlink_to(outside)           # a link to a checkout outside
+        self.environment = self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.folder)}))
+
+    def asked(self, command):
+        decision = agent_guard.decide(command, str(self.folder))
+        return decision is not None and decision.rule_id == "config-redirect"
+
+    def test_each_checkout_in_the_folder_is_the_sessions_own(self):
+        for command in (f"GRUMPYLAB_CONFIG_DIR={self.config} make -C core config-check",
+                        f"GRUMPYLAB_CONFIG_DIR={self.folder} make -C core config-check",
+                        f"GRUMPYLAB_SECRETS_DIR={self.config} make -C core config-check"):
+            with self.subTest(command=command):
+                self.assertFalse(self.asked(command))
+
+    def test_anything_else_is_still_asked(self):
+        for command in (f"GRUMPYLAB_CONFIG_DIR={self.folder}/notes make -C core config-check",   # no checkout
+                        f"GRUMPYLAB_CONFIG_DIR={self.folder}/linked make -C core config-check",  # a link out
+                        f"GRUMPYLAB_CONFIG_DIR={self.folder.parent} make -C core config-check",  # above it
+                        f"GRUMPYLAB_CONFIG_DIR={self.config}/sub make -C core config-check",     # inside one
+                        f"GRUMPYLAB_CONFIG_DIR={self.worktree} make config-validate"):          # not one of the checks
+            with self.subTest(command=command):
+                self.assertTrue(self.asked(command))
+
+    def test_an_offline_check_on_a_worktree_of_any_checkout_is_not_asked(self):
+        self.assertFalse(self.asked(f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-check"))
+
+    def test_no_project_folder_asks(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": ""}):
+            self.assertTrue(self.asked(f"GRUMPYLAB_CONFIG_DIR={self.config} make check"))

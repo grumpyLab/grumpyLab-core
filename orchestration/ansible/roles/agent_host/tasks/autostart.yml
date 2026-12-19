@@ -1,13 +1,9 @@
 ---
 # What starts again after a reboot without a login: the toolbox container and
 # Remote Control, as user services of the account, whose systemd instance starts
-# at boot (account.yml keeps it lingering). They are enabled, not started, so a
-# converge never opens a second Remote Control next to one in tmux.
-- name: Require the checkout for Remote Control
-  when: agent_host_autostart_remote_control | bool
-  ansible.builtin.assert:
-    that: agent_host_remote_control_dir is match('^[^/].*') and '..' not in agent_host_remote_control_dir
-    fail_msg: Set agent_host_remote_control_dir to a checkout under the account's home (or agent_host_github_checkouts).
+# at boot (account.yml keeps it lingering). They are enabled, not started: a
+# converge never restarts the sessions of a running host. The service is the one
+# way sessions run on a host (grumpyLab-core#166); workspace.yml checks its folder.
 
 # 0700, as ~/.config is on a new account: only the account itself reads them.
 - name: Create the account's systemd folders

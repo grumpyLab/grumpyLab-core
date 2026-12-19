@@ -84,8 +84,13 @@ agent_host_guardrail_check_every: 6h
 agent_host_autostart_toolbox: false
 agent_host_autostart_remote_control: false
 agent_host_toolbox_container: grumpylab-bootstrap-toolbox
-# The checkout, under the account's home, where Remote Control opens sessions.
-agent_host_remote_control_dir: "{{ (agent_host_github_checkouts | first).path if agent_host_github_checkouts else '' }}"
+# The folder, under the account's home, where Remote Control opens sessions: the
+# one that holds the checkouts, so that a session works in all of them
+# (grumpyLab-core#166, tasks/workspace.yml). Empty list: none.
+agent_host_remote_control_dir: "{{ (agent_host_github_checkouts | first).path | dirname if agent_host_github_checkouts else '' }}"
+# The settings sessions in that folder get: the permissions of the core's
+# .claude/settings.json, the same as in any one checkout. The playbook sets it.
+agent_host_workspace_settings_src: ""
 _agent_host_autostart:
   - {unit: grumpylab-toolbox.service, enabled: "{{ agent_host_autostart_toolbox | bool }}"}
   - {unit: grumpylab-remote-control.service, enabled: "{{ agent_host_autostart_remote_control | bool }}"}

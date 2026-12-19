@@ -4,6 +4,7 @@ import getpass
 import grp
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -39,6 +40,20 @@ class AutostartTests(unittest.TestCase):
         self.assertIn("ExecStart=%h/.local/bin/claude remote-control\n", unit)
         self.assertIn("Restart=on-failure\n", unit)
         self.assertIn("After=grumpylab-toolbox.service\n", unit)
+        self.assertNotIn("Environment=", unit)
+
+    def test_remote_control_sessions_get_the_configuration_folder(self):
+        """grumpyLab-core#165: the sessions run under systemd, which reads no login profile."""
+        unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey",
+                      agent_host_config_dir="/home/agent/src/osprey-config")
+        self.assertIn("\nEnvironment=GRUMPYLAB_CONFIG_DIR=/home/agent/src/osprey-config\n", unit)
+        unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey",
+                      agent_host_config_dir="/srv/50%off")
+        self.assertIn("\nEnvironment=GRUMPYLAB_CONFIG_DIR=/srv/50%%off\n", unit)
+
+    def test_the_path_is_checked_before_the_unit_is_written(self):
+        tasks = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
+        self.assertLess(tasks.index("config-dir.yml"), tasks.index("autostart.yml"))
 
     def test_both_are_off_by_default_and_enabled_not_started(self):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
@@ -53,7 +68,7 @@ class AutostartTests(unittest.TestCase):
 
     def test_it_comes_after_claude_and_before_the_credentials(self):
         names = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
-        self.assertEqual(names.index("autostart.yml"), names.index("claude.yml") + 1)
+        self.assertLess(names.index("claude.yml"), names.index("autostart.yml"))
         self.assertLess(names.index("autostart.yml"), names.index("credentials.yml"))
 
     def test_this_lab_turns_both_on(self):
@@ -122,3 +137,89 @@ class AutostartPlayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkspaceTests(unittest.TestCase):
+    """Sessions open in the folder that holds the checkouts (grumpyLab-core#166, tasks/workspace.yml)."""
+
+    def test_sessions_open_in_the_checkouts_parent_by_default(self):
+        defaults = (ROLE / "defaults/main.yml").read_text()
+        self.assertIn("agent_host_remote_control_dir: \"{{ (agent_host_github_checkouts | first).path | dirname", defaults)
+
+    def test_the_folder_is_prepared_before_the_service_is_installed(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [t.get("ansible.builtin.import_tasks") for t in tasks]
+        self.assertLess(names.index("workspace.yml"), names.index("autostart.yml"))
+        workspace = next(t for t in tasks if t.get("ansible.builtin.import_tasks") == "workspace.yml")
+        self.assertEqual(workspace["when"], "agent_host_autostart_remote_control | bool")
+
+    def test_claude_md_only_imports_the_checkouts_in_the_folder(self):
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+        environment.filters.update(dirname=os.path.dirname, basename=os.path.basename)
+        text = environment.from_string((ROLE / "templates/workspace-CLAUDE.md.j2").read_text()).render(
+            ansible_managed="x", agent_host_remote_control_dir="src/osprey",
+            agent_host_github_checkouts=[{"path": "src/osprey/osprey-config"}, {"path": "src/osprey/osprey-core"},
+                                         {"path": "src/elsewhere/other"}])
+        imports = [line for line in text.splitlines() if line.startswith("@")]
+        self.assertEqual(imports, ["@osprey-config/AGENTS.md", "@osprey-core/AGENTS.md"])
+
+    def test_the_playbook_takes_the_permissions_from_the_core(self):
+        playbook = (ROOT / "orchestration/ansible/playbooks/converge-agent-host.yml").read_text()
+        self.assertIn('agent_host_workspace_settings_src: "{{ agent_host_repo }}/.claude/settings.json"', playbook)
+        workspace = (ROLE / "tasks/workspace.yml").read_text()
+        self.assertIn(".permissions }}", workspace)
+        self.assertNotIn("hooks", workspace.split("Give sessions the core's permissions")[1].split("- name:")[0])
+
+
+class TrustFolderTests(unittest.TestCase):
+    SCRIPT = ROLE / "files/claude-trust-folder"
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.settings = self.home / ".claude.json"
+
+    def run_script(self, *args):
+        result = subprocess.run(["python3", "-I", str(self.SCRIPT), *args], capture_output=True, text=True,
+                                env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, check=False)
+        return result
+
+    def test_marks_the_folder_and_keeps_the_rest(self):
+        self.settings.write_text(json.dumps({"userID": "u", "projects": {"/x": {"allowedTools": []}}}))
+        self.assertEqual(self.run_script("/home/agent/src/osprey").stdout.strip(), "changed")
+        data = json.loads(self.settings.read_text())
+        self.assertIs(data["projects"]["/home/agent/src/osprey"]["hasTrustDialogAccepted"], True)
+        self.assertEqual(data["userID"], "u")
+        self.assertEqual(data["projects"]["/x"], {"allowedTools": []})
+        self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
+        self.assertEqual(self.run_script("/home/agent/src/osprey").stdout.strip(), "unchanged")
+
+    def test_creates_the_file_when_there_is_none(self):
+        self.assertEqual(self.run_script("/home/agent/src/osprey/").stdout.strip(), "changed")
+        self.assertIn("/home/agent/src/osprey", json.loads(self.settings.read_text())["projects"])
+
+    def test_check_writes_nothing(self):
+        self.assertEqual(self.run_script("/home/agent/src/osprey", "--check").stdout.strip(), "changed")
+        self.assertFalse(self.settings.exists())
+
+    def test_refuses_a_relative_folder(self):
+        self.assertNotEqual(self.run_script("src/osprey").returncode, 0)
+
+
+class WorkspacePathTests(unittest.TestCase):
+    """The folder check of tasks/workspace.yml, as Ansible's match evaluates it (re.match)."""
+
+    def pattern(self):
+        tasks = yaml.safe_load((ROLE / "tasks/workspace.yml").read_text())
+        condition = tasks[0]["ansible.builtin.assert"]["that"][0]
+        literal = condition.split("is match(", 1)[1].rsplit(")", 1)[0]
+        return jinja2.Environment().from_string("{{ " + literal + " }}").render()
+
+    def test_a_folder_under_the_home_passes(self):
+        for folder in ("src/grumpyLab", "src", "work/osprey-org"):
+            with self.subTest(folder=folder):
+                self.assertIsNotNone(re.match(self.pattern(), folder))
+
+    def test_absolute_or_unsafe_folders_fail(self):
+        for folder in ("/home/agent/src", "src/a b", "src/$HOME", "src/`x`", "src/'x'", ""):
+            with self.subTest(folder=folder):
+                self.assertIsNone(re.match(self.pattern(), folder))
