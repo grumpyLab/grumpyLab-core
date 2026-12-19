@@ -58,7 +58,7 @@ class GuardrailCheckoutTests(unittest.TestCase):
                 return result.returncode, " ".join((result.stdout + result.stderr).split())
 
         settings = "metadata/config/private/claude/managed-settings.json"
-        guard = {"scripts/agent-guard": "guard", "scripts/session-title": "title"}
+        guard = {"scripts/agent-guard": "guard", "scripts/session-title": "title", "scripts/pending-prompt": "prompt"}
         with tempfile.TemporaryDirectory() as top:
             top = Path(top)
             (top / "core").mkdir()
@@ -104,8 +104,9 @@ class GuardrailCheckoutTests(unittest.TestCase):
         environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
         values = {"agent_host_repo": "/core", "agent_host_main": "a" * 40, "agent_host_config_main": "b" * 40,
                   "agent_host_managed_settings": "m.json"}
-        for config, expected in (("/core", [("/core", "a" * 40, ["scripts/agent-guard", "scripts/session-title", "m.json"])]),
-                                 ("/config", [("/core", "a" * 40, ["scripts/agent-guard", "scripts/session-title"]),
+        hooks = ["scripts/agent-guard", "scripts/session-title", "scripts/pending-prompt"]
+        for config, expected in (("/core", [("/core", "a" * 40, [*hooks, "m.json"])]),
+                                 ("/config", [("/core", "a" * 40, hooks),
                                               ("/config", "b" * 40, ["m.json"])])):
             with self.subTest(config=config):
                 text = environment.from_string(expression.replace("default('', true)", "default('')")).render(

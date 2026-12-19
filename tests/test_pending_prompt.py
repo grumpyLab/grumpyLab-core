@@ -1,0 +1,223 @@
+"""The managed hook that publishes the permission prompt a session waits on
+(scripts/pending-prompt, grumpyLab-core#184)."""
+
+import importlib.util
+from importlib.machinery import SourceFileLoader
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/pending-prompt"
+_loader = SourceFileLoader("pending_prompt", str(SCRIPT))
+HOOK = importlib.util.module_from_spec(importlib.util.spec_from_loader("pending_prompt", _loader))
+_loader.exec_module(HOOK)
+
+SESSION = "0e7c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def event(name, **fields):
+    return {"hook_event_name": name, "session_id": SESSION, "cwd": "/home/agent/src/osprey", **fields}
+
+
+def bash(command):
+    return {"tool_name": "Bash", "tool_input": {"command": command, "description": "x"}}
+
+
+class RedactTests(unittest.TestCase):
+    def test_a_plain_command_is_shown(self):
+        self.assertEqual(HOOK.what("Bash", {"command": "make template-test"}), "make template-test")
+        self.assertEqual(HOOK.what("Bash", {"command": "git -C /a/b push -u origin agent-a/x"}),
+                         "git -C /a/b push -u origin agent-a/x")
+
+    def test_secrets_never_reach_the_file(self):
+        # Put together here, so that the secret scan of the repository finds no
+        # secret-shaped text in this file.
+        def made(*parts):
+            return "".join(parts)
+
+        bearer, github = made("abcdef", "123456"), made("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789")
+        uuid, aws = made("0e7c1a2b", "-3c4d-4e5f-8a9b-", "0c1d2e3f4a5b"), made("AK", "IA", "ABCDEFGHIJKLMNOP")
+        cases = {
+            f"curl -H 'Authorization: Bearer {bearer}' https://x.example.net": bearer,
+            f"export GH_TOKEN={github}": github,
+            f"BWS_ACCESS_TOKEN={uuid} bws secret list": uuid[:8],
+            made("mysql --pass", "word hunter2 -u root"): "hunter2",
+            made("tool --api", "-key=", "zz9plural run"): "zz9plural",
+            made("git clone https://user:", "pa55word", "@github.com/x/y"): "pa55word",
+            f"echo {aws}": aws[:8],
+            made("sshpass -p 'Tr0ub", "4dor&3' ssh host"): "Tr0ub",
+            made("PGPASS", "WORD=plain psql"): "plain",
+        }
+        for command, secret in cases.items():
+            with self.subTest(command=command):
+                shown = HOOK.what("Bash", {"command": command})
+                self.assertNotIn(secret, shown)
+                self.assertIn(HOOK.REDACTED, shown)
+
+    def test_no_environment_value_is_shown(self):
+        self.assertEqual(HOOK.what("Bash", {"command": "FOO=bar make x"}), "FOO=[redacted] make x")
+        self.assertEqual(HOOK.what("Bash", {"command": "make check --jobs=4"}), "make check --jobs=4")
+
+    def test_nothing_after_a_heredoc(self):
+        shown = HOOK.what("Bash", {"command": "cat > f <<'EOF'\nline one\nsecret stuff\nEOF"})
+        self.assertEqual(shown, "cat > f <<…")
+        self.assertNotIn("line", shown)
+
+    def test_it_is_cut_short_and_one_line(self):
+        shown = HOOK.what("Bash", {"command": "echo " + "word " * 200})
+        self.assertLessEqual(len(shown), HOOK.MAX_SHOWN)
+        self.assertTrue(shown.endswith("…"))
+        self.assertEqual(HOOK.what("Bash", {"command": "a\nb\r\x1b[2J\tc"}), "a b [2J c")
+
+    def test_file_tools_show_the_path_never_the_content(self):
+        self.assertEqual(HOOK.what("Write", {"file_path": "/home/agent/x.md", "content": "PRIVATE"}),
+                         "/home/agent/x.md")
+        self.assertEqual(HOOK.what("Edit", {"file_path": "/a", "old_string": "x", "new_string": "PRIVATE"}), "/a")
+
+    def test_a_url_loses_its_query_and_credentials(self):
+        self.assertEqual(HOOK.what("WebFetch", {"url": "https://u:p@docs.example.net/a?token=abc#x", "prompt": "q"}),
+                         "https://docs.example.net/a")
+
+    def test_other_tools_show_only_their_name(self):
+        self.assertEqual(HOOK.what("mcp__x__send", {"body": "PRIVATE"}), "")
+        self.assertEqual(HOOK.what("Bash", "not a dict"), "")
+        self.assertEqual(HOOK.what("Bash", {"command": 7}), "")
+
+
+class ChangeTests(unittest.TestCase):
+    def test_a_prompt_is_added_and_taken_off_when_the_call_runs(self):
+        prompts = {}
+        self.assertTrue(HOOK.change(prompts, event("PermissionRequest", **bash("make template-test")), 1000.5))
+        [entry] = prompts["sessions"][SESSION]
+        self.assertEqual({k: entry[k] for k in ("tool", "what", "since", "subagent", "cwd")},
+                         {"tool": "Bash", "what": "make template-test", "since": 1000, "subagent": False,
+                          "cwd": "/home/agent/src/osprey"})
+        # Another call that finishes does not take it off.
+        self.assertFalse(HOOK.change(prompts, event("PostToolUse", **bash("ls")), 1001))
+        self.assertTrue(HOOK.change(prompts, event("PostToolUse", **bash("make template-test")), 1002))
+        self.assertEqual(prompts["sessions"], {})
+
+    def test_a_failed_call_is_taken_off_too(self):
+        prompts = {}
+        HOOK.change(prompts, event("PermissionRequest", **bash("make x")), 1000)
+        HOOK.change(prompts, event("PostToolUseFailure", **bash("make x")), 1001)
+        self.assertEqual(prompts["sessions"], {})
+
+    def test_the_end_of_a_turn_takes_off_a_refused_prompt(self):
+        for end in ("Stop", "UserPromptSubmit", "SessionEnd"):
+            with self.subTest(end=end):
+                prompts = {}
+                HOOK.change(prompts, event("PermissionRequest", **bash("make x")), 1000)
+                HOOK.change(prompts, event("PermissionRequest", tool_name="Write",
+                                           tool_input={"file_path": "/a"}, agent_id="sub1"), 1000)
+                self.assertEqual(len(prompts["sessions"][SESSION]), 2)
+                self.assertTrue(HOOK.change(prompts, event(end), 1001))
+                self.assertEqual(prompts["sessions"], {})
+
+    def test_sessions_are_kept_apart(self):
+        prompts = {}
+        HOOK.change(prompts, event("PermissionRequest", **bash("make x")), 1000)
+        HOOK.change(prompts, dict(event("PermissionRequest", **bash("make y")), session_id="other"), 1000)
+        HOOK.change(prompts, event("Stop"), 1001)
+        self.assertEqual(list(prompts["sessions"]), ["other"])
+
+    def test_old_and_too_many_entries_are_forgotten(self):
+        prompts = {}
+        HOOK.change(prompts, event("PermissionRequest", **bash("make old")), 1000)
+        HOOK.change(prompts, dict(event("PermissionRequest", **bash("make new")), session_id="b"), 1000 + HOOK.FORGET_AFTER)
+        self.assertEqual(list(prompts["sessions"]), ["b"])
+        for n in range(HOOK.MAX_SESSIONS + 3):
+            HOOK.change(prompts, dict(event("PermissionRequest", **bash(f"make {n}")), session_id=f"s{n}"),
+                        200_000 + n)
+        self.assertEqual(len(prompts["sessions"]), HOOK.MAX_SESSIONS)
+        self.assertIn(f"s{HOOK.MAX_SESSIONS + 2}", prompts["sessions"])
+        for n in range(HOOK.MAX_PER_SESSION + 2):
+            HOOK.change(prompts, event("PermissionRequest", **bash(f"make {n}")), 300_000)
+        self.assertEqual(len(prompts["sessions"][SESSION]), HOOK.MAX_PER_SESSION)
+
+    def test_odd_input_changes_nothing(self):
+        for data in ({"hook_event_name": "PermissionRequest", **bash("x")},           # no session
+                     event("PermissionRequest", session_id="../../etc", **bash("x")),
+                     event("PermissionRequest", tool_name=7),
+                     event("Notification")):
+            with self.subTest(data=data):
+                prompts = {}
+                self.assertFalse(HOOK.change(prompts, data, 1000))
+                self.assertFalse(prompts.get("sessions"))
+
+    def test_the_id_comes_from_what_is_shown_not_the_whole_input(self):
+        one = HOOK.fingerprint("Bash", {"command": "mysql --password hunter2"})
+        two = HOOK.fingerprint("Bash", {"command": "mysql --password other99"})
+        self.assertEqual(one, two)
+
+
+class FileTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = Path(self.folder.name) / "prompts.json"
+        self.path.write_text("")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_the_file_is_rewritten_in_place(self):
+        inode = self.path.stat().st_ino
+        HOOK.update(str(self.path), event("PermissionRequest", **bash("make x")), 1000)
+        self.assertEqual(self.path.stat().st_ino, inode)
+        written = json.loads(self.path.read_text())
+        self.assertEqual(written["sessions"][SESSION][0]["what"], "make x")
+        self.assertEqual(written["updated_at"], 1000)
+        HOOK.update(str(self.path), event("Stop"), 1001)
+        self.assertEqual(json.loads(self.path.read_text())["sessions"], {})
+
+    def test_a_link_or_a_missing_file_is_never_written(self):
+        target = Path(self.folder.name) / "target"
+        target.write_text("keep")
+        link = Path(self.folder.name) / "link.json"
+        link.symlink_to(target)
+        with self.assertRaises(OSError):
+            HOOK.update(str(link), event("PermissionRequest", **bash("make x")), 1000)
+        self.assertEqual(target.read_text(), "keep")
+        missing = Path(self.folder.name) / "missing.json"
+        with self.assertRaises(OSError):
+            HOOK.update(str(missing), event("PermissionRequest", **bash("make x")), 1000)
+        self.assertFalse(missing.exists())
+
+    def test_a_broken_file_is_started_again(self):
+        self.path.write_text("{not json")
+        HOOK.update(str(self.path), event("PermissionRequest", **bash("make x")), 1000)
+        self.assertEqual(len(json.loads(self.path.read_text())["sessions"][SESSION]), 1)
+
+    def test_the_file_is_named_by_roots_configuration(self):
+        config = Path(self.folder.name) / "agent-host-status.json"
+        for content, expected in (({"prompts": "/var/lib/grumpylab/p.json"}, "/var/lib/grumpylab/p.json"),
+                                  ({"output": "/x"}, ""), ({"prompts": "relative.json"}, "")):
+            with self.subTest(content=content):
+                config.write_text(json.dumps(content))
+                self.assertEqual(HOOK.prompts_file(str(config)), expected)
+
+
+class HookTests(unittest.TestCase):
+    def test_it_never_says_anything_or_fails(self):
+        # Whatever comes in, it prints nothing: output from a PermissionRequest hook
+        # could decide the prompt. The session is one it refuses, so that a run on an
+        # agent host itself leaves its prompts file alone.
+        odd_session = dict(event("PermissionRequest", **bash("make x")), session_id="../x")
+        for stdin in (b"", b"not json", b"[]", json.dumps(odd_session).encode()):
+            with self.subTest(stdin=stdin):
+                result = subprocess.run([sys.executable, "-I", str(SCRIPT)], input=stdin, capture_output=True,
+                                        check=False, env={"PATH": os.environ.get("PATH", "")})
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_the_script_never_prints_a_decision(self):
+        text = SCRIPT.read_text()
+        self.assertNotRegex(text, r"\bprint\(|sys\.stdout|\bdecision\b")
+
+
+if __name__ == "__main__":
+    unittest.main()

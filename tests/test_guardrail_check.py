@@ -19,7 +19,7 @@ ROLE = ROOT / "orchestration/ansible/roles/agent_host"
 _loader = SourceFileLoader("guardrail_check", str(ROLE / "files/grumpylab-guardrail-check"))
 CHECK = importlib.util.module_from_spec(importlib.util.spec_from_loader("guardrail_check", _loader))
 _loader.exec_module(CHECK)
-FILES = ["scripts/agent-guard", "scripts/session-title"]
+FILES = ["scripts/agent-guard", "scripts/session-title", "scripts/pending-prompt"]
 
 
 def git(*args):
@@ -45,7 +45,7 @@ class CheckTests(unittest.TestCase):
         fresh = {f"/x/{Path(p).name}": git("show", f"HEAD:{p}").encode() + b"\n" for p in FILES}
         code, lines = self.run_check(fresh, main)
         self.assertEqual(code, 0, lines)
-        self.assertIn("Every guardrail is the one on main of osprey/lab (2 files).", lines)
+        self.assertIn("Every guardrail is the one on main of osprey/lab (3 files).", lines)
 
         stale = dict(fresh, **{"/x/agent-guard": fresh["/x/agent-guard"].replace(b"Tier 3", b"Tier 2", 1)})
         code, lines = self.run_check(stale, main)
@@ -93,11 +93,11 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(asked, [("osprey/core", "scripts/agent-guard"), ("osprey/config", "claude/managed-settings.json")])
         self.assertIn("osprey/config, osprey/core", lines[-1])
 
-    def test_the_core_repository_names_the_guard_and_the_hook(self):
+    def test_the_core_repository_names_the_guard_and_the_hooks(self):
         tasks = yaml.safe_load((ROLE / "tasks/guardrail-check.yml").read_text())
         [settings] = [t for t in tasks if t["name"] == "Name the repository and the files to compare"]
         text = settings["ansible.builtin.copy"]["content"]
-        self.assertEqual(text.count("agent_host_guardrail_core_repository or agent_host_guardrail_repository"), 2)
+        self.assertEqual(text.count("agent_host_guardrail_core_repository or agent_host_guardrail_repository"), 3)
 
     def test_login_shells_get_the_configuration_checkout(self):
         tasks = yaml.safe_load((ROLE / "tasks/config-dir.yml").read_text())
@@ -114,7 +114,8 @@ class RoleTests(unittest.TestCase):
         tasks = yaml.safe_load((ROLE / "tasks/guardrail-check.yml").read_text())
         [settings] = [t for t in tasks if t["name"] == "Name the repository and the files to compare"]
         text = settings["ansible.builtin.copy"]["content"]
-        for path in ("'scripts/agent-guard'", "'scripts/session-title'", "agent_host_guardrail_settings_path"):
+        for path in ("'scripts/agent-guard'", "'scripts/session-title'", "'scripts/pending-prompt'",
+                     "agent_host_guardrail_settings_path"):
             self.assertIn(path, text)
         playbook = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/tasks/agent-host-settings.yml").read_text())
         [name] = [task for block in playbook for task in block["block"]

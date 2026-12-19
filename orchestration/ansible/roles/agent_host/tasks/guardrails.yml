@@ -29,6 +29,16 @@
     group: root
     mode: "0755"
 
+# Also before the settings. It decides nothing: it writes the prompt a session
+# waits on to the file host-status.yml names (grumpyLab-core#184).
+- name: Install the hook that publishes a waiting permission prompt
+  ansible.builtin.copy:
+    src: "{{ agent_host_pending_prompt_src }}"
+    dest: "{{ agent_host_guard_dir }}/pending-prompt"
+    owner: root
+    group: root
+    mode: "0755"
+
 # Claude Code refuses to start on a managed file that is not valid JSON.
 - name: Install Claude Code's managed settings
   ansible.builtin.copy:

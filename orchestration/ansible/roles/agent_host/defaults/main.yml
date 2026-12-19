@@ -19,9 +19,11 @@ agent_host_swap_mb: 0
 agent_host_swap_file: /swapfile
 
 # Paths on the controller of the files that are installed root-owned: the guard,
-# the hook that names sessions, and the managed settings that call both.
+# the hook that names sessions, the hook that publishes a waiting permission
+# prompt, and the managed settings that call them.
 agent_host_guard_src: ""
 agent_host_session_title_src: ""
+agent_host_pending_prompt_src: ""
 agent_host_managed_settings_src: ""
 agent_host_guard_dir: /usr/local/lib/grumpylab
 agent_host_settings_dir: /etc/claude-code
@@ -99,6 +101,9 @@ _agent_host_autostart:
 # the account's timer writes it this often, to this file outside its home.
 agent_host_status_file: /var/lib/grumpylab/agent-host-status.json
 agent_host_status_every: 2min
+# The permission prompts sessions wait on, which the pending-prompt hook writes
+# (grumpyLab-core#184). In the status file's folder.
+agent_host_prompts_file: "{{ agent_host_status_file | dirname }}/agent-host-prompts.json"
 
 agent_host_claude_channel: stable
 agent_host_claude_url: https://downloads.claude.ai/claude-code-releases

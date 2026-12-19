@@ -20,7 +20,7 @@
           set in metadata/config/private/agent-hosts.yaml, and {{ agent_host_managed_settings }} must exist.
 
     # The guardrails are compared with main of the repository each comes from:
-    # the guard and the session-title hook with this checkout (the core), the
+    # the guard and the hooks with this checkout (the core), the
     # managed settings with the configuration's checkout. One checkout holding
     # both is checked once, as before. A checkout that has not fetched would
     # pass with an old guard, so each origin/main must be GitHub's. The toolbox
@@ -30,10 +30,11 @@
       ansible.builtin.set_fact:
         agent_host_guardrail_checkouts: >-
           {{ [{'dir': agent_host_repo, 'main': agent_host_main | default('', true),
-               'files': ['scripts/agent-guard', 'scripts/session-title', agent_host_managed_settings]}]
+               'files': ['scripts/agent-guard', 'scripts/session-title', 'scripts/pending-prompt',
+                         agent_host_managed_settings]}]
              if _config == agent_host_repo else
              [{'dir': agent_host_repo, 'main': agent_host_main | default('', true),
-               'files': ['scripts/agent-guard', 'scripts/session-title']},
+               'files': ['scripts/agent-guard', 'scripts/session-title', 'scripts/pending-prompt']},
               {'dir': _config, 'main': agent_host_config_main | default('', true),
                'files': [agent_host_managed_settings]}] }}
       vars:

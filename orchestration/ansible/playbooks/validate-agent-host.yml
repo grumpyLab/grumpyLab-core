@@ -19,6 +19,7 @@
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
     agent_host_guard: /usr/local/lib/grumpylab/agent-guard
     agent_host_session_title: /usr/local/lib/grumpylab/session-title
+    agent_host_pending_prompt: /usr/local/lib/grumpylab/pending-prompt
     agent_host_settings: /etc/claude-code/managed-settings.json
   tasks:
     - name: Load the agent host settings
@@ -107,7 +108,8 @@
       ansible.builtin.stat:
         path: "{{ item }}"
         checksum_algorithm: sha256
-      loop: ["{{ agent_host_guard }}", "{{ agent_host_session_title }}", "{{ agent_host_settings }}"]
+      loop: ["{{ agent_host_guard }}", "{{ agent_host_session_title }}", "{{ agent_host_pending_prompt }}",
+             "{{ agent_host_settings }}"]
       register: agent_host_files
 
     - name: Assert the guardrail files are the repository's
@@ -120,6 +122,7 @@
       loop: >-
         {{ agent_host_files.results | zip([agent_host_repo ~ '/scripts/agent-guard',
                                            agent_host_repo ~ '/scripts/session-title',
+                                           agent_host_repo ~ '/scripts/pending-prompt',
                                            agent_host_managed_settings_src]) | list }}
       loop_control:
         label: "{{ item.1 }}"
@@ -134,6 +137,7 @@
       loop:
         - "{{ agent_host_guard }}"
         - "{{ agent_host_session_title }}"
+        - "{{ agent_host_pending_prompt }}"
         - "{{ agent_host_settings }}"
         - /usr/local/lib/grumpylab
         - /usr/local/lib
@@ -176,6 +180,23 @@
         fail_msg: "{{ _answers }}"
       vars:
         _answers: "{{ agent_host_title_answer.results | map(attribute='stdout') | list }}"
+
+    # It decides nothing: on any input it says nothing and exits 0. The event is
+    # one it does not handle, so no prompt is added.
+    - name: Ask the installed pending-prompt hook, which must stay silent
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ agent_host_pending_prompt }}"]
+        stdin: "{{ item }}"
+      become: true
+      become_user: "{{ agent_host_user }}"
+      loop:
+        - '{{ {"hook_event_name": "Notification", "session_id": "validate"} | to_json }}'
+        - ""
+      loop_control:
+        label: "{{ item | default('no input', true) }}"
+      register: agent_host_prompt_answer
+      changed_when: false
+      failed_when: agent_host_prompt_answer.rc != 0 or agent_host_prompt_answer.stdout != ''
 
     - name: Check Claude Code and rootless Podman as the account
       ansible.builtin.command:
