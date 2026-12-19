@@ -1,0 +1,119 @@
+---
+# Personal logins from the directory on an ordinary host: sssd over LDAPS with
+# the certificate checked, local accounts first, and sudo for one directory
+# group. Never on a directory server or an agent host: both must keep working
+# while the directory is down, and use no directory login at all.
+
+- name: Refuse a host that is marked as a directory server or an agent host
+  ansible.builtin.assert:
+    that:
+      - group_names | intersect(ldap_client_refused_groups) | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} is in {{ group_names | intersect(ldap_client_refused_groups) | join(', ') }}:
+      its logins never use the directory.
+
+# The host itself, in case the inventory doesn't say: slapd's packages, or the
+# agent host's status settings, which only the agent_host role writes.
+- name: Look for the marks of a directory server and an agent host on the host
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/sbin/slapd
+    - /etc/grumpylab/agent-host-status.json
+  register: ldap_client_marks
+
+- name: Refuse a host that runs slapd or is an agent host
+  ansible.builtin.assert:
+    that:
+      - ldap_client_marks.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} has {{ ldap_client_marks.results | selectattr('stat.exists') | map(attribute='item') | join(', ') }}:
+      a directory server or an agent host, whose logins never use the directory.
+
+- name: Require the directory settings
+  ansible.builtin.assert:
+    that:
+      - ldap_client_uris | length > 0
+      - ldap_client_uris | reject('match', '^ldaps://[a-z0-9][a-z0-9.-]*$') | list | length == 0
+      - ldap_client_base_dn | length > 0
+      - ldap_client_bind_dn is search(',' ~ ldap_client_base_dn ~ '$')
+      - ldap_client_bind_password | length > 0
+      - ldap_client_admin_group is match('^([a-z_][a-z0-9_-]*)?$')
+    fail_msg: >-
+      The directory settings are incomplete: LDAPS URIs, the base, the bind account inside it, its password
+      and, if any, a plain group name as the admin group.
+    quiet: true
+
+- name: Install sssd and its LDAP, NSS and PAM parts
+  ansible.builtin.apt:
+    name: "{{ ldap_client_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# It holds the bind password: root only, and never shown.
+- name: Write the sssd configuration
+  ansible.builtin.template:
+    src: sssd.conf.j2
+    dest: /etc/sssd/sssd.conf
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart sssd
+
+- name: Read the lines of the account databases
+  ansible.builtin.command: "grep -E '^({{ ldap_client_nss_databases | join('|') }}):' /etc/nsswitch.conf"
+  register: ldap_client_nss
+  changed_when: false
+  failed_when: false
+
+# Local accounts first, so the directory can never shadow one, and the
+# distribution's other sources (systemd) kept between.
+- name: Put files first and sss last on each account database
+  ansible.builtin.lineinfile:
+    path: /etc/nsswitch.conf
+    regexp: "^{{ item }}:"
+    line: >-
+      {{ item }}:{{ ' ' }}{{ (['files'] + (_sources | reject('in', ['files', 'sss']) | list) + ['sss']) | join(' ') }}
+  vars:
+    _line: "{{ ldap_client_nss.stdout_lines | select('match', item ~ ':') | first | default(item ~ ': files') }}"
+    _sources: "{{ _line.split(':', 1) | last | split }}"
+  loop: "{{ ldap_client_nss_databases }}"
+
+# pam-auth-update puts pam_unix before pam_sss, so a local password is checked
+# locally and a local login never waits for the directory.
+- name: Read the PAM session stack
+  ansible.builtin.command: grep -c -E 'pam_(sss|mkhomedir)\.so' /etc/pam.d/common-session
+  register: ldap_client_pam
+  changed_when: false
+  failed_when: false
+
+- name: Turn on the directory's PAM profile and home directories on first login
+  when: ldap_client_pam.stdout | default('0') | int < 2
+  ansible.builtin.command: pam-auth-update --package --enable sss mkhomedir
+  changed_when: true
+
+- name: Let the admin group use sudo with the person's own password
+  when: ldap_client_admin_group | length > 0
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (ldap_client): the directory's admin group.
+      %{{ ldap_client_admin_group }} ALL=(ALL:ALL) ALL
+    dest: /etc/sudoers.d/grumpylab-ldap-admins
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Remove the admin group's sudo rule when there is no admin group
+  when: ldap_client_admin_group | length == 0
+  ansible.builtin.file:
+    path: /etc/sudoers.d/grumpylab-ldap-admins
+    state: absent
+
+- name: Start sssd now and at boot
+  ansible.builtin.systemd_service:
+    name: sssd
+    state: started
+    enabled: true

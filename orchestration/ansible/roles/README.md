@@ -36,6 +36,7 @@ These roles are intended to make a host or reusable host profile converge to a d
 - `sandbox_host/` — nested agent sandbox host convergence
 - `bind9_server/` — private authoritative BIND 9, primary or secondary (the DNS roles of the infrastructure VMs)
 - `openldap_server/` — one OpenLDAP server of a replicating pair (the `ldap` role of the infrastructure VMs)
+- `ldap_client/` — personal directory logins on ordinary hosts (sssd over LDAPS); never on a directory server or an agent host
 
 ## Status
 

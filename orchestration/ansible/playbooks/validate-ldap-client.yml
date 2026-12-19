@@ -1,0 +1,233 @@
+---
+# Validate the directory clients (role ldap_client).
+#
+#   make ansible-validate-ldap-client [LDAP_CLIENT_LIMIT=app01]
+#   make sandbox-converge SANDBOX_ARGS='sbx-client validate-ldap-client.yml --group ldap_clients \
+#     -e identity_server_peer=<server guest>:<its address>'
+#
+# Everywhere, reading only: sssd runs; its configuration is root's alone and
+# checks the server's certificate; each account database reads the local files
+# first and the directory last; PAM checks a local password before the
+# directory's; the admin group's sudo rule is the configured one.
+#
+# In the sandbox only, because it changes the guest for a while: an invented
+# person is found and logs in, a wrong password is refused, the admin group's
+# member has sudo and another person hasn't; then, with the directory out of
+# reach, a local account still logs in, and so does the person who logged in
+# before. The guest is put back afterwards.
+- name: Validate the directory client
+  hosts: "{{ 'ldap_clients:&' ~ ldap_client_limit if ldap_client_limit | default('') else 'ldap_clients' }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+  vars:
+    identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+    ldap_client_needs_password: false
+    # Logs in through PAM's login service; the password comes on standard input.
+    ldap_client_login_check: |
+      import sys, pam
+      user = sys.argv[1]
+      print("accepted" if pam.pam().authenticate(user, sys.stdin.read(), service="login") else "refused")
+  tasks:
+    - name: Load the directory client settings
+      ansible.builtin.import_tasks: tasks/ldap-client-settings.yml
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert sssd is running and enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['sssd.service'].state | default('') == 'running'
+          - ansible_facts.services['sssd.service'].status | default('') == 'enabled'
+        fail_msg: sssd.service is not running and enabled.
+
+    - name: Read the sssd configuration's owner and mode
+      ansible.builtin.stat:
+        path: /etc/sssd/sssd.conf
+      register: ldap_client_conf
+
+    - name: Assert only root can read the sssd configuration
+      ansible.builtin.assert:
+        that:
+          - ldap_client_conf.stat.exists
+          - ldap_client_conf.stat.pw_name == 'root'
+          - ldap_client_conf.stat.mode == '0600'
+        fail_msg: /etc/sssd/sssd.conf holds the bind password and must be root's, mode 0600.
+
+    - name: Read how sssd checks the server
+      ansible.builtin.command: grep -E '^(ldap_tls_reqcert|ldap_uri|ldap_id_use_start_tls) ' /etc/sssd/sssd.conf
+      register: ldap_client_tls
+      changed_when: false
+
+    - name: Assert the certificate is checked and every server is reached over LDAPS
+      ansible.builtin.assert:
+        that:
+          - "'ldap_tls_reqcert = demand' in ldap_client_tls.stdout_lines"
+          - "'ldap_id_use_start_tls = false' in ldap_client_tls.stdout_lines"
+          - "('ldap_uri = ' ~ ldap_client_uris | join(', ')) in ldap_client_tls.stdout_lines"
+        fail_msg: "{{ ldap_client_tls.stdout_lines }}"
+
+    - name: Read the account databases
+      ansible.builtin.command: grep -E '^(passwd|group|shadow):' /etc/nsswitch.conf
+      register: ldap_client_nss
+      changed_when: false
+
+    - name: Assert each reads the local files first and the directory last
+      ansible.builtin.assert:
+        that:
+          - _sources | first == 'files'
+          - _sources | last == 'sss'
+        fail_msg: "{{ item }}"
+        quiet: true
+      vars:
+        _sources: "{{ item.split(':', 1) | last | split }}"
+      loop: "{{ ldap_client_nss.stdout_lines }}"
+
+    - name: Read the PAM password check
+      ansible.builtin.command: grep -n -E '^auth.*pam_(unix|sss)\.so' /etc/pam.d/common-auth
+      register: ldap_client_auth
+      changed_when: false
+
+    - name: Assert a local password is checked before the directory's
+      ansible.builtin.assert:
+        that:
+          - ldap_client_auth.stdout_lines | length == 2
+          - ldap_client_auth.stdout_lines[0] is search('pam_unix')
+          - ldap_client_auth.stdout_lines[1] is search('pam_sss')
+        fail_msg: "{{ ldap_client_auth.stdout_lines }}"
+
+    - name: Read the admin group's sudo rule
+      ansible.builtin.slurp:
+        src: /etc/sudoers.d/grumpylab-ldap-admins
+      register: ldap_client_sudo
+      failed_when: false
+
+    - name: Assert the sudo rule is the configured admin group's, or absent without one
+      ansible.builtin.assert:
+        that: >-
+          (ldap_client_sudo.content | default('') | b64decode is search('(?m)^%' ~ ldap_client_admin_group ~ ' ALL=\(ALL:ALL\) ALL$'))
+          if ldap_client_admin_group else (ldap_client_sudo.content is not defined)
+        fail_msg: /etc/sudoers.d/grumpylab-ldap-admins does not match the admin group ({{ ldap_client_admin_group or 'none' }}).
+
+    - name: Log people in and cut the directory off, in the sandbox only
+      when: ldap_client_profile == 'sandbox'
+      block:
+        - name: Install PAM's Python binding for the login checks
+          ansible.builtin.apt:
+            name: python3-pam
+            state: present
+            update_cache: true
+            cache_valid_time: 3600
+
+        - name: Find an invented person, and root in the local files
+          ansible.builtin.command: getent passwd {{ item }}
+          register: ldap_client_people
+          changed_when: false
+          loop: [sbx2, root]
+
+        - name: Assert the person comes from the directory, root from the files
+          ansible.builtin.assert:
+            that:
+              - ldap_client_people.results[0].stdout is match('^sbx2:\*:80002:80002:')
+              - ldap_client_people.results[1].stdout is match('^root:x:0:0:')
+            fail_msg: "{{ ldap_client_people.results | map(attribute='stdout') | list }}"
+
+        - name: Log the person in with the right password and the wrong one
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -I, -c, "{{ ldap_client_login_check }}", sbx1]
+            stdin: "{{ item.password }}"
+            stdin_add_newline: false
+          register: ldap_client_logins
+          changed_when: false
+          failed_when: ldap_client_logins.stdout != item.expect
+          loop:
+            - {password: "{{ ldap_client_bind_password }}", expect: accepted}
+            - {password: not-the-password, expect: refused}
+          loop_control:
+            label: "{{ item.expect }}"
+
+        - name: Read what sudo allows each person
+          ansible.builtin.command: sudo -l -U {{ item }}
+          register: ldap_client_rights
+          changed_when: false
+          loop: [sbx1, sbx2]
+
+        - name: Assert the admin group's member may use sudo and the other person may not
+          ansible.builtin.assert:
+            that:
+              - "ldap_client_rights.results[0].stdout is search('\\(ALL : ALL\\) ALL')"
+              - ldap_client_rights.results[1].stdout is search('is not allowed to run sudo')
+            fail_msg: "{{ ldap_client_rights.results | map(attribute='stdout') | list }}"
+
+        - name: Make a throwaway local account
+          ansible.builtin.user:
+            name: sbx-local
+            create_home: false
+            shell: /usr/sbin/nologin
+
+        # The address is from TEST-NET-1 (RFC 5737), which nothing answers.
+        - name: Put the directory out of reach
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            line: "192.0.2.1 {{ ldap_client_server }}"
+            insertbefore: BOF
+
+        - name: Restart sssd, which now finds no server
+          ansible.builtin.systemd_service:
+            name: sssd
+            state: restarted
+
+        - name: Set a known password on the local account for the check
+          ansible.builtin.shell:
+            cmd: chpasswd <<< "sbx-local:$PASSWORD"
+            executable: /bin/bash
+          environment:
+            PASSWORD: "{{ ldap_client_bind_password | hash('sha256') | truncate(24, true, '') }}"
+          changed_when: true
+          no_log: true
+
+        - name: Log the local account and the earlier person in, with the directory down
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -I, -c, "{{ ldap_client_login_check }}", "{{ item.user }}"]
+            stdin: "{{ item.password }}"
+            stdin_add_newline: false
+          register: ldap_client_offline
+          changed_when: false
+          failed_when: ldap_client_offline.stdout != 'accepted'
+          no_log: true
+          loop:
+            - {user: sbx-local, password: "{{ ldap_client_bind_password | hash('sha256') | truncate(24, true, '') }}"}
+            - {user: sbx1, password: "{{ ldap_client_bind_password }}"}
+
+        - name: Read whether sssd knew it was offline
+          ansible.builtin.command: sssctl domain-status directory --online
+          register: ldap_client_status
+          changed_when: false
+
+        - name: Assert sssd was offline during those logins
+          ansible.builtin.assert:
+            that:
+              - ldap_client_status.stdout is search('Offline')
+            fail_msg: "sssd was not offline, so the check proved nothing: {{ ldap_client_status.stdout }}"
+      always:
+        - name: Put the directory back in reach
+          when: ldap_client_profile == 'sandbox'
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            line: "192.0.2.1 {{ ldap_client_server }}"
+            state: absent
+
+        - name: Remove the throwaway local account
+          when: ldap_client_profile == 'sandbox'
+          ansible.builtin.user:
+            name: sbx-local
+            state: absent
+
+        - name: Restart sssd with the directory back
+          when: ldap_client_profile == 'sandbox'
+          ansible.builtin.systemd_service:
+            name: sssd
+            state: restarted

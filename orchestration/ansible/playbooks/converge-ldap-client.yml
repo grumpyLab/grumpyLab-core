@@ -1,0 +1,47 @@
+---
+# Platform layer: personal directory logins on ordinary hosts (role ldap_client).
+# Tier 3 in production; never on a directory server or an agent host.
+#
+#   make ldap-client-converge [LDAP_CLIENT_LIMIT=app01] [ANSIBLE_CHECK=1]
+#   make sandbox-converge SANDBOX_ARGS='sbx-client converge-ldap-client.yml --group ldap_clients \
+#     -e identity_server_peer=<server guest>:<its address>'
+#
+# Production: the hosts in the inventory group ldap_clients, the directory's
+# LDAPS URIs from directory.yaml, and the bind account's password from the
+# environment variable that identity_client.bind_password_env names. The play
+# refuses while identity_client is missing or its admin group is undecided.
+#
+# Sandbox: the server guest's name, the throwaway CA and bind password that its
+# converge made in the toolbox, and the invented group sbx1 as the admin group.
+
+# An unknown name would match no host and the run would pass without changing anything.
+- name: Check the directory client limit
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Require a host of ldap_clients in the limit
+      when: ldap_client_limit | default('') | length > 0
+      ansible.builtin.assert:
+        that:
+          - ldap_client_limit in (groups['ldap_clients'] | default([]))
+        fail_msg: "LDAP_CLIENT_LIMIT={{ ldap_client_limit }} is not a host of the inventory group ldap_clients"
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: "{{ 'ldap_clients:&' ~ ldap_client_limit if ldap_client_limit | default('') else 'ldap_clients' }}"
+
+- name: Converge the directory client
+  hosts: "{{ 'ldap_clients:&' ~ ldap_client_limit if ldap_client_limit | default('') else 'ldap_clients' }}"
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+  vars:
+    identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+  pre_tasks:
+    - name: Load the directory client settings
+      ansible.builtin.import_tasks: tasks/ldap-client-settings.yml
+  roles:
+    - role: ldap_client

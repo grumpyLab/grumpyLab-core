@@ -1,0 +1,33 @@
+# Managed by Ansible (ldap_client). Local changes are overwritten.
+[sssd]
+services = nss, pam
+domains = directory
+
+[nss]
+# Never from the directory, whatever it holds.
+filter_users = root
+filter_groups = root
+
+[pam]
+offline_credentials_expiration = 0
+
+[domain/directory]
+id_provider = ldap
+auth_provider = ldap
+chpass_provider = none
+access_provider = permit
+ldap_schema = rfc2307
+ldap_uri = {{ ldap_client_uris | join(', ') }}
+ldap_search_base = {{ ldap_client_base_dn }}
+ldap_user_search_base = ou=People,{{ ldap_client_base_dn }}
+ldap_group_search_base = ou=Groups,{{ ldap_client_base_dn }}
+ldap_default_bind_dn = {{ ldap_client_bind_dn }}
+ldap_default_authtok_type = password
+ldap_default_authtok = {{ ldap_client_bind_password }}
+ldap_tls_reqcert = demand
+ldap_tls_cacert = {{ ldap_client_ca_file }}
+ldap_id_use_start_tls = false
+min_id = {{ ldap_client_min_id }}
+max_id = {{ ldap_client_max_id }}
+enumerate = false
+cache_credentials = {{ ldap_client_cache_credentials | bool | lower }}
