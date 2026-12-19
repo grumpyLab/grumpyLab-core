@@ -1,7 +1,7 @@
 """Write or check the page that tells which machine of an installation each example name stands for.
 
-  example_names.py write CONFIG [--root DIR] [--out PATH]
-  example_names.py check CONFIG [--root DIR]
+  example_names.py write CONFIG [--config-dir DIR | --root DIR] [--out PATH]
+  example_names.py check CONFIG [--config-dir DIR | --root DIR]
 
 The core's documents name only an invented example lab (docs/example-lab.yaml).
 A configuration lists, for each role of that lab, where the installation keeps
@@ -38,7 +38,14 @@ format 1, because the example lab's file is written once and never updated):
   {file: PATH, path: a.{name}.b}                 in an address: {name} is this entry's name
   ... and any of them with `pattern: REGEX`      the regular expression's first group of it
 
-PATH and rule links are relative to the root (default: the repository).
+Where the files are (checkout_paths). CONFIG, a relative path, is in the tree its
+path belongs to: metadata/config/... in the configuration (GRUMPYLAB_CONFIG_DIR,
+or --config-dir), docs/... in the core. That tree is the list's home: its PATHs
+and its page are relative to it. The example lab and the rule links are the
+core's documents, checked in the core. When the home is another tree than the
+core, the page links a rule at the core on GitHub (CORE_DOCS); in one tree, it
+links it relative to the page. --root DIR names one tree holding both, as before
+the split (tests).
 Exit 0: done or matches. 1: the page differs. 2: the configuration is wrong
 or a value is not found.
 """
@@ -54,7 +61,11 @@ import sys
 
 import yaml
 
+from checkout_paths import Tree, config_dir
+
 ROOT = Path(__file__).resolve().parents[1]
+# Where a configuration's page links the core's documents (the form of the configuration's own documents).
+CORE_DOCS = "https://github.com/grumpyLab/grumpyLab-core/blob/main"
 FORMATS = (1,)
 COLUMNS = ("Role", "Example", "Name", "Address", "Rule")
 
@@ -118,8 +129,11 @@ def anchors(text: str) -> set[str]:
 
 
 class Lab:
-    def __init__(self, root: Path):
+    """`root` holds the list's files; `core` the rule pages (the same folder before the split)."""
+
+    def __init__(self, root: Path, core: Path | None = None):
         self.root = root
+        self.core = root if core is None else core
         self._files: dict[str, object] = {}
 
     def file(self, name: str, where: str) -> object:
@@ -175,7 +189,7 @@ class Lab:
         if not link:
             return ""
         page, _, anchor = str(link).partition("#")
-        path = self.root / page
+        path = self.core / page
         if not path.is_file():
             raise ConfigError(f"{where}: rule {page} does not exist")
         if anchor and anchor not in anchors(path.read_text()):
@@ -194,12 +208,14 @@ def read_config(path: Path) -> dict:
     return data
 
 
-def rows(config_path: Path, root: Path) -> tuple[dict, list[Row]]:
+def rows(config_path: Path, root: Path, core: Path | None = None) -> tuple[dict, list[Row]]:
+    """The table of the list at `config_path`, whose files are in `root`; the core's documents in `core`."""
+    core = root if core is None else core
     config = read_config(config_path)
-    lab = Lab(root)
+    lab = Lab(root, core)
     examples: set[str] | None = None
     if config.get("example_lab"):
-        example = read_config(root / str(config["example_lab"]))
+        example = read_config(core / str(config["example_lab"]))
         examples = {str(entry.get("example")) for entry in example["entries"] if isinstance(entry, dict)}
     result, roles, names = [], set(), set()
     for index, entry in enumerate(config["entries"]):
@@ -229,8 +245,9 @@ def rows(config_path: Path, root: Path) -> tuple[dict, list[Row]]:
     return config, result
 
 
-def page(config: dict, config_name: str, table: list[Row], base: str = "") -> str:
-    """The page's text. Rule links are relative to the folder `base` (from the root) that the page is in."""
+def page(config: dict, config_name: str, table: list[Row], base: str = "", docs: str = "") -> str:
+    """The page's text. Rule links go to `docs` (the core's documents elsewhere) when given,
+    otherwise relative to the folder `base` (from the root) that the page is in."""
     def cell(text: str) -> str:
         return f"`{text}`" if text else ""
 
@@ -247,21 +264,33 @@ def page(config: dict, config_name: str, table: list[Row], base: str = "") -> st
         "|" + "---|" * len(COLUMNS),
     ]
     for row in table:
-        link = os.path.relpath(row.rule.partition("#")[0], base or ".") + (
-            "#" + row.rule.partition("#")[2] if "#" in row.rule else "") if row.rule else ""
+        file, _, anchor = row.rule.partition("#")
+        target = (f"{docs}/{file}" if docs else os.path.relpath(file, base or ".")) if row.rule else ""
+        link = target + ("#" + anchor if anchor else "")
         rule = f"[{row.rule.split('/')[-1]}]({link})" if row.rule else ""
         lines.append(f"| {row.role} | {cell(row.example)} | {cell(row.name)} | {cell(row.address)} | {rule} |")
     return "\n".join(lines) + "\n"
 
 
-def render(config_path: Path, root: Path) -> tuple[dict, str]:
-    config, table = rows(config_path, root)
+def render(config_path: Path, root: Path, core: Path | None = None) -> tuple[dict, str]:
+    core = root if core is None else core
+    config, table = rows(config_path, root, core)
     try:
         shown = config_path.resolve().relative_to(root.resolve())
     except ValueError:
         shown = config_path.name
     base = os.path.dirname(str(config.get("page") or ""))
-    return config, page(config, str(shown), table, base)
+    docs = "" if root.resolve() == core.resolve() else CORE_DOCS
+    return config, page(config, str(shown), table, base, docs)
+
+
+def home(config_path: Path, trees: Tree) -> Path:
+    """The tree that holds the list: its files and page are relative to it."""
+    resolved = config_path.resolve()
+    for root in (trees.config, trees.core):
+        if root.resolve() == resolved or root.resolve() in resolved.parents:
+            return root
+    raise ConfigError(f"{config_path} is in neither the configuration {trees.config} nor the core {trees.core}")
 
 
 def main(argv: list[str], out=print, err=None) -> int:
@@ -270,16 +299,24 @@ def main(argv: list[str], out=print, err=None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("write", "check"))
     parser.add_argument("config", type=Path)
-    parser.add_argument("--root", type=Path, default=ROOT)
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--config-dir", type=Path,
+                       help="the configuration tree (default: GRUMPYLAB_CONFIG_DIR, or this checkout when unset)")
+    where.add_argument("--root", type=Path, help="one folder holding both the core's files and the list's")
     parser.add_argument("--out", type=Path, help="write here instead of the configuration's page")
     args = parser.parse_args(argv)
-    config_path = args.config if args.config.is_absolute() else args.root / args.config
+    if args.root is not None:
+        trees = Tree(args.root, args.root)
+    else:
+        trees = Tree(ROOT, args.config_dir if args.config_dir is not None else config_dir())
+    config_path = trees / args.config
     try:
-        config, text = render(config_path, args.root)
+        root = home(config_path, trees)
+        config, text = render(config_path, root, trees.core)
     except ConfigError as exc:
         err(f"example_names: {exc}")
         return 2
-    target = args.out or (args.root / str(config["page"]) if config.get("page") else None)
+    target = args.out or (root / str(config["page"]) if config.get("page") else None)
     if args.command == "write":
         if target is None:
             out(text.rstrip("\n"))
