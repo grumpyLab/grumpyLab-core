@@ -135,6 +135,72 @@ class AutostartPlayTests(unittest.TestCase):
         self.assertIn("changed=0", shown)
 
 
+class FirstUseWarningTests(unittest.TestCase):
+    """The converge names a host whose Remote Control waits for its first-use question (grumpyLab-core#168)."""
+
+    QUESTION = "Enable Remote Control? (y/n)"
+
+    def setUp(self):
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("needs ansible-playbook")
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+
+    def run_check(self, state, journal, *options):
+        # What the host would answer is given as the registered result: extra vars win over it.
+        play = [{"hosts": "localhost", "gather_facts": False, "tasks": [{
+            "ansible.builtin.include_role": {"name": "agent_host", "tasks_from": "remote-control-check"}}]}]
+        (self.folder / "play.yml").write_text(json.dumps(play))
+        (self.folder / "vars.json").write_text(json.dumps({
+            "agent_host_user": "nobody-here", "agent_host_remote_control_dir": "src/osprey",
+            "agent_host_remote_control_read": {"results": [{"stdout": state}, {"stdout": journal}]}}))
+        (self.folder / "ansible.cfg").write_text(f"[defaults]\nroles_path = {ROLE.parent}\n")
+        run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", "@vars.json", *options,
+                              "play.yml"], cwd=self.folder, capture_output=True, text=True,
+                             env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"),
+                                  "ANSIBLE_NOCOLOR": "1"})
+        return run.returncode, " ".join((run.stdout + run.stderr).split())
+
+    def test_a_service_failing_on_the_question_is_named_with_the_step(self):
+        for state in ("ActiveState=activating", "ActiveState=failed"):
+            with self.subTest(state=state):
+                code, shown = self.run_check(state, f"Starting...\n{self.QUESTION}\n")
+                self.assertEqual(code, 0, shown)
+                self.assertIn("warning: localhost: grumpylab-remote-control.service is failing", shown)
+                self.assertIn("cd ~/src/osprey && ~/.local/bin/claude remote-control, answer y", shown)
+
+    def test_no_warning_once_it_runs_or_without_the_question(self):
+        for state, journal in (("ActiveState=active", self.QUESTION), ("ActiveState=failed", "network error"),
+                               ("", "")):
+            with self.subTest(state=state, journal=journal):
+                code, shown = self.run_check(state, journal)
+                self.assertEqual(code, 0, shown)
+                self.assertNotIn("warning: localhost", shown)
+
+    def test_it_runs_in_check_mode_and_changes_nothing(self):
+        code, shown = self.run_check("ActiveState=activating", self.QUESTION, "--check")
+        self.assertEqual(code, 0, shown)
+        self.assertIn("warning: localhost", shown)
+        self.assertIn("changed=0", shown)
+
+    def test_it_only_reads_and_only_when_remote_control_is_on(self):
+        tasks = yaml.safe_load((ROLE / "tasks/remote-control-check.yml").read_text())
+        read = tasks[0]
+        self.assertEqual(read["changed_when"], False)
+        self.assertEqual(read["failed_when"], False)
+        self.assertEqual(read["check_mode"], False)
+        self.assertEqual([argv[0] for argv in read["loop"]], ["systemctl", "journalctl"])
+        self.assertIn("show", read["loop"][0])
+        autostart = yaml.safe_load((ROLE / "tasks/autostart.yml").read_text())
+        step = next(t for t in autostart if t.get("ansible.builtin.import_tasks") == "remote-control-check.yml")
+        self.assertEqual(step["when"], "agent_host_autostart_remote_control | bool")
+
+    def test_the_runbook_gives_the_full_path(self):
+        runbook = (ROOT / "docs/runbooks/converge-agent-host.md").read_text()
+        self.assertIn("~/.local/bin/claude remote-control", runbook)
+        self.assertIn(self.QUESTION, runbook)
+
+
 if __name__ == "__main__":
     unittest.main()
 
