@@ -5,6 +5,12 @@ After=grumpylab-toolbox.service
 
 [Service]
 WorkingDirectory=%h/{{ agent_host_remote_control_dir }}
+{% if agent_host_config_dir | default('') %}
+# systemd reads no login profile: the sessions find the configuration here,
+# as login shells do from /etc/profile.d/grumpylab-config.sh (tasks/config-dir.yml
+# checks the path). % is systemd's specifier sign, so it is doubled.
+Environment=GRUMPYLAB_CONFIG_DIR={{ agent_host_config_dir | replace('%', '%%') }}
+{% endif %}
 # Server mode: claude.ai opens sessions here. Its first use asks for a
 # confirmation in a terminal; until then it fails and is tried again.
 ExecStart=%h/.local/bin/claude remote-control
