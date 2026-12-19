@@ -43,7 +43,7 @@ class WhatTests(unittest.TestCase):
             "git -C /a/b push": "git",
             "/home/agent/.local/bin/claude --version": "/home/agent/.local/bin/claude",
             "cat > f <<'EOF'\nline\nEOF": "cat",
-            "a\nb\r\x1b[2J\tc": "a",
+            "a\nb\r\x1b[2J\tc": "",  # a control character: nothing is shown
             "'quoted' x": "",
             "-x": "",
         }
@@ -73,6 +73,9 @@ class WhatTests(unittest.TestCase):
             f"PASS=hunter\\ {secret} make", f"PASS=\"a {secret}",
             f"A=$(x {secret} y) make", f"A=`x {secret} y` make", f"A=${{B:-x {secret} y}} make",
             f"env A='x {secret} y' make",
+            # the final check (core#191): a space the shell doesn't split at
+            f"PASSWORD=correct {secret} make", f"PASSWORD=correct​{secret} make",
+            f"PASSWORD=correct {secret} make", f"PASSWORD=correct\r{secret} make",
         ]
         for command in cases:
             with self.subTest(command=command):
@@ -84,6 +87,13 @@ class WhatTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(HOOK.what("Bash", {"command": command}), "")
         self.assertEqual(HOOK.what("Bash", {"command": "A=b/c:d,e@f%g+h-i=j make x"}), "make x")
+
+    def test_only_the_shells_own_spaces_split_words(self):
+        self.assertEqual(HOOK.what("Bash", {"command": " make\tcheck-fast\n"}), "make check-fast")
+        for odd in (" ", "​", " ", "\r", "\x1b"):
+            with self.subTest(odd=repr(odd)):
+                self.assertEqual(HOOK.what("Bash", {"command": f"A=b{odd}c make x"}), "")
+                self.assertEqual(HOOK.what("Bash", {"command": f"make{odd}x"}), "")
 
     def test_it_is_one_short_line(self):
         shown = HOOK.what("Bash", {"command": "make " + "a" * 300})

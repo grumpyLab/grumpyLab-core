@@ -21,7 +21,8 @@ can recognize every secret, so it keeps only words known to be safe:
   argument, option, value, assignment, quote, pipe and redirect is dropped.
   an assignment before the program whose value holds anything but plain
   characters (a quote, escape, $( ) or brace) shows nothing, since the value
-  may go on past that word;
+  may go on past that word. A command with any space, control or format
+  character other than space, tab and newline shows nothing;
 - for a file tool, the path; for a web fetch, the scheme and host;
 - for any other tool, only its name. Never a file's content.
 
@@ -79,7 +80,12 @@ def shorten(text: str, room: int = MAX_SHOWN) -> str:
 
 def program_and_subcommand(command: str) -> str:
     """The program and the words known to be safe after it, as described above."""
-    words = clean(command[:4000]).split(" ")
+    command = command[:4000]
+    # The shell splits only at space, tab and newline. Any other space, control or
+    # format character could hide a word boundary from us, so nothing is shown.
+    if any(unicodedata.category(c)[0] in "CZ" for c in command if c not in " \t\n"):
+        return ""
+    words = re.split(r"[ \t\n]+", command.strip(" \t\n"))
     shown = []
     while words:
         while words and ASSIGNMENT.match(words[0]):  # NAME=value before the program: dropped
