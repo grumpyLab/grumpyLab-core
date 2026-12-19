@@ -52,4 +52,4 @@ Before anything is installed, the role stops when a server's range runs backward
 
 ## Preview
 
-`converge-network-services.yml` runs the role. Run it in check mode with `--diff` first. That shows the rendered `/etc/udhcpd.conf` and `/etc/default/udhcpd`, and changes nothing.
+`make dhcp-server-converge` runs the role on the inventory group `dhcp_servers` ([runbook](../../../../docs/runbooks/converge-dhcp-server.md)); the legacy hosts still get it from `converge-network-services.yml`. Preview with `ANSIBLE_CHECK=1` first. That shows the rendered `/etc/udhcpd.conf` and `/etc/default/udhcpd`, and changes nothing.

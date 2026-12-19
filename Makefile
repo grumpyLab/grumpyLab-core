@@ -102,6 +102,8 @@ VM_LIMIT_ARGS = $(if $(VM_LIMIT),--limit "$(VM_LIMIT)")
 # One DNS VM by name. Not --limit: the playbooks add the DNS VMs while they run,
 # after --limit has been applied.
 DNS_LIMIT ?=
+DHCP_LIMIT ?=
+DHCP_LIMIT_ARGS = $(if $(DHCP_LIMIT),-e "dhcp_server_limit=$(DHCP_LIMIT)")
 DNS_LIMIT_ARGS = $(if $(DNS_LIMIT),-e "dns_server_limit=$(DNS_LIMIT)")
 # One LDAP VM by name, for the same reason.
 LDAP_LIMIT ?=
@@ -296,6 +298,7 @@ help:
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-logs PODMAN_SERVICE=whoami [ANSIBLE_LIMIT=app01]"
 	@echo "  make dns-server-converge [DNS_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the DNS VMs from dns-server.yaml)"
+	@echo "  make dhcp-server-converge [DHCP_LIMIT=host] [ANSIBLE_CHECK=1]   (Tier 3: the hosts in the group dhcp_servers)"
 	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
@@ -495,7 +498,12 @@ podman-logs: ansible-keys-prepare
 # metadata/config/private/dns-server.yaml; docs/runbooks/converge-dns-server.md.
 # Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
 # playbooks. The converge reads the update key from INTERNAL_DNS_KEY_*.
-.PHONY: dns-server-converge ansible-validate-dns
+.PHONY: dns-server-converge ansible-validate-dns dhcp-server-converge
+# The DHCP servers, the inventory group dhcp_servers (docs/runbooks/converge-dhcp-server.md).
+dhcp-server-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-dhcp-server.yml \
+		$(DHCP_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
 dns-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-dns-server.yml \
 		$(DNS_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)

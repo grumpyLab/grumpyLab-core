@@ -18,6 +18,7 @@ layers:
   service:
     roles: [bind9_server, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, udhcpd_server]
     playbooks:
+      - converge-dhcp-server.yml
       - converge-dns-server.yml
       - converge-identity-server.yml
       - converge-network-services.yml

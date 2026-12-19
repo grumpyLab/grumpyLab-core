@@ -1,0 +1,35 @@
+---
+# Service layer: converge the DHCP servers, the hosts in the inventory group
+# dhcp_servers, with the udhcpd_server role. Each server's part comes from the
+# configuration by hostname or label (roles/udhcpd_server/README.md).
+# Runbook: docs/runbooks/converge-dhcp-server.md.
+#
+#   make dhcp-server-converge [DHCP_LIMIT=dhcp-a] [ANSIBLE_CHECK=1]   (Tier 3)
+#
+# DHCP_LIMIT (dhcp_server_limit) narrows the run to one server of the group;
+# a name outside the group stops the run before anything is touched.
+- name: Require a DHCP server in the limit
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Refuse a limit outside dhcp_servers
+      when: dhcp_server_limit | default('') | length > 0
+      ansible.builtin.assert:
+        that:
+          - dhcp_server_limit in (groups['dhcp_servers'] | default([]))
+        fail_msg: "DHCP_LIMIT={{ dhcp_server_limit }} is not a host in the inventory group dhcp_servers"
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: "{{ 'dhcp_servers:&' ~ dhcp_server_limit if dhcp_server_limit | default('') else 'dhcp_servers' }}"
+
+- name: Converge the DHCP servers
+  hosts: "{{ 'dhcp_servers:&' ~ dhcp_server_limit if dhcp_server_limit | default('') else 'dhcp_servers' }}"
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  roles:
+    - role: udhcpd_server
+      tags: [dhcp]

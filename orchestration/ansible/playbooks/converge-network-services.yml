@@ -4,10 +4,10 @@
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml
   vars:
-    base_hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts:dhcp_servers
+    base_hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
 
 - name: Converge DHCP and web services translated from SaltStack
-  hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts:dhcp_servers
+  hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
   become: true
   gather_facts: false  # the base gathered them
   vars_files:
