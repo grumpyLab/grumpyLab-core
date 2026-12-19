@@ -39,10 +39,24 @@ class AutostartTests(unittest.TestCase):
     def test_remote_control_runs_in_the_checkout_and_is_tried_again(self):
         unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey")
         self.assertIn("WorkingDirectory=%h/src/osprey\n", unit)
-        self.assertIn("ExecStart=%h/.local/bin/claude remote-control\n", unit)
+        self.assertIn("ExecStart=%h/.local/bin/claude remote-control --permission-mode auto\n", unit)
         self.assertIn("Restart=on-failure\n", unit)
         self.assertIn("After=grumpylab-toolbox.service\n", unit)
         self.assertNotIn("Environment=", unit)
+
+    def test_remote_control_sessions_start_in_auto_and_nothing_weaker(self):
+        """grumpyLab-core#189: new sessions the service starts run in Auto."""
+        unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey",
+                      agent_host_config_dir="/home/agent/src/osprey-config")
+        [execstart] = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+        words = execstart.split("=", 1)[1].split()
+        # The mode comes after remote-control: a flag before it isn't passed to the sessions.
+        self.assertEqual(words, ["%h/.local/bin/claude", "remote-control", "--permission-mode", "auto"])
+        for weaker in ("bypassPermissions", "dangerously", "dontAsk", "--settings"):
+            self.assertNotIn(weaker, unit)
+        # Fixed in the template, not taken from a variable a configuration could set.
+        template = (ROLE / "templates/grumpylab-remote-control.service.j2").read_text()
+        self.assertIn("ExecStart=%h/.local/bin/claude remote-control --permission-mode auto\n", template)
 
     def test_remote_control_sessions_get_the_configuration_folder(self):
         """grumpyLab-core#165: the sessions run under systemd, which reads no login profile."""
@@ -104,11 +118,20 @@ class AutostartPlayTests(unittest.TestCase):
             "agent_host_home": str(self.home), "agent_host_user": self.user,
             "agent_host_autostart_toolbox": True, "agent_host_autostart_remote_control": False}))
         (self.folder / "ansible.cfg").write_text(f"[defaults]\nroles_path = {ROLE.parent}\n")
+        # A systemctl that records its arguments: the play reaches no real systemd.
+        fake = self.folder / "bin"
+        fake.mkdir(exist_ok=True)
+        (fake / "systemctl").write_text(f"#!/bin/sh\necho \"$*\" >> {self.folder / 'systemctl.log'}\n")
+        (fake / "systemctl").chmod(0o755)
         run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", "@vars.json", *options,
                               "play.yml"], cwd=self.folder, capture_output=True, text=True,
                              env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"),
-                                  "ANSIBLE_NOCOLOR": "1"})
+                                  "ANSIBLE_NOCOLOR": "1", "PATH": f"{fake}:{os.environ['PATH']}"})
         return run.returncode, " ".join((run.stdout + run.stderr).split())
+
+    def systemctl_calls(self):
+        log = self.folder / "systemctl.log"
+        return log.read_text().splitlines() if log.exists() else []
 
     def mode(self, relative):
         return stat.S_IMODE((self.home / relative).stat().st_mode)
@@ -135,6 +158,26 @@ class AutostartPlayTests(unittest.TestCase):
         code, shown = self.run_tasks()
         self.assertEqual(code, 0, shown)
         self.assertIn("changed=0", shown)
+
+    def test_a_changed_unit_is_reloaded_never_restarted(self):
+        """grumpyLab-core#189: without a reload, a restart would run the old command line."""
+        code, shown = self.run_tasks("--check")
+        self.assertEqual(code, 0, shown)
+        self.assertEqual(self.systemctl_calls(), [])  # a preview reloads nothing
+        code, shown = self.run_tasks()
+        self.assertEqual(code, 0, shown)
+        self.assertEqual(self.systemctl_calls(), [f"--user --machine={self.user}@.host daemon-reload"])
+        code, shown = self.run_tasks()  # nothing changed: no reload
+        self.assertEqual(code, 0, shown)
+        self.assertEqual(len(self.systemctl_calls()), 1)
+        unit = self.home / ".config/systemd/user/grumpylab-remote-control.service"
+        unit.write_text(unit.read_text().replace(" --permission-mode auto", ""))
+        code, shown = self.run_tasks()  # the unit is written again, then reloaded
+        self.assertEqual(code, 0, shown)
+        self.assertIn("--permission-mode auto", unit.read_text())
+        self.assertEqual(len(self.systemctl_calls()), 2)
+        for call in self.systemctl_calls():
+            self.assertNotRegex(call, r"\b(start|restart|stop|enable)\b")
 
 
 class FirstUseWarningTests(unittest.TestCase):
@@ -196,6 +239,13 @@ class FirstUseWarningTests(unittest.TestCase):
         autostart = yaml.safe_load((ROLE / "tasks/autostart.yml").read_text())
         step = next(t for t in autostart if t.get("ansible.builtin.import_tasks") == "remote-control-check.yml")
         self.assertEqual(step["when"], "agent_host_autostart_remote_control | bool")
+
+    def test_the_runbook_reloads_before_the_restart_and_checks_a_new_session(self):
+        """grumpyLab-core#189: a restart without a reload runs the old command line."""
+        runbook = (ROOT / "docs/runbooks/converge-agent-host.md").read_text()
+        reload = runbook.index("systemctl --user daemon-reload\n")
+        self.assertLess(reload, runbook.index("systemctl --user restart grumpylab-remote-control.service"))
+        self.assertIn("start a fresh session on each host", runbook)
 
     def test_the_runbook_gives_the_full_path(self):
         runbook = (ROOT / "docs/runbooks/converge-agent-host.md").read_text()
