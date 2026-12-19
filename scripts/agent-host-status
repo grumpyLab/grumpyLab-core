@@ -20,14 +20,19 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import unicodedata
 
 from checkout_paths import ConfigError, require_live, tree
 
 USER = "agent-ro"
 # The role's default, agent_host_status_file (tests check that they agree).
 STATUS_FILE = "/var/lib/grumpylab/agent-host-status.json"
-# The timer writes every 2 min; older than three runs means it stopped.
-STALE_SECONDS = 360
+# Older than three of the timer's runs means it stopped. The status says how often
+# it runs (interval_seconds, from agent_host_status_every); a status without it
+# is judged by the role's default, 2 min, and no interval counts as more than a day.
+RUNS_BEFORE_STALE = 3
+DEFAULT_INTERVAL = 120
+LONGEST_INTERVAL = 86400
 GROUP = "agent_hosts"
 SERVICE_NAMES = {"grumpylab-remote-control.service": "remote-control", "grumpylab-toolbox.service": "toolbox"}
 
@@ -49,10 +54,45 @@ def inventory_hosts(inventory: Path) -> list[str]:
     return list((group.get("hosts") or {}).keys())
 
 
+def clean(text: str) -> str:
+    """The text without control or format characters, which could steer the terminal.
+
+    The account writes the status and agent-ro only reads it, so nothing in it is
+    printed as it came (grumpyLab-core#181)."""
+    return "".join("?" if unicodedata.category(char)[0] == "C" else char for char in text)
+
+
+def scrub(value):
+    """Every string in a parsed status, keys included, cleaned."""
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, dict):
+        return {clean(str(key)): scrub(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [scrub(item) for item in value]
+    return value
+
+
+def age(now: int, status: dict) -> int:
+    """Seconds since the status was written; one without a usable time counts as never written."""
+    written = status.get("generated_at")
+    return now - (written if isinstance(written, int) and not isinstance(written, bool) else 0)
+
+
+def stale_after(status: dict) -> int:
+    interval = status.get("interval_seconds")
+    if not isinstance(interval, int) or isinstance(interval, bool) or interval <= 0:
+        interval = DEFAULT_INTERVAL
+    return RUNS_BEFORE_STALE * min(interval, LONGEST_INTERVAL)
+
+
 def parse(output: str) -> tuple[int, dict]:
     """The host's clock on the first line, then the status file."""
     first, _, rest = output.partition("\n")
-    return int(first.strip()), json.loads(rest)
+    status = scrub(json.loads(rest))
+    if not isinstance(status, dict):
+        raise ValueError("the status is not a JSON object")
+    return int(first.strip()), status
 
 
 def read(target: str, agent_ssh: Path, runner=subprocess.run, sleep=time.sleep) -> tuple[int, dict]:
@@ -61,8 +101,9 @@ def read(target: str, agent_ssh: Path, runner=subprocess.run, sleep=time.sleep) 
         result = runner([str(agent_ssh), "-o", "ConnectTimeout=15", f"{USER}@{target}", command],
                         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
         if result.returncode != 0:
+            # The host's banner or shell can write to stderr too.
             lines = result.stderr.strip().splitlines()
-            raise RuntimeError(lines[-1] if lines else f"ssh exited {result.returncode}")
+            raise RuntimeError(clean(lines[-1]) if lines else f"ssh exited {result.returncode}")
         try:
             return parse(result.stdout)
         except ValueError:
@@ -72,8 +113,8 @@ def read(target: str, agent_ssh: Path, runner=subprocess.run, sleep=time.sleep) 
     raise AssertionError("unreachable")
 
 
-def duration(seconds: int | None) -> str:
-    if seconds is None:
+def duration(seconds) -> str:
+    if not isinstance(seconds, int) or isinstance(seconds, bool):
         return "?"
     if seconds < 120:
         return f"{seconds} s"
@@ -85,9 +126,9 @@ def duration(seconds: int | None) -> str:
 
 def warnings(now: int, status: dict) -> list[str]:
     found = []
-    age = now - int(status.get("generated_at", 0))
-    if age > STALE_SECONDS:
-        found.append(f"the status is {duration(age)} old: is grumpylab-agent-host-status.timer running?")
+    if age(now, status) > stale_after(status):
+        found.append(f"the status is {duration(age(now, status))} old, more than {RUNS_BEFORE_STALE} runs of "
+                     f"its timer: is grumpylab-agent-host-status.timer running?")
     if status.get("remote_control_question"):
         found.append("Remote Control is failing on its first-use question: once, as the account in a terminal, "
                      "run ~/.local/bin/claude remote-control in the sessions' folder, answer y, then Ctrl-C "
@@ -105,7 +146,7 @@ def warnings(now: int, status: dict) -> list[str]:
 
 
 def report(host: str, now: int, status: dict) -> list[str]:
-    lines = [f"{host}: status {duration(now - int(status.get('generated_at', 0)))} old, "
+    lines = [f"{host}: status {duration(age(now, status))} old, "
              f"up {duration(status.get('uptime_seconds'))}"]
     lines.append(f"  claude      {status.get('claude_version') or '?'}")
     for unit, state in (status.get("services") or {}).items():
@@ -166,11 +207,18 @@ def main(argv: list[str], runner=subprocess.run) -> int:
             failed = True
             print(f"{name}: not read: {exc}")
             continue
-        failed |= bool(warnings(now, status))
+        try:
+            failed |= bool(warnings(now, status))
+            shown = None if as_json else "\n".join(report(name, now, status))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # The account writes the file: a value of the wrong kind is reported, not followed.
+            failed = True
+            print(f"{name}: not read: the status has a value of the wrong kind")
+            continue
         if as_json:
-            collected[name] = dict(status, age_seconds=now - int(status.get("generated_at", 0)))
+            collected[name] = dict(status, age_seconds=age(now, status))
         else:
-            print("\n".join(report(name, now, status)))
+            print(shown)
     if as_json:
         print(json.dumps(collected, indent=2, sort_keys=True))
     return 1 if failed else 0

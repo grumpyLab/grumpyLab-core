@@ -50,7 +50,7 @@ scripts/agent-login-check workbench01.lab.example.net
 make agent-host-status AGENT_HOST_LIMIT=workbench01
 ```
 
-It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes and worktrees, tmux and the uptime. The host's own timer writes it every two minutes, so it is at most that old; a status older than six minutes means the timer stopped. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.
+It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes and worktrees, tmux and the uptime. The host's own timer writes it every `agent_host_status_every` (two minutes by default), so it is at most that old; a status older than three of its runs means the timer stopped. What the host wrote is printed without control characters, so it can't steer your terminal. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.
 
 ## 4. First use
 

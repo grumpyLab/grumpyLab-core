@@ -129,12 +129,20 @@ def uptime(path: Path = Path("/proc/uptime")) -> int | None:
         return None
 
 
+def seconds(every: str | None) -> int | None:
+    """systemd's time span as the role writes it (agent_host_status_every: 30s, 2min, 1h), in seconds."""
+    match = re.fullmatch(r"([1-9][0-9]*)(s|min|h)", every or "")
+    return int(match[1]) * {"s": 1, "min": 60, "h": 3600}[match[2]] if match else None
+
+
 def status(config: dict, runner=subprocess.run, now=time.time) -> dict:
     found = services(config.get("units", []), runner)
     return {
         "schema": SCHEMA,
         "host": socket.gethostname().split(".")[0],
         "generated_at": int(now()),
+        # The reader judges the age by it (grumpyLab-core#181).
+        "interval_seconds": seconds(config.get("every")),
         "uptime_seconds": uptime(),
         "claude_version": claude_version(Path(config["claude"]), runner) if config.get("claude") else None,
         "services": found,

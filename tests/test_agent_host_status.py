@@ -163,6 +163,13 @@ class WriterTests(unittest.TestCase):
                 WRITER.write(path, {"a": 1})
             self.assertFalse(path.exists())
 
+    def test_the_status_says_how_often_it_is_written(self):
+        """grumpyLab-core#181: the reader judges the age by the interval."""
+        for every, expected in (("30s", 30), ("2min", 120), ("1h", 3600), (None, None), ("2 min", None), ("0s", None)):
+            with self.subTest(every=every):
+                self.assertEqual(WRITER.seconds(every), expected)
+        self.assertEqual(WRITER.status(dict(CONFIG, every="5min"), FakeHost())["interval_seconds"], 300)
+
     def test_an_unreadable_configuration_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch.object(WRITER, "CONFIG", Path(tmp) / "none.json"), mock.patch("builtins.print"):
@@ -219,7 +226,11 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(defaults["agent_host_status_file"], READER.STATUS_FILE)
         self.assertFalse(READER.STATUS_FILE.startswith(defaults["agent_host_home"] + "/"))
         self.assertEqual(defaults["agent_host_status_every"], "2min")
-        self.assertGreaterEqual(READER.STALE_SECONDS, 3 * 120)
+        self.assertEqual(READER.DEFAULT_INTERVAL, 120)  # the default above, 2min
+
+    def test_the_configuration_names_the_interval(self):
+        content = self.task("Name what the status reads")["ansible.builtin.copy"]["content"]
+        self.assertIn("'every': agent_host_status_every", content)
 
     def test_the_place_check_refuses_the_home_and_shared_folders(self):
         that = self.task("Validate the status file's place")["ansible.builtin.assert"]["that"]
@@ -337,6 +348,54 @@ class ReaderTests(unittest.TestCase):
                 self.assertEqual(READER.main(["workbench01", "--json"], run), 0)
             shown = json.loads(printed.call_args_list[-1].args[0])
             self.assertEqual(shown["workbench01"]["age_seconds"], 60)
+
+    def test_the_stale_limit_follows_the_interval(self):
+        """grumpyLab-core#181: three runs of the timer, whatever its interval."""
+        for interval, limit in ((600, 1800), (30, 90), (None, 360), (True, 360), (-5, 360), ("2min", 360),
+                                (10 ** 9, 3 * 86400)):
+            with self.subTest(interval=interval):
+                status = self.status(interval_seconds=interval)
+                self.assertEqual(READER.stale_after(status), limit)
+                self.assertEqual(READER.warnings(1000 + limit, status), [])
+                [warning] = READER.warnings(1000 + limit + 1, status)
+                self.assertIn("more than 3 runs of its timer", warning)
+
+    def test_what_the_host_wrote_is_printed_without_control_characters(self):
+        """grumpyLab-core#181: the account writes the status; agent-ro's terminal must not obey it."""
+        hostile = self.status(claude_version="2.1\x1b]0;owned\x07\x1b[2J",
+                              files={"agent-guard‮": "a" * 64},
+                              tmux=[{"name": "main\r\x1b[1A", "windows": 1, "attached": False}],
+                              checkouts=[{"path": "/x\x9b31m", "error": "missing\x00"}])
+        output = "1060\n" + json.dumps(hostile)
+        run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=output, stderr="")  # noqa: E731
+        now, status = READER.read("h", Path("s"), run)
+        shown = "\n".join(READER.report("workbench01", now, status))
+        self.assertNotRegex(shown, r"[\x00-\x08\x0b-\x1f\x7f-\x9f‮]")
+        self.assertIn("2.1?]0;owned??[2J", shown)
+        self.assertIn("main??[1A", shown)
+
+    def test_ssh_errors_are_cleaned_too(self):
+        run = lambda argv, **_: SimpleNamespace(returncode=255, stdout="", stderr="banner\n\x1b[31mdenied\n")  # noqa: E731
+        with self.assertRaises(RuntimeError) as caught:
+            READER.read("h", Path("s"), run)
+        self.assertEqual(str(caught.exception), "?[31mdenied")
+
+    def test_a_value_of_the_wrong_kind_is_reported_not_followed(self):
+        self.assertEqual(READER.duration("x"), "?")
+        self.assertEqual(READER.age(1060, self.status(generated_at="soon")), 1060)
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp)
+            (config / "metadata/config/private/ssh").mkdir(parents=True)
+            (config / "metadata/config/private/ssh/known_hosts").write_text(
+                "workbench01.lab.example.net,workbench01 ssh-ed25519 AAAA\n")
+            paths = READER.tree(core=ROOT, config=config)
+            for odd in (self.status(files={"agent-guard": 7}), self.status(services=["x"]), [1, 2]):
+                output = "1060\n" + json.dumps(odd)
+                run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=output, stderr="")  # noqa: E731
+                with self.subTest(odd=odd), mock.patch.object(READER, "tree", return_value=paths), \
+                     mock.patch.object(READER, "require_live"), mock.patch("builtins.print") as printed:
+                    self.assertEqual(READER.main(["workbench01"], run), 1)
+                    self.assertIn("workbench01: not read:", printed.call_args.args[0])
 
     def test_wrong_use(self):
         with mock.patch("builtins.print"):
