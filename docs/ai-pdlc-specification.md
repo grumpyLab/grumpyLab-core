@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, operator  
-**Last updated:** 2026-12-17  
+**Last updated:** 2026-12-19  
 **Status:** Accepted baseline  
 **Scope:** Rules for agent-delivered work: lifecycle, entry gate, deferral, backlog, loop disruptions, identity, hand-off, pull requests, parallel work, and sessions  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -15,6 +15,7 @@ This is the workflow specification: how work goes from the ticket to the merge.
 |---|---|
 | Which ticket to pull next | [Work priority](./work-priority.md) |
 | What a ticket holds, and where it lives | [Tickets](#tickets) |
+| Work that comes up and isn't done now | [New work gets a ticket](#new-work) |
 | What to hand over | [Hand-off](#hand-off) |
 | Under which name an agent works | [Identity](#identity) |
 | Opening, holding and merging | [Pull requests](#pull-requests) |
@@ -49,7 +50,7 @@ An agent **MUST NOT** start Build ⇄ Test until:
 - **Specifications first.** <a id="specifications-first"></a> Agents **MUST** work from the specifications, which take precedence over runbooks, explanations and READMEs ([document kinds](./data-specification.md#document-kinds)). A runbook holds the operator's steps: an agent takes what it needs from the specification, not from a runbook, and **MUST** update a runbook in the same change when a procedure it describes changes. What an agent needs and finds only in a runbook **MUST** move into a specification.
 - **No prompts.** Tier 2 work **MUST** run through allow-listed Make targets; tools **MUST** be non-interactive (strict pinned host keys, `-input=false`, credentials from the environment) and fail closed when a value or credential is missing.
 - **Tier 1 reads.** [Reads as `agent-ro`](./access-specification.md#reads-as-agent-ro) have standing approval, so an agent **SHOULD** settle a live fact with one instead of queuing it. Any other live read **MUST** run only from the [Tier 1 catalog](./access-specification.md#tier-1-catalog) under the operator's [grant](./access-specification.md#grants); without one, the agent **MUST** queue it as a `DISCOVER` item. A session that needs such reads **SHOULD** request the grant at its start, naming the catalog entries or hosts.
-- **Deferral.** An unknown value **MUST** be left empty with a `DISCOVER:` (live fact) or `DECIDE:` (operator choice) comment, never guessed. `make config-validate` **SHOULD** report it as pending; tools **MUST** refuse operations that need it. The agent **MUST** queue it in the backlog and continue with independent work.
+- **Deferral.** An unknown value **MUST** be left empty with a `DISCOVER:` (live fact) or `DECIDE:` (operator choice) comment, never guessed. `make config-validate` **SHOULD** report it as pending; tools **MUST** refuse operations that need it. The agent **MUST** queue it in a ticket ([new work](#new-work)) and continue with independent work.
 - **Gates.** Agents **MUST NOT** run a Tier 3 action without a [grant](./access-specification.md#grants) for that exact command, replace one with a lower-tier equivalent, or edit their own guardrails. Proposed changes to [`.claude/settings.json`](../.claude/settings.json), [`.github/hooks/`](../.github/hooks/), [`scripts/agent-guard`](../scripts/agent-guard), the managed settings of the agent hosts (the file that the configuration's `agent_host_managed_settings` names, installed root-owned as `/etc/claude-code/managed-settings.json`), or the root-owned guard copy on the agent hosts (`/usr/local/lib/grumpylab/agent-guard`, installed from `scripts/agent-guard`) **MUST** go in the backlog for the operator.
 - **Checks.** <a id="checks"></a> While working, an agent **SHOULD** run `make check-fast` after each change: the quick gates and the tests related to the change, in seconds. Before every push, and before a PR leaves draft, it **MUST** run the full `make check` and **MUST NOT** push when it fails: drafts skip CI, so for a draft that run is the only gate. `check-fast` passing never stands in for `check` ([what each runs](./technical-specification.md#validation-gates)).
 - **Plan first.** A Terraform plan or Ansible check-mode run **MUST** precede every apply; a second run **MUST** report no changes (unchecked: the runbooks ask for both).
@@ -77,6 +78,17 @@ Since 2026-12-13, each work stream **MUST** keep its open work in [tickets](#tic
 - Agents **MUST** pull their work from the tickets, in the order of [work priority](./work-priority.md). No written queue is kept beside them, for one agent or for all.
 - **One holder.** An agent **MUST** claim a ticket with `make work-claim` before any work on it, even reading into the task ([how](./work-priority.md#claims)), and **MUST NOT** work on one that another agent holds.
 - **Blocked is marked.** An agent that can't go on **MUST** mark the ticket with `make work-block` and say what blocks it and who can resolve it ([how](./work-priority.md#blocked-tickets)). An agent **MUST NOT** work on a blocked ticket, or on what blocks it unless that is a ticket it has claimed.
+
+#### New work gets a ticket
+
+<a id="new-work"></a>**Work that isn't done right away gets a ticket, by default and without asking.** In force from 2026-12-19. Unchecked: whoever reviews a pull request or a report looks for it.
+
+- **Who and when.** Whoever finds the work or is told it, agent or operator, **MUST** file it before the task or the conversation moves on. Filing a ticket never needs approval, and an agent **MUST NOT** ask whether to file one; the work in it keeps its own gates.
+- **Where it comes from.** A remark by the operator, a review, a test, an incident, a "later", "follow-up" or "not tested" in a pull request or a report, a question that is put off.
+- **No ticket when it is done now.** Work that belongs to the ticket in hand and is finished with it, or a small fix made on the spot, needs none.
+- **An existing ticket first.** The finder **MUST** look for an open ticket that covers the work, and extend that one instead of filing a second.
+- **Complete.** A new ticket **MUST** say why, "Done when", "Who", and what it depends on (marked as blocked by it), and **MUST** be in the Project with [its fields](./work-priority.md#the-projects-fields) set, at least Priority, Who and Status. It lives where [the next section](#where-a-ticket-lives) says: the right repository, no lab facts in a public one, and an open weakness in public code stays private until it is fixed.
+- **Other places link.** A pull request, a report, a chat or a note that puts work off **MUST** name its ticket. None of them is a second list.
 
 #### Where a ticket lives
 
