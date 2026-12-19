@@ -95,7 +95,7 @@ make work-file REPO=NAME TITLE='One line' BODY_FILE=.ticket-text/NAME.md PRIORIT
 ```
 
 - **It files it complete:** the issue, signed like the other commands' texts, its item in the Project with Status Todo, the [level](#levels) and Who, and GitHub's "blocked by" for each ticket in `BY`.
-- **It checks before it writes:** the repository, the level (1 to 4), Who and the tickets in `BY`, which must be open. If a write fails once the issue exists, it says what is left to set.
+- **It checks before it writes:** the repository, the level (1 to 4), Who and the tickets in `BY`, which must be open, and in a public repository never private, because links go only from private to public. If a write fails once the issue exists, it says what is left to set.
 - **The text** comes from a file in `.ticket-text/`, by the same rules as `NEED_FILE` [above](#blocked-tickets), up to 8000 characters. It says why, "Done when", "Who" and what it depends on.
 - **Lab facts:** in a repository whose name doesn't end in `-private`, it scans the title and the text for the lab's values, the way `make publication-check` does, and refuses to file them; it names the kinds it found, never the values. It can't recognize everything, so whoever writes the text still [follows the rules](./ai-pdlc-specification.md#where-a-ticket-lives).
 - It runs on the host like the other commands, and needs a login that may write the Project. Deadline is set by hand.

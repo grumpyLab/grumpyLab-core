@@ -106,7 +106,9 @@ class FilingTests(Case):
                 (("widget-core", "t", BODY, "5", "agent"), "PRIORITY is a level"),
                 (("widget-core", "t", BODY, "2 Efficiency", "agent"), "PRIORITY is a level"),
                 (("widget-core", "t", BODY, "2", "nobody"), "no single option for 'nobody'"),
-                (("widget-core", "t", BODY, "2", "agent", PRIVATE), "is closed and blocks nothing"),
+                (("widget-private", "t", BODY, "2", "agent", PRIVATE), "is closed and blocks nothing"),
+                (("widget-core", "t", BODY, "2", "agent", f"{CORE},{PRIVATE}"),
+                 "widget-core is public and can't wait for widget-private#2, which is private"),
                 (("widget-core", "t", BODY, "2", "agent", "nonsense"), "is no ticket")):
             with self.subTest(message):
                 with self.assertRaisesRegex(wn.WorkError, message):

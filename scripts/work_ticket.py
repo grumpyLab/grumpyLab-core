@@ -482,7 +482,13 @@ class Filing(Desk):
                 raise WorkError(f"{repository} is public, and the text holds lab values ({', '.join(found)}); "
                                 "file it in the private repository, or write it with invented names "
                                 "(docs/ai-pdlc-specification.md#where-a-ticket-lives)")
-        blockers = [self.read(self.key(name.strip())) for name in (by or "").split(",") if name.strip()]
+        waits_for = [self.key(name.strip()) for name in (by or "").split(",") if name.strip()]
+        # Links go only from private to public: a public ticket never names a private one.
+        if not is_private(key) and (hidden := [self.short(k) for k in waits_for if is_private(k)]):
+            raise WorkError(f"{repository} is public and can't wait for {', '.join(hidden)}, which is private; "
+                            "file it in the private repository "
+                            "(docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+        blockers = [self.read(k) for k in waits_for]
         if closed := [self.short(b.key) for b in blockers if not b.open]:
             raise WorkError(f"{', '.join(closed)} is closed and blocks nothing")
 
