@@ -1,0 +1,26 @@
+---
+# The hosts in the list's targets, as the group cert_get_put_targets, for the
+# collection's put and check playbooks. A target may name a host or a group of
+# the inventory; anything else would be skipped without a word, so it is refused.
+- name: Name the hosts the list installs on
+  ansible.builtin.set_fact:
+    certificates_target_names: >-
+      {{ cert_get_put_certificates | selectattr('targets', 'defined') | map(attribute='targets') | flatten(levels=1)
+         | map(attribute='hosts') | flatten | unique }}
+
+- name: Require hosts and groups of the inventory
+  ansible.builtin.assert:
+    that: certificates_target_names | reject('in', groups['all']) | reject('in', groups) | list | length == 0
+    fail_msg: >-
+      The certificate list installs on {{ certificates_target_names | reject('in', groups['all'])
+      | reject('in', groups) | join(', ') }}, which the inventory does not have.
+    quiet: true
+
+- name: Put them in cert_get_put_targets
+  ansible.builtin.add_host:
+    name: "{{ item }}"
+    groups: cert_get_put_targets
+  loop: >-
+    {{ certificates_target_names | map('extract', groups) | select('defined') | flatten
+       + certificates_target_names | select('in', groups['all']) | list }}
+  changed_when: false

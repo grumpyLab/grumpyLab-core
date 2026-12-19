@@ -1,0 +1,30 @@
+---
+# Install what the get host has in its store on the list's targets, one host
+# after the other, then check every certificate: the cert_get_put collection's
+# put_and_check (docs/technical-specification.md#certificates). It runs from the
+# toolbox, which reaches the get host and the targets with Ansible's login.
+#
+#   make certificates-put ANSIBLE_CHECK=1      preview (Tier 1)
+#   make certificates-put [CERTIFICATES_ONLY=<name>]
+#       restarts the services that get a new certificate (Tier 3)
+- name: Name the hosts that receive certificates
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+    - name: Name the targets
+      ansible.builtin.import_tasks: tasks/certificates-targets.yml
+
+- name: Load the certificate settings on the targets and the get host
+  hosts: cert_get_put_targets:cert_get
+  gather_facts: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+- name: Install and check the certificates
+  ansible.builtin.import_playbook: grumpylab.cert_get_put.put_and_check
+  vars:
+    cert_get_put_hosts: cert_get_put_targets

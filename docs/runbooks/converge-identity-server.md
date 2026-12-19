@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-19  
 **Status:** Active runbook  
 **Scope:** Converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
@@ -91,7 +91,7 @@ Afterwards run `make ansible-validate-dns`.
 Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection, with a DNS challenge at Cloudflare ([specification](../technical-specification.md#certificates)).
 
 1. **Converge LDAP first.** The `openldap` group and a running slapd must exist.
-2. **Add the LDAP entries to the installation's certificate list.** The names must equal the VM's own name plus `tls_service_names` in `directory.yaml`:
+2. **Add the LDAP entries to the installation's certificate list,** `cert_get_put_certificates` in `metadata/config/private/certificates.yaml`. The names must equal the VM's own name plus `tls_service_names` in `directory.yaml`:
 
    ```yaml
    - name: infra01-ldap           # and the same for infra02
@@ -109,6 +109,21 @@ Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpy
          tls_check: {port: 636}
    ```
 
-3. **Install on one server at a time.** slapd restarts for about a second. `cert_get_put` puts the old files back if slapd doesn't start or doesn't send the new certificate.
+3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once per get host, before the first request: it is converged as a Podman host, and the operator has put the provider's token in its credentials file ([the collection's runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#let-the-get-host-renew-on-its-own), step 1). The first command only shows what would be requested; the second requests it, writes live DNS records for the challenge, and sets up the renewal timer:
+
+   ```bash
+   scripts/toolbox make certificates-get ANSIBLE_CHECK=1
+   scripts/toolbox make certificates-get
+   ```
+
+4. **Install on one server at a time (Tier 3).** slapd restarts for about a second. `cert_get_put` puts the old files back if slapd doesn't start or doesn't send the new certificate. Preview, then the first server, and the second only once the first serves its new certificate:
+
+   ```bash
+   scripts/toolbox make certificates-put CERTIFICATES_ONLY=infra01-ldap ANSIBLE_CHECK=1
+   scripts/toolbox make certificates-put CERTIFICATES_ONLY=infra01-ldap
+   scripts/toolbox make certificates-put CERTIFICATES_ONLY=infra02-ldap
+   ```
+
+5. **Check.** `make certificates-check` and `make ansible-validate-identity` pass. From then on the get host's timer renews, and `make certificates-put` installs what it renewed.
 
 To try a change first, an agent runs it on sandbox guests ([specification](../technical-specification.md#ldap-servers)).

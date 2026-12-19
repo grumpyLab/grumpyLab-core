@@ -124,16 +124,23 @@ Certificate implementation currently assumes:
 
 The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection does this for every certificate: it requests and renews them with certbot in a container, and installs them on the hosts. No separate certbot service is used besides it.
 
-**Renewal and its time.** A certificate is renewed when fewer than `renew_before_days` (45) are left, and a service's validation fails when fewer than 30 are left. A renewal that fails once is not urgent: the old certificate stays in use, and the next daily run tries again. Two daily jobs run on the get host:
+**Where it runs.** The configuration names one Podman host in the inventory group `cert_get`: the get host. It holds every key and the provider's token, and nothing on it reaches another host. Installing runs from the toolbox, as Ansible does for every other converge, until a scheduler on a Podman host takes it over:
 
-| Job | It does | When it fails |
-|---|---|---|
-| `get` | Asks the CA for what is due, through a DNS challenge at the provider. Touches no service | No new certificate; the old one stays in use |
-| `put_and_check` | Installs what changed, one host after the other, restarts the services, and checks every certificate | The previous files are put back by the job itself if a service doesn't start or doesn't send the new certificate |
+| Job | Where, and how | It does | When it fails |
+|---|---|---|---|
+| `get` | The get host's own timer (`cert-get-put.timer`, twice a day); by hand, `make certificates-get` | Asks the CA for what is due, through a DNS challenge at the provider. Touches no service | No new certificate; the old one stays in use |
+| `put_and_check` | The toolbox: `make certificates-put` | Installs what changed, one host after the other, restarts the services, and checks every certificate | The previous files are put back by the job itself if a service doesn't start or doesn't send the new certificate |
+
+- **The list and its settings** are in the configuration's `metadata/config/private/certificates.yaml`: the collection's variables, `cert_get_put_certificates` among them. Every target in the list **MUST** be a host or group of the inventory; the playbooks refuse any other name.
+- **The collection follows `main`** unless the configuration pins it in `metadata/config/private/certificates-collection.yaml` (the core's [`requirements.yml`](../orchestration/ansible/requirements.yml) is the default). `make certificates-collection` installs it again before every run, and the checks need it, because the playbooks import the collection's own.
+- **The Make targets:** `certificates-get` and `certificates-put` take `CERTIFICATES_ONLY=<name>` and `ANSIBLE_CHECK=1`; `certificates-check` only reads. The timer only fetches: a renewed certificate reaches a service at the next `certificates-put`.
+- **In the sandbox** (`make sandbox-converge` with `certificates-get.yml`, after `converge-podman-host.yml`), a guest gets the get host's set-up and requests nothing: an empty list outside check mode, a stand-in credentials file and a timer that never fires. In check mode the configuration's real list is checked, its targets pointed at the guest, because a sandbox run's inventory holds only the guest. No test reaches the CA or the DNS provider.
+
+**Renewal and its time.** A certificate is renewed when fewer than `renew_before_days` (45) are left, and a service's validation fails when fewer than 30 are left. A renewal that fails once is not urgent: the old certificate stays in use, and the next run tries again.
 
 - **The provider's token:** the DNS challenge needs a Cloudflare token with *Zone: DNS: Edit* on the zone of each name in the certificate. The `get` job reads it from its credentials file on the get host, not from `.env`, so a replaced token **MUST** be updated in both places: `CLOUDFLARE_TOKEN` in Secrets Manager and the get host's file. Storing a token is the operator's.
 - **A key that may have been read by someone** is replaced, not renewed.
-- **Renewing by hand** (`get` for one certificate) changes live DNS records, through the challenge, and counts against the CA's rate limits: Tier 3.
+- **Renewing by hand** (`get` for one certificate) changes live DNS records, through the challenge, and counts against the CA's rate limits: Tier 3. So does the first `make certificates-get`, which also sets up the get host. `make certificates-put` restarts services: Tier 3. Both with `ANSIBLE_CHECK=1`, and `certificates-check`, only read.
 - **Restart order.** A service reads its certificate when it starts or reloads, so a new certificate means a restart. The order keeps one copy of each service answering:
   - one server of a pair at a time, each checked to serve the new certificate before the next, which is why the certificate list keeps the two in separate entries;
   - a single server in its quiet hour;
