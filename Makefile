@@ -46,7 +46,7 @@ unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR
 # that reaches a live system until it is listed here.
 OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox tf-check \
 	test ansible-syntax ansible-lint yaml-lint secret-scan check check-fast test-changed bootstrap-order config-validate \
-	config-check dns-install venv show-venv clean-venv
+	config-check dns-install venv show-venv clean-venv certificates-collection
 # Goals that need no installation's configuration: in a core alone they use its
 # test data, so `make help` works on a fresh clone. Every other goal stops there.
 NO_CONFIG_TARGETS := help venv show-venv clean-venv tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox \
@@ -108,6 +108,12 @@ DNS_LIMIT_ARGS = $(if $(DNS_LIMIT),-e "dns_server_limit=$(DNS_LIMIT)")
 # One LDAP VM by name, for the same reason.
 LDAP_LIMIT ?=
 LDAP_LIMIT_ARGS = $(if $(LDAP_LIMIT),-e "identity_server_limit=$(LDAP_LIMIT)")
+# One certificate of the list by name (the collection's cert_get_put_only).
+CERTIFICATES_ONLY ?=
+CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$(CERTIFICATES_ONLY)"]}')
+# The configuration's own collection list, else the core's (which follows main).
+CERTIFICATES_REQUIREMENTS = $(firstword $(wildcard $(CONFIG_DIR)/metadata/config/private/certificates-collection.yaml) \
+	orchestration/ansible/requirements.yml)
 AGENT_HOST_LIMIT ?=
 AGENT_HOST_LIMIT_ARGS = $(if $(AGENT_HOST_LIMIT),--limit "$(AGENT_HOST_LIMIT)")
 # main's commit on GitHub, for a run in the toolbox, which cannot ask GitHub.
@@ -303,6 +309,10 @@ help:
 	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
+	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
+	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
+	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
+	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
 	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
 	@echo "  make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]   (agent host checks)"
 	@echo "  make agent-host-status [AGENT_HOST_LIMIT=workbench01]   (Tier 1: sessions, services, guardrail checksums, checkouts)"
@@ -531,6 +541,24 @@ identity-server-converge: ansible-keys-prepare
 # Read-only checks on the LDAP servers (uses become on them).
 ansible-validate-identity: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-identity-server.yml $(LDAP_LIMIT_ARGS)
+
+# Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
+# The collection is installed again on every run, so it follows the list's version.
+.PHONY: certificates-collection certificates-get certificates-put certificates-check
+certificates-collection:
+	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections
+
+# The get host: what is due, and its renewal timer. A real request is Tier 3.
+certificates-get: certificates-collection ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-get.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# From the toolbox: install on the list's targets, one at a time, and check. Tier 3.
+certificates-put: certificates-collection ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-put.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Read-only: every installed and served certificate of the list.
+certificates-check: certificates-collection ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-check.yml $(CERTIFICATES_ONLY_ARGS)
 
 # The hosts Claude Code sessions run on (metadata/config/private/agent-hosts.yaml);
 # docs/runbooks/converge-agent-host.md. Tier 3 (live host); sandbox guests use
@@ -801,6 +829,10 @@ test:
 	python3 scripts/run-tests.py
 
 # All playbooks in one Ansible start; an error names its playbook.
+# The certificates playbooks import the collection's, so it must be there, also
+# for the tests that syntax-check every playbook. In check and check-fast the
+# parts share one install, which runs before any of them.
+test test-changed ansible-syntax ansible-lint: certificates-collection
 ansible-syntax:
 	@ansible-playbook -i $(PRIVATE_INVENTORY) --syntax-check $(ANSIBLE_PLAYBOOK_DIR)/*.yml >/dev/null
 	@echo "syntax ok: $(words $(wildcard $(ANSIBLE_PLAYBOOK_DIR)/*.yml)) playbooks in $(ANSIBLE_PLAYBOOK_DIR)"

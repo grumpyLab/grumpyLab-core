@@ -34,6 +34,9 @@ outside:
   playbooks:
     bootstrap-agent-access.yml: Creates the agent accounts before Ansible has a login
     bootstrap.yml: Runs other playbooks
+    certificates-get.yml: Runs the cert_get_put collection's jobs
+    certificates-put.yml: Runs the cert_get_put collection's jobs
+    certificates-check.yml: Runs the cert_get_put collection's jobs
     build-cloud-template.yml: Builds images
     build-pve-template.yml: Builds images
     configure-opnsense.yml: Appliance

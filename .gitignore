@@ -19,6 +19,8 @@ override.tf.json
 
 # Ansible
 *.retry
+# Collections that make certificates-collection installs from the configuration.
+orchestration/ansible/collections/
 
 # Secrets and env files
 .env

@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-19  
 **Status:** Active runbook  
 **Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
 
@@ -18,14 +18,14 @@ openssl s_client -connect dir-a.lab.example.net:636 </dev/null 2>/dev/null | ope
 
 ## 1. Find which job failed (Tier 1)
 
-Two daily jobs run on the get host ([schedule](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#schedule-the-two-jobs)):
+Two jobs ([where they run](../technical-specification.md#certificates)):
 
-| Job | It does | When it fails |
-|---|---|---|
-| `get` | Asks the CA for what is due, through a DNS challenge at the provider. Touches no service | No new certificate; the old one stays in use. Go to step 2 |
-| `put_and_check` | Installs what changed, restarts the services, checks every certificate | The previous files are put back. Go to step 4 |
+| Job | Runs | It does | When it fails |
+|---|---|---|---|
+| `get` | On the get host, by its timer | Asks the CA for what is due, through a DNS challenge at the provider. Touches no service | No new certificate; the old one stays in use. Go to step 2 |
+| `put_and_check` | From the toolbox: `make certificates-put` | Installs what changed, restarts the services, checks every certificate | The previous files are put back. Go to step 4 |
 
-`journalctl -u cert-get-put-get.service -u cert-get-put-put.service --since -2d` shows both. The collection's [table of messages](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#when-something-fails) says what each one means.
+On the get host, `journalctl -u cert-get-put.service --since -2d` shows the timer's runs, and `systemctl list-timers cert-get-put.timer` its next one. `make certificates-put` prints its own result, and `make certificates-check` reports every certificate without changing anything. The collection's [table of messages](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#when-something-fails) says what each one means.
 
 ## 2. Check the DNS provider's token (Tier 1)
 
@@ -45,13 +45,27 @@ Most `get` failures are the DNS challenge: certbot can't write the `_acme-challe
 
 ## 3. Renew again (Tier 3)
 
-Once the cause is fixed, run `get` for that one certificate, as the collection's runbook describes, with `-e '{"cert_get_put_only": ["dir-a-ldap"]}'`. It changes live DNS records (the challenge) and counts against the CA's rate limits, so it is Tier 3, and it is not repeated without a change: a run that ends in `still due after certbot ran` uses up the limit again.
+Once the cause is fixed, run `get` for that one certificate, first as a preview:
+
+```bash
+scripts/toolbox make certificates-get CERTIFICATES_ONLY=dir-a-ldap ANSIBLE_CHECK=1
+scripts/toolbox make certificates-get CERTIFICATES_ONLY=dir-a-ldap
+```
+
+The second command changes live DNS records (the challenge) and counts against the CA's rate limits, so it is Tier 3, and it is not repeated without a change: a run that ends in `still due after certbot ran` uses up the limit again.
 
 A key that may have been read by someone is not a renewal: [replace it](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#replace-a-compromised-key).
 
 ## 4. Install, or roll back (Tier 3)
 
-`put_and_check` installs one host after the other and puts the old files back by itself if a service does not start or does not send the new certificate. To go back to the previous certificate by hand, use the collection's [roll back](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#roll-back). The next `put` installs the newest certificate again, so fix the cause first.
+`put_and_check` installs one host after the other and puts the old files back by itself if a service does not start or does not send the new certificate:
+
+```bash
+scripts/toolbox make certificates-put CERTIFICATES_ONLY=dir-a-ldap ANSIBLE_CHECK=1
+scripts/toolbox make certificates-put CERTIFICATES_ONLY=dir-a-ldap
+```
+
+To go back to the previous certificate by hand, use the collection's [roll back](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#roll-back). The next `put` installs the newest certificate again, so fix the cause first.
 
 ## 5. Restart by hand
 

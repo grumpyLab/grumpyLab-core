@@ -1,0 +1,53 @@
+---
+# The configuration's certificate settings and list, for the cert_get_put
+# collection (docs/technical-specification.md#certificates). Every host of the
+# play gets them, so the collection's own playbooks see the same values. Reads a
+# file on the controller only: nothing connects to the host.
+- name: Load the certificate settings and list
+  ansible.builtin.include_vars:
+    file: "{{ lookup('grumpylab_path', 'metadata/config/private/certificates.yaml') }}"
+
+- name: Require a list of certificates
+  ansible.builtin.assert:
+    that:
+      - cert_get_put_certificates is defined
+      - cert_get_put_certificates is sequence and cert_get_put_certificates is not string
+    fail_msg: metadata/config/private/certificates.yaml must set cert_get_put_certificates, a list.
+    quiet: true
+
+# A sandbox guest gets the get host's set-up only: a timer that does not fire, a
+# stand-in for the credentials file the timer requires, and, unless in check mode
+# (which requests nothing), an empty list. Tests never reach a CA or a DNS provider.
+# In check mode the real list is kept, its targets pointed at the guest: a sandbox
+# run's inventory holds only the guest, and the collection checks every target.
+- name: Keep the timer of a sandbox guest from firing
+  when: sandbox_guest | default(false) | bool
+  ansible.builtin.set_fact:
+    cert_get_put_timer_schedule: "2099-01-01 00:00:00"
+
+- name: Request nothing on a sandbox guest
+  when:
+    - sandbox_guest | default(false) | bool
+    - not ansible_check_mode
+  ansible.builtin.set_fact:
+    cert_get_put_certificates: []
+
+- name: Point the targets at the sandbox guest
+  when:
+    - sandbox_guest | default(false) | bool
+    - ansible_check_mode
+  ansible.builtin.set_fact:
+    certificates_on_guest: >-
+      {{ certificates_on_guest | default([])
+         + [item | combine({'targets': item.targets | default([])
+                                       | map('combine', {'hosts': [inventory_hostname]}) | list})] }}
+  loop: "{{ cert_get_put_certificates }}"
+  loop_control:
+    label: "{{ item.name | default('') }}"
+
+- name: Use the list with the guest as target
+  when:
+    - sandbox_guest | default(false) | bool
+    - ansible_check_mode
+  ansible.builtin.set_fact:
+    cert_get_put_certificates: "{{ certificates_on_guest | default([]) }}"

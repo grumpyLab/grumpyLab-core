@@ -1,0 +1,26 @@
+---
+# Check every installed and served certificate of the list: the cert_get_put
+# collection's check (docs/technical-specification.md#certificates). Read-only.
+#
+#   make certificates-check [CERTIFICATES_ONLY=<name>]
+- name: Name the hosts that receive certificates
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+    - name: Name the targets
+      ansible.builtin.import_tasks: tasks/certificates-targets.yml
+
+- name: Load the certificate settings on the targets
+  hosts: cert_get_put_targets
+  gather_facts: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+- name: Check the certificates
+  ansible.builtin.import_playbook: grumpylab.cert_get_put.check
+  vars:
+    cert_get_put_hosts: cert_get_put_targets
