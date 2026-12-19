@@ -2,7 +2,7 @@
 
 **Kind:** explanation  
 **Audience:** Operator, contributors  
-**Last updated:** 2026-12-17  
+**Last updated:** 2026-12-19  
 **Status:** Informative guide  
 **Scope:** How grumpyLab's agents work: driven by specs, protected by guardrails, in two loops, an outer one for people and an inner one for agents; and why Design and Spec pay off and whatever breaks the inner loop is fixed first
 
@@ -67,6 +67,7 @@ That holds only while failing is harmless:
 - **Inside the limits.** Failures happen in the repository, offline tests and the sandbox. A live change is never a try: it goes to the outer loop for approval.
 - **When each try teaches something.** The same failure twice for the same reason is no longer a try. It means that the design, the spec or the framework is missing something, and that is work for the outer loop.
 - **With the evidence kept.** The person no longer watches each step, so the agent records what ran, what failed and what was not tested. Approval depends on it.
+- **With nothing left to remember.** Work that is put off goes into a ticket at once, not into a chat, a pull request's text or a session's notes ([new work](./ai-pdlc-specification.md#new-work)). The operator then doesn't have to remember it or ask about it, and no session's end loses it.
 
 ## What a stop costs
 
