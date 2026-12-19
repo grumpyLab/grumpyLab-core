@@ -1,0 +1,9 @@
+# {{ ansible_managed }} (agent_host role, tasks/host-status.yml)
+[Unit]
+Description=Write this host's session status for agent-ro (make agent-host-status)
+
+[Service]
+Type=oneshot
+# Reads only; writes {{ agent_host_status_file }}, the one file the account owns outside its home.
+ExecStart={{ agent_host_libexec_dir }}/grumpylab-agent-host-status
+Nice=10

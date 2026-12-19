@@ -1,0 +1,114 @@
+---
+# The host's session status, for agent-ro to read (make agent-host-status,
+# grumpyLab-core#174). The account's home is private, so the account's own
+# timer writes what it finds to one file outside it: root makes the folder and
+# the file, and the account owns only the file. No sudo; nothing here is a secret.
+- name: Validate the status file's place
+  ansible.builtin.assert:
+    that:
+      - agent_host_status_file is match('^/[A-Za-z0-9._/-]+\.json$')
+      - not (agent_host_status_file ~ '/').startswith(agent_host_home ~ '/')
+      - agent_host_status_file | dirname not in ['/', '/tmp', '/var/tmp', '/run', '/var/lib']
+      - agent_host_status_every is match('^[1-9][0-9]*(s|min|h)$')
+    fail_msg: >-
+      agent_host_status_file must be an absolute .json path outside {{ agent_host_home }}, in a folder of its own,
+      and agent_host_status_every a systemd time such as 2min.
+
+- name: Create the folders the status needs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ agent_host_libexec_dir }}"
+    - /etc/grumpylab
+    - "{{ agent_host_status_file | dirname }}"
+
+- name: Install the status script
+  ansible.builtin.copy:
+    src: grumpylab-agent-host-status
+    dest: "{{ agent_host_libexec_dir }}/grumpylab-agent-host-status"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Name what the status reads
+  ansible.builtin.copy:
+    dest: /etc/grumpylab/agent-host-status.json
+    owner: root
+    group: root
+    mode: "0644"
+    content: >-
+      {{ {'output': agent_host_status_file,
+          'claude': agent_host_home ~ '/.local/bin/claude',
+          'units': _agent_host_autostart | map(attribute='unit') | list,
+          'files': _agent_host_status_files,
+          'checkouts': agent_host_github_checkouts | map(attribute='path')
+                       | map('regex_replace', '^', agent_host_home ~ '/') | list} | to_nice_json }}
+  vars:
+    _folder: "{{ agent_host_home }}/{{ agent_host_remote_control_dir }}"
+    _agent_host_status_files: >-
+      {{ {'managed-settings.json': agent_host_settings_dir ~ '/managed-settings.json',
+          'agent-guard': agent_host_guard_dir ~ '/agent-guard',
+          'session-title': agent_host_guard_dir ~ '/session-title'}
+         | combine({'folder CLAUDE.md': _folder ~ '/CLAUDE.md',
+                    'folder settings.json': _folder ~ '/.claude/settings.json'}
+                   if agent_host_remote_control_dir | length > 0 else {}) }}
+
+# The account may write the file, never replace it: the folder stays root's.
+- name: Create the status file, the account's
+  ansible.builtin.file:
+    path: "{{ agent_host_status_file }}"
+    state: touch
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0644"
+    access_time: preserve
+    modification_time: preserve
+
+- name: Create the account's timer folder
+  ansible.builtin.file:
+    path: "{{ agent_host_home }}/.config/systemd/user/timers.target.wants"
+    state: directory
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0700"
+
+- name: Install the status service and its timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ agent_host_home }}/.config/systemd/user/{{ item }}"
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0644"
+  loop: [grumpylab-agent-host-status.service, grumpylab-agent-host-status.timer]
+  register: agent_host_status_units
+
+# What `systemctl --user enable` would do. Forced in check mode, as in autostart.yml.
+- name: Enable the timer
+  ansible.builtin.file:
+    src: "{{ agent_host_home }}/.config/systemd/user/grumpylab-agent-host-status.timer"
+    dest: "{{ agent_host_home }}/.config/systemd/user/timers.target.wants/grumpylab-agent-host-status.timer"
+    state: link
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    follow: false
+    force: "{{ ansible_check_mode }}"
+  register: agent_host_status_link
+
+# Through the account's own systemd, which lingers. Starts only the timer: no
+# session is touched. A host whose account's systemd isn't up yet starts it at boot.
+- name: Start the timer now
+  ansible.builtin.command:
+    argv: "{{ ['systemctl', '--user', '--machine=' ~ agent_host_user ~ '@.host'] + item }}"
+  loop:
+    - [daemon-reload]
+    - [start, grumpylab-agent-host-status.timer]
+  loop_control:
+    label: "{{ item | join(' ') }}"
+  when:
+    - not ansible_check_mode
+    - agent_host_status_units is changed or agent_host_status_link is changed
+  changed_when: true

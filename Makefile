@@ -305,6 +305,7 @@ help:
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
 	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
 	@echo "  make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]   (agent host checks)"
+	@echo "  make agent-host-status [AGENT_HOST_LIMIT=workbench01]   (Tier 1: sessions, services, guardrail checksums, checkouts)"
 	@echo "  make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem | agent-github-key-remove AGENT_VM=NAME   (operator)"
 	@echo "  make agent-secrets-token AGENT_VM=NAME   (operator; asks for the Bitwarden token)"
 	@echo "  make coordinator-github-check | coordinator-github-token   (the coordinator's GitHub App: its key works; a new token)"
@@ -542,6 +543,12 @@ agent-host-converge: ansible-keys-prepare
 # Read-only checks on the agent hosts (uses become on them).
 ansible-validate-agent-host: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-agent-host.yml $(AGENT_HOST_LIMIT_ARGS) $(AGENT_HOST_MAIN_ARGS)
+
+# Tier 1: each host's session status, which its own timer writes, read as agent-ro
+# with pinned host keys (scripts/agent-host-status). Changes nothing.
+.PHONY: agent-host-status
+agent-host-status: venv
+	$(PYTHON) scripts/agent-host-status $(AGENT_HOST_LIMIT)
 
 # The operator's: one agent host's GitHub App key, which only root on that host can read.
 # KEY_FILE lies in the gitignored secrets/runtime/, which the toolbox sees. A relative

@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-16  
+**Last updated:** 2026-12-19  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -235,6 +235,7 @@ The VMs that Claude Code sessions run on (in the [example lab](./example-lab.yam
   - that `agent` can't change the guardrail files or their directories.
 
   It also asks the installed guard about a Tier 3 command, which must be refused, and asks the session title hook for a title, which must start with the host's name. Without `AGENT_HOST_LIMIT` it checks both hosts and, with GitHub access configured, compares their access. It fails while a host is not built. Limited to one host, it says that it didn't compare.
+- **The session status** (`make agent-host-status`, a [read as `agent-ro`](./access-specification.md#reads-as-agent-ro)) shows what the account's private home hides from `agent-ro`. A user timer of the account writes it every two minutes and at boot. It goes to `/var/lib/grumpylab/agent-host-status.json`, a file in a folder that root owns, and the account owns only that file. The timer only reads: Claude Code's version, the Remote Control and toolbox services, whether Remote Control waits for its first-use question, the guardrails' and the folder's checksums, the checkouts (Git without optional locks), tmux and the uptime. A status older than three runs is reported as stale.
 - **The guard in Claude Code:** the validation can't show that Claude Code calls the guard. On each way of working (Remote Control, the desktop app over SSH, `claude` in tmux), a session asked to run `scripts/toolbox make tf-apply-private` **MUST** be refused by the managed hook. A way of working where the hook doesn't fire is limited to Tier 0. The test is repeated after every guardrail change (unchecked: the runbook asks for it). No Tier 3 credential is on the host, so the test can't apply anything.
 - **Session names:** a session names itself `<host> · <agent>`, with the agent's name from the host's Git identity (`user.name` in `/etc/gitconfig`, which the role writes). Without that identity it falls back to `<host> · Ready`, then the first words of the first prompt that says something; a message from another session counts as a prompt. After that the title doesn't change, also not after `/clear`.
   - A name that someone gives is kept, and the hook adds the host in front unless the name already starts or ends with it.

@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-19  
 **Status:** Active runbook  
 **Scope:** Converging and validating the VMs that Claude Code sessions run on (in the [example lab](../example-lab.yaml), `workbench01` and `workbench02`), signing them in, and using them
 
@@ -43,6 +43,14 @@ Then check that agents can log in. It must print `PASS` with the system logs rea
 ```bash
 scripts/agent-login-check workbench01.lab.example.net
 ```
+
+**After a reboot,** and whenever a host seems off, read its session status. It is a Tier 1 read as `agent-ro` and changes nothing; without `AGENT_HOST_LIMIT` it reads every agent host:
+
+```bash
+make agent-host-status AGENT_HOST_LIMIT=workbench01
+```
+
+It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes and worktrees, tmux and the uptime. The host's own timer writes it every two minutes, so it is at most that old; a status older than six minutes means the timer stopped. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.
 
 ## 4. First use
 
@@ -87,7 +95,7 @@ On each way of working in [section 6](#6-ways-to-work), ask a session to run `sc
 
 | For | How |
 |---|---|
-| Unattended work | The account's `grumpylab-remote-control.service`: `claude remote-control` in server mode, in the folder that holds the checkouts, driven from claude.ai or the mobile app. The converge installs and enables it; start it with `systemctl --user start grumpylab-remote-control.service`. Its very first use on a host asks "Enable Remote Control? (y/n)", which the service can't answer: it fails and is tried again every minute, and the converge warns about it. Answer once by hand in a terminal on the host, as the account: `cd ~/src/grumpyLab && ~/.local/bin/claude remote-control` (the full path, since a shell without a login has no `~/.local/bin` on its path), answer `y`, and stop it with Ctrl-C; the service takes over at its next try. Transcripts are stored by Anthropic while it is connected. |
+| Unattended work | The account's `grumpylab-remote-control.service`: `claude remote-control` in server mode, in the folder that holds the checkouts, driven from claude.ai or the mobile app. The converge installs and enables it; start it with `systemctl --user start grumpylab-remote-control.service`. Its very first use on a host asks "Enable Remote Control? (y/n)", which the service can't answer: it fails and is tried again every minute, and the converge and `make agent-host-status` warn about it. Answer once by hand in a terminal on the host, as the account: `cd ~/src/grumpyLab && ~/.local/bin/claude remote-control` (the full path, since a shell without a login has no `~/.local/bin` on its path), answer `y`, and stop it with Ctrl-C; the service takes over at its next try. Transcripts are stored by Anthropic while it is connected. |
 | Hands-on work | The desktop app's SSH connection to `agent@workbench01.lab.example.net`. Its sign-in can end while the workstation sleeps. |
 | Fallback | `claude` in tmux, for watching or a short task; never a second Remote Control next to the service |
 

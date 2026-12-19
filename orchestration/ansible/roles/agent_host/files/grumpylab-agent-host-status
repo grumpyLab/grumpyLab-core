@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+"""Write this agent host's session status, for agent-ro to read (make agent-host-status).
+
+Runs as the account, from its user timer (tasks/host-status.yml), and only
+reads: Claude Code's version, the user services, Remote Control's first-use
+question, checksums of the guardrails and of the folder's files, the
+checkouts, tmux and the uptime. The account's home is private (0700), so it
+writes what it found to a file outside it, which root created and the account
+owns (/etc/grumpylab/agent-host-status.json names it). No secret is read.
+
+Git runs with --no-optional-locks, so a status never takes a lock that a
+session needs. Standard library only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import time
+
+CONFIG = Path("/etc/grumpylab/agent-host-status.json")
+SCHEMA = 1
+QUESTION = "Enable Remote Control"
+REMOTE_CONTROL = "grumpylab-remote-control.service"
+TIMEOUT = 20
+
+
+def run(argv: list[str], runner=subprocess.run) -> tuple[int, str]:
+    try:
+        result = runner(argv, capture_output=True, text=True, timeout=TIMEOUT, check=False,
+                        stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 127, str(exc)
+    return result.returncode, result.stdout
+
+
+def sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def claude_version(path: Path, runner=subprocess.run) -> str | None:
+    """The installer links ~/.local/bin/claude to versions/<version>: read the link, run nothing."""
+    try:
+        target = os.readlink(path)
+    except OSError:
+        target = ""
+    name = Path(target).name
+    if re.fullmatch(r"\d+\.\d+\.\d+\S*", name):
+        return name
+    code, out = run([str(path), "--version"], runner)
+    return out.split()[0] if code == 0 and out.split() else None
+
+
+def services(units: list[str], runner=subprocess.run) -> dict:
+    found = {}
+    for unit in units:
+        code, out = run(["systemctl", "--user", "show", unit, "--property=ActiveState,SubState,NRestarts,"
+                         "WorkingDirectory,Result,LoadState"], runner)
+        values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line) if code == 0 else {}
+        found[unit] = {
+            "loaded": values.get("LoadState"),
+            "active": values.get("ActiveState"),
+            "sub": values.get("SubState"),
+            "result": values.get("Result"),
+            "restarts": int(values["NRestarts"]) if values.get("NRestarts", "").isdigit() else None,
+            # systemd writes "!" in front of a folder it may miss.
+            "working_directory": values.get("WorkingDirectory", "").lstrip("!-") or None,
+        }
+    return found
+
+
+def remote_control_question(state: dict | None, runner=subprocess.run) -> bool:
+    """The rule of tasks/remote-control-check.yml: failing, and this boot's journal holds the question."""
+    if not state or state.get("active") not in ("activating", "failed"):
+        return False
+    # As the account itself: its own journal, so --user --unit finds the service.
+    code, out = run(["journalctl", "--user", "--boot", f"--unit={REMOTE_CONTROL}", "--lines=20",
+                     "--no-pager", "--output=cat"], runner)
+    return code == 0 and QUESTION in out
+
+
+def checkout(path: Path, runner=subprocess.run) -> dict:
+    git = ["git", "--no-optional-locks", "-C", str(path)]
+    entry = {"path": str(path)}
+    code, out = run([*git, "rev-parse", "--abbrev-ref", "HEAD"], runner)
+    if code != 0:
+        entry["error"] = "not a Git checkout" if path.exists() else "missing"
+        return entry
+    entry["branch"] = out.strip()
+    entry["commit"] = run([*git, "rev-parse", "--short=12", "HEAD"], runner)[1].strip() or None
+    code, out = run([*git, "status", "--porcelain=v1", "--untracked-files=normal"], runner)
+    lines = out.splitlines() if code == 0 else []
+    entry["changed"] = sum(1 for line in lines if not line.startswith("??"))
+    entry["untracked"] = sum(1 for line in lines if line.startswith("??"))
+    code, out = run([*git, "worktree", "list", "--porcelain"], runner)
+    # The main checkout is the first entry; the rest are worktrees.
+    entry["worktrees"] = max(sum(1 for line in out.splitlines() if line.startswith("worktree ")) - 1, 0) \
+        if code == 0 else None
+    return entry
+
+
+def tmux_sessions(runner=subprocess.run) -> list[dict]:
+    code, out = run(["tmux", "list-sessions", "-F", "#{session_name}\t#{session_windows}\t#{session_attached}"],
+                    runner)
+    if code != 0:
+        return []  # no server: no sessions
+    sessions = []
+    for line in out.splitlines():
+        name, _, rest = line.partition("\t")
+        windows, _, attached = rest.partition("\t")
+        sessions.append({"name": name, "windows": int(windows) if windows.isdigit() else None,
+                         "attached": attached.isdigit() and int(attached) > 0})
+    return sessions
+
+
+def uptime(path: Path = Path("/proc/uptime")) -> int | None:
+    try:
+        return int(float(path.read_text().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def status(config: dict, runner=subprocess.run, now=time.time) -> dict:
+    found = services(config.get("units", []), runner)
+    return {
+        "schema": SCHEMA,
+        "host": socket.gethostname().split(".")[0],
+        "generated_at": int(now()),
+        "uptime_seconds": uptime(),
+        "claude_version": claude_version(Path(config["claude"]), runner) if config.get("claude") else None,
+        "services": found,
+        "remote_control_question": remote_control_question(found.get(REMOTE_CONTROL), runner),
+        "files": {name: sha256(Path(path)) for name, path in config.get("files", {}).items()},
+        "checkouts": [checkout(Path(path), runner) for path in config.get("checkouts", [])],
+        "tmux": tmux_sessions(runner),
+    }
+
+
+def write(path: Path, data: dict) -> None:
+    """In place: the account owns the file but not its folder, so it can't swap in a new one.
+
+    Written first and cut to length after, so a reader never sees an empty file;
+    a reader that catches it half written reads again (scripts/agent-host-status)."""
+    text = (json.dumps(data, sort_keys=True) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        os.write(fd, text)
+        os.ftruncate(fd, len(text))
+    finally:
+        os.close(fd)
+
+
+def main() -> int:
+    try:
+        config = json.loads(CONFIG.read_text())
+        output = Path(config["output"])
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"<3>{CONFIG} could not be read: {exc}; nothing was written", file=sys.stderr)
+        return 2
+    try:
+        write(output, status(config))
+    except OSError as exc:
+        print(f"<3>{output} could not be written: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
