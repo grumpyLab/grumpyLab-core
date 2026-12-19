@@ -39,6 +39,20 @@ class AutostartTests(unittest.TestCase):
         self.assertIn("ExecStart=%h/.local/bin/claude remote-control\n", unit)
         self.assertIn("Restart=on-failure\n", unit)
         self.assertIn("After=grumpylab-toolbox.service\n", unit)
+        self.assertNotIn("Environment=", unit)
+
+    def test_remote_control_sessions_get_the_configuration_folder(self):
+        """grumpyLab-core#165: the sessions run under systemd, which reads no login profile."""
+        unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey",
+                      agent_host_config_dir="/home/agent/src/osprey-config")
+        self.assertIn("\nEnvironment=GRUMPYLAB_CONFIG_DIR=/home/agent/src/osprey-config\n", unit)
+        unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey",
+                      agent_host_config_dir="/srv/50%off")
+        self.assertIn("\nEnvironment=GRUMPYLAB_CONFIG_DIR=/srv/50%%off\n", unit)
+
+    def test_the_path_is_checked_before_the_unit_is_written(self):
+        tasks = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
+        self.assertLess(tasks.index("config-dir.yml"), tasks.index("autostart.yml"))
 
     def test_both_are_off_by_default_and_enabled_not_started(self):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
@@ -53,7 +67,7 @@ class AutostartTests(unittest.TestCase):
 
     def test_it_comes_after_claude_and_before_the_credentials(self):
         names = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
-        self.assertEqual(names.index("autostart.yml"), names.index("claude.yml") + 1)
+        self.assertLess(names.index("claude.yml"), names.index("autostart.yml"))
         self.assertLess(names.index("autostart.yml"), names.index("credentials.yml"))
 
     def test_this_lab_turns_both_on(self):
