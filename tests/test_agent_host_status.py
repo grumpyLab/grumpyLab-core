@@ -208,9 +208,14 @@ class TaskTests(unittest.TestCase):
         self.assertIn("{{ agent_host_status_file | dirname }}", self.task("Create the folders the status needs")["loop"])
         task = self.task("Create the status file and the prompts file, the account's")
         status = task["ansible.builtin.file"]
-        self.assertEqual((status["owner"], status["mode"], status["state"]),
-                         ("{{ agent_host_user }}", "0644", "touch"))
-        self.assertEqual(task["loop"], ["{{ agent_host_status_file }}", "{{ agent_host_prompts_file }}"])
+        self.assertEqual((status["owner"], status["mode"], status["group"], status["state"]),
+                         ("{{ agent_host_user }}", "{{ item.mode }}", "{{ item.group }}", "touch"))
+        # The prompts file is readable by the status reader's own group alone (core#191).
+        self.assertEqual(task["loop"], [
+            {"path": "{{ agent_host_status_file }}", "group": "{{ agent_host_user }}", "mode": "0644"},
+            {"path": "{{ agent_host_prompts_file }}", "group": "{{ agent_host_status_reader }}", "mode": "0640"}])
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertEqual(defaults["agent_host_status_reader"], READER.USER)
 
     def test_no_sudo_and_the_home_is_not_opened(self):
         for task in self.tasks():
@@ -319,12 +324,17 @@ class ReaderTests(unittest.TestCase):
                 self.assertIn("  waiting on  nothing", READER.report("workbench01", now, status))
         self.assertEqual(READER.waiting_lines(1060, None), ["  waiting on  ? (no prompts file: converge the host)"])
 
-    def test_a_half_written_prompts_file_is_read_again_once(self):
-        good = "1061\n" + json.dumps(self.status()) + READER.SEPARATOR + self.prompts()
-        answers = iter(["1060\n" + json.dumps(self.status()) + READER.SEPARATOR + '{"sess', good])
-        run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=next(answers), stderr="")  # noqa: E731
-        now, status = READER.read("h", Path("s"), run, sleep=lambda _: None)
-        self.assertEqual((now, status["waiting"]), (1061, []))
+    def test_a_bad_prompts_file_keeps_the_rest_of_the_status(self):
+        """core#191: caught mid-rewrite, or cut short on a full disk."""
+        for bad in ('{"sess', "\x00\x00", "[1,"):
+            with self.subTest(bad=bad):
+                output = "1060\n" + json.dumps(self.status()) + READER.SEPARATOR + bad
+                run = lambda argv, **_: SimpleNamespace(returncode=0, stdout=output, stderr="")  # noqa: E731
+                now, status = READER.read("h", Path("s"), run, sleep=lambda _: None)
+                lines = READER.report("workbench01", now, status)
+                self.assertIn("  waiting on  ? (unreadable)", lines)
+                self.assertIn("  claude      2.1.345", lines)
+                self.assertEqual(READER.warnings(now, status), [])
 
     def test_what_a_prompt_says_is_printed_without_control_characters(self):
         entry = {"tool": "Bash\x1b[2J", "what": "rm x\r\x1b[1A\x07", "since": 1000, "cwd": "/x\x9b31m"}

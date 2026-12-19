@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/pending-prompt"
@@ -28,60 +29,64 @@ def bash(command):
     return {"tool_name": "Bash", "tool_input": {"command": command, "description": "x"}}
 
 
-class RedactTests(unittest.TestCase):
-    def test_a_plain_command_is_shown(self):
-        self.assertEqual(HOOK.what("Bash", {"command": "make template-test"}), "make template-test")
-        self.assertEqual(HOOK.what("Bash", {"command": "git -C /a/b push -u origin agent-a/x"}),
-                         "git -C /a/b push -u origin agent-a/x")
-
-    def test_secrets_never_reach_the_file(self):
-        # Put together here, so that the secret scan of the repository finds no
-        # secret-shaped text in this file.
-        def made(*parts):
-            return "".join(parts)
-
-        bearer, github = made("abcdef", "123456"), made("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789")
-        uuid, aws = made("0e7c1a2b", "-3c4d-4e5f-8a9b-", "0c1d2e3f4a5b"), made("AK", "IA", "ABCDEFGHIJKLMNOP")
+class WhatTests(unittest.TestCase):
+    def test_the_program_and_its_subcommand_are_shown(self):
         cases = {
-            f"curl -H 'Authorization: Bearer {bearer}' https://x.example.net": bearer,
-            f"export GH_TOKEN={github}": github,
-            f"BWS_ACCESS_TOKEN={uuid} bws secret list": uuid[:8],
-            made("mysql --pass", "word hunter2 -u root"): "hunter2",
-            made("tool --api", "-key=", "zz9plural run"): "zz9plural",
-            made("git clone https://user:", "pa55word", "@github.com/x/y"): "pa55word",
-            f"echo {aws}": aws[:8],
-            made("sshpass -p 'Tr0ub", "4dor&3' ssh host"): "Tr0ub",
-            made("PGPASS", "WORD=plain psql"): "plain",
+            "make certificates-put": "make certificates-put",
+            "git push origin agent-a/x": "git push origin",
+            "gh pr create --draft --title x": "gh pr create",
+            "scripts/toolbox make check": "scripts/toolbox make check",
+            "sudo systemctl restart ssh": "sudo systemctl restart ssh",
+            "FOO=bar make x": "make x",
+            "env A=1 B=2 make sandbox-up": "env make sandbox-up",
+            "ls -la /home": "ls",
+            "git -C /a/b push": "git",
+            "/home/agent/.local/bin/claude --version": "/home/agent/.local/bin/claude",
+            "cat > f <<'EOF'\nline\nEOF": "cat",
+            "a\nb\r\x1b[2J\tc": "a",
+            "'quoted' x": "",
+            "-x": "",
         }
-        for command, secret in cases.items():
+        for command, expected in cases.items():
             with self.subTest(command=command):
-                shown = HOOK.what("Bash", {"command": command})
-                self.assertNotIn(secret, shown)
-                self.assertIn(HOOK.REDACTED, shown)
+                self.assertEqual(HOOK.what("Bash", {"command": command}), expected)
 
-    def test_no_environment_value_is_shown(self):
-        self.assertEqual(HOOK.what("Bash", {"command": "FOO=bar make x"}), "FOO=[redacted] make x")
-        self.assertEqual(HOOK.what("Bash", {"command": "make check --jobs=4"}), "make check --jobs=4")
+    def test_no_argument_reaches_the_file(self):
+        """The review's leak cases (core#191): none of them may show the secret."""
+        secret = "zebrafish"  # lowercase letters only: no pattern could tell it is one
+        made = "".join  # pieces, so that the repository's secret scan sees nothing secret-shaped
+        cases = [
+            f"mysql -p{secret} db", f"mysql -p {secret} db", f"sshpass -p {secret} ssh host",
+            f"docker login -p {secret} registry", made(["curl -", "u adm", "in:", secret, " https://x.example.net"]),
+            made(['curl -H "X-Auth-Token:', secret, '" https://x.example.net']),
+            made(["openssl rsa -passin pass:", secret, " -in k"]), f"openssl enc -k {secret} -in f",
+            f"gh secret set NAME --body {secret}", f"htpasswd -b file user {secret}", f"vault login {secret}",
+            f"bw unlock {secret}", f"echo {secret} | sudo -S true", f"curl https://x.example.net/?name={secret}",
+            f"printf {secret} > credentials",
+            made(['git -c http.extraheader="AUTHORIZATION: basic ', secret, '" clone https://x.example.net/r']),
+            f"scripts/toolbox echo {secret}", f"sudo -u {secret} true", f"FOO={secret} make x",
+            f"make x PASSWORD={secret}", f"gh secret set {secret}", f"podman secret create name {secret}",
+            f"git config user.password {secret}", f"{secret}=1 make x", f"export TOKEN={secret}",
+            made(["git clone https://user:", secret, "@github.com/x/y"]),
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                self.assertNotIn(secret, HOOK.what("Bash", {"command": command}))
 
-    def test_nothing_after_a_heredoc(self):
-        shown = HOOK.what("Bash", {"command": "cat > f <<'EOF'\nline one\nsecret stuff\nEOF"})
-        self.assertEqual(shown, "cat > f <<…")
-        self.assertNotIn("line", shown)
-
-    def test_it_is_cut_short_and_one_line(self):
-        shown = HOOK.what("Bash", {"command": "echo " + "word " * 200})
-        self.assertLessEqual(len(shown), HOOK.MAX_SHOWN)
-        self.assertTrue(shown.endswith("…"))
-        self.assertEqual(HOOK.what("Bash", {"command": "a\nb\r\x1b[2J\tc"}), "a b [2J c")
+    def test_it_is_one_short_line(self):
+        shown = HOOK.what("Bash", {"command": "make " + "a" * 300})
+        self.assertEqual(shown, "make")
+        self.assertLessEqual(len(HOOK.what("Bash", {"command": "x" * 300})), HOOK.MAX_SHOWN)
 
     def test_file_tools_show_the_path_never_the_content(self):
         self.assertEqual(HOOK.what("Write", {"file_path": "/home/agent/x.md", "content": "PRIVATE"}),
                          "/home/agent/x.md")
         self.assertEqual(HOOK.what("Edit", {"file_path": "/a", "old_string": "x", "new_string": "PRIVATE"}), "/a")
 
-    def test_a_url_loses_its_query_and_credentials(self):
-        self.assertEqual(HOOK.what("WebFetch", {"url": "https://u:p@docs.example.net/a?token=abc#x", "prompt": "q"}),
-                         "https://docs.example.net/a")
+    def test_a_web_fetch_shows_only_the_scheme_and_host(self):
+        self.assertEqual(HOOK.what("WebFetch", {"url": "https://u:p@docs.example.net/a/T0/B1?t=abc#x", "prompt": "q"}),
+                         "https://docs.example.net")
+        self.assertEqual(HOOK.what("WebFetch", {"url": "ftp://x"}), "")
 
     def test_other_tools_show_only_their_name(self):
         self.assertEqual(HOOK.what("mcp__x__send", {"body": "PRIVATE"}), "")
@@ -136,8 +141,8 @@ class ChangeTests(unittest.TestCase):
                         200_000 + n)
         self.assertEqual(len(prompts["sessions"]), HOOK.MAX_SESSIONS)
         self.assertIn(f"s{HOOK.MAX_SESSIONS + 2}", prompts["sessions"])
-        for n in range(HOOK.MAX_PER_SESSION + 2):
-            HOOK.change(prompts, event("PermissionRequest", **bash(f"make {n}")), 300_000)
+        for n in range(HOOK.MAX_PER_SESSION + 2):  # make targets that show, so that each is its own call
+            HOOK.change(prompts, event("PermissionRequest", **bash(f"make step-{'abcdefghij'[n]}")), 300_000)
         self.assertEqual(len(prompts["sessions"][SESSION]), HOOK.MAX_PER_SESSION)
 
     def test_odd_input_changes_nothing(self):
@@ -187,6 +192,14 @@ class FileTests(unittest.TestCase):
         with self.assertRaises(OSError):
             HOOK.update(str(missing), event("PermissionRequest", **bash("make x")), 1000)
         self.assertFalse(missing.exists())
+
+    def test_a_short_write_leaves_an_empty_file_not_half_a_one(self):
+        HOOK.update(str(self.path), event("PermissionRequest", **bash("make x")), 1000)
+        real_write = os.write
+        with mock.patch.object(HOOK.os, "write", side_effect=lambda fd, data: real_write(fd, data[:5]) and 0):
+            with self.assertRaises(OSError):
+                HOOK.update(str(self.path), event("PermissionRequest", **bash("make y")), 1001)
+        self.assertEqual(self.path.read_text(), "")
 
     def test_a_broken_file_is_started_again(self):
         self.path.write_text("{not json")

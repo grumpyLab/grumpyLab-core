@@ -34,6 +34,7 @@ PROMPTS_FILE = "/var/lib/grumpylab/agent-host-prompts.json"
 # Between the two files in what the host sends: a control character, which JSON
 # never holds unescaped.
 SEPARATOR = "\n\x1e\n"
+UNREADABLE = "unreadable"
 # Older than three of the timer's runs means it stopped. The status says how often
 # it runs (interval_seconds, from agent_host_status_every); a status without it
 # is judged by the role's default, 2 min, and no interval counts as more than a day.
@@ -93,11 +94,16 @@ def stale_after(status: dict) -> int:
     return RUNS_BEFORE_STALE * min(interval, LONGEST_INTERVAL)
 
 
-def waiting(text: str | None) -> list | None:
-    """The prompts file as a list, one entry per prompt; None when the host sent none."""
+def waiting(text: str | None) -> list | str | None:
+    """The prompts file as a list, one entry per prompt; None when the host sent none,
+    UNREADABLE when it is not JSON (caught while the hook rewrote it, or cut short on a
+    full disk), which must not hide the rest of the status."""
     if text is None:
         return None
-    prompts = json.loads(text) if text.strip() else {}  # a new file is empty
+    try:
+        prompts = json.loads(text) if text.strip() else {}  # a new file is empty
+    except ValueError:
+        return UNREADABLE
     sessions = prompts.get("sessions") if isinstance(prompts, dict) else None
     if not isinstance(sessions, dict):
         return []
@@ -131,8 +137,7 @@ def read(target: str, agent_ssh: Path, runner=subprocess.run, sleep=time.sleep) 
             return parse(result.stdout)
         except ValueError:
             if attempt == 2:
-                raise RuntimeError(f"{STATUS_FILE} or {PROMPTS_FILE} is not JSON; "
-                                   "has the timer run since the converge?")
+                raise RuntimeError(f"{STATUS_FILE} is empty or not JSON; has the timer run since the converge?")
             sleep(1)  # caught while the timer rewrote it
     raise AssertionError("unreachable")
 
@@ -169,10 +174,12 @@ def warnings(now: int, status: dict) -> list[str]:
     return found
 
 
-def waiting_lines(now: int, entries: list | None) -> list[str]:
-    """What each session's permission prompt asks, as the hook wrote it (already cut short and redacted)."""
+def waiting_lines(now: int, entries) -> list[str]:
+    """What each session's permission prompt asks, as the hook wrote it (the program and its subcommand only)."""
     if entries is None:
         return ["  waiting on  ? (no prompts file: converge the host)"]
+    if not isinstance(entries, list):
+        return ["  waiting on  ? (unreadable)"]
     if not entries:
         return ["  waiting on  nothing"]
     lines = []

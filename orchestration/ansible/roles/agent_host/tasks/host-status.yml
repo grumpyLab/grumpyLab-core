@@ -66,19 +66,22 @@
                    if agent_host_remote_control_dir | length > 0 else {}) }}
 
 # The account may write the files, never replace them: the folder stays root's.
-# The prompts file is written by the pending-prompt hook (grumpyLab-core#184).
+# The prompts file is written by the pending-prompt hook (grumpyLab-core#184), and
+# only the status reader's own group may read it.
 - name: Create the status file and the prompts file, the account's
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: touch
     owner: "{{ agent_host_user }}"
-    group: "{{ agent_host_user }}"
-    mode: "0644"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
     access_time: preserve
     modification_time: preserve
   loop:
-    - "{{ agent_host_status_file }}"
-    - "{{ agent_host_prompts_file }}"
+    - {path: "{{ agent_host_status_file }}", group: "{{ agent_host_user }}", mode: "0644"}
+    - {path: "{{ agent_host_prompts_file }}", group: "{{ agent_host_status_reader }}", mode: "0640"}
+  loop_control:
+    label: "{{ item.path }}"
 
 - name: Create the account's timer folder
   ansible.builtin.file:

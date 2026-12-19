@@ -104,6 +104,9 @@ agent_host_status_every: 2min
 # The permission prompts sessions wait on, which the pending-prompt hook writes
 # (grumpyLab-core#184). In the status file's folder.
 agent_host_prompts_file: "{{ agent_host_status_file | dirname }}/agent-host-prompts.json"
+# The account that reads it (scripts/agent-host-status). Its own group, which holds
+# no one else (agent_access), may read the prompts file; others may not.
+agent_host_status_reader: agent-ro
 
 agent_host_claude_channel: stable
 agent_host_claude_url: https://downloads.claude.ai/claude-code-releases

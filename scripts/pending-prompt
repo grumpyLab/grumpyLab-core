@@ -9,13 +9,18 @@ agent-ro:
 - PermissionRequest: the tool, and what it would do, are added for the session;
 - PostToolUse and PostToolUseFailure: that same call is taken off again;
 - Stop, UserPromptSubmit and SessionEnd: whatever the session still had from
-  before is taken off. A prompt the user refused has no event of its own, so it
-  stays until the turn ends.
+  before is taken off. A prompt the user refused, or a call that Auto refused,
+  has no event of its own, so it stays until the turn ends.
 
-What it writes is cut short and redacted: never a file's content, an
-environment value or anything that looks like a secret; for a shell command
-only its start, with secret-looking words and assignments replaced, and nothing
-after a heredoc. Control characters are dropped (grumpyLab-core#181).
+What it writes names the call, and nothing that could be a secret. No pattern
+can recognize every secret, so it keeps only words known to be safe:
+
+- for a shell command, the program, and for a program with subcommands (git,
+  make, ...) up to two lowercase words after it, stopping at the first other
+  word; a wrapper (sudo, scripts/toolbox) is followed by its program. Every
+  argument, option, value, assignment, quote, pipe and redirect is dropped;
+- for a file tool, the path; for a web fetch, the scheme and host;
+- for any other tool, only its name. Never a file's content.
 
 The file is named by the root-owned /etc/grumpylab/agent-host-status.json
 ("prompts"); without it the hook does nothing. Root owns the folder and the
@@ -37,33 +42,25 @@ CONFIG = "/etc/grumpylab/agent-host-status.json"
 MAX_INPUT = 1_000_000
 MAX_FILE = 256_000
 MAX_SHOWN = 200
-# A secret cut off at MAX_SHOWN must still be recognized, so more is redacted first.
-MAX_SCANNED = 4000
 MAX_SESSIONS = 20
 MAX_PER_SESSION = 5
 # A session that ended without telling (killed, host rebooted) is forgotten after a day.
 FORGET_AFTER = 86400
 LOCK_WAIT = 2.0
-REDACTED = "[redacted]"
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
-
-# As in scripts/session-title.
-SECRET_WORD = re.compile(
-    r"[\w-]*(?:passw(?:or)?d|passphrase|passcode|secret|token|credential|bearer|cookie|auth"
-    r"|(?:api|access|private|ssh|encryption)[-_ ]?key)[\w-]*|\b(?:pwd|pin|otp)\b",
-    re.IGNORECASE,
-)
-SECRET_VALUE = re.compile(
-    r"-----BEGIN"
-    r"|\b(?:gh[a-z]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA|eyJ)[\w-]{6,}"
-    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"          # a UUID, as in a Bitwarden access token
-    r"|\b(?=[A-Za-z]*[0-9])[A-Za-z0-9]{16,}"      # long, with a digit
-    r"|[A-Za-z0-9+/_-]{32,}"
-    r"|://[^\s/@]+@"                              # credentials in a URL
-)
-ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*|--?[A-Za-z][\w-]*)=(.*)$", re.DOTALL)
-HEREDOC = re.compile(r"<<-?\s*['\"]?\w")
 FILE_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit"}
+
+# A program: a name or a path, nothing else; not an option.
+PROGRAM = re.compile(r"(?!-)[A-Za-z0-9_./+-]{1,200}")
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Programs whose next words name what they do; only these show any. Their words
+# must look like a subcommand or a make target: lowercase letters and hyphens.
+SUBCOMMANDS = {"git", "gh", "make", "podman", "docker", "systemctl", "terraform", "kubectl", "npm", "pip",
+               "pip3", "cargo", "apt", "apt-get", "ansible-galaxy"}
+SUBCOMMAND = re.compile(r"[a-z][a-z-]{0,39}")
+MAX_SUBCOMMANDS = 2
+# Programs that run the next word as the program.
+WRAPPERS = {"sudo", "scripts/toolbox", "./scripts/toolbox", "time", "nice", "nohup", "env"}
 
 
 def clean(text: str) -> str:
@@ -75,71 +72,49 @@ def shorten(text: str, room: int = MAX_SHOWN) -> str:
     return text if len(text) <= room else text[:room - 1].rstrip() + "…"
 
 
-def looks_secret(word: str) -> bool:
-    if SECRET_VALUE.search(word):
-        return True
-    return (len(word) >= 8 and re.search(r"[A-Za-z]", word) is not None
-            and re.search(r"[0-9]", word) is not None
-            and re.search(r"[!#$%^&*+=~]", word) is not None)
-
-
-def redact(command: str) -> str:
-    """The command's start, with every word that is, or may be, a secret replaced."""
-    heredoc = HEREDOC.search(command)
-    cut = heredoc is not None
-    if heredoc:
-        command = command[:heredoc.start()]
-    if len(command) > MAX_SCANNED:
-        command, cut = command[:MAX_SCANNED], True
-    words, after_keyword = [], False
-    for word in clean(command).split(" "):
-        if not word:
+def program_and_subcommand(command: str) -> str:
+    """The program and the words known to be safe after it, as described above."""
+    words = clean(command[:4000]).split(" ")
+    shown = []
+    while words:
+        while words and ASSIGNMENT.match(words[0]):  # NAME=value before the program: dropped
+            words.pop(0)
+        if not words or not PROGRAM.fullmatch(words[0]):
+            break
+        program = words.pop(0)
+        shown.append(program)
+        if program in WRAPPERS:
             continue
-        assignment = ASSIGNMENT.match(word)
-        if assignment:
-            name, value = assignment.groups()
-            # An environment value is never shown, a flag's only when it looks harmless.
-            secret = (not name.startswith("-") or SECRET_WORD.search(name) or looks_secret(value)
-                      or after_keyword)
-            words.append(f"{name}={REDACTED}" if secret and value else word)
-            after_keyword = False
-            continue
-        if after_keyword or looks_secret(word):
-            words.append(REDACTED)
-            after_keyword = bool(SECRET_WORD.search(word)) and not looks_secret(word)
-            continue
-        words.append(word)
-        # The word after a secret's name, as in `--token X` or `Authorization: Bearer X`.
-        after_keyword = bool(SECRET_WORD.search(word))
-    shown = " ".join(words)
-    if cut:
-        shown += " <<…" if heredoc else " …"
-    return shorten(shown)
+        if program.rsplit("/", 1)[-1] in SUBCOMMANDS:
+            for word in words[:MAX_SUBCOMMANDS]:
+                if not SUBCOMMAND.fullmatch(word):
+                    break
+                shown.append(word)
+        break
+    return shorten(" ".join(shown))
 
 
-def without_query(url: str) -> str:
-    """Scheme, host and path: a query or credentials may hold a token."""
-    url = re.sub(r"[?#].*$", "", url)
-    url = re.sub(r"://[^/@]*@", "://", url)
-    return redact(url)
+def host_only(url: str) -> str:
+    match = re.match(r"(https?)://(?:[^/@?#\s]*@)?([A-Za-z0-9.-]+)", url)
+    return f"{match[1]}://{match[2]}" if match else ""
 
 
 def what(tool: str, tool_input) -> str:
     """What the call would do, safe to show; nothing for a tool whose input could hold anything."""
     if not isinstance(tool_input, dict):
         return ""
-    value = None
     if tool == "Bash":
         value = tool_input.get("command")
-        return redact(value) if isinstance(value, str) else ""
+        return program_and_subcommand(value) if isinstance(value, str) else ""
+    value = None
     if tool in FILE_TOOLS:  # the path only, never the content
         value = tool_input.get("file_path") or tool_input.get("notebook_path")
     elif tool == "WebFetch":
         value = tool_input.get("url")
-        return without_query(value) if isinstance(value, str) else ""
+        return host_only(value) if isinstance(value, str) else ""
     elif tool in ("Glob", "Grep"):
         value = tool_input.get("path")
-    return redact(value) if isinstance(value, str) else ""
+    return shorten(clean(value)) if isinstance(value, str) else ""
 
 
 def fingerprint(tool, tool_input) -> str:
@@ -229,7 +204,17 @@ def update(path: str, data: dict, now: float) -> None:
         prompts["updated_at"] = int(now)
         out = (json.dumps(prompts, sort_keys=True) + "\n").encode()
         os.lseek(fd, 0, os.SEEK_SET)
-        os.write(fd, out)
+        written = 0
+        try:
+            while written < len(out):
+                count = os.write(fd, out[written:])
+                if count <= 0:
+                    raise OSError("nothing was written")
+                written += count
+        except OSError:
+            # A full disk: an empty file reads as nothing waiting, half a file as junk.
+            os.ftruncate(fd, 0)
+            raise
         os.ftruncate(fd, len(out))
     finally:
         os.close(fd)
