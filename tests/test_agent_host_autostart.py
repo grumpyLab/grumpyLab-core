@@ -4,6 +4,7 @@ import getpass
 import grp
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -202,3 +203,23 @@ class TrustFolderTests(unittest.TestCase):
 
     def test_refuses_a_relative_folder(self):
         self.assertNotEqual(self.run_script("src/osprey").returncode, 0)
+
+
+class WorkspacePathTests(unittest.TestCase):
+    """The folder check of tasks/workspace.yml, as Ansible's match evaluates it (re.match)."""
+
+    def pattern(self):
+        tasks = yaml.safe_load((ROLE / "tasks/workspace.yml").read_text())
+        condition = tasks[0]["ansible.builtin.assert"]["that"][0]
+        literal = condition.split("is match(", 1)[1].rsplit(")", 1)[0]
+        return jinja2.Environment().from_string("{{ " + literal + " }}").render()
+
+    def test_a_folder_under_the_home_passes(self):
+        for folder in ("src/grumpyLab", "src", "work/osprey-org"):
+            with self.subTest(folder=folder):
+                self.assertIsNotNone(re.match(self.pattern(), folder))
+
+    def test_absolute_or_unsafe_folders_fail(self):
+        for folder in ("/home/agent/src", "src/a b", "src/$HOME", "src/`x`", "src/'x'", ""):
+            with self.subTest(folder=folder):
+                self.assertIsNone(re.match(self.pattern(), folder))

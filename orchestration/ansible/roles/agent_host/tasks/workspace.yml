@@ -6,7 +6,7 @@
 - name: Require the folder and the settings source
   ansible.builtin.assert:
     that:
-      - agent_host_remote_control_dir is match('^[^/\\s"\'$`]+$')
+      - agent_host_remote_control_dir is match('^[^/\\s"\'$`][^\\s"\'$`]*$')
       - "'..' not in agent_host_remote_control_dir"
       - agent_host_workspace_settings_src | length > 0
     fail_msg: >-
