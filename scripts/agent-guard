@@ -2173,13 +2173,62 @@ REDIRECTING_VARIABLES = re.compile(
     r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)=(\"[^\"]*\"|'[^']*'|\S*)")
 
 
+# The offline checks an agent may run on a branch of its own configuration
+# (grumpyLab-config-private#405, the operator's choice B).
+OFFLINE_CHECK_TARGETS = {"config-check", "tf-check", "check"}
+
+
+def _own_checkouts(own):
+    """The session's folder and, when it holds checkouts, each checkout directly in it.
+
+    A session runs in one checkout, or in the folder that holds them (grumpyLab-core#166).
+    A checkout is a folder with its own .git; plain subfolders are not."""
+    if not own:
+        return []
+    own = os.path.realpath(own)
+    found = [own]
+    try:
+        entries = sorted(os.scandir(own), key=lambda entry: entry.name)
+    except OSError:
+        return found
+    for entry in entries:
+        if entry.is_dir(follow_symlinks=False) and os.path.lexists(os.path.join(entry.path, ".git")):
+            found.append(os.path.realpath(entry.path))
+    return found
+
+
+def _own_worktree(value, checkouts):
+    """True when value resolves to a folder directly under an own checkout's .claude/worktrees."""
+    parent = os.path.dirname(os.path.realpath(value))
+    return any(parent == os.path.join(checkout, ".claude", "worktrees") for checkout in checkouts)
+
+
+def _offline_check(command):
+    """True for `GRUMPYLAB_CONFIG_DIR=… [scripts/toolbox] make <offline checks>` and nothing else."""
+    if re.search(r"[;&|<>`$()\n\\]", command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words or not words[0].startswith("GRUMPYLAB_CONFIG_DIR="):
+        return False
+    words = words[1:]
+    if words[:1] in (["scripts/toolbox"], ["./scripts/toolbox"]):
+        words = words[1:]
+    return words[:1] == ["make"] and len(words) > 1 and set(words[1:]) <= OFFLINE_CHECK_TARGETS
+
+
 def _redirection(command):
-    """A variable set to point the tools elsewhere than the session's own checkout, or None."""
-    own = os.environ.get("CLAUDE_PROJECT_DIR", "")
+    """A variable set to point the tools elsewhere than the session's own checkouts, or None."""
+    checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
     for name, value in REDIRECTING_VARIABLES.findall(command or ""):
         value = value.strip("\"'")
-        if not own or os.path.realpath(value) != os.path.realpath(own):
-            return f"{name}={value}"
+        if os.path.realpath(value) in checkouts:
+            continue
+        if name == "GRUMPYLAB_CONFIG_DIR" and _own_worktree(value, checkouts) and _offline_check(command):
+            continue
+        return f"{name}={value}"
     return None
 
 

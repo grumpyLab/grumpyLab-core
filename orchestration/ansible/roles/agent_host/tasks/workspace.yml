@@ -1,0 +1,60 @@
+---
+# The folder where Remote Control opens sessions (grumpyLab-core#166): the one
+# above the checkouts, so that a session works in all of them without a prompt
+# for each, with the same instructions and permissions as inside one checkout.
+# The guardrails are the managed settings' and stay the same wherever a session runs.
+- name: Require the folder and the settings source
+  ansible.builtin.assert:
+    that:
+      - agent_host_remote_control_dir is match('^[^/\\s"\'$`][^\\s"\'$`]*$')
+      - "'..' not in agent_host_remote_control_dir"
+      - agent_host_workspace_settings_src | length > 0
+    fail_msg: >-
+      Set agent_host_remote_control_dir to a folder under the account's home (by
+      default the checkouts' parent) and agent_host_workspace_settings_src.
+
+- name: Create the folders
+  ansible.builtin.file:
+    path: "{{ agent_host_home }}/{{ item }}"
+    state: directory
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0755"
+  loop:
+    - "{{ agent_host_remote_control_dir }}"
+    - "{{ agent_host_remote_control_dir }}/.claude"
+
+# Only imports: the rules stay in each checkout's AGENTS.md.
+- name: Give sessions the checkouts' instructions
+  ansible.builtin.template:
+    src: workspace-CLAUDE.md.j2
+    dest: "{{ agent_host_home }}/{{ agent_host_remote_control_dir }}/CLAUDE.md"
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0644"
+
+- name: Give sessions the core's permissions
+  ansible.builtin.copy:
+    content: "{{ _settings | to_nice_json(indent=2) }}\n"
+    dest: "{{ agent_host_home }}/{{ agent_host_remote_control_dir }}/.claude/settings.json"
+    owner: "{{ agent_host_user }}"
+    group: "{{ agent_host_user }}"
+    mode: "0644"
+  vars:
+    _settings:
+      $schema: https://json.schemastore.org/claude-code-settings.json
+      permissions: "{{ (lookup('ansible.builtin.file', agent_host_workspace_settings_src) | from_json).permissions }}"
+
+# Otherwise the first session after a converge stops at the trust question in a
+# terminal that nobody watches, and Remote Control never connects.
+- name: Trust the folder ahead of the first session
+  ansible.builtin.script:
+    cmd: >-
+      claude-trust-folder {{ (agent_host_home ~ '/' ~ agent_host_remote_control_dir) | quote }}
+      {{ '--check' if ansible_check_mode else '' }}
+    executable: /usr/bin/python3
+  become: true
+  become_user: "{{ agent_host_user }}"
+  check_mode: false
+  register: agent_host_trust
+  changed_when: agent_host_trust.stdout | trim == 'changed'

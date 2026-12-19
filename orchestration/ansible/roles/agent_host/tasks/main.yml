@@ -54,12 +54,19 @@
 - name: Install Claude Code
   ansible.builtin.import_tasks: claude.yml
 
-- name: Start the toolbox and Remote Control again after a reboot
-  ansible.builtin.import_tasks: autostart.yml
-
+# Before autostart: its check of the path also guards the Remote Control unit,
+# which sets the same variable (grumpyLab-core#165).
 - name: Tell login shells where the configuration is
   ansible.builtin.import_tasks: config-dir.yml
   when: agent_host_config_dir | length > 0
+
+# Before autostart, which starts sessions there (grumpyLab-core#166).
+- name: Prepare the folder sessions open in
+  ansible.builtin.import_tasks: workspace.yml
+  when: agent_host_autostart_remote_control | bool
+
+- name: Start the toolbox and Remote Control again after a reboot
+  ansible.builtin.import_tasks: autostart.yml
 
 # Before the credentials, which come last; it asks GitHub through the account's
 # gh, which the GitHub part installs. Until then a run is skipped, not failed.

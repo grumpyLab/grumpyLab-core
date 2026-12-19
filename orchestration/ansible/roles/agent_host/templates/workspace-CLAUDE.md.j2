@@ -1,0 +1,4 @@
+<!-- {{ ansible_managed }} (agent_host role, tasks/workspace.yml) -->
+{% for checkout in agent_host_github_checkouts if (checkout.path | dirname) == agent_host_remote_control_dir %}
+@{{ checkout.path | basename }}/AGENTS.md
+{% endfor %}
