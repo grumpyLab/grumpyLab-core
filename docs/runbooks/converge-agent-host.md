@@ -103,6 +103,8 @@ On each way of working in [section 6](#6-ways-to-work), ask a session to run `sc
 ssh -t agent@workbench01.lab.example.net tmux new -A -s main
 ```
 
+**What is trusted.** The converge trusts the sessions' folder and each checkout listed in `agent_host_github_checkouts`, and nothing outside the account's home ([technical specification](../technical-specification.md#agent-hosts)). A checkout's trust covers the worktrees agents make of it, so git reads there don't ask. If one still shows "Git would use a repository that Claude Code cannot match…", that repository isn't a listed checkout: add it to the list and converge, rather than accepting the question on the host.
+
 A tmux session outlives the SSH connection, but not a reboot. Don't forward the SSH agent; the host refuses it.
 
 **Name a session yourself** when `<host> · <agent>` says too little or the work changes: `/rename workbench01 · Ticket drafts`, or at the start:
