@@ -237,6 +237,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("hooks", workspace.split("Give sessions the core's permissions")[1].split("- name:")[0])
 
 
+class TrustTaskTests(unittest.TestCase):
+    def test_the_folder_and_every_checkout_are_trusted_under_the_home(self):
+        tasks = yaml.safe_load((ROLE / "tasks/workspace.yml").read_text())
+        trust = next(t for t in tasks if t["name"] == "Trust the folder and the checkouts ahead of the first session")
+        command = trust["ansible.builtin.script"]["cmd"]
+        self.assertIn("[agent_host_remote_control_dir] + agent_host_github_checkouts | map(attribute='path')", command)
+        self.assertIn("map('regex_replace', '^', agent_host_home ~ '/')", command)
+        self.assertEqual(trust["become_user"], "{{ agent_host_user }}")
+
+
 class TrustFolderTests(unittest.TestCase):
     SCRIPT = ROLE / "files/claude-trust-folder"
 
@@ -249,26 +259,49 @@ class TrustFolderTests(unittest.TestCase):
                                 env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, check=False)
         return result
 
+    def folder(self, relative):
+        return str(self.home / relative)
+
     def test_marks_the_folder_and_keeps_the_rest(self):
         self.settings.write_text(json.dumps({"userID": "u", "projects": {"/x": {"allowedTools": []}}}))
-        self.assertEqual(self.run_script("/home/agent/src/osprey").stdout.strip(), "changed")
+        osprey = self.folder("src/osprey")
+        self.assertEqual(self.run_script(osprey).stdout.strip(), "changed")
         data = json.loads(self.settings.read_text())
-        self.assertIs(data["projects"]["/home/agent/src/osprey"]["hasTrustDialogAccepted"], True)
+        self.assertIs(data["projects"][osprey]["hasTrustDialogAccepted"], True)
         self.assertEqual(data["userID"], "u")
         self.assertEqual(data["projects"]["/x"], {"allowedTools": []})
         self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
-        self.assertEqual(self.run_script("/home/agent/src/osprey").stdout.strip(), "unchanged")
+        self.assertEqual(self.run_script(osprey).stdout.strip(), "unchanged")
 
     def test_creates_the_file_when_there_is_none(self):
-        self.assertEqual(self.run_script("/home/agent/src/osprey/").stdout.strip(), "changed")
-        self.assertIn("/home/agent/src/osprey", json.loads(self.settings.read_text())["projects"])
+        self.assertEqual(self.run_script(self.folder("src/osprey") + "/").stdout.strip(), "changed")
+        self.assertIn(self.folder("src/osprey"), json.loads(self.settings.read_text())["projects"])
 
     def test_check_writes_nothing(self):
-        self.assertEqual(self.run_script("/home/agent/src/osprey", "--check").stdout.strip(), "changed")
+        self.assertEqual(self.run_script(self.folder("src/osprey"), "--check").stdout.strip(), "changed")
         self.assertFalse(self.settings.exists())
 
     def test_refuses_a_relative_folder(self):
         self.assertNotEqual(self.run_script("src/osprey").returncode, 0)
+
+    def test_the_folder_and_every_checkout_in_one_write(self):
+        """grumpyLab-core#177: a checkout's record also covers its worktrees."""
+        folders = [self.folder("src/osprey"), self.folder("src/osprey/osprey-core"),
+                   self.folder("src/osprey/osprey-config")]
+        self.assertEqual(self.run_script(*folders).stdout.strip(), "changed")
+        projects = json.loads(self.settings.read_text())["projects"]
+        self.assertEqual(sorted(projects), sorted(folders))
+        self.assertTrue(all(projects[f]["hasTrustDialogAccepted"] is True for f in folders))
+        self.assertEqual(self.run_script(*folders).stdout.strip(), "unchanged")
+        # One more checkout is a change; the others stay as they are.
+        self.assertEqual(self.run_script(*folders, self.folder("src/osprey/other")).stdout.strip(), "changed")
+
+    def test_trusts_nothing_outside_the_home(self):
+        for outside in ("/home/someone-else/src", "/", "/tmp/x", str(self.home), self.folder("src/../../x")):
+            with self.subTest(outside=outside):
+                result = self.run_script(self.folder("src/osprey"), outside)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.settings.exists())
 
 
 class WorkspacePathTests(unittest.TestCase):

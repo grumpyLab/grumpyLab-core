@@ -46,11 +46,16 @@
       permissions: "{{ (lookup('ansible.builtin.file', agent_host_workspace_settings_src) | from_json).permissions }}"
 
 # Otherwise the first session after a converge stops at the trust question in a
-# terminal that nobody watches, and Remote Control never connects.
-- name: Trust the folder ahead of the first session
+# terminal that nobody watches, and Remote Control never connects. Each checkout
+# is trusted too: Claude Code matches the repository git would use to a trusted
+# folder, and a checkout's record covers the worktrees the agents make of it
+# (grumpyLab-core#177). All of them are inside the account's home; the script
+# refuses anything else.
+- name: Trust the folder and the checkouts ahead of the first session
   ansible.builtin.script:
     cmd: >-
-      claude-trust-folder {{ (agent_host_home ~ '/' ~ agent_host_remote_control_dir) | quote }}
+      claude-trust-folder {{ ([agent_host_remote_control_dir] + agent_host_github_checkouts | map(attribute='path') | list)
+                             | map('regex_replace', '^', agent_host_home ~ '/') | map('quote') | join(' ') }}
       {{ '--check' if ansible_check_mode else '' }}
     executable: /usr/bin/python3
   become: true
