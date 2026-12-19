@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Claim, block and release one ticket (docs/work-priority.md#pulling-a-ticket).
+"""Claim, block and release one ticket, and file a new one (docs/work-priority.md#pulling-a-ticket).
 
+  make work-file    REPO=NAME TITLE='...' BODY_FILE=.ticket-text/NAME.md PRIORITY=1-4 WHO=agent|operator|both [BY=REPO#M,...]
   make work-claim   TICKET=REPO#N
   make work-block   TICKET=REPO#N NEED_FILE=.ticket-text/NAME.txt [FOR=coordinator] [BRANCH=...] [NOTE_FILE=...]
   make work-block   TICKET=REPO#N BY=REPO#M [BRANCH=...] [NOTE_FILE=...]
@@ -23,6 +24,12 @@ block and prints the question and the answer.
 
 The need goes into the Project, which is private, and onto the ticket only in a
 "-private" repository. The note and the branch always go onto the ticket.
+
+work-file opens the issue, adds it to the Project with Status Todo, its Priority
+and Who, and marks the tickets it waits for. In a repository that isn't
+"-private" it first scans the title and the text for the lab's values
+(publication_check.py) and refuses them. It checks everything it can before it
+writes; if a write fails after the issue exists, it says what is left to set.
 
 Exit codes: 0 done, 2 can't be done, 3 another agent has it or it isn't ready.
 """
@@ -51,6 +58,7 @@ COORDINATOR, OPERATOR = "Coordinator", "operator"
 SETTLE_SECONDS = 5  # between writing a claim and reading all of them
 SILENT_HOURS = 4  # after this long without a comment by its holder, the coordinator may end a claim
 TEXT_LIMIT = 1000
+BODY_LIMIT = 8000  # a new ticket's text, which says why, "Done when", "Who" and its dependencies
 LINE_BREAK = " ⏎ "  # a line's end, in the Project's one-line field
 ANSWER_SHOWN = 4000  # characters of an answer that work-claim prints
 # The only folder that texts are read from. Nothing else belongs there, so no
@@ -117,6 +125,32 @@ mutation($project: ID!, $item: ID!, $field: ID!, $value: String!) {
 }
 """
 SET_TEXT = SET_OPTION.replace("singleSelectOptionId", "text")
+FILE_QUERY = """
+query($owner: String!, $name: String!, $project: Int!) {
+  repository(owner: $owner, name: $name) { id }
+  organization(login: $owner) {
+    projectV2(number: $project) {
+      id
+      fields(first: 50) {
+        nodes {
+          ... on ProjectV2FieldCommon { id name dataType }
+          ... on ProjectV2SingleSelectField { options { id name } }
+        }
+      }
+    }
+  }
+}
+"""
+CREATE_ISSUE = """
+mutation($repository: ID!, $title: String!, $body: String!) {
+  createIssue(input: {repositoryId: $repository, title: $title, body: $body}) { issue { id number url } }
+}
+"""
+ADD_ITEM = """
+mutation($project: ID!, $content: ID!) {
+  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
+}
+"""
 CLEAR = """
 mutation($project: ID!, $item: ID!, $field: ID!) {
   clearProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field}) { clientMutationId }
@@ -427,6 +461,83 @@ class Desk:
         return f"{name} is no longer blocked. It waited for: {need}"
 
 
+class Filing(Desk):
+    """work-file: a new ticket, complete, in one command."""
+
+    def __init__(self, *args, lab_check: Callable[[str], list[str]] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.lab_check = lab_check or lab_values_in
+
+    def file(self, repository: str, title: str, body: str, priority: str, who: str, by: str | None = None) -> str:
+        if repository not in self.settings.repositories:
+            raise WorkError(f"{clean(repository)!r} is no repository of the Project; one of: "
+                            + ", ".join(self.settings.repositories))
+        level = wn.level_of(priority)
+        if level is None or priority.strip() != str(level):
+            raise WorkError("PRIORITY is a level, 1 to 4 (docs/work-priority.md#levels)")
+        key = f"{self.settings.owner}/{repository}#0"
+        if not is_private(key):
+            found = self.lab_check(f"{title}\n{body}")
+            if found:
+                raise WorkError(f"{repository} is public, and the text holds lab values ({', '.join(found)}); "
+                                "file it in the private repository, or write it with invented names "
+                                "(docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+        blockers = [self.read(self.key(name.strip())) for name in (by or "").split(",") if name.strip()]
+        if closed := [self.short(b.key) for b in blockers if not b.open]:
+            raise WorkError(f"{', '.join(closed)} is closed and blocks nothing")
+
+        data = self.query(FILE_QUERY, {"owner": self.settings.owner, "name": repository,
+                                       "project": self.settings.number}).get("data") or {}
+        target = data.get("repository")
+        project = (data.get("organization") or {}).get("projectV2")
+        if target is None or project is None:
+            raise WorkError(f"{repository} or the Project can't be read")
+        by_name = {f["name"]: f for f in project["fields"]["nodes"] if f}
+        options = {}
+        for name, wanted in (("status", TODO), ("priority", level), ("who", who.strip().lower())):
+            field = by_name.get(self.settings.fields[name])
+            if field is None or field["dataType"] != "SINGLE_SELECT":
+                raise WorkError(f"the Project has no field {self.settings.fields[name]!r} of type SINGLE_SELECT; "
+                                "nothing was filed (docs/work-priority.md#the-projects-fields)")
+            match = [o for o in field["options"]
+                     if (wn.level_of(o["name"]) == wanted if name == "priority" else o["name"].lower() == str(wanted).lower())]
+            if len(match) != 1:
+                raise WorkError(f"the Project's {field['name']} has no single option for {wanted!r}; "
+                                f"it has: {', '.join(o['name'] for o in field['options'])}")
+            options[name] = (field["id"], match[0]["id"])
+
+        signed = f"{body}\n\nWritten by: {self.me}"
+        issue = self.query(CREATE_ISSUE, {"repository": target["id"], "title": title, "body": signed})
+        issue = issue["data"]["createIssue"]["issue"]
+        name = self.short(f"{self.settings.owner}/{repository}#{issue['number']}")
+        done = []
+        try:
+            item = self.query(ADD_ITEM, {"project": project["id"], "content": issue["id"]})
+            item = item["data"]["addProjectV2ItemById"]["item"]["id"]
+            done.append("added to the Project")
+            for field, option in options.values():
+                self.query(SET_OPTION, {"project": project["id"], "item": item, "field": field, "value": option})
+            done.append("Status, Priority and Who set")
+            for blocker in blockers:
+                self.query(BLOCKED_BY, {"issue": issue["id"], "blocker": blocker.issue})
+        except (WorkError, KeyError, TypeError) as exc:
+            so_far = f" ({', '.join(done)})" if done else ""
+            raise WorkError(f"{name} is filed{so_far}, but not complete: {exc}. Set the rest on GitHub, "
+                            "or ask the coordinator to") from exc
+        waits = f", waiting for {', '.join(self.short(b.key) for b in blockers)}" if blockers else ""
+        return f"{name} is filed: {issue['url']} (Todo, level {level}, {who.strip().lower()}{waits})."
+
+
+def lab_values_in(text: str) -> list[str]:
+    """The kinds of lab value in text, from the configuration's own values; never the values."""
+    import publication_check as pc
+    try:
+        values = pc.build_values(wn.require_live())
+    except (pc.CheckError, wn.ConfigError) as exc:
+        raise WorkError(f"the lab values can't be read, so a public ticket can't be checked: {exc}") from exc
+    return sorted({finding.kind for finding in pc.scan_text("ticket", 1, text, values)})
+
+
 def quoted(need: str, question: Comment, answer: Comment) -> str:
     """The question and the answer for the agent: as quotes, without anything that a terminal would act on."""
     def quote(lines: list[str]) -> str:
@@ -458,8 +569,8 @@ def fenced(text: str) -> str:
     return f"{fence}text\n{text}\n{fence}"
 
 
-def from_file(name: str, given: str | None) -> str | None:
-    """The text in a file that was written for a ticket: several lines, the same limit."""
+def from_file(name: str, given: str | None, limit: int = TEXT_LIMIT) -> str | None:
+    """The text in a file that was written for a ticket: several lines, up to limit characters."""
     if given is None or not given.strip():
         return None
     where = Path(os.path.abspath(given.strip()))
@@ -477,12 +588,12 @@ def from_file(name: str, given: str | None) -> str | None:
             found = os.fstat(file.fileno())
             if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or found.st_nlink != 1:
                 raise WorkError(f"{wanted}: your own regular file, with no other link to it")
-            raw = file.read(4 * TEXT_LIMIT + 1)
+            raw = file.read(4 * limit + 1)
         text = raw.decode("utf-8")
     except OSError as exc:
         raise WorkError(f"{name} can't be read: {exc.strerror}. {wanted}") from exc
     except UnicodeDecodeError as exc:
-        raise WorkError(f"{name} holds no plain text, or more than {TEXT_LIMIT} characters") from exc
+        raise WorkError(f"{name} holds no plain text, or more than {limit} characters") from exc
     if PRIVATE_KEY.search(text):
         raise WorkError(f"{name} holds a private key")
     lines = [line.rstrip() for line in text.strip().split("\n")]
@@ -491,30 +602,38 @@ def from_file(name: str, given: str | None) -> str | None:
     if any(clean(line) != re.sub(r"\s+", " ", line).strip() for line in lines):
         raise WorkError(f"{name} holds control characters; write plain text")
     text = "\n".join(lines)
-    if len(text.replace("\n", LINE_BREAK)) > TEXT_LIMIT:
-        raise WorkError(f"{name} is longer than {TEXT_LIMIT} characters; put the details on the ticket")
+    if len(text.replace("\n", LINE_BREAK)) > limit:
+        raise WorkError(f"{name} is longer than {limit} characters"
+                        + ("; put the details on the ticket" if limit == TEXT_LIMIT else ""))
     return text
 
 
-def main(argv: list[str], *, desk: Callable[[str], Desk] | None = None,
+def main(argv: list[str], *, desk: Callable[[str], Filing] | None = None,
          identity: Callable[[bool], str] = who_am_i, environment: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="work-ticket", description=__doc__.splitlines()[0],
                                      epilog="The values come from make through WORK_TICKET, WORK_NEED and so on.")
-    parser.add_argument("command", choices=["claim", "block", "release"])
+    parser.add_argument("command", choices=["claim", "block", "release", "file"])
     command = parser.parse_args(argv).command
     environment = dict(os.environ) if environment is None else environment
     try:
         value = {n: one_line(n, environment.get(f"WORK_{n}"))
-                 for n in ("TICKET", "NEED", "FOR", "BY", "BRANCH", "NOTE", "OPERATOR")}
+                 for n in ("TICKET", "NEED", "FOR", "BY", "BRANCH", "NOTE", "OPERATOR",
+                           "REPO", "TITLE", "PRIORITY", "WHO")}
         for n in ("NEED", "NOTE"):
             text = from_file(f"{n}_FILE", environment.get(f"WORK_{n}_FILE"))
             if text and value[n]:
                 raise WorkError(f"give {n} or {n}_FILE, not both")
             value[n] = text or value[n]
-        allowed = {"claim": set(), "block": {"NEED", "FOR", "BY", "BRANCH", "NOTE"}, "release": {"NOTE"}}[command]
-        if not value["TICKET"]:
+        value["BODY"] = from_file("BODY_FILE", environment.get("WORK_BODY_FILE"), BODY_LIMIT)
+        allowed = {"claim": {"TICKET"}, "block": {"TICKET", "NEED", "FOR", "BY", "BRANCH", "NOTE"},
+                   "release": {"TICKET", "NOTE"},
+                   "file": {"REPO", "TITLE", "BODY", "PRIORITY", "WHO", "BY"}}[command]
+        if command != "file" and not value["TICKET"]:
             raise WorkError("TICKET=REPO#N is missing")
-        if extra := sorted(n for n, v in value.items() if v and n not in allowed | {"TICKET", "OPERATOR"}):
+        if command == "file" and (missing := [n + ("_FILE" if n == "BODY" else "") for n in
+                                              ("REPO", "TITLE", "BODY", "PRIORITY", "WHO") if not value[n]]):
+            raise WorkError(f"work-file needs {', '.join(missing)}")
+        if extra := sorted(n for n, v in value.items() if v and n not in allowed | {"OPERATOR"}):
             raise WorkError(f"work-{command} takes no {', '.join(extra)}")
         waits_for = (value["FOR"] or OPERATOR).lower()
         if waits_for not in (OPERATOR, COORDINATOR.lower()):
@@ -522,8 +641,12 @@ def main(argv: list[str], *, desk: Callable[[str], Desk] | None = None,
         if value["OPERATOR"] not in (None, "1"):
             raise WorkError("OPERATOR is 1 or not given")
         me = identity(value["OPERATOR"] == "1")
-        at = desk(me) if desk else Desk(wn.load_settings(), me)
-        if command == "claim":
+        at = desk(me) if desk else Filing(wn.load_settings(), me)
+        if command == "file":
+            if value["WHO"].lower() not in (OPERATOR, "agent", WHO_BOTH):
+                raise WorkError("WHO is agent, operator or both")
+            done = at.file(value["REPO"], value["TITLE"], value["BODY"], value["PRIORITY"], value["WHO"], value["BY"])
+        elif command == "claim":
             done = at.claim(value["TICKET"])
         elif command == "block":
             done = at.block(value["TICKET"], need=value["NEED"], waits_for=waits_for, by=value["BY"],
