@@ -1,0 +1,2 @@
+# The foundational services, converged in this order by make foundation-converge.
+foundation_services: [dns, dhcp, identity]
