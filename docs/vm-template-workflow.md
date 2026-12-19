@@ -94,7 +94,7 @@ make tf-plan-private
 make tf-apply-private
 ```
 
-The module enforces Full Clone behavior (`clone.full = true`) and supplies cloud-init data for the SSH key, network, and DNS settings. With `cloud_init_login_from_template = true` it sets no `ciuser`, and the key goes to the login baked into the template ([specification](technical-specification.md#cloud-template-lifecycle)); set it only once every image the root uses has a `current` template with a `login-` tag. Without it, the VM gets `cloud_init_user` as `ciuser`, and cloud-init reports the deprecated `user:` string.
+The module enforces Full Clone behavior (`clone.full = true`) and supplies cloud-init data for the SSH key, network, and DNS settings. With `cloud_init_login_from_template = true` it sets no `ciuser`, and the key goes to the login baked into the template ([specification](technical-specification.md#cloud-template-lifecycle)); set it only once every image the root uses has a `current` template with a `login-` tag: the module looks up only a template tagged `login-<cloud_init_user>` and fails the plan otherwise. Without it, the VM gets `cloud_init_user` as `ciuser`, and cloud-init reports the deprecated `user:` string.
 
 ## Phase 3: Converge with Ansible
 
