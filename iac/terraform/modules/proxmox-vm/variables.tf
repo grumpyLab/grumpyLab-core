@@ -118,6 +118,20 @@ variable "ipv4_gateway" {
   type        = string
 }
 
+variable "extra_networks" {
+  description = "Further network cards after the first, in order: each a bridge and an IPv4 CIDR, never a gateway"
+  type = list(object({
+    bridge       = string
+    ipv4_address = string
+  }))
+  default = []
+
+  validation {
+    condition     = alltrue([for n in var.extra_networks : can(cidrhost(n.ipv4_address, 0))])
+    error_message = "Each extra network needs ipv4_address as a CIDR, such as 192.0.2.10/24; DHCP is only for the first card."
+  }
+}
+
 variable "dns_servers" {
   description = "DNS servers used by cloud-init"
   type        = list(string)

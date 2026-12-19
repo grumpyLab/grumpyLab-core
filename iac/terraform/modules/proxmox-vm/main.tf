@@ -65,11 +65,32 @@ resource "proxmox_virtual_environment_vm" "vm" {
     firewall = var.firewall
   }
 
+  # Further cards, in order, each on its own network and without a gateway: the
+  # first card's gateway stays the only default route.
+  dynamic "network_device" {
+    for_each = var.extra_networks
+    content {
+      bridge   = network_device.value.bridge
+      model    = "virtio"
+      firewall = var.firewall
+    }
+  }
+
   initialization {
     ip_config {
       ipv4 {
         address = var.ipv4_address
         gateway = var.ipv4_gateway
+      }
+    }
+
+    # One per further card, in the same order as the cards.
+    dynamic "ip_config" {
+      for_each = var.extra_networks
+      content {
+        ipv4 {
+          address = ip_config.value.ipv4_address
+        }
       }
     }
 
