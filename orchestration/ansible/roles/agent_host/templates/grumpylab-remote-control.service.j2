@@ -13,7 +13,11 @@ Environment=GRUMPYLAB_CONFIG_DIR={{ agent_host_config_dir | replace('%', '%%') }
 {% endif %}
 # Server mode: claude.ai opens sessions here. Its first use asks for a
 # confirmation in a terminal; until then it fails and is tried again.
-ExecStart=%h/.local/bin/claude remote-control
+# New sessions start in Auto (operator, grumpyLab-core#189); a resumed one may
+# keep its old mode. Where Auto is unavailable, a session starts in Manual. Fixed
+# here, not a setting, so no configuration can choose a weaker mode; the managed
+# settings still disable bypass.
+ExecStart=%h/.local/bin/claude remote-control --permission-mode auto
 Restart=on-failure
 RestartSec=60
 

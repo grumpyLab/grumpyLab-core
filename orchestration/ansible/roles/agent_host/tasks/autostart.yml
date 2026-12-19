@@ -29,6 +29,7 @@
   loop: "{{ _agent_host_autostart }}"
   loop_control:
     label: "{{ item.unit }}"
+  register: agent_host_autostart_units
 
 # What `systemctl --user enable` would do; the account's systemd reads it at its next start.
 # In check mode the unit file may not exist yet, so the link is forced there: the
@@ -55,6 +56,18 @@
   when: not (item.enabled | bool)
   loop_control:
     label: "{{ item.unit }}"
+
+# A changed unit is read only after a reload: without one, a restart of the
+# service would run the old command line (grumpyLab-core#189). Through the
+# account's own systemd, which lingers, as tasks/host-status.yml does. It only
+# reloads: no service is started or restarted, so no session is touched.
+- name: Reload the account's systemd when a unit changed
+  ansible.builtin.command:
+    argv: ["systemctl", "--user", "--machine={{ agent_host_user }}@.host", "daemon-reload"]
+  when:
+    - not ansible_check_mode
+    - agent_host_autostart_units is changed
+  changed_when: true
 
 
 - name: Warn about a Remote Control that waits for its first-use question
