@@ -198,6 +198,31 @@
       changed_when: false
       failed_when: agent_host_prompt_answer.rc != 0 or agent_host_prompt_answer.stdout != ''
 
+    # The file the hook writes, as the status file names it: the account's, readable
+    # by the status reader's group only, never by everyone.
+    - name: Read the status file's settings
+      ansible.builtin.slurp:
+        src: /etc/grumpylab/agent-host-status.json
+      register: agent_host_status_config
+
+    - name: Read the prompts file
+      ansible.builtin.stat:
+        path: "{{ (agent_host_status_config.content | b64decode | from_json).prompts }}"
+      register: agent_host_prompts
+
+    - name: Assert the prompts file is the account's, mode 0640, group the status reader
+      ansible.builtin.assert:
+        that:
+          - agent_host_prompts.stat.exists
+          - agent_host_prompts.stat.isreg
+          - agent_host_prompts.stat.pw_name == agent_host_user
+          - agent_host_prompts.stat.gr_name == agent_host_status_reader | default('agent-ro')
+          - agent_host_prompts.stat.mode == '0640'
+        fail_msg: >-
+          {{ agent_host_prompts.stat.path | default('the prompts file') }} is
+          {{ agent_host_prompts.stat.pw_name | default('missing') }}:{{ agent_host_prompts.stat.gr_name | default('') }}
+          {{ agent_host_prompts.stat.mode | default('') }}; converge the host again.
+
     - name: Check Claude Code and rootless Podman as the account
       ansible.builtin.command:
         argv: "{{ item }}"

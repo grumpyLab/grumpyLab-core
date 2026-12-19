@@ -68,10 +68,22 @@ class WhatTests(unittest.TestCase):
             f"make x PASSWORD={secret}", f"gh secret set {secret}", f"podman secret create name {secret}",
             f"git config user.password {secret}", f"{secret}=1 make x", f"export TOKEN={secret}",
             made(["git clone https://user:", secret, "@github.com/x/y"]),
+            # the re-review (core#191): a quoted or escaped value is one word, not the program
+            f'PASSWORD="correct {secret} battery" make deploy', f"TOKEN='abc {secret} zz9' git push",
+            f"PASS=hunter\\ {secret} make", f"PASS=\"a {secret}",
+            f"A=$(x {secret} y) make", f"A=`x {secret} y` make", f"A=${{B:-x {secret} y}} make",
+            f"env A='x {secret} y' make",
         ]
         for command in cases:
             with self.subTest(command=command):
                 self.assertNotIn(secret, HOOK.what("Bash", {"command": command}))
+
+    def test_an_assignment_that_may_run_on_shows_nothing(self):
+        for command in ('PASSWORD="a b c" make deploy', "TOKEN='a b' git push", "PASS=a\\ b make",
+                        "A=$(x y) make", 'A="b" make'):
+            with self.subTest(command=command):
+                self.assertEqual(HOOK.what("Bash", {"command": command}), "")
+        self.assertEqual(HOOK.what("Bash", {"command": "A=b/c:d,e@f%g+h-i=j make x"}), "make x")
 
     def test_it_is_one_short_line(self):
         shown = HOOK.what("Bash", {"command": "make " + "a" * 300})

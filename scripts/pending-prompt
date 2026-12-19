@@ -18,7 +18,10 @@ can recognize every secret, so it keeps only words known to be safe:
 - for a shell command, the program, and for a program with subcommands (git,
   make, ...) up to two lowercase words after it, stopping at the first other
   word; a wrapper (sudo, scripts/toolbox) is followed by its program. Every
-  argument, option, value, assignment, quote, pipe and redirect is dropped;
+  argument, option, value, assignment, quote, pipe and redirect is dropped.
+  an assignment before the program whose value holds anything but plain
+  characters (a quote, escape, $( ) or brace) shows nothing, since the value
+  may go on past that word;
 - for a file tool, the path; for a web fetch, the scheme and host;
 - for any other tool, only its name. Never a file's content.
 
@@ -53,6 +56,8 @@ FILE_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit"}
 # A program: a name or a path, nothing else; not an option.
 PROGRAM = re.compile(r"(?!-)[A-Za-z0-9_./+-]{1,200}")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# A value that surely ends at the next space: no quote, escape, substitution or brace.
+PLAIN_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:,@%+=-]*")
 # Programs whose next words name what they do; only these show any. Their words
 # must look like a subcommand or a make target: lowercase letters and hyphens.
 SUBCOMMANDS = {"git", "gh", "make", "podman", "docker", "systemctl", "terraform", "kubectl", "npm", "pip",
@@ -78,6 +83,8 @@ def program_and_subcommand(command: str) -> str:
     shown = []
     while words:
         while words and ASSIGNMENT.match(words[0]):  # NAME=value before the program: dropped
+            if not PLAIN_ASSIGNMENT.fullmatch(words[0]):  # a quote, escape or $( ) may run on
+                return ""                                     # past this word: nothing is safe
             words.pop(0)
         if not words or not PROGRAM.fullmatch(words[0]):
             break
