@@ -378,6 +378,14 @@ A standalone Proxmox VE hypervisor has no platform role yet, so [`converge-proxm
   make sandbox-destroy SANDBOX_ARGS='<vmid>'
   ```
 
+#### Foundation converge
+
+`make foundation-converge` converges the foundational services that a configuration lists in `metadata/config/private/foundation.yaml` (`foundation_services: [dns, dhcp, identity]`), in that order.
+- **Each service** runs through its own target (`dns-server-converge`, `dhcp-server-converge`, `identity-server-converge`), with its own pinned playbook, hosts from its inventory group, and secrets. `ANSIBLE_CHECK=1` previews all of them.
+- **The run MUST stop** at the first service that fails.
+- **What runs:** a service the configuration doesn't list doesn't run, and a name the core doesn't know is refused before anything runs.
+- **Tier:** Tier 3 on live hosts, as each service's own converge. The agent guard asks for it by its name.
+
 ### Orchestration
 
 Orchestration means coordinating ordered actions across systems or over time.
