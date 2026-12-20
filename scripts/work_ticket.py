@@ -457,6 +457,12 @@ class Desk:
         if not note:
             raise WorkError("give the answer or the result for the next agent: NOTE_FILE=.ticket-text/NAME.txt or NOTE='...'")
         self.comment(state, "Block lifted", note)
+        # Nobody holds it, so it must be claimable again: something else (GitHub's
+        # own Project workflow, for one, when a pull request names the ticket) may
+        # have set Status in the meantime. Blocked is cleared last, so a failed
+        # run can be repeated.
+        if not state.values["holder"] and state.values["status"] != TODO:
+            self.set_status(state, TODO)
         self.set_text(state, "blocked", None)
         return f"{name} is no longer blocked. It waited for: {need}"
 
