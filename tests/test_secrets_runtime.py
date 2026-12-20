@@ -1,5 +1,6 @@
 """Secrets fetched at runtime (secrets/README.md#runtime-retrieval): no Bitwarden, invented values."""
 
+import importlib.util
 from importlib.machinery import SourceFileLoader
 import os
 from pathlib import Path
@@ -161,7 +162,9 @@ class TokenSecretTests(unittest.TestCase):
 
 class RunnerTests(unittest.TestCase):
     def test_the_tests_never_get_the_operators_settings(self):
-        runner = SourceFileLoader("run_tests", str(ROOT / "scripts/run-tests.py")).load_module()
+        loader = SourceFileLoader("run_tests", str(ROOT / "scripts/run-tests.py"))
+        runner = importlib.util.module_from_spec(importlib.util.spec_from_loader("run_tests", loader))
+        loader.exec_module(runner)
         environ = {**SETTINGS, "PATH": "/bin", "GRUMPYLAB_ENV_FILE": "/work/.env"}
         runner.drop_operator_settings(environ)
         self.assertEqual(environ, {"PATH": "/bin", "GRUMPYLAB_ENV_FILE": os.devnull,

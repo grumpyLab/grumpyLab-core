@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import importlib.util
 from importlib.machinery import SourceFileLoader
 import os
 from pathlib import Path
@@ -11,7 +12,9 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-TF = SourceFileLoader("sandbox_host_tf", str(ROOT / "scripts/sandbox-host-tf")).load_module()
+_loader = SourceFileLoader("sandbox_host_tf", str(ROOT / "scripts/sandbox-host-tf"))
+TF = importlib.util.module_from_spec(importlib.util.spec_from_loader("sandbox_host_tf", _loader))
+_loader.exec_module(TF)
 RESOURCE = re.compile(r'^resource "([^"]+)" "([^"]+)"', re.M)
 import configuration  # noqa: E402  (the configuration the tests are given)
 
