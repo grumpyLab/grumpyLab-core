@@ -18,10 +18,6 @@
   roles:
     - synology
 
-- name: OPNsense policy tasks
-  hosts: opnsense
-  gather_facts: false
-  tasks:
-    - name: Describe firewall target
-      ansible.builtin.debug:
-        msg: "Apply routing, NAT, and firewall policy on {{ inventory_hostname }}."
+# The firewall pair: read-only for now (configure-opnsense.yml runs the API checks).
+- name: Converge and validate the OPNsense HA pair
+  ansible.builtin.import_playbook: configure-opnsense.yml

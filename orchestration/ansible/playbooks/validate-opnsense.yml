@@ -67,6 +67,8 @@
         ca_path: "{{ opnsense_validate_ca_file }}"
         use_proxy: false
         status_code: 200
+      # A read: it runs in check mode too, so that the checks below see real answers.
+      check_mode: false
 
     - name: Read the CARP VIP status
       ansible.builtin.uri:
@@ -79,6 +81,8 @@
         ca_path: "{{ opnsense_validate_ca_file }}"
         use_proxy: false
         status_code: 200
+      # A read: it runs in check mode too, so that the checks below see real answers.
+      check_mode: false
       register: opnsense_validate_vip_response
 
     - name: Index the VIP status by address
@@ -121,6 +125,8 @@
         ca_path: "{{ opnsense_validate_ca_file }}"
         use_proxy: false
         status_code: 200
+      # A read: it runs in check mode too, so that the checks below see real answers.
+      check_mode: false
       register: opnsense_validate_gateway_response
 
     - name: Check no gateway is down
