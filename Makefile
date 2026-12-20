@@ -648,7 +648,7 @@ agent-access-unseed:
 		--jump-address "$(AGENT_ACCESS_JUMP_ADDRESS)" $(foreach h,$(AGENT_ACCESS_SEED_HOSTS),--host $(h))
 
 agent-access-bootstrap:
-	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-agent-access.yml \
 		--limit "$(AGENT_ACCESS_LIMIT)" -e agent_access_connect_user=$(AGENT_ACCESS_CONNECT_USER) \
 		-e agent_sudo_hours=$(AGENT_SUDO_HOURS) $(AGENT_ACCESS_ARGS)
