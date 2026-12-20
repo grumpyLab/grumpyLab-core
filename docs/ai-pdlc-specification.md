@@ -191,7 +191,7 @@ A change to a guardrail is opened by the operator; an agent **MUST NOT** open on
 
 ### Holding
 
-- When a coordinator reviews the work, every PR an agent opens **MUST** start on hold: a draft titled `HOLD until the Coordinator has read it: `. Only the coordinator, or its [review session](#review-session), takes that mark off: after reading the last commit, it marks the PR ready for review, which starts the Validate run that drafts skip; once the checks are green, it removes the label and the title's `HOLD`. A later push puts it back on. The agent guard refuses to open a PR that is not a draft; it does not check the title, the label or who takes the mark off.
+- When a coordinator reviews the work, every PR an agent opens **MUST** start on hold: a draft titled `HOLD until reviewed: `. Only the coordinator, or its [review session](#review-session), takes that mark off: after reading the last commit, it marks the PR ready for review, which starts the Validate run that drafts skip; once the checks are green, it removes the label and the title's `HOLD`. A later push puts it back on. The agent guard refuses to open a PR that is not a draft; it does not check the title, the label or who takes the mark off.
 - A PR that must wait **MUST** be marked when it is opened, or as soon as anyone finds out, also if it is only for an hour. Whoever finds it marks it at once, then tells its owner.
 - One that needs a PR in another repository merged first **MUST** be titled `HOLD until <repository> PR n is merged: `.
 - While live work needs an unchanged `main` checkout, every open PR that would disturb it **MUST** be on hold too.
