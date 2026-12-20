@@ -429,7 +429,7 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 | Class | Names | Differences and extra copies | How it is replaced |
 |---|---|---|---|
 | Bitwarden machine token | `BWS_ACCESS_TOKEN` | Not in Bitwarden | Revoke at once if `.env` may be exposed |
-| Cloudflare DNS credentials | `CLOUDFLARE_EMAIL`, `CLOUDFLARE_TOKEN` | — | — |
+| Cloudflare DNS credentials | `CLOUDFLARE_TOKEN` (a scoped API token, no account email) | — | — |
 | Internal DNS update key | `INTERNAL_DNS_KEY_SECRET` | Also on the primary DNS server, readable by root and `named` | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
 | OPNsense API credentials | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | — | — |
 | Ansible key | `ANSIBLE_PRIVATE_KEY_B64` | Also a key file under `secrets/runtime/`; the public half is on every VM that Terraform builds | — |

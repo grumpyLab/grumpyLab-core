@@ -151,7 +151,7 @@ read -rs BWS_ACCESS_TOKEN
 export BWS_ACCESS_TOKEN
 export BWS_PROJECT_ID=00000000-0000-0000-0000-000000000000
 .venv/bin/python scripts/secrets-manager-env.py \
-  --only CLOUDFLARE_EMAIL --only CLOUDFLARE_TOKEN -- \
+  --only CLOUDFLARE_TOKEN -- \
   .venv/bin/octodns-sync --config-file services/dns/config.yaml
 unset BWS_ACCESS_TOKEN
 ```
@@ -183,7 +183,7 @@ Make targets and the Proxmox tools fetch a secret when they need it, so `.env` c
 - **Each recipe line fetches on its own,** and there is no cache, so a fetched value never outlives the command. A target with several lines logs in to Bitwarden once per line, and only while `.env` lacks the value.
 - **On an agent host** the agents project's secrets are already in memory: the `agent_host` role's fetch writes them to `/run/grumpylab-agent/secrets`. A key that neither the environment nor `.env` holds comes from that set before Secrets Manager, so the order is: environment, `.env`, the fetched set, Secrets Manager. The agent SSH tools (`scripts/agent-ssh`, the sandbox tools) take `agent-ro.key` and `agent-rw.key` from the set when the checkout's `secrets/runtime` has neither. The toolbox mounts the set's folder read-only, so each daily replacement shows without a recreate. A set whose token has expired, or that lacks a key a command needs, stops it with the key's name and `python3 scripts/agent_secrets.py status`, which shows the set's state and never a value. The operator's machine has no set, and nothing changes there. The code is [`scripts/agent_secrets.py`](../scripts/agent_secrets.py).
 - **Not covered:** make 3.81, macOS's own, has no `private`, so outside the toolbox no target can declare, and every recipe gets the whole file, as before. That is the one use of `GRUMPYLAB_ENV_ALL`, which only the `Makefile` sets, and only there.
-- **`scripts/octodns`** declares its own secrets, whoever calls it: `CLOUDFLARE_EMAIL` and `CLOUDFLARE_TOKEN`, fetched when missing as for the `dns-*` targets, and `INTERNAL_DNS_KEY_SECRET*`, taken from `.env` only.
+- **`scripts/octodns`** declares its own secrets, whoever calls it: `CLOUDFLARE_TOKEN`, fetched when missing as for the `dns-*` targets, and `INTERNAL_DNS_KEY_SECRET*`, taken from `.env` only.
 
 The code is [`scripts/secrets_runtime.py`](../scripts/secrets_runtime.py). A new target that needs a secret declares it in the `Makefile`, and a test checks every declared name against the catalog.
 
