@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-20  
 **Status:** Accepted modeling baseline  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -251,6 +251,8 @@ Every service definition **SHOULD** describe its operational posture, including:
 - runbook reference
 
 This requirement helps keep operational readiness visible in the same ecosystem as deployment and inventory data.
+
+A service that has a `runtime` in `metadata/config/shared/services.yaml` **MUST** name each of `owner`, `fqdn`, `health_check`, `logging`, `metrics`, `backup` and `runbook`, none empty; `make config-validate` refuses it otherwise.
 
 ---
 

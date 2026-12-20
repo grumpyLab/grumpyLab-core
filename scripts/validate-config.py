@@ -80,6 +80,22 @@ def pending_agent_hosts(root: Path | Tree) -> list[str]:
     return pending
 
 
+# A service that runs somewhere carries its operational posture
+# (docs/data-specification.md#required-operational-metadata).
+OPERATIONAL_FIELDS = ("owner", "fqdn", "health_check", "logging", "metrics", "backup", "runbook")
+
+
+def validate_operational_fields(services: dict) -> list[str]:
+    """Each service with a runtime names every operational field, none of them empty."""
+    errors = []
+    for name, service in services.items():
+        if isinstance(service, dict) and "runtime" in service:
+            missing = [field for field in OPERATIONAL_FIELDS if service.get(field) in (None, "", [], {})]
+            if missing:
+                errors.append(f"{name}: a service with a runtime needs {', '.join(missing)}")
+    return errors
+
+
 def main() -> int:
     root = tree()  # the configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout
     defaults = load_yaml(root / "metadata/config/shared/defaults/services.yaml").get("defaults", {})
@@ -102,6 +118,8 @@ def main() -> int:
             errors.append(f"{name}: missing private dns block")
         if normalized_exposure == "private" and "public" in dns:
             errors.append(f"{name}: private service must not define public dns")
+
+    errors.extend(validate_operational_fields(services))
 
     for scope_name, overrides in (("public", public_overrides), ("private", private_overrides)):
         for name in overrides:
