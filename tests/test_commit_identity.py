@@ -171,6 +171,30 @@ class GeneralRulesTests(unittest.TestCase):
                 self.assertEqual(ci.problems("fix", [commit(message, STRANGER, STRANGER)], GENERAL), [])
 
 
+class PrivateTicketTests(unittest.TestCase):
+    """The core is public: its branches and commits name no private ticket."""
+
+    def test_a_private_ticket_by_reference_or_link_fails(self):
+        for message in ("Fix the key lookup (grumpyLab-config-private#184)",
+                        "Fix it\n\nFor example-private#7.",
+                        "See https://github.com/example/lab-private/issues/12",
+                        "Follows https://github.com/example/lab-private/pull/3"):
+            with self.subTest(message=message):
+                [problem] = ci.problems("fix", [commit(message, STRANGER, STRANGER)], GENERAL)
+                self.assertIn("names a private ticket", problem)
+        [problem] = ci.problems("fix-config-private#5", [], GENERAL)
+        self.assertIn("branch", problem)
+
+    def test_public_tickets_and_private_words_pass(self):
+        for message in ("Fix the key lookup (core#222)", "grumpyLab-core#214 and example/lab-public#3",
+                        "Keep private keys out of the private repository", "The private root's vms.tf"):
+            with self.subTest(message=message):
+                self.assertEqual(ci.problems("fix", [commit(message, STRANGER, STRANGER)], GENERAL), [])
+
+    def test_a_private_repository_may_name_its_own_tickets(self):
+        self.assertEqual(ci.problems("fix", [commit("Record it (#184, grumpyLab-config-private#429)")], RULES), [])
+
+
 class WhichRulesTests(unittest.TestCase):
     """Which rules run is decided by the checkout, never by a missing file."""
 
