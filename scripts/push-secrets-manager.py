@@ -4,6 +4,10 @@
 Every push asks for the write token at a hidden prompt. A stored or injected
 BWS_ACCESS_TOKEN is never used for writing: it is the read token, which
 hosts keep for unattended refresh.
+
+With --prompt KEY, the one value pushed is typed in at a hidden prompt as
+well, and overwrites the stored one: it never passes through .env, the
+environment, a command line or the output.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import argparse
 import getpass
 import os
 from pathlib import Path
+import re
 import sys
 from uuid import UUID
 
@@ -29,6 +34,10 @@ from secrets_manager_catalog import (
 
 ROOT = Path(__file__).resolve().parents[1]
 WRITE_PROMPT = "Bitwarden write token (hidden; not stored): "
+# Keys that must hold a scoped API token: a Cloudflare global API key (37 hex
+# digits) is refused for them (docs/technical-specification.md#certificates).
+SCOPED_TOKENS = {"CERT_GET_PUT_DNS_TOKEN"}
+GLOBAL_API_KEY = re.compile(r"[0-9a-fA-F]{37}")
 
 
 def write_token() -> str:
@@ -39,6 +48,28 @@ def write_token() -> str:
     if not present(token):
         raise ValueError("no write token given; nothing was pushed")
     return token
+
+
+def typed_value(key: str) -> str:
+    """The value for key, typed in at a hidden prompt and checked; never echoed or shown."""
+    if not sys.stdin.isatty():
+        raise ValueError(f"--prompt asks for {key} at a hidden prompt; run it in a terminal")
+    value = getpass.getpass(f"{key} (hidden; not stored locally): ")
+    problem = value_problem(key, value)
+    if problem:
+        raise ValueError(f"{key} {problem}; nothing was pushed")
+    return value
+
+
+def value_problem(key: str, value: str) -> str | None:
+    """Why a typed value is refused, without the value; None when it is fine."""
+    if not present(value):
+        return "is empty or a placeholder"
+    if any(character.isspace() for character in value):
+        return "contains spaces or line breaks"
+    if key in SCOPED_TOKENS and GLOBAL_API_KEY.fullmatch(value):
+        return "looks like a global API key (37 hex digits); give a scoped API token"
+    return None
 
 
 def push(client, projects: dict[str, UUID], catalog: dict[str, str], values: dict[str, str], force: bool) -> int:
@@ -97,11 +128,21 @@ def main() -> int:
     parser.add_argument("--catalog", type=Path, default=tree() / "metadata/config/shared/secrets-manager-catalog.yaml")
     parser.add_argument("--force", action="store_true", help="overwrite differing existing values")
     parser.add_argument("--only", action="append", default=[], metavar="KEY")
+    parser.add_argument("--prompt", metavar="KEY",
+                        help="push only KEY, typed in at a hidden prompt, over any stored value")
     args = parser.parse_args()
+    if args.prompt and args.only:
+        parser.error("--prompt pushes one key; leave out --only")
     require_live()  # it writes to the lab's Secrets Manager
     try:
         values = read_env(args.env_file)
         catalog = catalog_projects(args.catalog)
+        if args.prompt:
+            if args.prompt not in catalog:
+                raise ValueError(f"Unknown catalog key: {args.prompt}")
+            catalog = {args.prompt: catalog[args.prompt]}
+            values[args.prompt] = typed_value(args.prompt)
+            args.force = True
         if args.only:
             unknown = set(args.only) - set(catalog)
             if unknown:
@@ -109,7 +150,7 @@ def main() -> int:
             catalog = {key: project for key, project in catalog.items() if key in args.only}
         for key in catalog:
             direct = os.environ.get(key, "")
-            if present(direct):
+            if present(direct) and not args.prompt:
                 values[key] = direct
         if args.only:
             missing = [key for key in catalog if not present(values.get(key, ""))]

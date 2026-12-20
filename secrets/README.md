@@ -125,6 +125,15 @@ helper. `--only KEY` may be repeated to limit the push.
 The equivalent all-key Make entrypoints are `make bws-push` and
 `make bws-push-force`; use the script directly when selecting keys.
 
+To store one secret without writing it to `.env`, such as
+`CERT_GET_PUT_DNS_TOKEN`, run `make bws-push BWS_PROMPT=<cataloged key>` in a
+terminal (from the toolbox, `scripts/toolbox make bws-push BWS_PROMPT=…`). It
+asks for the value at a hidden prompt, then for the write token. It refuses an
+empty value, a value with spaces or line breaks, and, for the certificates' DNS
+token, a 37-hex global API key. It creates the key in its catalog project or
+updates it, prints only the outcome and the key name, and a second run with the
+same value reports it unchanged.
+
 ### Read-only retrieval
 
 Grant a separate runtime machine account **Can read** on each configured project and provide
