@@ -98,6 +98,8 @@ PROXMOX_LIMIT ?=
 PROXMOX_LIMIT_COMMA := ,
 PROXMOX_LIMIT_ARGS = $(if $(PROXMOX_LIMIT),--limit "localhost$(PROXMOX_LIMIT_COMMA)$(PROXMOX_LIMIT)")
 VM_LIMIT ?=
+NFS_LIMIT ?=
+NFS_LIMIT_ARGS = $(if $(NFS_LIMIT),--limit "$(NFS_LIMIT)")
 VM_LIMIT_ARGS = $(if $(VM_LIMIT),--limit "$(VM_LIMIT)")
 # One DNS VM by name. Not --limit: the playbooks add the DNS VMs while they run,
 # after --limit has been applied.
@@ -273,7 +275,7 @@ else
 export GRUMPYLAB_ENV_ALL := 1
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-validate-nfs ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -304,6 +306,7 @@ help:
 	@echo "  make ansible-check [VM_LIMIT=app01]   (VM and Podman baselines in check mode; Tier 1 live read, not in make check)"
 	@echo "  make proxmox-converge [PROXMOX_LIMIT=node01] [ANSIBLE_CHECK=1] | ansible-validate-proxmox [PROXMOX_LIMIT=...]"
 	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
+	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity with a root login)"
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
@@ -494,6 +497,12 @@ ansible-validate-proxmox:
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/validate-proxmox.yml \
 		$(PROXMOX_LIMIT_ARGS)
+
+# Read-only NFS checks: the storage hosts' export table against hosts/storage/nfs-server.yaml
+# (configure-synology.yml changes nothing). It logs in with the inventory's login and the
+# pinned host key, so it is Tier 3 by identity where that login is root.
+ansible-validate-nfs: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/configure-synology.yml $(NFS_LIMIT_ARGS)
 
 # Read-only OPNsense API checks. Tier 1: a live
 # read with OPNSENSE_API_KEY / OPNSENSE_API_SECRET (a read-only API user). Runs on the

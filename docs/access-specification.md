@@ -287,6 +287,7 @@ For `agent-ro`, this table is guidance: it shows what is known to work, and othe
 | OPNsense (API) | `make ansible-validate-opnsense` | A read-only OPNsense API user |
 | Proxmox, private Terraform root | `make tf-plan-private` | A read-only plan identity; with a token that can write, the plan is Tier 3 by identity |
 | Converged hosts | `make ansible-check` | `agent-ro`; with Ansible's login it is Tier 3 by identity |
+| Storage hosts (NFS) | `make ansible-validate-nfs`, which reads the export table and changes nothing | A login that can read the export table; with root it is Tier 3 by identity |
 
 Read-only commands that run as a Tier 2 identity, such as `make template-list`, `make template-plan`, `make template-pending`, `make sandbox-list`, and `make pve-host-key` (the `host-key-reader` token, [held like a Tier 2 credential](#proxmox-api-identities)), are Tier 2 by the rule above and need no grant.
 
