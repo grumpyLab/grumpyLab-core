@@ -44,41 +44,46 @@
     # toolbox's persistent home that names its own /tmp script; once the session
     # is gone, Git still runs it, fails, and then can't ask anyone. A dead one is
     # left out; a live one stays, since it may hand over the host's credentials.
-    - name: Read Git's credential helpers here
+    # Read in each checkout: its own .git/config may add a helper.
+    - name: Read Git's credential helpers in each checkout
       ansible.builtin.command:
-        argv: [git, config, --get-all, credential.helper]
+        argv: [git, -c, safe.directory=*, config, --get-all, credential.helper]
+        chdir: "{{ item.dir }}"
+      loop: "{{ agent_host_guardrail_checkouts }}"
+      loop_control:
+        label: "{{ item.dir }}"
       register: agent_host_credential_helpers
       delegate_to: localhost
       become: false
       changed_when: false
       check_mode: false
       failed_when: false
+      when: not item.main
 
-    # Nothing when no helper is dead. Otherwise Git's list is reset, and the live
-    # helpers are given again, in their order.
-    - name: Leave out a dead editor credential helper
-      ansible.builtin.set_fact:
-        agent_host_credential_args: >-
-          {{ [] if _dead | length == 0 else
-             ['-c', 'credential.helper=']
-             + (['-c'] | product(_live | map('regex_replace', '^', 'credential.helper=')) | flatten | list) }}
-      vars:
-        _helpers: "{{ agent_host_credential_helpers.stdout_lines | default([]) }}"
-        _dead: >-
-          {{ _helpers | map('regex_search', '/tmp/vscode-remote-containers-[A-Za-z0-9._-]+[.]js')
-             | select | reject('file') | list }}
-        _live: "{{ _helpers | reject('search', _dead | map('regex_escape') | join('|') or '(?!)') | list }}"
-
+    # No extra arguments when no helper is dead. Otherwise Git's list is reset,
+    # and this checkout's live helpers are given again, in their order.
     - name: Ask GitHub for the commit on main
       ansible.builtin.command:
-        argv: "{{ ['git', '-c', 'safe.directory=*'] + agent_host_credential_args | default([]) + ['ls-remote', 'origin', 'refs/heads/main'] }}"
+        argv: "{{ ['git', '-c', 'safe.directory=*'] + _credential_args + ['ls-remote', 'origin', 'refs/heads/main'] }}"
         chdir: "{{ item.dir }}"
       environment:
         GIT_TERMINAL_PROMPT: "0"
       loop: "{{ agent_host_guardrail_checkouts }}"
       loop_control:
         label: "{{ item.dir }}"
+        index_var: agent_host_checkout_index
       register: agent_host_ls_remote
+      vars:
+        _read: "{{ ((agent_host_credential_helpers | default({})).results | default([]))[agent_host_checkout_index] | default({}) }}"
+        _helpers: "{{ _read.stdout_lines | default([]) }}"
+        _dead: >-
+          {{ _helpers | map('regex_search', '/tmp/vscode-remote-containers-[A-Za-z0-9._-]+[.]js')
+             | select | reject('file') | list }}
+        _live: "{{ _helpers | reject('search', _dead | map('regex_escape') | join('|') or '(?!)') | list }}"
+        _credential_args: >-
+          {{ [] if _dead | length == 0 else
+             ['-c', 'credential.helper=']
+             + (['-c'] | product(_live | map('regex_replace', '^', 'credential.helper=')) | flatten | list) }}
       delegate_to: localhost
       become: false
       changed_when: false
