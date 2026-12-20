@@ -244,6 +244,19 @@ class ToolboxConfigurationMountTests(unittest.TestCase):
         self.assertIn("- ${GRUMPYLAB_CONFIG_HOST_DIR:-../../../../}:/workspace/config", compose)
         self.assertIn("- ../../../../:/workspace/grumpyLab", compose)
 
+    def test_compose_stores_no_env_values_in_the_container(self):
+        """No .env value goes into the container's configuration (docs/technical-specification.md)."""
+        import yaml
+
+        compose = yaml.safe_load((ROOT / "services/containers/bootstrap/podman-compose/compose.yaml").read_text())
+        keys = {line.split("=", 1)[0] for line in (ROOT / ".env.example").read_text().splitlines()
+                if "=" in line and not line.lstrip().startswith("#")}
+        self.assertIn("CLOUDFLARE_TOKEN", keys)  # the example is read
+        for name, service in compose["services"].items():
+            with self.subTest(service=name):
+                self.assertNotIn("env_file", service)
+                self.assertFalse(set(service.get("environment") or {}) & keys)
+
 
 # The VM's clock, as an offset from the Mac's in a file; a step sets it to 0 when it works.
 CLOCK_PODMAN = """#!/usr/bin/env bash
