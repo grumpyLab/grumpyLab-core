@@ -273,7 +273,7 @@ else
 export GRUMPYLAB_ENV_ALL := 1
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -363,6 +363,7 @@ help:
 	@echo "  make bws-push-force"
 	@echo "  make bws-push BWS_PROMPT=KEY   (store one cataloged secret, typed in at a hidden prompt)"
 	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...'   (operator .env changes; see scripts/env-set --help)"
+	@echo "  make secrets-check   (the operator's, in a terminal: where each declared secret comes from, names only)"
 	@echo "  make dns-install"
 	@echo "  make config-validate"
 	@echo "  make dns-validate"
@@ -983,6 +984,12 @@ bws-push-force: venv
 env-set: venv
 	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...' (see scripts/env-set --help)" >&2; exit 1; }
 	$(PYTHON) scripts/env-set --env-file "$(GRUMPYLAB_ENV_FILE)" $(ENV_SET_ARGS)
+
+# The operator's, in a terminal: where each declared secret would come from, without
+# any value; Secrets Manager is only asked which keys exist (core#118). It refuses
+# without a terminal, so agents don't run it: it reads .env.
+secrets-check: venv
+	@GRUMPYLAB_ENV_FILE="$(GRUMPYLAB_ENV_FILE)" $(PYTHON) scripts/secrets_check.py
 
 dns-install: venv
 	@echo "Python dependencies ready ($(PYTHON))"
