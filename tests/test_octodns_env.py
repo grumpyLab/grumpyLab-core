@@ -31,7 +31,6 @@ class OctodnsEnvironmentTests(unittest.TestCase):
             tool = root / "octodns-sync"
             tool.write_text(
                 "#!/bin/bash\n"
-                '[[ "${CLOUDFLARE_EMAIL-unset}" == "$EXPECTED_EMAIL" ]] || exit 1\n'
                 '[[ "${CLOUDFLARE_TOKEN-unset}" == "$EXPECTED_TOKEN" ]] || exit 1\n'
                 + extra
             )
@@ -40,8 +39,7 @@ class OctodnsEnvironmentTests(unittest.TestCase):
                 "PATH": f"{root}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 "GRUMPYLAB_CONFIG_DIR": os.environ["GRUMPYLAB_CONFIG_DIR"],
                 "TMPDIR": os.environ.get("TMPDIR", str(root)),
-                "EXPECTED_EMAIL": expected[0],
-                "EXPECTED_TOKEN": expected[1],
+                "EXPECTED_TOKEN": expected,
                 # The fake tool on PATH, never the checkout's .venv, which may or may not exist.
                 "GRUMPYLAB_TOOLBOX": "1",
                 **inherited,
@@ -56,24 +54,23 @@ class OctodnsEnvironmentTests(unittest.TestCase):
 
     def test_injected_values_survive_empty_and_placeholder_env_entries(self):
         result = self.run_wrapper(
-            "CLOUDFLARE_EMAIL=\nCLOUDFLARE_TOKEN=replace-me\n",
-            {"CLOUDFLARE_EMAIL": "injected-email", "CLOUDFLARE_TOKEN": "injected-token"},
-            ("injected-email", "injected-token"),
+            "CLOUDFLARE_TOKEN=replace-me\n",
+            {"CLOUDFLARE_TOKEN": "injected-token"},
+            "injected-token",
         )
         self.assertEqual(result.returncode, 0)
 
     def test_file_values_are_used_when_not_inherited(self):
         result = self.run_wrapper(
-            "CLOUDFLARE_EMAIL=local-email\nCLOUDFLARE_TOKEN=local-token\nOTHER_SERVICE_TOKEN=other\n",
+            "CLOUDFLARE_TOKEN=local-token\nOTHER_SERVICE_TOKEN=other\n",
             {},
-            ("local-email", "local-token"),
+            "local-token",
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_a_placeholder_is_fetched_and_stops_without_the_read_token(self):
-        # The wrapper declares the Cloudflare pair itself, as the dns-* targets do.
-        result = self.run_wrapper("CLOUDFLARE_EMAIL=local-email\nCLOUDFLARE_TOKEN=replace-me\n", {},
-                                  ("local-email", "unset"))
+        # The wrapper declares the Cloudflare token itself, as the dns-* targets do.
+        result = self.run_wrapper("CLOUDFLARE_TOKEN=replace-me\n", {}, "unset")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CLOUDFLARE_TOKEN", result.stderr.decode())
 
@@ -82,17 +79,23 @@ class OctodnsEnvironmentTests(unittest.TestCase):
         for inherited in ({"GRUMPYLAB_SECRETS": "OTHER_SERVICE_TOKEN"}, {"GRUMPYLAB_ENV_ALL": "1"}):
             with self.subTest(inherited=inherited):
                 result = self.run_wrapper(
-                    "CLOUDFLARE_EMAIL=local-email\nCLOUDFLARE_TOKEN=local-token\nOTHER_SERVICE_TOKEN=other\n",
-                    inherited, ("local-email", "local-token"), extra=tool)
+                    "CLOUDFLARE_TOKEN=local-token\nOTHER_SERVICE_TOKEN=other\n",
+                    inherited, "local-token", extra=tool)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_file_values_are_literal_and_not_executed(self):
         result = self.run_wrapper(
-            "CLOUDFLARE_EMAIL='email with spaces'\n"
             "CLOUDFLARE_TOKEN='file-$(bad)-$value'\n",
             {},
-            ("email with spaces", "file-$(bad)-$value"),
+            "file-$(bad)-$value",
         )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_an_account_email_in_the_file_no_longer_reaches_octodns(self):
+        # A scoped token goes alone: with an email the provider would send it as the global key.
+        tool = "[[ \"${CLOUDFLARE_EMAIL-unset}\" == unset ]] || exit 1\n"
+        result = self.run_wrapper("CLOUDFLARE_EMAIL=someone@example.test\nCLOUDFLARE_TOKEN=local-token\n", {},
+                                  "local-token", extra=tool)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
 
