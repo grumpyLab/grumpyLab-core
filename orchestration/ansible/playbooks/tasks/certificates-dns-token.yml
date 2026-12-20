@@ -10,8 +10,9 @@
 # every task that holds it has no_log, and no command line carries it.
 #
 # Production refuses a run without it; a preview (check mode) needs none, and
-# reports whether the file is there. A sandbox guest gets a fixed fake value
-# through the same path: nothing is requested there (certificates-settings.yml).
+# reports whether the file is there. A sandbox guest always gets a fixed fake
+# value through the same path, whatever the environment holds: nothing is
+# requested there (certificates-settings.yml).
 - name: Name the token's line in the credentials file
   when: cert_get_put_dns_credentials_file | default('') | length > 0
   ansible.builtin.set_fact:
@@ -26,9 +27,10 @@
   when: cert_get_put_dns_credentials_file | default('') | length > 0
   vars:
     certificates_sandbox: "{{ sandbox_guest | default(false) | bool }}"
+    # A Tier 2 guest never gets a real token, even one in the caller's environment.
     certificates_dns_token: >-
-      {{ lookup('ansible.builtin.env', 'CERT_GET_PUT_DNS_TOKEN')
-         | default('sandbox-fake-token-not-a-credential' if certificates_sandbox else '', true) }}
+      {{ 'sandbox-fake-token-not-a-credential' if certificates_sandbox
+         else lookup('ansible.builtin.env', 'CERT_GET_PUT_DNS_TOKEN') }}
   block:
     - name: Require a known line for the plugin
       ansible.builtin.assert:

@@ -246,6 +246,13 @@ class DnsTokenTests(unittest.TestCase):
         self.assertEqual(code, 0, shown)
         self.assertEqual(self.file.read_text(), "dns_cloudflare_api_token = sandbox-fake-token-not-a-credential\n")
 
+    def test_a_sandbox_guest_never_gets_a_token_from_the_environment(self):
+        code, shown = self.run_play(token=self.TOKEN, sandbox=True)
+        self.assertEqual(code, 0, shown)
+        self.assertEqual(self.file.read_text(), "dns_cloudflare_api_token = sandbox-fake-token-not-a-credential\n")
+        self.assertNotIn(self.TOKEN, self.file.read_text())
+        self.assertNotIn(self.TOKEN, shown)
+
     def test_an_unknown_plugin_needs_its_line_named(self):
         code, shown = self.run_play(token=self.TOKEN, plugin="dns-route53")
         self.assertNotEqual(code, 0)
