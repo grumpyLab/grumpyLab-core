@@ -2207,14 +2207,21 @@ def _own_tree(path, checkouts):
     """True for an own checkout or a worktree directly under one, read from the command's directory.
 
     The `cd`, `make -C` and toolbox path of an offline check must name one of these,
-    so that the Makefile and toolbox that run are the session's own code."""
+    so that the Makefile and toolbox that run are the session's own code. The path
+    must be plain text that the shell passes on unchanged, and a folder that exists:
+    a substitution, a variable, a glob or a `~` could make the shell run elsewhere."""
+    if not OFFLINE_CHECK_PLAIN_PATH.fullmatch(path):
+        return False
     path = os.path.join(_run.directories[0] or os.getcwd(), path)
-    return os.path.realpath(path) in checkouts or _own_worktree(path, checkouts)
+    return os.path.isdir(path) and (os.path.realpath(path) in checkouts or _own_worktree(path, checkouts))
 
 
 # What may surround an offline check: a leading `cd OWN &&`, and a trailing
 # `2>&1` and output filter that only shorten what is shown (grumpyLab-core#195).
-OFFLINE_CHECK_CD = re.compile(r"\Acd\s+(\S+)\s*&&\s*")
+# A path the shell leaves as it is: no quoting, substitution, variable, glob,
+# brace, `~`, comment or history character.
+OFFLINE_CHECK_PLAIN_PATH = re.compile(r"[^\s;&|<>`$()\\'\"*?\[\]{}~#!]+")
+OFFLINE_CHECK_CD = re.compile(r"\Acd\s+([^\s;&|<>`$()\\'\"*?\[\]{}~#!]+)\s*&&\s*")
 OFFLINE_CHECK_FILTER = re.compile(r"(?:\s+2>&1)?(?:\s*\|\s*(?:tail|head)\s+(?:-n\s*)?-?\d+)?\s*\Z")
 
 

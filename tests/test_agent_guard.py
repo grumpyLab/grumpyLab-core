@@ -1389,6 +1389,21 @@ class OfflineCheckShapeTests(unittest.TestCase):
                 f"cd {self.folder}/linked && {check}",                         # a link out
                 f"cd {self.config}/sub && {check}",                            # inside a checkout, not one
                 f"cd {self.core} && cd /tmp && {check}",
+                f"cd {self.core}/.claude/worktrees/$(id) && {check}",          # a substitution in the path
+                f"cd {self.core}/.claude/worktrees/`id` && {check}",
+                f"cd $HOME/{self.core.name} && {check}",                       # a variable
+                f"cd {self.core}/.claude/worktrees/$HOME && {check}",
+                f"cd {self.core}/.claude/worktrees/* && {check}",              # a glob where a worktree goes
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core}/.claude/worktrees/* config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C '{self.core}/.claude/worktrees/$(id)' config-check",
+                f"cd \"{self.core}\" && {check}",                               # quoted
+                f"cd {self.core}/.claude/worktrees/missing && {check}",        # not a folder that exists
+                f"cd {self.folder}/c* && {check}",                             # a glob
+                f"cd ~/{self.core.name} && {check}",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core}/.claude/worktrees/missing config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.folder}/c* config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C ~/{self.core.name} config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.folder}/c*/scripts/toolbox make config-check",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.theirs}/scripts/toolbox make config-check",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} /tmp/scripts/toolbox make config-check",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.theirs} config-check",
