@@ -13,7 +13,7 @@ It refuses a directory server or an agent host, by inventory group (`ldap_client
 | `ldap_client_uris` | `[]` | The directory's `ldaps://` URIs, in order |
 | `ldap_client_base_dn` | `""` | The directory's base; people under `ou=People`, groups under `ou=Groups` |
 | `ldap_client_bind_dn` | `""` | The shared bind account, inside the base |
-| `ldap_client_bind_password` | `""` | Its password; written only into `/etc/sssd/sssd.conf` (`0600`, root) |
+| `ldap_client_bind_password` | `""` | Its password; written only into `/etc/sssd/sssd.conf` (`0640`, root:root) |
 | `ldap_client_ca_file` | the system's CAs | What the server's certificate must chain to |
 | `ldap_client_admin_group` | `""` | The directory group whose members get sudo; empty for nobody |
 | `ldap_client_min_id`, `ldap_client_max_id` | `65536`, `99999` | The only IDs taken from the directory |

@@ -27,9 +27,13 @@
     ldap_client_needs_password: false
     # Logs in through PAM's login service; the password comes on standard input.
     ldap_client_login_check: |
-      import sys, pam
-      user = sys.argv[1]
-      print("accepted" if pam.pam().authenticate(user, sys.stdin.read(), service="login") else "refused")
+      import sys, pamela
+      try:
+          pamela.authenticate(sys.argv[1], sys.stdin.read(), service="login")
+      except pamela.PAMError:
+          print("refused")
+      else:
+          print("accepted")
   tasks:
     - name: Load the directory client settings
       ansible.builtin.import_tasks: tasks/ldap-client-settings.yml
@@ -54,8 +58,9 @@
         that:
           - ldap_client_conf.stat.exists
           - ldap_client_conf.stat.pw_name == 'root'
-          - ldap_client_conf.stat.mode == '0600'
-        fail_msg: /etc/sssd/sssd.conf holds the bind password and must be root's, mode 0600.
+          - ldap_client_conf.stat.gr_name == 'root'
+          - ldap_client_conf.stat.mode in ['0600', '0640']
+        fail_msg: /etc/sssd/sssd.conf holds the bind password and must be root:root, mode 0600 or 0640 (sssd adds g+r).
 
     - name: Read how sssd checks the server
       ansible.builtin.command: grep -E '^(ldap_tls_reqcert|ldap_uri|ldap_id_use_start_tls) ' /etc/sssd/sssd.conf
@@ -117,7 +122,7 @@
       block:
         - name: Install PAM's Python binding for the login checks
           ansible.builtin.apt:
-            name: python3-pam
+            name: python3-pamela
             state: present
             update_cache: true
             cache_valid_time: 3600
@@ -143,6 +148,7 @@
           register: ldap_client_logins
           changed_when: false
           failed_when: ldap_client_logins.stdout != item.expect
+          no_log: true  # the item holds the throwaway bind password
           loop:
             - {password: "{{ ldap_client_bind_password }}", expect: accepted}
             - {password: not-the-password, expect: refused}
