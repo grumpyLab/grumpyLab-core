@@ -134,11 +134,14 @@ The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put
 - **The list and its settings** are in the configuration's `metadata/config/private/certificates.yaml`: the collection's variables, `cert_get_put_certificates` among them. Every target in the list **MUST** be a host or group of the inventory; the playbooks refuse any other name.
 - **The collection follows `main`** unless the configuration pins it in `metadata/config/private/certificates-collection.yaml` (the core's [`requirements.yml`](../orchestration/ansible/requirements.yml) is the default). `make certificates-collection` installs it again before every run, and the checks need it, because the playbooks import the collection's own.
 - **The Make targets:** `certificates-get` and `certificates-put` take `CERTIFICATES_ONLY=<name>` and `ANSIBLE_CHECK=1`; `certificates-check` only reads. The timer only fetches: a renewed certificate reaches a service at the next `certificates-put`.
-- **In the sandbox** (`make sandbox-converge` with `certificates-get.yml`, after `converge-podman-host.yml`), a guest gets the get host's set-up and requests nothing: an empty list outside check mode, a stand-in credentials file and a timer that never fires. In check mode the configuration's real list is checked, its targets pointed at the guest, because a sandbox run's inventory holds only the guest. No test reaches the CA or the DNS provider.
+- **In the sandbox** (`make sandbox-converge` with `certificates-get.yml`, after `converge-podman-host.yml`), a guest gets the get host's set-up and requests nothing: an empty list outside check mode, a fixed fake token written by the same task as in production, and a timer that never fires. In check mode the configuration's real list is checked, its targets pointed at the guest, because a sandbox run's inventory holds only the guest. No test reaches the CA or the DNS provider.
 
 **Renewal and its time.** A certificate is renewed when fewer than `renew_before_days` (45) are left, and a service's validation fails when fewer than 30 are left. A renewal that fails once is not urgent: the old certificate stays in use, and the next run tries again.
 
-- **The provider's token:** the DNS challenge needs a Cloudflare token with *Zone: DNS: Edit* on the zone of each name in the certificate. The `get` job reads it from its credentials file on the get host, not from `.env`, so a replaced token **MUST** be updated in both places: `CLOUDFLARE_TOKEN` in Secrets Manager and the get host's file. Storing a token is the operator's.
+- **The provider's token:** the DNS challenge needs a scoped Cloudflare API token with *Zone: DNS: Edit* on the zone of each name in the certificate, never the global API key. It is `CERT_GET_PUT_DNS_TOKEN`, from the secrets manager or `.env` like every secret ([disposable hosts](./architecture-specification.md#disposable-hosts)), and not `CLOUDFLARE_TOKEN`, which stays octoDNS's.
+  - The get host's converge places it in the host's credentials file (`cert_get_put_dns_credentials_file` in `certificates.yaml`, root's, mode `0600`), and `make certificates-get` places it again as its first step, before the `get` job runs. The timer reads the same file. So a rebuilt get host renews with no hand step. The token **MUST NOT** be placed on the host by hand.
+  - An empty value, or one that looks like a global key, stops the run. A preview (`ANSIBLE_CHECK=1`) needs no token and writes nothing.
+  - A replaced token is stored in the secrets manager, then reaches the host with the next `make certificates-get`. Creating and storing a token is the operator's.
 - **A key that may have been read by someone** is replaced, not renewed.
 - **Renewing by hand** (`get` for one certificate) changes live DNS records, through the challenge, and counts against the CA's rate limits: Tier 3. So does the first `make certificates-get`, which also sets up the get host. `make certificates-put` restarts services: Tier 3. Both with `ANSIBLE_CHECK=1`, and `certificates-check`, only read.
 - **Restart order.** A service reads its certificate when it starts or reloads, so a new certificate means a restart. The order keeps one copy of each service answering:
@@ -188,6 +191,8 @@ The rules for Secrets Manager, secret sourcing and changes to the root `.env` ar
 ### Configuration management
 
 Configuration management means making a node or reusable node role converge to a desired state.
+
+Every VM and container it converges **MUST** be [disposable](./architecture-specification.md#disposable-hosts): a converge from the repositories and the configuration rebuilds it with no hand step, and writes each secret it needs from the secrets manager or `.env`.
 
 Typical home in this repo:
 
@@ -548,7 +553,7 @@ The Tier 2 sandbox is a nested Proxmox VE host (ADR-008), configured in the conf
 - inside the nested host, the `agent@pve` token **MAY** manage VMs, templates, storage, and networks but **MUST NOT** hold user, realm, or node system rights
 - every sandbox guest **MUST** carry an expiry tag within the configured maximum TTL and stay within the configured VMID range and quotas; `sandbox gc` destroys guests whose expiry has passed or is missing
 
-<a id="sandbox-host-rules"></a>The sandbox host itself is disposable, with a maximum lifetime before it is rebuilt. The numbers are in `outer.lifetime` and `outer.idle`:
+<a id="sandbox-host-rules"></a>The sandbox host itself is [disposable](./architecture-specification.md#disposable-hosts), with a maximum lifetime before it is rebuilt. The numbers are in `outer.lifetime` and `outer.idle`:
 
 | Rule | Check |
 |---|---|

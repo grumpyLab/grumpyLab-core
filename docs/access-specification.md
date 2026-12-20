@@ -353,6 +353,7 @@ How to grant, renew and revoke it is in the [`agent_access` README](../orchestra
 ### Reissuable secrets
 
 - **Recreated, not stored.** Where the issuer makes a new secret at no cost and the old one can be revoked (GitHub App keys, API tokens, the agents' SSH keys, machine tokens), the secret **MUST** exist only where it is used. A lost one **MUST** be replaced, never restored: each stored copy would only be one more place to leak from. A workstation's machine token for the secrets manager that reads every secret, as with a single project, would also hand any such copy to every session there.
+  - One exception: a reissuable secret that a [disposable host](./architecture-specification.md#disposable-hosts) needs to be rebuilt without a hand step, such as the certificates' DNS token (`CERT_GET_PUT_DNS_TOKEN`), **MUST** be stored in the secrets manager, scoped as narrowly as the issuer allows. It is still replaced, never restored, when it may have leaked.
 - **Stored.** Secrets that can't be reissued **MUST** be kept in the secrets manager and in the installation's offline copy: root passwords of physical devices, recovery codes, encryption keys of backups, and a CA's private key.
 
 ### Leakage prevention
@@ -390,6 +391,7 @@ Secrets Manager push and retrieval helpers use a project ID and a key catalog. T
 
 Secret sourcing:
 
+- A secret reaches a VM or container only through its converge or deployment, from the secrets manager or `.env`, never by hand ([disposable hosts](./architecture-specification.md#disposable-hosts)).
 - Secret sources **MUST** be platform-agnostic: each source works on every host that runs the tooling (operator workstations, the jump hosts, and scheduled contexts), supports unattended refresh, and does not depend on an OS-specific credential store.
 - Any change to how a secret is sourced or injected **MUST** be an operator decision recorded in the installation's decision records before it is implemented. The record **MUST** argue from concrete deltas: which secrets and hosts change, what each host can then read or write, and what risk is added or removed. Agents **MUST NOT** change sourcing or injection on their own initiative.
 
@@ -432,6 +434,7 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 |---|---|---|---|
 | Bitwarden machine token | `BWS_ACCESS_TOKEN` | Not in Bitwarden | Revoke at once if `.env` may be exposed |
 | Cloudflare DNS credentials | `CLOUDFLARE_TOKEN` (a scoped API token, no account email) | — | — |
+| Certificates' DNS token | `CERT_GET_PUT_DNS_TOKEN` | Also in the get host's credentials file, placed there by the get host's converge and again by `make certificates-get` as its first step, never by hand | Store the new token, then `make certificates-get` ([certificates](./technical-specification.md#certificates)) |
 | Internal DNS update key | `INTERNAL_DNS_KEY_SECRET` | Also on the primary DNS server, readable by root and `named` | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
 | OPNsense API credentials | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | — | — |
 | Ansible key | `ANSIBLE_PRIVATE_KEY_B64` | Also a key file under `secrets/runtime/`; the public half is on every VM that Terraform builds | — |
