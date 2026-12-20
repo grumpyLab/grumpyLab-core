@@ -13,7 +13,10 @@ it uses depends on the checkout (checkout_paths.own_configuration):
   error, never a reason to check less.
 - In a core alone, the general rules for everyone who opens a pull request:
   the names in metadata/naming/ai-names.yaml, in branch names and commit
-  messages. Authors aren't checked.
+  messages. Authors aren't checked. The core is public, so a branch name or a
+  commit message there also may not name or link a private repository's ticket
+  (`<repo>-private#N`, `.../<repo>-private/issues/N`): the private ticket links
+  to the pull request instead (docs/ai-pdlc-specification.md#where-a-ticket-lives).
 
 An installation may list retired addresses with the last day they count
 (identities.retired, {person, until}), so that branches made before a change of
@@ -45,6 +48,8 @@ GENERAL = "metadata/naming/ai-names.yaml"  # the core's own list, for a core alo
 MAIN = "origin/main"
 PERSON = re.compile(r"[^<>\s][^<>]* <[^<>@\s]+@[^<>@\s]+>")
 TOKEN_ENDS = re.compile(r"[\s`'\"(),;<>\[\]]+")
+# A private repository's ticket or pull request, by reference or by link.
+PRIVATE_TICKET = re.compile(r"[\w.-]*-private(?:#\d+|/(?:issues|pull)/\d+)", re.I)
 
 
 class IdentityError(Exception):
@@ -67,6 +72,7 @@ class Rules:
     tool_files: frozenset[str]
     source: str = SETTINGS
     retired: dict[str, date] = field(default_factory=dict)  # person -> the last day they count
+    public: bool = False  # a public repository: no private ticket may be named
 
     def listed(self, person: str, today: date) -> bool:
         return person in self.people or today <= self.retired.get(person, date.min)
@@ -145,7 +151,12 @@ def build_general_rules(doc) -> Rules:
     if not isinstance(doc, dict):
         raise IdentityError(f"{GENERAL} holds no settings")
     return Rules(people=None, merge_committers=frozenset(), names=_names(doc),
-                 tool_files=frozenset(_texts(doc, "tool_files")), source=GENERAL)
+                 tool_files=frozenset(_texts(doc, "tool_files")), source=GENERAL, public=True)
+
+
+def private_tickets(rules: Rules, text: str) -> list[str]:
+    """The private tickets a text names, where the repository is public."""
+    return sorted({match.group(0) for match in PRIVATE_TICKET.finditer(text)}) if rules.public else []
 
 
 def load_rules(file: Path | None = None) -> Rules:
@@ -215,10 +226,15 @@ def problems(branch: str, commits: list[Commit], rules: Rules, today: date | Non
     result = []
     if names := rules.found(branch):
         result.append(f"branch {branch!r} names {', '.join(names)}")
+    if tickets := private_tickets(rules, branch):
+        result.append(f"branch {branch!r} names a private ticket: {', '.join(tickets)}")
     for commit in commits:
         short = commit.sha[:8]
         if names := rules.found_in_message(commit.message):
             result.append(f"commit {short}: the message names {', '.join(names)}")
+        if tickets := private_tickets(rules, commit.message):
+            result.append(f"commit {short}: the message names a private ticket: {', '.join(tickets)}"
+                          " (say the work in role words; the private ticket links to the pull request)")
         if rules.people is None:
             continue  # the general rules: anyone may author a commit
         if not rules.listed(commit.author, today):
@@ -235,7 +251,7 @@ def _retired_note(rules: Rules, person: str) -> str:
 
 def which(rules: Rules) -> str:
     if rules.people is None:
-        return f"general rules, {rules.source}: names only"
+        return f"general rules, {rules.source}: names, and no private tickets"
     return f"this installation's list, {rules.source}: names and people"
 
 
