@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Git bundles of the repositories a rebuild needs, and the check that they are whole.
+
+  recovery-bundles create DIR     the configuration, the core and the certificates
+                                  collection, as last fetched, into DIR
+  recovery-bundles check DIR      the checksums, each bundle, and that the core in
+                                  it holds the configuration's core.ref
+
+Recovery copies (docs/bootstrap-order.md#recovery-copies): a rebuild without GitHub
+starts from these. `create` bundles `origin/main` of the configuration and the core as
+last fetched (fetch both on the host first: the toolbox has no GitHub login), and
+clones the collection from the URL in the requirements file in effect (the
+configuration's certificates-collection.yaml, else the core's requirements.yml),
+at the version given there. DIR must be outside every checkout, or a folder that Git
+ignores there, such as the core's recovery-bundles/ (the default of `make
+recovery-bundles`): the configuration's bundle holds the installation's private
+facts. The files are the owner's only (mode 0600, the folder 0700). MANIFEST lists
+each bundle's ref and commit, and SHA256SUMS their checksums. Storing DIR offline is the operator's.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+CORE_REF = "core.ref"
+REQUIREMENTS = "metadata/config/private/certificates-collection.yaml"  # the configuration's; else the core's
+CORE_REQUIREMENTS = "orchestration/ansible/requirements.yml"
+COLLECTION = "grumpyLab-ansible-cert_get_put"
+
+
+class BundleError(Exception):
+    pass
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise BundleError(f"git {' '.join(args)}: {done.stderr.strip() or done.stdout.strip()}")
+    return done.stdout.strip()
+
+
+def toplevel(path: Path) -> Path | None:
+    done = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path, capture_output=True, text=True)
+    return Path(done.stdout.strip()).resolve() if done.returncode == 0 else None
+
+
+def show(repo: Path, commit: str, path: str) -> str | None:
+    """The file at path in commit, or None if the commit has none."""
+    done = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=repo, capture_output=True, text=True)
+    return done.stdout if done.returncode == 0 else None
+
+
+def collection_source(core: Path, core_commit: str, config: Path, config_commit: str) -> tuple[str, str]:
+    """(URL, version) of the certificates collection, as certificates-collection installs it."""
+    path, text = REQUIREMENTS, show(config, config_commit, REQUIREMENTS)
+    if text is None:
+        path, text = CORE_REQUIREMENTS, show(core, core_commit, CORE_REQUIREMENTS) or ""
+    for entry in (yaml.safe_load(text) or {}).get("collections") or []:
+        if isinstance(entry, dict) and entry.get("type") == "git" and COLLECTION in str(entry.get("name")):
+            return str(entry["name"]), str(entry.get("version") or "main")
+    raise BundleError(f"{path}: no git entry for {COLLECTION}")
+
+
+def ignored(checkout: Path, path: Path) -> bool:
+    probe = path / "probe.bundle"
+    return subprocess.run(["git", "check-ignore", "--quiet", "--no-index", str(probe)], cwd=checkout,
+                          capture_output=True).returncode == 0
+
+
+def private_dir(path: Path) -> Path:
+    path = path.resolve()
+    existing = next(p for p in (path, *path.parents) if p.is_dir())
+    checkout = toplevel(existing)
+    if checkout is not None and not ignored(checkout, path):
+        raise BundleError(f"{path} is inside the checkout {checkout} and not ignored by Git: "
+                          "write the bundles outside every repository, or into its ignored recovery-bundles/")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if any(path.iterdir()):
+        raise BundleError(f"{path} is not empty: give an empty or a new folder")
+    os.chmod(path, 0o700)
+    return path
+
+
+def bundle(repo: Path, ref: str, out: Path) -> str:
+    """Bundle ref of repo, with its history, as the branch main; returns the commit.
+
+    Through a throwaway bare repository, so that the checkout gains no ref and a
+    clone of the bundle checks out main."""
+    commit = git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=repo)
+    with tempfile.TemporaryDirectory() as tmp:
+        git("init", "--quiet", "--bare", tmp)
+        git("fetch", "--quiet", str(repo.resolve()), f"{commit}:refs/heads/main", cwd=Path(tmp))
+        git("symbolic-ref", "HEAD", "refs/heads/main", cwd=Path(tmp))
+        git("bundle", "create", "--quiet", str(out), "HEAD", "main", cwd=Path(tmp))
+    os.chmod(out, 0o600)
+    return commit
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def create(core: Path, config: Path, out: Path, *, ref: str = "origin/main") -> list[str]:
+    out = private_dir(out)
+    config_name, core_name = "config", "core"
+    rows = [(config_name, bundle(config, ref, out / f"{config_name}.bundle"))]
+    # The core's main, which holds core.ref: the rebuild checks it out at that commit.
+    rows.append((core_name, bundle(core, ref, out / f"{core_name}.bundle")))
+    core_ref = (show(config, rows[0][1], CORE_REF) or "").strip()
+    if not core_ref:
+        raise BundleError(f"the configuration's {ref} has no {CORE_REF}")
+    try:
+        git("merge-base", "--is-ancestor", core_ref, rows[-1][1], cwd=core)
+    except BundleError:
+        raise BundleError(f"core.ref {core_ref} is not in the core's main ({rows[-1][1]})") from None
+    url, version = collection_source(core, core_ref, config, rows[0][1])
+    lines = [f"core.ref {core_ref}"]
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = Path(tmp) / COLLECTION
+        git("clone", "--quiet", "--bare", url, str(clone))
+        rows.append((COLLECTION, bundle(clone, version, out / f"{COLLECTION}.bundle")))
+    for name, commit in rows:
+        lines.append(f"{name} main {commit}")
+    lines.append(f"{COLLECTION} source {url} {version}")
+    (out / "MANIFEST").write_text("\n".join(lines) + "\n")
+    sums = [f"{sha256(out / f'{name}.bundle')}  {name}.bundle" for name, _ in rows]
+    (out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    for name in ("MANIFEST", "SHA256SUMS"):
+        os.chmod(out / name, 0o600)
+    return lines
+
+
+def check(out: Path) -> list[str]:
+    """Problems with the bundles in out; empty when they are whole."""
+    problems = []
+    manifest = (out / "MANIFEST").read_text().split("\n")
+    core_ref = next(line.split()[1] for line in manifest if line.startswith("core.ref "))
+    commits = {line.split()[0]: line.split()[2] for line in manifest if len(line.split()) == 3 and line.split()[1] == "main"}
+    for line in (out / "SHA256SUMS").read_text().splitlines():
+        digest, name = line.split("  ", 1)
+        if sha256(out / name) != digest:
+            problems.append(f"{name}: checksum differs from SHA256SUMS")
+    with tempfile.TemporaryDirectory() as tmp:
+        git("init", "--quiet", str(Path(tmp) / ".verify"))  # git bundle verify needs a repository
+        for name, commit in commits.items():
+            clone = Path(tmp) / name
+            try:
+                git("bundle", "verify", "--quiet", str(out / f"{name}.bundle"), cwd=Path(tmp) / ".verify")
+                git("clone", "--quiet", str(out / f"{name}.bundle"), str(clone))
+                if git("rev-parse", "HEAD", cwd=clone) != commit:
+                    problems.append(f"{name}: the bundle's main is not {commit} (MANIFEST)")
+            except BundleError as exc:
+                problems.append(f"{name}: {exc}")
+                continue
+            if (clone / CORE_REF).is_file() and (clone / CORE_REF).read_text().strip() != core_ref:
+                problems.append(f"{name}: core.ref differs from MANIFEST")
+        core = next((Path(tmp) / n for n in commits if (Path(tmp) / n / CORE_REQUIREMENTS).is_file()), None)
+        if core is None:
+            problems.append("no bundle holds the core")
+        else:
+            try:
+                git("cat-file", "-e", f"{core_ref}^{{commit}}", cwd=core)
+            except BundleError:
+                problems.append(f"the core's bundle lacks core.ref {core_ref}")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=("create", "check"))
+    parser.add_argument("dir", type=Path)
+    args = parser.parse_args(argv)
+    core = Path(__file__).resolve().parents[1]
+    config = Path(os.environ.get("GRUMPYLAB_CONFIG_DIR") or core).resolve()
+    try:
+        if args.command == "create":
+            for line in create(core, config, args.dir):
+                print(line)
+            print(f"Bundles written to {args.dir.resolve()}. Check them with: make recovery-bundles-check BUNDLE_DIR=...")
+            return 0
+        problems = check(args.dir.resolve())
+    except (BundleError, OSError, StopIteration) as exc:
+        print(f"recovery-bundles: {exc}", file=sys.stderr)
+        return 1
+    for problem in problems:
+        print(f"recovery-bundles: {problem}", file=sys.stderr)
+    if not problems:
+        print("The bundles are whole: checksums, each bundle's main, and core.ref in the core's bundle.")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

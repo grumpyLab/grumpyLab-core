@@ -3,7 +3,7 @@
 **Kind:** specification (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/bootstrap-order.md`  
-**Last updated:** 2026-12-14<br>
+**Last updated:** 2026-12-20
 **Audience:** Operators, maintainers, agents  
 **Scope:** Platform dependency layers and the ordered paths through them: build from scratch, failure recovery, and AI-PDLC enablement
 
@@ -144,7 +144,7 @@ Recovery needs, before it is needed: break-glass direct management access to eve
 |---|---|---|
 | The private configuration, with `core.ref` | GitHub | The workstation's clone, then a Git bundle |
 | The core, at that commit | GitHub | The workstation's clone, then a Git bundle |
-| Shareable components at their pinned versions | GitHub | Git bundles |
+| Shareable components at their pinned versions | GitHub | Git bundles; today the certificates collection |
 | Toolbox image | Built from the core | The image already on the workstation; building it needs the internet |
 | Terraform providers | Terraform's registry | The copy in the configuration's checkout |
 | Secrets needed to reach Secrets Manager | Bitwarden | An offline copy |
@@ -154,3 +154,15 @@ Recovery needs, before it is needed: break-glass direct management access to eve
 | Cloud images and packages | Vendors | A local mirror, if a rebuild must work without the internet |
 
 The example configuration needs no copy: a rebuild doesn't use it.
+
+`make recovery-bundles BUNDLE_DIR=<folder>` writes the three bundles, with a `MANIFEST` of their commits and `SHA256SUMS`, and `make recovery-bundles-check` checks them. Both run from the toolbox, which has no GitHub login: first fetch `main` of both clones on the host (`git -C <clone> fetch origin main`). The bundles hold `origin/main` of the two clones, and the collection at the version that the configuration's or else the core's requirements file pins at those commits. The folder **MUST** be new or empty, and outside every checkout or ignored by Git (the default, `recovery-bundles/` in the core, is). It holds the configuration, so it is kept like the configuration and never published. Moving it to offline media is the operator's. To start from the bundles instead of GitHub:
+
+```bash
+git clone <folder>/config.bundle <configuration>
+git clone <folder>/core.bundle <core>
+git -C <core> checkout "$(cat <configuration>/core.ref)"
+git clone --bare <folder>/grumpyLab-ansible-cert_get_put.bundle <collection>.git
+make -C <core> CERTIFICATES_REQUIREMENTS=<file> certificates-collection
+```
+
+`<collection>.git` and `<file>` go in a folder that Git ignores inside the core's checkout (such as `recovery-bundles/`), so that the toolbox sees them. `<file>` is a requirements file that names `git+file://<collection>.git`, with its path as the toolbox sees it, at version `main`. Git can't clone a bundle through a `file://` URL, hence the bare clone.
