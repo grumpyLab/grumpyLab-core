@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-20
 
 Do not store plaintext credentials in this repository.
 
@@ -177,6 +177,13 @@ Make targets and the Proxmox tools fetch a secret when they need it, so `.env` c
 - **`scripts/octodns`** declares its own secrets, whoever calls it: `CLOUDFLARE_EMAIL` and `CLOUDFLARE_TOKEN`, fetched when missing as for the `dns-*` targets, and `INTERNAL_DNS_KEY_SECRET*`, taken from `.env` only.
 
 The code is [`scripts/secrets_runtime.py`](../scripts/secrets_runtime.py). A new target that needs a secret declares it in the `Makefile`, and a test checks every declared name against the catalog.
+
+**Checking that `.env` needs only settings and the read token** (core#118): `make secrets-check`, the operator's, in a terminal. For every key a target declares, it prints the first source that holds it, in the order above (environment, `.env`, the fetched set, Secrets Manager), and the targets that declare it. It then lists the names in `.env` that are neither settings nor the read token.
+- It never prints a value, a length or a hash.
+- It asks Secrets Manager only which keys exist, from the list of secrets, which holds no values.
+- The proof holds when it ends with "every declared secret resolves without .env": then no key comes from `.env`, none is missing, and no other name is left in the file.
+- Without a terminal, as when an agent runs it, it refuses and reads nothing, because it reads `.env`.
+- The code is [`scripts/secrets_check.py`](../scripts/secrets_check.py).
 
 ### Lookup mapping
 
