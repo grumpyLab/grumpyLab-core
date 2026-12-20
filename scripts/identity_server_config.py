@@ -25,6 +25,7 @@ LDAPS_URI = re.compile(r"^ldaps://[a-z0-9][a-z0-9.-]*$")
 HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 SCHEMA_NAME = re.compile(r"^[a-z0-9_-]+$")
+GROUP_NAME = re.compile(r"^[a-z_][a-z0-9_-]*$")
 # No client is outside these, so the directory is never open to the internet.
 RFC1918 = tuple(ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
@@ -92,6 +93,23 @@ def _production(profile: dict) -> tuple[list[str], list[str]]:
     return _names(f"{where}.schemas", schemas, SCHEMA_NAME), []
 
 
+def _client(client) -> tuple[list[str], list[str]]:
+    """identity_client, for the hosts with personal directory logins (role ldap_client). Optional:
+    without it no host can be converged as a client."""
+    if client is None:
+        return [], []
+    if not isinstance(client, dict):
+        return ["identity_client: must be a mapping"], []
+    errors = [] if ENV_NAME.fullmatch(str(client.get("bind_password_env"))) else [
+        "identity_client.bind_password_env: not an environment variable name"]
+    group = client.get("admin_group")
+    if group is None:
+        return errors, ["identity_client.admin_group is not set (DECIDE; \"\" gives nobody sudo)"]
+    if group != "" and not GROUP_NAME.fullmatch(str(group)):
+        errors.append(f"identity_client.admin_group: invalid group name {group!r}")
+    return errors, []
+
+
 def validate(root: Path) -> tuple[list[str], list[str]]:
     config = yaml.safe_load((root / CONFIG).read_text()) or {}
     vms = [vm for vm in (yaml.safe_load((root / VMS).read_text()) or {}).get("infra_vms") or []
@@ -112,4 +130,7 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
         errors += found
     if "sandbox" in profiles:
         errors += _names("identity_server_profiles.sandbox.schemas", profiles["sandbox"].get("schemas"), SCHEMA_NAME)
+    found, waiting = _client(config.get("identity_client"))
+    errors += found
+    pending += waiting
     return [f"directory.yaml: {error}" for error in errors], [f"directory.yaml: {item}" for item in pending]

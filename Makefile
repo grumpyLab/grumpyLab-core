@@ -108,6 +108,9 @@ DNS_LIMIT_ARGS = $(if $(DNS_LIMIT),-e "dns_server_limit=$(DNS_LIMIT)")
 # One LDAP VM by name, for the same reason.
 LDAP_LIMIT ?=
 LDAP_LIMIT_ARGS = $(if $(LDAP_LIMIT),-e "identity_server_limit=$(LDAP_LIMIT)")
+# One directory client by name (the inventory group ldap_clients).
+LDAP_CLIENT_LIMIT ?=
+LDAP_CLIENT_LIMIT_ARGS = $(if $(LDAP_CLIENT_LIMIT),-e "ldap_client_limit=$(LDAP_CLIENT_LIMIT)")
 # One certificate of the list by name (the collection's cert_get_put_only).
 CERTIFICATES_ONLY ?=
 CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$(CERTIFICATES_ONLY)"]}')
@@ -243,6 +246,7 @@ ansible-keys-prepare: private export GRUMPYLAB_SECRETS = ANSIBLE_PRIVATE_KEY_B64
 dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN
 dns-server-converge: private export GRUMPYLAB_SECRETS = INTERNAL_DNS_KEY_SECRET
 identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
+ldap-client-converge: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
 ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
@@ -310,6 +314,8 @@ help:
 	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
+	@echo "  make ldap-client-converge [LDAP_CLIENT_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
+	@echo "  make ansible-validate-ldap-client [LDAP_CLIENT_LIMIT=app01]   (directory client checks, read-only)"
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
 	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
@@ -542,6 +548,17 @@ identity-server-converge: ansible-keys-prepare
 # Read-only checks on the LDAP servers (uses become on them).
 ansible-validate-identity: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-identity-server.yml $(LDAP_LIMIT_ARGS)
+
+# Directory logins on ordinary hosts (role ldap_client). Tier 3; sandbox guests use
+# `make sandbox-converge` with the same playbooks.
+.PHONY: ldap-client-converge ansible-validate-ldap-client
+ldap-client-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-ldap-client.yml \
+		$(LDAP_CLIENT_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Read-only checks on the directory clients (uses become on them).
+ansible-validate-ldap-client: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-ldap-client.yml $(LDAP_CLIENT_LIMIT_ARGS)
 
 # Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.

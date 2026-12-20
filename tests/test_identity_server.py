@@ -100,6 +100,22 @@ class DirectoryConfigTests(unittest.TestCase):
                 (self.root / config.CONFIG).write_text(original)
                 self.assertIn(expected, "\n".join(self.edit(change)[0]))
 
+    def test_the_client_settings_are_optional_and_checked(self):
+        errors, pending = self.edit(lambda d: d.pop("identity_client"))
+        self.assertEqual((errors, pending), ([], []))
+        errors, pending = self.edit(lambda d: d.update(identity_client={"bind_password_env": "LDAP_BIND_PASSWORD",
+                                                                        "admin_group": None}))
+        self.assertEqual(errors, [])
+        self.assertIn("admin_group is not set (DECIDE", "\n".join(pending))
+        self.assertEqual(self.edit(lambda d: d["identity_client"].update(admin_group=""))[0], [])
+        for change, expected in ((dict(bind_password_env="a b"), "bind_password_env: not"),
+                                 (dict(admin_group="Lab Admins"), "invalid group name")):
+            with self.subTest(expected):
+                errors, _ = self.edit(lambda d: d.update(identity_client={"bind_password_env": "X", "admin_group": "a",
+                                                                          **change}))
+                self.assertIn(expected, "\n".join(errors))
+        self.assertIn("must be a mapping", "\n".join(self.edit(lambda d: d.update(identity_client="yes"))[0]))
+
     def test_the_dmz_gets_no_ldap(self):
         # The directory takes only RFC 1918 networks: give the DMZ one, so that only its own error shows.
         self.edit(lambda d: d["network_segments"]["dmz"].update(cidr="10.20.40.0/24"), config.SEGMENTS)

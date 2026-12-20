@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-20  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -355,6 +355,31 @@ OpenLDAP runs on the VMs with the `ldap` role in the configuration's `hosts/infr
   make sandbox-converge SANDBOX_ARGS="sbx-ldap-b converge-identity-server.yml $G -e identity_server_peer=$A"
   make sandbox-converge SANDBOX_ARGS="sbx-ldap-a validate-identity-server.yml $G -e identity_server_peer=$B"
   make sandbox-converge SANDBOX_ARGS="sbx-ldap-b validate-identity-server.yml --group identity_clients -e identity_server_peer=$A"
+  make sandbox-destroy SANDBOX_ARGS='<VMID>'                            # each guest
+  ```
+
+#### LDAP clients
+
+Hosts with personal directory logins are in the inventory group `ldap_clients`. They are converged by the [`ldap_client`](../orchestration/ansible/roles/ldap_client/README.md) role (`make ldap-client-converge`, Tier 3) and checked by `make ansible-validate-ldap-client`, which changes nothing.
+
+- **Never on a directory server or an agent host.** The role refuses a host in `identity_servers` or `agent_hosts`, and a host that has slapd or the agent host's status settings: those hosts **MUST** keep working while the directory is down.
+- **sssd over LDAPS only**, to every URI in `directory.yaml`, with the server's certificate checked against the system's CAs (`ldap_tls_reqcert = demand`). It looks people up with the shared bind account, whose password comes from the environment variable that `identity_client.bind_password_env` names. Its configuration holds that password, so it is root's alone (`root:root`, `0640`: Debian's sssd unit adds group read at every start, and group root holds no one else).
+- **Local accounts first.** Each account database reads `files` first and `sss` last, and PAM checks a local password before the directory's, so a local login never waits for the directory and no directory entry can shadow a local account. Only IDs `65536-99999` come from the directory ([allocation](./access-specification.md#account-uid-and-gid-allocation)).
+- **While the directory is down,** local accounts log in as before, and a person who logged in on the host before can log in again (cached credentials).
+- **While sssd itself is down,** stopped or crashed, local accounts still log in, by password and over SSH by key, Ansible's own login included. pam_sss refuses any account it cannot check (`default=bad`), so `account sufficient pam_localuser.so` **MUST** come before it in `common-account`. Debian's `sss` profile puts it there; the converge and the validation both stop without it.
+- **Who may log in:** `access_provider = permit`, so every person in the directory can log in on every `ldap_clients` host. Limiting that with an access filter is later work.
+- **Admin rights** come from one directory group, `identity_client.admin_group`: its members get sudo with their own password. `""` gives nobody sudo. Until it is decided (`null`, `DECIDE`), the production converge refuses to run.
+- **SSH** is not changed: whether people log in over SSH with a password or a key is the base's setting.
+- **In the sandbox,** a client guest uses a sandbox LDAP server, its throwaway CA and bind password, and the invented group `sbx1` as the admin group. The validation then logs an invented person in, refuses a wrong password, checks sudo for the admin group's member and another person, and puts the directory out of reach to show that a local account and the earlier person still log in. Then it stops sssd, and later kills it with SIGKILL, leaving its sockets behind; each time the local account must log in by password and over SSH by key. It puts the guest back afterwards.
+
+  ```bash
+  make sandbox-create SANDBOX_ARGS='ldap-a --memory 2048 --ttl 3'
+  make sandbox-create SANDBOX_ARGS='client --ttl 3'
+  make sandbox-ssh-config                                                # note the server's NAT address
+  A=sbx-ldap-a:<address of a>
+  make sandbox-converge SANDBOX_ARGS="sbx-ldap-a converge-identity-server.yml --group identity_servers -e identity_server_seed=true"
+  make sandbox-converge SANDBOX_ARGS="sbx-client converge-ldap-client.yml --group ldap_clients -e identity_server_peer=$A"
+  make sandbox-converge SANDBOX_ARGS="sbx-client validate-ldap-client.yml --group ldap_clients -e identity_server_peer=$A"
   make sandbox-destroy SANDBOX_ARGS='<VMID>'                            # each guest
   ```
 

@@ -1,0 +1,87 @@
+---
+# Shared by converge-ldap-client.yml and validate-ldap-client.yml: the directory
+# client's settings, for production from directory.yaml and the environment, for
+# a sandbox guest from the sandbox server's throwaway CA and passwords.
+- name: Select the directory client profile
+  ansible.builtin.set_fact:
+    ldap_client_profile: "{{ 'sandbox' if (sandbox_guest | default(false) | bool) else 'production' }}"
+    ldap_client_domain: >-
+      {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/shared/defaults/services.yaml'))
+          | from_yaml).defaults.private_domain }}
+
+- name: Refuse production while the client settings are missing or undecided
+  when: ldap_client_profile == 'production'
+  ansible.builtin.assert:
+    that:
+      - identity_client is defined
+      - identity_client.admin_group is not none
+    fail_msg: >-
+      directory.yaml needs identity_client with bind_password_env and admin_group
+      ("" for nobody); decide them first (make config-validate lists what is pending).
+
+- name: Take the production settings from directory.yaml and the environment
+  when: ldap_client_profile == 'production'
+  ansible.builtin.set_fact:
+    ldap_client_uris: "{{ ldap.uris }}"
+    ldap_client_base_dn: "{{ ldap.base_dn }}"
+    ldap_client_bind_dn: "{{ identity_server.bind_dn }}"
+    ldap_client_bind_password: "{{ lookup('ansible.builtin.env', identity_client.bind_password_env) }}"
+    ldap_client_admin_group: "{{ identity_client.admin_group }}"
+    ldap_client_ca_file: /etc/ssl/certs/ca-certificates.crt
+  no_log: true
+
+# The validation reads only, and needs no password in production.
+- name: Require the bind password in the environment
+  when:
+    - ldap_client_profile == 'production'
+    - ldap_client_needs_password | default(true) | bool
+    - ldap_client_bind_password | length == 0
+  ansible.builtin.fail:
+    msg: "{{ identity_client.bind_password_env }} is empty in the environment."
+
+- name: Require the sandbox server
+  when: ldap_client_profile == 'sandbox'
+  ansible.builtin.assert:
+    that:
+      - identity_server_peer | default('') is match('^sbx-[a-z0-9-]+:([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+    fail_msg: Pass -e identity_server_peer=<server guest>:<its address>.
+
+# The `password` lookup would make a new one if the server's were missing.
+- name: Require the sandbox server's CA and bind password in the toolbox
+  when: ldap_client_profile == 'sandbox'
+  ansible.builtin.assert:
+    that:
+      - (identity_server_sandbox_dir ~ '/bind') is file
+      - (identity_server_sandbox_dir ~ '/root.pem') is file
+    fail_msg: Converge the sandbox LDAP server first, from this toolbox ({{ identity_server_sandbox_dir }}).
+
+# The server's converge made these in the toolbox (identity-server-settings.yml).
+- name: Take the sandbox server's throwaway settings
+  when: ldap_client_profile == 'sandbox'
+  ansible.builtin.set_fact:
+    ldap_client_server: "{{ identity_server_peer.split(':') | first }}.{{ ldap_client_domain }}"
+    ldap_client_server_address: "{{ identity_server_peer.split(':') | last }}"
+    ldap_client_uris: ["ldaps://{{ identity_server_peer.split(':') | first }}.{{ ldap_client_domain }}"]
+    ldap_client_base_dn: "{{ ldap.base_dn }}"
+    ldap_client_bind_dn: "{{ identity_server.bind_dn }}"
+    ldap_client_bind_password: "{{ lookup('ansible.builtin.password', identity_server_sandbox_dir ~ '/bind') }}"
+    ldap_client_admin_group: sbx1
+    ldap_client_ca_file: /usr/local/share/grumpylab-sandbox-ldap-ca.pem
+  no_log: true
+
+# The certificate names the server by its name, so the client must resolve it.
+- name: Map the sandbox server's name to its address
+  when: ldap_client_profile == 'sandbox'
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ ldap_client_server | regex_escape }}$'
+    line: "{{ ldap_client_server_address }} {{ ldap_client_server }}"
+
+- name: Give the sandbox client the throwaway CA
+  when: ldap_client_profile == 'sandbox'
+  ansible.builtin.copy:
+    src: "{{ identity_server_sandbox_dir }}/root.pem"
+    dest: "{{ ldap_client_ca_file }}"
+    owner: root
+    group: root
+    mode: "0644"

@@ -1,0 +1,74 @@
+---
+# validate-ldap-client.yml, sandbox only: with sssd stopped (ldap_client_down:
+# stop) or killed with SIGKILL, which leaves its sockets behind (kill), the
+# throwaway local account still logs in by password and over SSH by key.
+# The caller's `always` puts sssd back.
+- name: "Take sssd down ({{ ldap_client_down }})"
+  ansible.builtin.command: >-
+    {{ 'systemctl stop sssd' if ldap_client_down == 'stop' else 'systemctl kill --signal=KILL sssd' }}
+  changed_when: true
+
+# Only reads the unit's status: no state is asked for.
+- name: "Read sssd's state ({{ ldap_client_down }})"
+  ansible.builtin.systemd_service:
+    name: sssd
+  register: ldap_client_sssd_state
+  # A killed sssd needs a moment to be noticed.
+  until: ldap_client_sssd_state.status.ActiveState != 'active'
+  retries: 5
+  delay: 1
+
+- name: "Assert sssd is down ({{ ldap_client_down }})"
+  ansible.builtin.assert:
+    that:
+      - ldap_client_sssd_state.status.ActiveState in ['inactive', 'failed']
+    fail_msg: "sssd is {{ ldap_client_sssd_state.status.ActiveState }}, so the check would prove nothing."
+
+- name: "Log the local account in by password ({{ ldap_client_down }})"
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -c, "{{ ldap_client_login_check }}", sbx-local]
+    stdin: "{{ ldap_client_local_password }}"
+    stdin_add_newline: false
+  register: ldap_client_down_login
+  changed_when: false
+  failed_when: ldap_client_down_login.stdout != 'accepted'
+  no_log: true
+
+# A real sshd login, so the whole PAM account stack runs, as for Ansible's own.
+- name: "Log the local account in over SSH by key ({{ ldap_client_down }})"
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - "30"
+      - ssh
+      - -i
+      - "{{ ldap_client_key_dir.path }}/id"
+      - -o
+      - BatchMode=yes
+      - -o
+      - StrictHostKeyChecking=no
+      - -o
+      - UserKnownHostsFile=/dev/null
+      - -o
+      - LogLevel=ERROR
+      - sbx-local@127.0.0.1
+      - echo logged-in
+  register: ldap_client_down_ssh
+  changed_when: false
+  failed_when: ldap_client_down_ssh.stdout != 'logged-in'
+
+- name: "Read sssd's state after the logins ({{ ldap_client_down }})"
+  ansible.builtin.systemd_service:
+    name: sssd
+  register: ldap_client_sssd_after
+
+- name: "Assert sssd stayed down during the logins ({{ ldap_client_down }})"
+  ansible.builtin.assert:
+    that:
+      - ldap_client_sssd_after.status.ActiveState in ['inactive', 'failed']
+    fail_msg: "sssd came back ({{ ldap_client_sssd_after.status.ActiveState }}) during the logins, so they proved nothing."
+
+- name: "Start sssd again ({{ ldap_client_down }})"
+  ansible.builtin.systemd_service:
+    name: sssd
+    state: started

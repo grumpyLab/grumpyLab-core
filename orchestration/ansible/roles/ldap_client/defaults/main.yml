@@ -1,0 +1,28 @@
+---
+# The directory, from the configuration's metadata/config/private/ldap/directory.yaml
+# (the playbook passes them in): its LDAPS URIs in order, the base and the
+# shared bind account, whose password comes from the environment.
+ldap_client_uris: []
+ldap_client_base_dn: ""
+ldap_client_bind_dn: ""
+ldap_client_bind_password: ""
+# The CA that the directory's certificate must chain to; every name is checked.
+ldap_client_ca_file: /etc/ssl/certs/ca-certificates.crt
+# Members of this directory group get sudo with their own password. Empty: nobody.
+ldap_client_admin_group: ""
+# Directory accounts are only these IDs (docs/access-specification.md#account-uid-and-gid-allocation),
+# so no directory entry can shadow a local or system account.
+ldap_client_min_id: 65536
+ldap_client_max_id: 99999
+# A person who logged in before can log in again while the directory is down.
+ldap_client_cache_credentials: true
+ldap_client_packages:
+  - sssd-ldap
+  - libnss-sss
+  - libpam-sss
+  - sssd-tools
+# The account databases that look in the directory after the local files.
+ldap_client_nss_databases: [passwd, group, shadow]
+# Hosts in these groups never use the directory: the directory servers and the
+# agent hosts must keep working while it is down (docs/technical-specification.md#ldap-servers).
+ldap_client_refused_groups: [identity_servers, agent_hosts]

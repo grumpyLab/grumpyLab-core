@@ -7,11 +7,12 @@ layers:
     roles: [agent_access, agent_accounts, cloud_init_base, common_baseline, local_users, qemu_guest_agent, ufw_firewall]
     playbooks: [converge-base.yml]
   platform:
-    roles: [agent_host, autofs_client, podman_runtime, proxmox_access, sandbox_host]
+    roles: [agent_host, autofs_client, ldap_client, podman_runtime, proxmox_access, sandbox_host]
     playbooks:
       - bootstrap-proxmox-access.yml
       - converge-agent-host.yml
       - converge-firewall-and-mounts.yml
+      - converge-ldap-client.yml
       - converge-podman-host.yml
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
