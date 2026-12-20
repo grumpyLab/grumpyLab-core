@@ -13,7 +13,10 @@
 # is on, outside names resolve at the first try and broken DNSSEC is refused), and
 # (sandbox only, because it writes to the zone) an RFC2136 update with the
 # TSIG key is applied and removed on a primary. A secondary must serve each
-# zone with its primaries' SOA serial. From each client: the SOA and the
+# zone with its primaries' SOA serial. With a DNSSEC policy, each zone is
+# served signed, and delv, a validating resolver given the zone's own key-signing
+# keys as trust anchors, fully validates its SOA; in the sandbox, a second,
+# validating named with the primary's keys gets each SOA from this server with `ad`. From each client: the SOA and the
 # `validate_names` records over UDP and TCP, and the same recursion checks.
 # The checks change nothing, except that sandbox clients get dig installed.
 - name: Add the production servers and clients to the inventory
@@ -132,6 +135,76 @@
         fail_msg: "Records in the octoDNS source but not served: {{ dns_server_missing }}"
         success_msg: "All {{ dns_server_expected | length }} source records are served."
 
+    # The signed zone (inline signing) may still be on its way just after a converge.
+    - name: Query each zone's SOA with DNSSEC records
+      when: dns_server_dnssec_policy == 'default'
+      ansible.builtin.command: dig @127.0.0.1 +dnssec +norecurse +noall +answer {{ item.name }}. SOA
+      register: dns_server_signed_soa
+      changed_when: false
+      until: dns_server_signed_soa.stdout is search('\\sRRSIG\\s+SOA\\s')
+      retries: 15
+      delay: 2
+      loop: "{{ dns_server_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Validate each signed zone with delv
+      when: dns_server_dnssec_policy == 'default'
+      block:
+        - name: Read each zone's key-signing keys
+          ansible.builtin.command: dig @127.0.0.1 +norecurse +noall +answer {{ item.name }}. DNSKEY
+          register: dns_server_dnskeys
+          changed_when: false
+          loop: "{{ dns_server_zones }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Create the trust anchor file
+          ansible.builtin.tempfile:
+            suffix: .anchors
+          register: dns_server_anchor_file
+
+        # "owner TTL IN DNSKEY 257 3 13 base64..." -> owner static-key 257 3 13 "base64";
+        - name: Write the key-signing keys as trust anchors
+          ansible.builtin.copy:
+            dest: "{{ dns_server_anchor_file.path }}"
+            mode: "0600"
+            content: |
+              trust-anchors {
+              {% for result in dns_server_dnskeys.results %}
+              {%   for line in result.stdout_lines %}
+              {%     set field = line.split() %}
+              {%     if field | length > 7 and field[3] == 'DNSKEY' and field[4] == '257' %}
+                  "{{ field[0] }}" static-key {{ field[4] }} {{ field[5] }} {{ field[6] }} "{{ field[7:] | join('') }}";
+              {%     endif %}
+              {%   endfor %}
+              {% endfor %}
+              };
+
+        # delv loads only the anchors under +root (the root zone by default).
+        - name: Validate each zone's SOA
+          ansible.builtin.command: >-
+            delv @127.0.0.1 -a {{ dns_server_anchor_file.path }} +root={{ item.name }}. {{ item.name }}. SOA
+          register: dns_server_delv
+          changed_when: false
+          failed_when: >-
+            dns_server_delv.rc != 0 or
+            '; fully validated' not in (dns_server_delv.stdout ~ dns_server_delv.stderr)
+          loop: "{{ dns_server_zones }}"
+          loop_control:
+            label: "{{ item.name }}"
+      always:
+        - name: Remove the trust anchor file
+          when: dns_server_anchor_file.path is defined
+          ansible.builtin.file:
+            path: "{{ dns_server_anchor_file.path }}"
+            state: absent
+
+    # Sandbox only: it starts a second named for the check.
+    - name: Validate each zone through a validating resolver
+      when: dns_server_profile_name == 'sandbox' and dns_server_dnssec_policy == 'default'
+      ansible.builtin.include_tasks: tasks/dns-server-validating-resolver.yml
+
     - name: Read each primary's SOA serial
       when: dns_server_my_role == 'secondary'
       ansible.builtin.command: dig @{{ item.1 }} +short {{ item.0.name }}. SOA
@@ -196,6 +269,10 @@
           ansible.builtin.command: dig @127.0.0.1 +short {{ dns_server_probe_name }} TXT
           register: dns_server_probe_added
           changed_when: false
+          # With inline signing the signed copy follows the update a moment later.
+          until: dns_server_probe_added.stdout == '"probe"'
+          retries: 5
+          delay: 1
 
         - name: Remove the probe record
           ansible.builtin.command:
@@ -209,6 +286,9 @@
           ansible.builtin.command: dig @127.0.0.1 +short {{ dns_server_probe_name }} TXT
           register: dns_server_probe_removed
           changed_when: false
+          until: dns_server_probe_removed.stdout == ''
+          retries: 5
+          delay: 1
 
         - name: Assert the update round trip
           ansible.builtin.assert:

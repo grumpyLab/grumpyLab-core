@@ -16,6 +16,8 @@
     dns_server_query_sources: >-
       {{ [inner.nat.cidr] if dns_server_profile_name == 'sandbox' else profiles.production.query_sources }}
     dns_server_soa: "{{ soa | combine({'rname': profiles[dns_server_profile_name].soa_rname}) }}"
+    # -e dns_server_dnssec_policy=default rehearses signing in the sandbox.
+    dns_server_dnssec_policy: "{{ profiles[dns_server_profile_name].dnssec_policy | default('none') }}"
 
 - name: Resolve production roles and peers from hosts/infra
   when: dns_server_profile_name == 'production'

@@ -18,11 +18,14 @@
       - bind9_server_role in ['primary', 'secondary']
       - bind9_server_role == 'primary' or bind9_server_primaries | length > 0
       - bind9_server_role == 'primary' or bind9_server_update_key | length == 0
+      - bind9_server_dnssec_policy in ['none', 'default', 'insecure']
+      - bind9_server_role == 'primary' or bind9_server_dnssec_policy == 'none'
     fail_msg: >-
       Pass the zones, SOA (mname and rname as absolute names), and query sources from
       dns-server.yaml; forwarders need recursion, and recursion needs RFC 1918 query
       sources only (no open resolver); a secondary needs its primaries and
-      takes no update key. Only Debian-family hosts are supported.
+      takes no update key or DNSSEC policy (it serves what it transfers); the
+      policy is none, default or insecure. Only Debian-family hosts are supported.
 
 - name: Validate the update key
   when: bind9_server_update_key | length > 0
@@ -83,6 +86,35 @@
     path: "{{ bind9_server_key_dir }}"
     state: directory
     owner: root
+    group: "{{ bind9_server_user }}"
+    mode: "0750"
+
+# Going straight from signed to none would leave validators with a DS or trust
+# anchor for a zone that suddenly has no signatures: they would refuse it.
+- name: Look for signing keys left in the key directory
+  when: bind9_server_dnssec_policy == 'none'
+  ansible.builtin.find:
+    paths: "{{ bind9_server_dnssec_key_dir }}"
+    patterns: ["K*.private", "K*.key"]
+  register: bind9_server_dnssec_left
+
+- name: Refuse to stop signing without going through insecure
+  when: bind9_server_dnssec_policy == 'none'
+  ansible.builtin.assert:
+    that:
+      - bind9_server_dnssec_left.matched == 0
+    fail_msg: >-
+      {{ bind9_server_dnssec_key_dir }} still holds {{ bind9_server_dnssec_left.matched }} DNSSEC key files,
+      so a zone here was signed. Set the policy to insecure first, and to none only once every zone
+      is served unsigned and its DS record or trust anchor is gone; then remove the keys (README.md#dnssec-keys).
+
+# named writes the zones' signing keys here; they stay on this host.
+- name: Create the DNSSEC key directory
+  when: bind9_server_dnssec_policy != 'none'
+  ansible.builtin.file:
+    path: "{{ bind9_server_dnssec_key_dir }}"
+    state: directory
+    owner: "{{ bind9_server_user }}"
     group: "{{ bind9_server_user }}"
     mode: "0750"
 

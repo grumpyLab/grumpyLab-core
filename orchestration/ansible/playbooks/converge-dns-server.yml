@@ -16,6 +16,8 @@
 # guest). A primary/secondary pair is rehearsed with extra variables:
 #   ... SANDBOX_ARGS='sbx-dns-p converge-dns-server.yml --group dns_servers -e infra_vm=infra01 -e dns_server_peers=<secondary IP>'
 #   ... SANDBOX_ARGS='sbx-dns-s converge-dns-server.yml --group dns_servers -e infra_vm=infra02 -e dns_server_peers=<primary IP>'
+# DNSSEC signing (the profile's dnssec_policy) is rehearsed with
+# -e dns_server_dnssec_policy=default on both runs.
 #
 # Tags: those of converge-base.yml (baseline and each role's name), firewall, dns.
 - name: Add the production DNS servers to the inventory
@@ -148,3 +150,5 @@
       bind9_server_primaries: "{{ dns_server_primaries }}"
       bind9_server_secondaries: "{{ dns_server_secondaries }}"
       bind9_server_update_key: "{{ dns_server_update_key }}"
+      # Primaries sign; secondaries serve the signed zone they transfer.
+      bind9_server_dnssec_policy: "{{ dns_server_dnssec_policy if dns_server_my_role == 'primary' else 'none' }}"

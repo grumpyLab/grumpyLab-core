@@ -29,6 +29,8 @@ VM_KEYS = ("name", "name_confirmed", "fqdn", "roles", "segment", "template_image
 # Record types the bind9_server zone template renders.
 RECORD_TYPES = {"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT"}
 PROFILES = ("production", "sandbox")
+# BIND's built-in policies the bind9_server role takes (none: no signing).
+DNSSEC_POLICIES = ("none", "default", "insecure")
 ABSOLUTE_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.$")
 HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -152,6 +154,10 @@ def _profile(name: str, profile) -> tuple[list[str], list[str]]:
                 errors.append(f"{where}.update_key.{field}: give an environment variable name")
         if "secret" in key or "name" in key:
             errors.append(f"{where}.update_key: name environment variables only, never values")
+
+    policy = profile.get("dnssec_policy", "none")
+    if policy not in DNSSEC_POLICIES:
+        errors.append(f"{where}.dnssec_policy: use {', '.join(DNSSEC_POLICIES)}")
 
     if name == "production" and not profile.get("validate_clients"):
         pending.append(f"dns-server.yaml {where}.validate_clients is empty (DECIDE)")
@@ -363,6 +369,13 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
         if name not in PROFILES:
             errors.append(f"profiles.{name}: unknown profile (use {', '.join(PROFILES)})")
     vm_errors, vm_pending = _vms(root)
+    production = profiles.get("production")
+    if isinstance(production, dict) and production.get("dnssec_policy", "none") != "none":
+        primaries = [vm for vm in load_vms(root) if isinstance(vm, dict) and "dns-primary" in (vm.get("roles") or [])]
+        if len(primaries) != 1:
+            # Each primary would sign with keys of its own, and secondaries would mix them.
+            errors.append(f"profiles.production.dnssec_policy: signing needs exactly one dns-primary VM in {VMS}, "
+                          f"not {len(primaries)}")
     errors += _address_clashes(loaded, load_vms(root))
     return errors + vm_errors, pending + vm_pending
 
