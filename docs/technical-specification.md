@@ -618,7 +618,7 @@ Operator environment bias:
 
 - The repository root `.env` is the canonical local operator environment file.
 - Toolbox-local `.env` files are not supported for bootstrap workflows.
-- Bootstrap automation and compose startup should consume the root `.env` consistently.
+- The toolbox container is created without `.env`: the compose file passes no `env_file`, and neither it nor `.devcontainer/devcontainer.json` reads a `.env` name, so no value from `.env` is stored in the container's configuration. Inside the toolbox, a Make recipe reads from the root `.env` only the settings and secrets its target declares ([`scripts/operator_env.py`](../scripts/operator_env.py)); outside it, macOS's make 3.81 gives every recipe the whole file ([not covered](../secrets/README.md#runtime-retrieval)).
 
 Use [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#macos-prerequisites-and-preflight) for the canonical preflight commands (macOS today; other workstations are a backlog item) and [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#troubleshooting-macos-podman-compose) for troubleshooting and remediation.
 

@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-20  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -424,7 +424,7 @@ Environment variable and Secrets Manager key names that repeat per node or per h
 
 ### Classes of secret
 
-Names only; the exact key names are in the configuration's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`). Unless a row says otherwise, a secret's source is Bitwarden Secrets Manager; it is also in the root `.env` on the operator's workstation and in the toolbox, which copies `.env` when it is created; and only the operator may read it. Agents get values only injected at runtime, and may not read `.env` or key files ([rule](#agent-access-requirements)).
+Names only; the exact key names are in the configuration's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`). Unless a row says otherwise, a secret's source is Bitwarden Secrets Manager; it is also in the root `.env` on the operator's workstation, from which a Make recipe in the toolbox takes only what its target declares (the toolbox container stores none of it; for make outside the toolbox see [not covered](../secrets/README.md#runtime-retrieval)); and only the operator may read it. Agents get values only injected at runtime, and may not read `.env` or key files ([rule](#agent-access-requirements)).
 
 | Class | Names | Differences and extra copies | How it is replaced |
 |---|---|---|---|
