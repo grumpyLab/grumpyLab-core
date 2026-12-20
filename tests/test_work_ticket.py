@@ -498,6 +498,21 @@ class AnswerTests(Case):
         with self.assertRaisesRegex(wt.NotAvailable, "it is blocked"):
             desk.claim(PRIVATE)
 
+    def test_a_lifted_ticket_that_nobody_holds_is_claimable_again(self):
+        self.ask()
+        # Set meanwhile by something else, such as a pull request that names the ticket.
+        self.hub.issues[PRIVATE]["values"]["Status"] = "In Progress"
+        self.desk("Coordinator").release(PRIVATE, note="Answer: A")
+        self.assertEqual(self.values(PRIVATE), {"Status": "Todo"})
+        self.claim()
+        self.assertEqual(self.values(PRIVATE)["Holder"], "Agent B")
+
+    def test_a_lifted_ticket_that_someone_holds_keeps_its_status(self):
+        self.ask()
+        self.hub.issues[PRIVATE]["values"].update(Status="In Progress", Holder="Agent B")
+        self.desk("Coordinator").release(PRIVATE, note="Answer: A")
+        self.assertEqual(self.values(PRIVATE), {"Status": "In Progress", "Holder": "Agent B"})
+
     def test_the_commands_of_the_operator_still_lift_it(self):
         self.ask()
         self.desk("operator").release(PRIVATE, note="A")
