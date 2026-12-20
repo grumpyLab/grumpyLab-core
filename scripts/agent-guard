@@ -2203,8 +2203,34 @@ def _own_worktree(value, checkouts):
     return any(parent == os.path.join(checkout, ".claude", "worktrees") for checkout in checkouts)
 
 
-def _offline_check(command):
-    """True for `GRUMPYLAB_CONFIG_DIR=… [scripts/toolbox] make <offline checks>` and nothing else."""
+def _own_tree(path, checkouts):
+    """True for an own checkout or a worktree directly under one, read from the command's directory.
+
+    The `cd`, `make -C` and toolbox path of an offline check must name one of these,
+    so that the Makefile and toolbox that run are the session's own code."""
+    path = os.path.join(_run.directories[0] or os.getcwd(), path)
+    return os.path.realpath(path) in checkouts or _own_worktree(path, checkouts)
+
+
+# What may surround an offline check: a leading `cd OWN &&`, and a trailing
+# `2>&1` and output filter that only shorten what is shown (grumpyLab-core#195).
+OFFLINE_CHECK_CD = re.compile(r"\Acd\s+(\S+)\s*&&\s*")
+OFFLINE_CHECK_FILTER = re.compile(r"(?:\s+2>&1)?(?:\s*\|\s*(?:tail|head)\s+(?:-n\s*)?-?\d+)?\s*\Z")
+
+
+def _offline_check(command, checkouts=()):
+    """True for an offline check on an own config worktree, in one of these shapes and nothing else:
+
+        [cd OWN &&] GRUMPYLAB_CONFIG_DIR=… [[OWN/]scripts/toolbox] make [-C OWN] <targets> [2>&1] [| tail|head -N]
+        [cd OWN &&] GRUMPYLAB_CONFIG_DIR=… make -C OWN tb CMD='make <targets>' [2>&1] [| tail|head -N]
+
+    OWN is an own checkout or a worktree directly under one; <targets> are OFFLINE_CHECK_TARGETS."""
+    command = OFFLINE_CHECK_FILTER.sub("", command, count=1)
+    moved = OFFLINE_CHECK_CD.match(command)
+    if moved:
+        if not _own_tree(moved.group(1), checkouts):
+            return False
+        command = command[moved.end():]
     if re.search(r"[;&|<>`$()\n\\]", command):
         return False
     try:
@@ -2214,9 +2240,29 @@ def _offline_check(command):
     if not words or not words[0].startswith("GRUMPYLAB_CONFIG_DIR="):
         return False
     words = words[1:]
-    if words[:1] in (["scripts/toolbox"], ["./scripts/toolbox"]):
+    toolbox = words[0] if words else ""
+    if toolbox in ("scripts/toolbox", "./scripts/toolbox"):
         words = words[1:]
-    return words[:1] == ["make"] and len(words) > 1 and set(words[1:]) <= OFFLINE_CHECK_TARGETS
+    elif toolbox.endswith("/scripts/toolbox"):
+        if not _own_tree(toolbox[: -len("/scripts/toolbox")], checkouts):
+            return False
+        words = words[1:]
+    if words[:1] != ["make"]:
+        return False
+    words = words[1:]
+    if words[:1] == ["-C"]:
+        if len(words) < 2 or not _own_tree(words[1], checkouts):
+            return False
+        words = words[2:]
+        if len(words) == 2 and words[0] == "tb" and words[1].startswith("CMD="):
+            try:
+                inner = shlex.split(words[1][len("CMD="):])
+            except ValueError:
+                return False
+            if inner[:1] != ["make"]:
+                return False
+            words = inner[1:]
+    return bool(words) and set(words) <= OFFLINE_CHECK_TARGETS
 
 
 def _redirection(command):
@@ -2226,7 +2272,7 @@ def _redirection(command):
         value = value.strip("\"'")
         if os.path.realpath(value) in checkouts:
             continue
-        if name == "GRUMPYLAB_CONFIG_DIR" and _own_worktree(value, checkouts) and _offline_check(command):
+        if name == "GRUMPYLAB_CONFIG_DIR" and _own_worktree(value, checkouts) and _offline_check(command, checkouts):
             continue
         return f"{name}={value}"
     return None
