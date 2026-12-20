@@ -30,6 +30,7 @@
       import sys, pamela
       try:
           pamela.authenticate(sys.argv[1], sys.stdin.read(), service="login")
+          pamela.check_account(sys.argv[1], service="login")  # the account stack, where pam_sss can refuse
       except pamela.PAMError:
           print("refused")
       else:
@@ -104,6 +105,19 @@
           - ldap_client_auth.stdout_lines[1] is search('pam_sss')
         fail_msg: "{{ ldap_client_auth.stdout_lines }}"
 
+    - name: Read the PAM account stack
+      ansible.builtin.command: grep -n -E '^account.*pam_(localuser|sss)\.so' /etc/pam.d/common-account
+      register: ldap_client_account
+      changed_when: false
+
+    - name: Assert local accounts are answered before sssd is asked
+      ansible.builtin.assert:
+        that:
+          - ldap_client_account.stdout_lines | length == 2
+          - ldap_client_account.stdout_lines[0] is search('^\d+:account\s+sufficient\s+pam_localuser\.so')
+          - ldap_client_account.stdout_lines[1] is search('pam_sss\.so')
+        fail_msg: "{{ ldap_client_account.stdout_lines }}"
+
     - name: Read the admin group's sudo rule
       ansible.builtin.slurp:
         src: /etc/sudoers.d/grumpylab-ldap-admins
@@ -171,8 +185,8 @@
         - name: Make a throwaway local account
           ansible.builtin.user:
             name: sbx-local
-            create_home: false
-            shell: /usr/sbin/nologin
+            create_home: true
+            shell: /bin/sh
 
         # The address is from TEST-NET-1 (RFC 5737), which nothing answers.
         - name: Put the directory out of reach
@@ -218,6 +232,56 @@
             that:
               - ldap_client_status.stdout is search('Offline')
             fail_msg: "sssd was not offline, so the check proved nothing: {{ ldap_client_status.stdout }}"
+
+        # sssd itself down: pam_sss would refuse (default=bad), so this shows
+        # that pam_localuser answers for local accounts first.
+        - name: Make a throwaway SSH key for the local account
+          ansible.builtin.tempfile:
+            state: directory
+          register: ldap_client_key_dir
+
+        - name: Generate the throwaway key
+          ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -f {{ ldap_client_key_dir.path }}/id
+          args:
+            creates: "{{ ldap_client_key_dir.path }}/id"
+
+        - name: Read the throwaway public key
+          ansible.builtin.slurp:
+            src: "{{ ldap_client_key_dir.path }}/id.pub"
+          register: ldap_client_key_pub
+
+        - name: Let the throwaway key log in as the local account
+          ansible.posix.authorized_key:
+            user: sbx-local
+            key: "{{ ldap_client_key_pub.content | b64decode }}"
+
+        # systemd restarts a killed sssd (Restart=on-abnormal), which would hide
+        # the stale-socket case; a runtime drop-in keeps it down until `always`.
+        - name: Make the runtime drop-in directory
+          ansible.builtin.file:
+            path: /run/systemd/system/sssd.service.d
+            state: directory
+            mode: "0755"
+
+        - name: Keep a killed sssd down for the check
+          ansible.builtin.copy:
+            dest: /run/systemd/system/sssd.service.d/grumpylab-validate.conf
+            content: |
+              [Service]
+              Restart=no
+            mode: "0644"
+
+        - name: Reload systemd with the drop-in
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: Log the local account in with sssd stopped, then killed
+          ansible.builtin.include_tasks: tasks/ldap-client-sssd-down.yml
+          vars:
+            ldap_client_local_password: "{{ ldap_client_bind_password | hash('sha256') | truncate(24, true, '') }}"
+          loop: [stop, kill]
+          loop_control:
+            loop_var: ldap_client_down
       always:
         - name: Put the directory back in reach
           when: ldap_client_profile == 'sandbox'
@@ -226,11 +290,37 @@
             line: "192.0.2.1 {{ ldap_client_server }}"
             state: absent
 
+        # The SSH login leaves the account's systemd --user manager behind.
+        - name: End the throwaway local account's sessions
+          when: ldap_client_profile == 'sandbox'
+          ansible.builtin.shell:
+            cmd: loginctl terminate-user sbx-local; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -u sbx-local >/dev/null || exit 0; sleep 1; done; exit 1
+          changed_when: true
+          failed_when: false
+
         - name: Remove the throwaway local account
           when: ldap_client_profile == 'sandbox'
           ansible.builtin.user:
             name: sbx-local
             state: absent
+            remove: true
+
+        - name: Remove the throwaway SSH key
+          when: ldap_client_key_dir.path is defined
+          ansible.builtin.file:
+            path: "{{ ldap_client_key_dir.path }}"
+            state: absent
+
+        - name: Remove the drop-in that keeps sssd down
+          when: ldap_client_profile == 'sandbox'
+          ansible.builtin.file:
+            path: /run/systemd/system/sssd.service.d/grumpylab-validate.conf
+            state: absent
+
+        - name: Reload systemd without the drop-in
+          when: ldap_client_profile == 'sandbox'
+          ansible.builtin.systemd_service:
+            daemon_reload: true
 
         - name: Restart sssd with the directory back
           when: ldap_client_profile == 'sandbox'

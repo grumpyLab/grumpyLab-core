@@ -96,6 +96,26 @@
   ansible.builtin.command: pam-auth-update --package --enable sss mkhomedir
   changed_when: true
 
+# pam_sss's account line is [default=bad ...]: a hung or crashed sssd would
+# refuse every login, local ones too, unless pam_localuser answers for local
+# accounts first. Debian's sss profile puts it there; stop if it ever does not.
+- name: Read the PAM account stack
+  ansible.builtin.command: grep -n -E '^account.*pam_(localuser|sss)\.so' /etc/pam.d/common-account
+  register: ldap_client_account
+  changed_when: false
+  failed_when: false
+
+- name: Require local accounts to be answered before sssd is asked
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - ldap_client_account.stdout_lines | length == 2
+      - ldap_client_account.stdout_lines[0] is search('^\d+:account\s+sufficient\s+pam_localuser\.so')
+      - ldap_client_account.stdout_lines[1] is search('pam_sss\.so')
+    fail_msg: >-
+      /etc/pam.d/common-account must have `account sufficient pam_localuser.so` before pam_sss,
+      or a failed sssd locks out local accounts: {{ ldap_client_account.stdout_lines }}
+
 - name: Let the admin group use sudo with the person's own password
   when: ldap_client_admin_group | length > 0
   ansible.builtin.copy:
