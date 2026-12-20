@@ -31,6 +31,7 @@ metadata/config/private/proxmox-access.yaml	required
 metadata/config/private/proxmox-templates.yaml	required
 metadata/config/private/proxmox/*.yaml	optional
 metadata/config/private/proxmox/ca/*	optional
+metadata/config/private/proxmox/patch-sets/*.yaml	optional
 metadata/config/private/ssh/**	optional
 metadata/config/public/**	optional
 metadata/config/shared/*.yaml	optional

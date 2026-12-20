@@ -786,7 +786,7 @@ sandbox-host-patch-test: venv
 	$(PYTHON) scripts/sandbox-patch-test $(PATCH_TEST_ARGS)
 
 sandbox-host-converge:
-	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-sandbox-host.yml \
 		$(if $(SANDBOX_CONNECT_USER),-e sandbox_connect_user=$(SANDBOX_CONNECT_USER)) \
 		$(if $(SANDBOX_NEW_TOKEN),-e proxmox_access_stored_secrets=false) \
