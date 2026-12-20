@@ -320,6 +320,7 @@ help:
 	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
 	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
+	@echo "  make recovery-bundles|recovery-bundles-check [BUNDLE_DIR=recovery-bundles]   (Git bundles of the configuration, the core and the collection, and their check)"
 	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
 	@echo "  make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]   (agent host checks)"
 	@echo "  make agent-host-status [AGENT_HOST_LIMIT=workbench01]   (Tier 1: sessions, services, guardrail checksums, checkouts)"
@@ -577,6 +578,16 @@ certificates-put: certificates-collection ansible-keys-prepare
 # Read-only: every installed and served certificate of the list.
 certificates-check: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-check.yml $(CERTIFICATES_ONLY_ARGS)
+
+# Recovery copies as Git bundles (docs/bootstrap-order.md#recovery-copies).
+# The folder must be new or empty, and outside every checkout or ignored by Git.
+BUNDLE_DIR ?= recovery-bundles
+.PHONY: recovery-bundles recovery-bundles-check
+recovery-bundles:
+	python3 scripts/recovery-bundles create "$(BUNDLE_DIR)"
+
+recovery-bundles-check:
+	python3 scripts/recovery-bundles check "$(BUNDLE_DIR)"
 
 # The hosts Claude Code sessions run on (metadata/config/private/agent-hosts.yaml);
 # docs/runbooks/converge-agent-host.md. Tier 3 (live host); sandbox guests use

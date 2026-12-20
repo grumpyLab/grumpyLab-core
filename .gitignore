@@ -73,6 +73,9 @@ metadata/config/private/ssh/generated/
 # Scratch for sandbox tests: script files to run, and files copied from guests.
 .sandbox/
 
+# Recovery bundles that make recovery-bundles writes; they hold the configuration.
+recovery-bundles/
+
 # Texts for tickets that make work-block and work-release read (docs/work-priority.md).
 .ticket-text/
 
