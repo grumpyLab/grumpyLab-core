@@ -39,9 +39,11 @@
       - ldap_client_bind_dn is search(',' ~ ldap_client_base_dn ~ '$')
       - ldap_client_bind_password | length > 0
       - ldap_client_admin_group is match('^([a-z_][a-z0-9_-]*)?$')
+      - ldap_client_login_groups is sequence and ldap_client_login_groups is not string
+      - ldap_client_login_groups | reject('match', '^[a-z_][a-z0-9_-]*$') | list | length == 0
     fail_msg: >-
-      The directory settings are incomplete: LDAPS URIs, the base, the bind account inside it, its password
-      and, if any, a plain group name as the admin group.
+      The directory settings are incomplete: LDAPS URIs, the base, the bind account inside it, its password,
+      if any, a plain group name as the admin group, and a list of plain group names allowed to log in.
     quiet: true
 
 - name: Install sssd and its LDAP, NSS and PAM parts

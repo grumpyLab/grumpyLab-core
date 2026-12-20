@@ -116,6 +116,20 @@ class DirectoryConfigTests(unittest.TestCase):
                 self.assertIn(expected, "\n".join(errors))
         self.assertIn("must be a mapping", "\n".join(self.edit(lambda d: d.update(identity_client="yes"))[0]))
 
+    def test_login_groups_are_decided_and_checked(self):
+        errors, pending = self.edit(lambda d: d["identity_client"].pop("login_groups"))
+        self.assertEqual(errors, [])
+        self.assertIn("login_groups is not set (DECIDE", "\n".join(pending))
+        # An empty list is a decision: nobody from the directory logs in there.
+        self.assertEqual(self.edit(lambda d: d["identity_client"].update(login_groups={"app01": []})), ([], []))
+        for value, expected in (([], "map inventory groups or host names"),
+                                ({"App 01": ["a"]}, "invalid inventory group or host name"),
+                                ({"app01": "lab-admins"}, "login_groups.app01: must be a list"),
+                                ({"app01": ["Lab Admins"]}, "login_groups.app01: must be a list")):
+            with self.subTest(expected):
+                errors, _ = self.edit(lambda d: d["identity_client"].update(login_groups=value))
+                self.assertIn(expected, "\n".join(errors))
+
     def test_the_dmz_gets_no_ldap(self):
         # The directory takes only RFC 1918 networks: give the DMZ one, so that only its own error shows.
         self.edit(lambda d: d["network_segments"]["dmz"].update(cidr="10.20.40.0/24"), config.SEGMENTS)
