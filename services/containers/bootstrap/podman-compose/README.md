@@ -6,7 +6,7 @@
 
 This directory contains a **CLI/operator-only** bootstrap environment for `grumpyLab`.
 
-It is intended to provide the minimum tooling needed to bootstrap and operate the repo from a containerized workspace on **macOS with Podman**, including support for both:
+It is intended to provide the minimum tooling needed to bootstrap and operate the repo from a containerized workspace on **macOS or Linux with Podman**, including support for both:
 
 - **Dev Containers / Open in Container**
 - **Attach to Running Container**
@@ -158,6 +158,26 @@ Expected outcome:
 - `podman compose version` succeeds without provider lookup errors. On macOS it also fails while the machine is stopped (podman 6.2.1); `make bootstrap-preflight` then leaves this check to `make bootstrap-machine-up`
 - `command -v podman-compose` resolves to a valid binary path (when using `podman-compose` as provider)
 
+## Linux prerequisites and preflight
+
+On Linux the toolbox runs in rootless Podman as your own user, with no Podman machine: the container shares the host's kernel and clock, so the machine size and clock sections above don't apply. Tested on Debian 13 with Podman 5.4 and podman-compose 1.3, the setup the agent hosts get from the `agent_host` role.
+
+1. Install Podman and a compose provider. On Debian or Ubuntu: `sudo apt install podman podman-compose`; on Fedora: `sudo dnf install podman podman-compose`.
+2. Give your user subordinate IDs, which rootless Podman needs. `grep "^$USER:" /etc/subuid /etc/subgid` shows one line in each. If not: `sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"`, then `podman system migrate`.
+3. Work from a login session (a desktop session, or `ssh`), not from `su` or `sudo -u`: rootless Podman needs `XDG_RUNTIME_DIR` and your user's systemd.
+4. For a toolbox that keeps running after you log out, as on the agent hosts: `sudo loginctl enable-linger "$USER"`.
+
+Then, from the repository root:
+
+```bash
+podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'   # true v2
+make bootstrap-preflight
+make bootstrap-quickstart
+scripts/toolbox make check
+```
+
+`make bootstrap-preflight` checks Podman, the compose provider and the env template; on Linux it looks for no machine. On an agent host the role has done steps 1 to 4, and the toolbox reads the host's fetched secrets set ([`no-agent-secrets/`](./no-agent-secrets/README.md) when there is none).
+
 ## Manual step-by-step
 
 1. Start Podman on macOS:
@@ -230,3 +250,14 @@ podman compose ps
 ```
 
 If issues persist, use [`docs/bootstrap-order.md`](../../../../docs/bootstrap-order.md) for the full ordered flow and rerun the preflight checks above.
+
+## Troubleshooting Linux
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `cannot find UID/GID for user` or `there might not be enough IDs available in the namespace` | No subordinate IDs for your user | Step 2 above, then `podman system migrate` |
+| `XDG_RUNTIME_DIR` not set, or `Failed to connect to bus` | A `su` or `sudo -u` shell | Log in as the user (step 3) |
+| `podman compose` reports no provider | podman-compose not installed | Step 1 |
+| The toolbox stops when you log out | No lingering | Step 4 |
+| `Permission denied` on files under `/workspace` | SELinux labels on a Fedora or RHEL host; the compose file sets none | Untested here: check `ausearch -m avc -ts recent`, and label the checkout for containers (`chcon -Rt container_file_t <checkout>`) |
+| A warning about cgroups v1 | An old distribution | Use a distribution with cgroups v2; the toolbox is tested only there |
