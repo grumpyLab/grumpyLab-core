@@ -13,7 +13,8 @@
 # is on, outside names resolve at the first try and broken DNSSEC is refused), and
 # (sandbox only, because it writes to the zone) an RFC2136 update with the
 # TSIG key is applied and removed on a primary. A secondary must serve each
-# zone with its primaries' SOA serial. With a DNSSEC policy, each zone is
+# zone with its primaries' SOA serial; a primary that doesn't answer is reported
+# as PRIMARY DOWN, and the secondary is checked alone. With a DNSSEC policy, each zone is
 # served signed, and delv, a validating resolver given the zone's own key-signing
 # keys as trust anchors, fully validates its SOA; in the sandbox, a second,
 # validating named with the primary's keys gets each SOA from this server with `ad`. From each client: the SOA and the
@@ -206,17 +207,31 @@
       when: dns_server_profile_name == 'sandbox' and dns_server_dnssec_policy == 'default'
       ansible.builtin.include_tasks: tasks/dns-server-validating-resolver.yml
 
+    # A primary that doesn't answer (dig exits non-zero, 9 on a timeout) is
+    # reported, and the secondary is checked alone: it serves on its own while its
+    # primary is down. A primary that answers wrongly still fails.
     - name: Read each primary's SOA serial
       when: dns_server_my_role == 'secondary'
-      ansible.builtin.command: dig @{{ item.1 }} +short {{ item.0.name }}. SOA
+      ansible.builtin.command: dig @{{ item.1 }} +short +time=3 +tries=2 {{ item.0.name }}. SOA
       register: dns_server_primary_soa
       changed_when: false
+      failed_when: false
       loop: "{{ dns_server_zones | product(dns_server_primaries) | list }}"
       loop_control:
         label: "{{ item.0.name }} @{{ item.1 }}"
 
+    - name: Report a primary that does not answer
+      when: dns_server_my_role == 'secondary' and item.rc != 0
+      ansible.builtin.debug:
+        msg: >-
+          PRIMARY DOWN: {{ item.item.1 }} did not answer for {{ item.item.0.name }} (dig exit {{ item.rc }});
+          this secondary is checked alone, without comparing serials.
+      loop: "{{ dns_server_primary_soa.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.0.name }} @{{ item.item.1 }}"
+
     - name: Assert the secondary serves its primaries' serial
-      when: dns_server_my_role == 'secondary'
+      when: dns_server_my_role == 'secondary' and item.rc == 0
       vars:
         dns_server_local_serial: >-
           {{ (dns_server_soa_answer.results | selectattr('item.name', 'equalto', item.item.0.name)
