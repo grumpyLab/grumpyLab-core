@@ -69,9 +69,15 @@
         dest: "{{ agent_host_claude_tmp.path }}/claude"
         checksum: "sha256:{{ (agent_host_claude_manifest.content | b64decode | from_json).platforms[_platform].checksum }}"
         mode: "0755"
-        timeout: 60
+        timeout: 300
       vars:
         _platform: "linux-{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'x64' }}"
+      # A large file: on a slow connection the first attempt can time out. Each
+      # attempt is checked against the manifest's checksum.
+      register: agent_host_claude_binary
+      until: agent_host_claude_binary is succeeded
+      retries: 4
+      delay: 15
 
     - name: Install Claude Code for the account
       ansible.builtin.command:
