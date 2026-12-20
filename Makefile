@@ -38,8 +38,8 @@ SANDBOX_ARGS ?=
 # Not exported, and said before the first $(shell): make would expand the value
 # to export it, and so run any $(shell ...) in a command meant for a guest.
 unexport SANDBOX_ARGS
-# The same for the texts of work-claim, work-block and work-release.
-unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR
+# The same for the texts of work-claim, work-block, work-release and work-file.
+unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR REPO TITLE BODY_FILE PRIORITY WHO
 # The configuration tree (docs/data-specification.md#configuration-tree), asked
 # once and exported. Unset, it is this checkout. A wrong value stops make, and so
 # does an example for any goal not in OFFLINE_TARGETS: a new target counts as one
@@ -288,6 +288,7 @@ help:
 	@echo "  make publication-check       (every file has a side; lab values in public-side files only fall)"
 	@echo "  make work-next [WORK_ARGS='--who agent|operator --limit N --json | --ticket REPO#N']   (on the host: the next tickets, read-only through gh)"
 	@echo "  make work-claim|work-block|work-release TICKET=REPO#N [NEED_FILE=.ticket-text/NAME.txt | NEED='question' | BY=REPO#M] [NOTE_FILE=... | NOTE=...] [BRANCH=...]   (on the host: docs/work-priority.md)"
+	@echo "  make work-file REPO=NAME TITLE='...' BODY_FILE=.ticket-text/NAME.md PRIORITY=1-4 WHO=agent|operator|both [BY=REPO#M,...]   (on the host: a new ticket, complete)"
 	@echo "  make publication-list [PUBLICATION_ARGS=<path>...] | publication-baseline"
 	@echo "  make example-names           (write the page example-names.yaml names: which machine each example name stands for)"
 	@echo "  make tf-init-private"
@@ -904,6 +905,19 @@ work-claim work-block work-release: export WORK_NOTE_FILE := $(value NOTE_FILE)
 work-claim work-block work-release: export WORK_OPERATOR := $(value OPERATOR)
 work-claim work-block work-release: venv
 	@$(PYTHON) scripts/work_ticket.py $(patsubst work-%,%,$@)
+
+# A new ticket, complete: the issue, its item in the Project with Status, Priority and Who,
+# and the tickets it waits for (docs/work-priority.md#filing-a-ticket). On the host.
+.PHONY: work-file
+work-file: export WORK_REPO := $(value REPO)
+work-file: export WORK_TITLE := $(value TITLE)
+work-file: export WORK_BODY_FILE := $(value BODY_FILE)
+work-file: export WORK_PRIORITY := $(value PRIORITY)
+work-file: export WORK_WHO := $(value WHO)
+work-file: export WORK_BY := $(value BY)
+work-file: export WORK_OPERATOR := $(value OPERATOR)
+work-file: venv
+	@$(PYTHON) scripts/work_ticket.py file
 
 # The full gate (docs/technical-specification.md#validation-gates). tf-check first, alone,
 # since some tests use the same Terraform roots; then the other parts side by side,

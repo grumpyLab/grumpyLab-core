@@ -2,12 +2,12 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who read the rules  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-19  
 **Status:** Accepted  
-**Scope:** Pulling work from the tickets: priority levels, claims, blocking and releasing  
+**Scope:** Pulling work from the tickets: priority levels, claims, blocking and releasing, and filing a new ticket  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
-One list of open tickets for people and agents: `make work-next`. It reads the GitHub Project named in the private configuration (`work-tracking.yaml`) and never writes to it. Three more commands [claim](#claims), [block](#blocked-tickets) and release a ticket.
+One list of open tickets for people and agents: `make work-next`. It reads the GitHub Project named in the private configuration (`work-tracking.yaml`) and never writes to it. Three more commands [claim](#claims), [block](#blocked-tickets) and release a ticket, and one [files a new one](#filing-a-ticket).
 
 ## Levels
 
@@ -85,6 +85,20 @@ What counts as the operator's comment:
 - It comes from the operator's account (`operator_account` in `work-tracking.yaml`), after the question. Nobody else's comment counts, whatever it says.
 - It has no line that begins with "Written by:", and none of these commands wrote it. A session that writes with the operator's account **MUST** [sign](./ai-pdlc-specification.md#identity) every text it writes. A signature in a quoted line (`>`) doesn't matter, because a quote reply repeats the question's.
 - Nobody else edited it last, and neither the question nor the field Blocked changed after it. Otherwise the ticket stays blocked and is listed under PROBLEMS. A new comment by the operator settles it.
+
+## Filing a ticket
+
+Work that isn't done right away gets a ticket ([new work](./ai-pdlc-specification.md#new-work)). Look first for an open one that covers it. If there is none:
+
+```
+make work-file REPO=NAME TITLE='One line' BODY_FILE=.ticket-text/NAME.md PRIORITY=2 WHO=agent [BY=REPO#M,REPO#K]
+```
+
+- **It files it complete:** the issue, signed like the other commands' texts, its item in the Project with Status Todo, the [level](#levels) and Who, and GitHub's "blocked by" for each ticket in `BY`.
+- **It checks before it writes:** the repository, the level (1 to 4), Who and the tickets in `BY`, which must be open, and in a public repository never private, because links go only from private to public. If a write fails once the issue exists, it says what is left to set.
+- **The text** comes from a file in `.ticket-text/`, by the same rules as `NEED_FILE` [above](#blocked-tickets), up to 8000 characters. It says why, "Done when", "Who" and what it depends on.
+- **Lab facts:** in a repository whose name doesn't end in `-private`, it scans the title and the text for the lab's values, the way `make publication-check` does, and refuses to file them; it names the kinds it found, never the values. It can't recognize everything, so whoever writes the text still [follows the rules](./ai-pdlc-specification.md#where-a-ticket-lives).
+- It runs on the host like the other commands, and needs a login that may write the Project. Deadline is set by hand.
 
 ## The Project's fields
 
