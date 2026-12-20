@@ -22,7 +22,7 @@ In check mode on a host without BIND, the role ends after the package step and s
 
 `bind9_server_dnssec_policy: default` gives each zone one combined signing key (CSK, ECDSAP256SHA256) that does not expire, with NSEC. named makes the keys itself in `bind9_server_dnssec_key_dir` (`/var/lib/bind/keys`, `bind:bind`, mode 0750) and keeps the signed copy as `db.<zone>.signed` beside the unsigned file, so RFC2136 updates and the seed stay as they were. Secondaries need no keys: they transfer the signed zone.
 
-The private keys never leave the primary, and the role neither backs them up nor restores them. A rebuilt primary makes new keys, so every DS record or trust anchor for its zones must then be replaced; until that is done, validators refuse the zones. To stop signing, set `insecure` first and `none` only once the zones are served unsigned.
+The private keys never leave the primary, and the role neither backs them up nor restores them. A rebuilt primary makes new keys, so every DS record or trust anchor for its zones must then be replaced; until that is done, validators refuse the zones. To stop signing, set `insecure` first, and `none` only once the zones are served unsigned and every DS record or trust anchor is gone; then move the keys out of the key directory. The converge refuses `none` while key files remain there.
 
 ## Recursion without IPv6
 

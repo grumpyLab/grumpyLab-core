@@ -89,6 +89,25 @@
     group: "{{ bind9_server_user }}"
     mode: "0750"
 
+# Going straight from signed to none would leave validators with a DS or trust
+# anchor for a zone that suddenly has no signatures: they would refuse it.
+- name: Look for signing keys left in the key directory
+  when: bind9_server_dnssec_policy == 'none'
+  ansible.builtin.find:
+    paths: "{{ bind9_server_dnssec_key_dir }}"
+    patterns: ["K*.private", "K*.key"]
+  register: bind9_server_dnssec_left
+
+- name: Refuse to stop signing without going through insecure
+  when: bind9_server_dnssec_policy == 'none'
+  ansible.builtin.assert:
+    that:
+      - bind9_server_dnssec_left.matched == 0
+    fail_msg: >-
+      {{ bind9_server_dnssec_key_dir }} still holds {{ bind9_server_dnssec_left.matched }} DNSSEC key files,
+      so a zone here was signed. Set the policy to insecure first, and to none only once every zone
+      is served unsigned and its DS record or trust anchor is gone; then remove the keys (README.md#dnssec-keys).
+
 # named writes the zones' signing keys here; they stay on this host.
 - name: Create the DNSSEC key directory
   when: bind9_server_dnssec_policy != 'none'

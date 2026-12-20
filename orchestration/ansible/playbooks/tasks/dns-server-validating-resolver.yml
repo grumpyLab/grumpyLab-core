@@ -1,0 +1,110 @@
+---
+# validate-dns-server.yml, sandbox only, with a DNSSEC policy: a second named on
+# this host, validating, with only the primary's key-signing keys as trust
+# anchors, asks this server for each zone's SOA; the answer must carry `ad`.
+# On a secondary that shows the transferred zone is served signed and validates.
+# It listens on 127.0.0.1 port 5300 only, and is stopped and removed afterwards.
+# Its files live under named's cache directory, where AppArmor lets named write.
+- name: Run a validating resolver against this server
+  vars:
+    dns_server_resolver_dir: /var/cache/bind/grumpylab-validate-resolver
+    # The keys come from the primary, so a secondary must serve what it signed.
+    dns_server_key_source: "{{ dns_server_primaries | first if dns_server_my_role == 'secondary' else '127.0.0.1' }}"
+  block:
+    - name: Read each zone's key-signing keys from the primary
+      ansible.builtin.command: dig @{{ dns_server_key_source }} +norecurse +noall +answer {{ item.name }}. DNSKEY
+      register: dns_server_resolver_keys
+      changed_when: false
+      failed_when: dns_server_resolver_keys.stdout_lines | select('search', '\sDNSKEY\s+257\s') | list | length == 0
+      loop: "{{ dns_server_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Make the resolver's directory
+      ansible.builtin.file:
+        path: "{{ dns_server_resolver_dir }}"
+        state: directory
+        owner: bind
+        group: bind
+        mode: "0750"
+
+    # static-stub sends each zone's queries to this server (port 53) and
+    # nowhere else; the anchors are the only ones it trusts.
+    - name: Write the resolver's configuration
+      ansible.builtin.copy:
+        dest: "{{ dns_server_resolver_dir }}/named.conf"
+        owner: root
+        group: bind
+        mode: "0640"
+        content: |
+          options {
+              directory "{{ dns_server_resolver_dir }}";
+              pid-file "{{ dns_server_resolver_dir }}/named.pid";
+              session-keyfile "{{ dns_server_resolver_dir }}/session.key";
+              listen-on port 5300 { 127.0.0.1; };
+              listen-on-v6 { none; };
+              recursion yes;
+              allow-query { localhost; };
+              allow-recursion { localhost; };
+              dnssec-validation yes;
+          };
+          controls { };
+          trust-anchors {
+          {% for result in dns_server_resolver_keys.results %}
+          {%   for line in result.stdout_lines %}
+          {%     set field = line.split() %}
+          {%     if field | length > 7 and field[3] == 'DNSKEY' and field[4] == '257' %}
+              "{{ field[0] }}" static-key {{ field[4] }} {{ field[5] }} {{ field[6] }} "{{ field[7:] | join('') }}";
+          {%     endif %}
+          {%   endfor %}
+          {% endfor %}
+          };
+          {% for zone in dns_server_zones %}
+          zone "{{ zone.name }}" {
+              type static-stub;
+              server-addresses { 127.0.0.1; };
+          };
+          {% endfor %}
+
+    - name: Check the resolver's configuration
+      ansible.builtin.command: named-checkconf {{ dns_server_resolver_dir }}/named.conf
+      changed_when: false
+
+    - name: Start the resolver
+      ansible.builtin.command: named -u bind -c {{ dns_server_resolver_dir }}/named.conf
+      changed_when: true
+
+    - name: Ask the resolver for each zone's SOA
+      ansible.builtin.command: dig @127.0.0.1 -p 5300 +dnssec +noall +comments {{ item.name }}. SOA
+      register: dns_server_resolver_answers
+      changed_when: false
+      until: dns_server_resolver_answers.stdout is search('status:')
+      retries: 10
+      delay: 1
+      loop: "{{ dns_server_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Assert each answer is validated (ad)
+      ansible.builtin.assert:
+        that:
+          - item.stdout is search('status:\s*NOERROR')
+          - item.stdout is search(';; flags:[^;]*\sad[\s;]')
+        fail_msg: "{{ item.item.name }}: not validated: {{ item.stdout_lines | select('search', 'status:|flags:') | list }}"
+        success_msg: "{{ item.item.name }}: validated (ad)"
+      loop: "{{ dns_server_resolver_answers.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+  always:
+    - name: Stop the resolver
+      ansible.builtin.shell:
+        cmd: >-
+          test -f {{ dns_server_resolver_dir }}/named.pid || exit 0;
+          kill "$(cat {{ dns_server_resolver_dir }}/named.pid)";
+          for i in 1 2 3 4 5 6 7 8 9 10; do test -f {{ dns_server_resolver_dir }}/named.pid || exit 0; sleep 1; done; exit 1
+      changed_when: true
+
+    - name: Remove the resolver's directory
+      ansible.builtin.file:
+        path: "{{ dns_server_resolver_dir }}"
+        state: absent

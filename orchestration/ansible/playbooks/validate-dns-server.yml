@@ -15,7 +15,8 @@
 # TSIG key is applied and removed on a primary. A secondary must serve each
 # zone with its primaries' SOA serial. With a DNSSEC policy, each zone is
 # served signed, and delv, a validating resolver given the zone's own key-signing
-# keys as trust anchors, fully validates its SOA. From each client: the SOA and the
+# keys as trust anchors, fully validates its SOA; in the sandbox, a second,
+# validating named with the primary's keys gets each SOA from this server with `ad`. From each client: the SOA and the
 # `validate_names` records over UDP and TCP, and the same recursion checks.
 # The checks change nothing, except that sandbox clients get dig installed.
 - name: Add the production servers and clients to the inventory
@@ -198,6 +199,11 @@
           ansible.builtin.file:
             path: "{{ dns_server_anchor_file.path }}"
             state: absent
+
+    # Sandbox only: it starts a second named for the check.
+    - name: Validate each zone through a validating resolver
+      when: dns_server_profile_name == 'sandbox' and dns_server_dnssec_policy == 'default'
+      ansible.builtin.include_tasks: tasks/dns-server-validating-resolver.yml
 
     - name: Read each primary's SOA serial
       when: dns_server_my_role == 'secondary'
