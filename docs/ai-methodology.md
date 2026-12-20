@@ -2,7 +2,7 @@
 
 **Kind:** explanation  
 **Audience:** Operator, contributors  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-20  
 **Status:** Informative guide  
 **Scope:** How grumpyLab's agents work: driven by specs, protected by guardrails, in two loops, an outer one for people and an inner one for agents; and why Design and Spec pay off and whatever breaks the inner loop is fixed first
 
@@ -25,6 +25,24 @@ Two things allow agents to work alone:
 The inner loop runs at Tier 0-2; everything at Tier 3 goes to the outer loop.
 
 Specs say where the work should go; guardrails limit the damage when it goes wrong. Neither replaces the other.
+
+### What the guardrails do for the operator
+
+The guardrails limit the agents, and they also protect whoever runs the lab. Each row says what enforces it, checked on 2026-12-20; the linked text is the rule.
+
+| Guardrail | How it helps the operator | What stops a mistake | Enforced or convention |
+|---|---|---|---|
+| [HOLD mark](./ai-pdlc-specification.md#pull-requests) on a pull request | What isn't marked can be merged without asking | GitHub refuses to merge a draft | Enforced by GitHub for the draft; the `hold` label and the title are conventions |
+| Typed confirmation before Terraform changes a live system | No live change through a stray click or a tired "yes" | [`scripts/private-tf`](../scripts/private-tf) applies only after the exact words, typed at a terminal, never from a pipe | Enforced by the script; Terraform run directly bypasses it (for agents, the guard also refuses `terraform apply` and `private-tf apply`) |
+| [Access tiers](./access-specification.md#access-tiers) | Questions only about the commands that matter | The [agent guard](./access-specification.md#agent-access-requirements) checks an agent's commands before they run | Enforced on the agent hosts by root-owned settings and guard; elsewhere by settings the operator can change |
+| [Elevated access](./technical-specification.md#elevated-access) with an end | A forgotten permission ends by itself | `agent-rw`'s sudo is removed by a timer installed with it | Enforced on the host |
+| Scans for secrets and lab values ([checks](./ai-pdlc-specification.md#checks), [publication](./data-specification.md#publication-check)) | Leaks don't have to be spotted by eye | `make check` fails, and CI fails on a pushed commit | Enforced only as far as `main` is protected: a failing check doesn't block a merge unless the branch requires it |
+
+What protects `main` depends on the repository. On 2026-12-20 the core's `main` had a ruleset that lets only the maintainer update it, and refuses force pushes and deletion; it requires no check before a merge. A pending change to require code-owner approval and checks ([grumpyLab-core#211](https://github.com/grumpyLab/grumpyLab-core/issues/211)) will change this paragraph. A private repository on GitHub's free plan can have no branch protection or ruleset at all, so there only the draft state and the agents' own rules hold.
+
+- **They apply to the operator too:** the same typed confirmations; pull requests are the operator's habit, not enforced for the maintainer. They protect against haste, not against bad intent.
+- **The operator can change them, the agents can't.** That is why a change to a guardrail is proposed to the operator and made by the operator ([in the loop](./ai-pdlc-specification.md#in-the-loop)).
+- **What still depends on the operator:** the decisions, the secrets, and reading what is approved before approving it.
 
 ## Two loops
 
