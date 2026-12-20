@@ -12,7 +12,7 @@ real_configuration). The file is optional: an installation without it pins nothi
       - file: hosts/infra/infra-vms.yaml          # a YAML file of the configuration
         key: [infra_vms, {name: infra01}, vmid]   # mapping keys, list indexes, {field: value} picks
         value: 1053
-        why: the operator's decision, 2026-12-01  # optional
+        why: a decision recorded on the ticket    # optional
       - fact: dns.reverse_ptr_count               # a value the core works out
         value: 10
       - fact: ansible.play_hosts
@@ -107,14 +107,43 @@ def reverse_ptrs(config: Path) -> dict[str, str]:
     return found
 
 
+# The only options a pin may pass on to ansible-playbook, each followed by its value.
+PLAY_OPTIONS = ("--limit", "--tags")
+
+
+def play_options(args: tuple) -> list[str]:
+    """The pin's options for ansible-playbook: only --limit and --tags, each with a value."""
+    options, rest = [], list(args)
+    while rest:
+        option = rest.pop(0)
+        name, equals, value = str(option).partition("=")
+        if name not in PLAY_OPTIONS:
+            raise Missing(f"{option!r}: a pin passes only {' and '.join(PLAY_OPTIONS)} to ansible-playbook")
+        if not equals:
+            if not rest:
+                raise Missing(f"{name} needs a value")
+            value = str(rest.pop(0))
+        if not value or value.startswith("-"):
+            raise Missing(f"{name} needs a value")
+        options += [name, value]
+    return options
+
+
 def play_hosts(config: Path, playbook: str, *args: str) -> list[str]:
-    """The hosts a playbook's plays reach in the configuration's inventory, localhost aside."""
+    """The hosts a playbook's plays reach in the configuration's inventory, localhost aside.
+
+    The playbook reads the same configuration as the inventory: GRUMPYLAB_CONFIG_DIR is
+    set to it, whatever the caller's environment says.
+    """
     if Path(playbook).name != playbook or not (PLAYBOOKS / playbook).is_file():
         raise Missing(f"no playbook {playbook}")
+    config = Path(config).resolve()
     result = subprocess.run(
-        ["ansible-playbook", "-i", str(config / INVENTORY), "--list-hosts", *args, str(PLAYBOOKS / playbook)],
+        ["ansible-playbook", "-i", str(config / INVENTORY), "--list-hosts", *play_options(args),
+         str(PLAYBOOKS / playbook)],
         capture_output=True, text=True, check=False, cwd=tempfile.gettempdir(),
-        env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg")})
+        env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"),
+             checkout_paths.CONFIG_VARIABLE: str(config)})
     if result.returncode:
         raise Missing(f"ansible-playbook --list-hosts {playbook} failed: {result.stderr.strip()[-300:]}")
     hosts = set()

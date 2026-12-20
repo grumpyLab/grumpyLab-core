@@ -14,11 +14,13 @@ installation.
 """
 
 import functools
+import os
 from pathlib import Path
 import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -118,6 +120,29 @@ class CheckTests(unittest.TestCase):
     def test_a_playbook_name_is_a_name(self):
         [problem] = self.check({"fact": "ansible.play_hosts", "args": ["../../Makefile"], "value": []})
         self.assertIn("no playbook", problem)
+
+
+class PlayHostsTests(unittest.TestCase):
+    PLAYBOOK = "converge-proxmox-node.yml"
+    NODES = ["node01", "node02", "node03"]
+
+    def test_the_playbook_reads_the_configuration_given_whatever_the_environment_says(self):
+        for value in (None, str(self.enterContext(tempfile.TemporaryDirectory()))):
+            environ = {k: v for k, v in os.environ.items() if k != checkout_paths.CONFIG_VARIABLE}
+            if value:
+                environ[checkout_paths.CONFIG_VARIABLE] = value
+            with self.subTest(variable=value), mock.patch.dict(os.environ, environ, clear=True):
+                self.assertEqual(expected_values.play_hosts(configuration.TEST_DATA, self.PLAYBOOK), self.NODES)
+
+    def test_only_limit_and_tags_reach_ansible(self):
+        self.assertEqual(expected_values.play_hosts(configuration.TEST_DATA, self.PLAYBOOK, "--limit", "node02"),
+                         ["node02"])
+        self.assertEqual(expected_values.play_options(("--limit=node02", "--tags", "base")),
+                         ["--limit", "node02", "--tags", "base"])
+        for args in (("-i", "/etc/hosts"), ("-e", "@/etc/passwd"), ("--extra-vars=x=1"), ("--limit",),
+                     ("--limit", "-i"), ("--limit=",), ("--list-tasks",)):
+            with self.subTest(args=args), self.assertRaises(expected_values.Missing):
+                expected_values.play_options(args if isinstance(args, tuple) else (args,))
 
 
 class PinTests(unittest.TestCase):
