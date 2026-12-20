@@ -18,6 +18,9 @@ identity_server:
 identity_client:
   bind_password_env: LDAP_BIND_PASSWORD
   admin_group: lab-admins
+  login_groups:
+    ldap_clients: [lab-admins]
+    app01: [lab-developers]
 identity_server_profiles:
   production:
     schemas: [core, cosine, nis, inetorgperson]

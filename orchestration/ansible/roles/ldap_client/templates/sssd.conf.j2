@@ -15,7 +15,14 @@ offline_credentials_expiration = 0
 id_provider = ldap
 auth_provider = ldap
 chpass_provider = none
-access_provider = permit
+{% if ldap_client_login_groups | length > 0 %}
+# Only members of these directory groups may log in here; local accounts are not asked.
+access_provider = simple
+simple_allow_groups = {{ ldap_client_login_groups | join(', ') }}
+{% else %}
+# No group may log in here: no directory logins at all.
+access_provider = deny
+{% endif %}
 ldap_schema = rfc2307
 ldap_uri = {{ ldap_client_uris | join(', ') }}
 ldap_search_base = {{ ldap_client_base_dn }}

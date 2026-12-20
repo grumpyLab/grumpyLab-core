@@ -8,6 +8,9 @@ ldap_client_bind_dn: ""
 ldap_client_bind_password: ""
 # The CA that the directory's certificate must chain to; every name is checked.
 ldap_client_ca_file: /etc/ssl/certs/ca-certificates.crt
+# Directory groups whose members may log in on this host. Empty: no directory
+# person may (deny by default); local accounts are never affected.
+ldap_client_login_groups: []
 # Members of this directory group get sudo with their own password. Empty: nobody.
 ldap_client_admin_group: ""
 # Directory accounts are only these IDs (docs/access-specification.md#account-uid-and-gid-allocation),

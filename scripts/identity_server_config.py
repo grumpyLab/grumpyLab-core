@@ -26,6 +26,8 @@ HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 SCHEMA_NAME = re.compile(r"^[a-z0-9_-]+$")
 GROUP_NAME = re.compile(r"^[a-z_][a-z0-9_-]*$")
+# An inventory group (ldap_clients) or a host name (app01), as login_groups keys use them.
+HOST_OR_GROUP = re.compile(r"^[a-z0-9_][a-z0-9_-]*$")
 # No client is outside these, so the directory is never open to the internet.
 RFC1918 = tuple(ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
@@ -102,12 +104,25 @@ def _client(client) -> tuple[list[str], list[str]]:
         return ["identity_client: must be a mapping"], []
     errors = [] if ENV_NAME.fullmatch(str(client.get("bind_password_env"))) else [
         "identity_client.bind_password_env: not an environment variable name"]
+    pending = []
     group = client.get("admin_group")
     if group is None:
-        return errors, ["identity_client.admin_group is not set (DECIDE; \"\" gives nobody sudo)"]
-    if group != "" and not GROUP_NAME.fullmatch(str(group)):
+        pending.append("identity_client.admin_group is not set (DECIDE; \"\" gives nobody sudo)")
+    elif group != "" and not GROUP_NAME.fullmatch(str(group)):
         errors.append(f"identity_client.admin_group: invalid group name {group!r}")
-    return errors, []
+    # Inventory group or host name -> the directory groups that may log in there.
+    logins = client.get("login_groups")
+    if logins is None:
+        pending.append("identity_client.login_groups is not set (DECIDE: which directory groups may log in where)")
+    elif not isinstance(logins, dict):
+        errors.append("identity_client.login_groups: map inventory groups or host names to lists of directory groups")
+    else:
+        for where, groups in logins.items():
+            if not HOST_OR_GROUP.fullmatch(str(where)):
+                errors.append(f"identity_client.login_groups: invalid inventory group or host name {where!r}")
+            if not isinstance(groups, list) or not all(GROUP_NAME.fullmatch(str(g)) for g in groups):
+                errors.append(f"identity_client.login_groups.{where}: must be a list of directory group names")
+    return errors, pending
 
 
 def validate(root: Path) -> tuple[list[str], list[str]]:

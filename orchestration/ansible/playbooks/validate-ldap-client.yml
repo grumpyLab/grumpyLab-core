@@ -26,15 +26,24 @@
     identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
     ldap_client_needs_password: false
     # Logs in through PAM's login service; the password comes on standard input.
+    # refused: a wrong password; denied: the right one, but the access rule says no.
     ldap_client_login_check: |
       import sys, pamela
       try:
           pamela.authenticate(sys.argv[1], sys.stdin.read(), service="login")
-          pamela.check_account(sys.argv[1], service="login")  # the account stack, where pam_sss can refuse
       except pamela.PAMError:
           print("refused")
+          sys.exit()
+      try:
+          pamela.check_account(sys.argv[1], service="login")  # the account stack, where pam_sss can refuse
+      except pamela.PAMError:
+          print("denied")
       else:
           print("accepted")
+    ldap_client_local_password: "{{ ldap_client_bind_password | hash('sha256') | truncate(24, true, '') }}"
+    # What a directory person's login should give on this host.
+    ldap_client_sbx1_login: "{{ 'accepted' if 'sbx1' in ldap_client_login_groups else 'denied' }}"
+    ldap_client_sbx2_login: "{{ 'accepted' if 'sbx2' in ldap_client_login_groups else 'denied' }}"
   tasks:
     - name: Load the directory client settings
       ansible.builtin.import_tasks: tasks/ldap-client-settings.yml
@@ -75,6 +84,21 @@
           - "'ldap_id_use_start_tls = false' in ldap_client_tls.stdout_lines"
           - "('ldap_uri = ' ~ ldap_client_uris | join(', ')) in ldap_client_tls.stdout_lines"
         fail_msg: "{{ ldap_client_tls.stdout_lines }}"
+
+    - name: Read who may log in
+      ansible.builtin.command: grep -E '^(access_provider|simple_allow_groups) ' /etc/sssd/sssd.conf
+      register: ldap_client_access
+      changed_when: false
+      failed_when: false
+
+    # Deny by default: no group, no directory logins (never `permit`).
+    - name: Assert only the configured groups may log in
+      ansible.builtin.assert:
+        that: >-
+          ldap_client_access.stdout_lines ==
+          (['access_provider = simple', 'simple_allow_groups = ' ~ ldap_client_login_groups | join(', ')]
+           if ldap_client_login_groups | length > 0 else ['access_provider = deny'])
+        fail_msg: "Expected {{ ldap_client_login_groups or 'no group' }}: {{ ldap_client_access.stdout_lines }}"
 
     - name: Read the account databases
       ansible.builtin.command: grep -E '^(passwd|group|shadow):' /etc/nsswitch.conf
@@ -154,20 +178,42 @@
               - ldap_client_people.results[1].stdout is match('^root:x:0:0:')
             fail_msg: "{{ ldap_client_people.results | map(attribute='stdout') | list }}"
 
-        - name: Log the person in with the right password and the wrong one
+        - name: Make a throwaway local account
+          ansible.builtin.user:
+            name: sbx-local
+            create_home: true
+            shell: /bin/sh
+
+        - name: Set a known password on the local account for the check
+          ansible.builtin.shell:
+            cmd: chpasswd <<< "sbx-local:$PASSWORD"
+            executable: /bin/bash
+          environment:
+            PASSWORD: "{{ ldap_client_local_password }}"
+          changed_when: true
+          no_log: true
+
+        # sbx1 and sbx2 share the throwaway password; only the access rule tells them apart.
+        - name: Log the people and the local account in
           ansible.builtin.command:
-            argv: [/usr/bin/python3, -I, -c, "{{ ldap_client_login_check }}", sbx1]
+            argv: [/usr/bin/python3, -I, -c, "{{ ldap_client_login_check }}", "{{ item.user }}"]
             stdin: "{{ item.password }}"
             stdin_add_newline: false
           register: ldap_client_logins
           changed_when: false
           failed_when: ldap_client_logins.stdout != item.expect
-          no_log: true  # the item holds the throwaway bind password
+          no_log: true  # the items hold the throwaway passwords
           loop:
-            - {password: "{{ ldap_client_bind_password }}", expect: accepted}
-            - {password: not-the-password, expect: refused}
-          loop_control:
-            label: "{{ item.expect }}"
+            - {user: sbx1, password: "{{ ldap_client_bind_password }}", expect: "{{ ldap_client_sbx1_login }}"}
+            - {user: sbx1, password: not-the-password, expect: refused}
+            - {user: sbx2, password: "{{ ldap_client_bind_password }}", expect: "{{ ldap_client_sbx2_login }}"}
+            - {user: sbx-local, password: "{{ ldap_client_local_password }}", expect: accepted}
+
+        - name: Show what each login gave
+          ansible.builtin.debug:
+            msg: >-
+              {{ ['sbx1', 'sbx1 wrong password', 'sbx2', 'sbx-local']
+                 | zip(ldap_client_logins.results | map(attribute='stdout')) | map('join', ': ') | list }}
 
         - name: Read what sudo allows each person
           ansible.builtin.command: sudo -l -U {{ item }}
@@ -182,12 +228,6 @@
               - ldap_client_rights.results[1].stdout is search('is not allowed to run sudo')
             fail_msg: "{{ ldap_client_rights.results | map(attribute='stdout') | list }}"
 
-        - name: Make a throwaway local account
-          ansible.builtin.user:
-            name: sbx-local
-            create_home: true
-            shell: /bin/sh
-
         # The address is from TEST-NET-1 (RFC 5737), which nothing answers.
         - name: Put the directory out of reach
           ansible.builtin.lineinfile:
@@ -200,15 +240,6 @@
             name: sssd
             state: restarted
 
-        - name: Set a known password on the local account for the check
-          ansible.builtin.shell:
-            cmd: chpasswd <<< "sbx-local:$PASSWORD"
-            executable: /bin/bash
-          environment:
-            PASSWORD: "{{ ldap_client_bind_password | hash('sha256') | truncate(24, true, '') }}"
-          changed_when: true
-          no_log: true
-
         - name: Log the local account and the earlier person in, with the directory down
           ansible.builtin.command:
             argv: [/usr/bin/python3, -I, -c, "{{ ldap_client_login_check }}", "{{ item.user }}"]
@@ -216,11 +247,12 @@
             stdin_add_newline: false
           register: ldap_client_offline
           changed_when: false
-          failed_when: ldap_client_offline.stdout != 'accepted'
+          failed_when: ldap_client_offline.stdout != item.expect
           no_log: true
           loop:
-            - {user: sbx-local, password: "{{ ldap_client_bind_password | hash('sha256') | truncate(24, true, '') }}"}
-            - {user: sbx1, password: "{{ ldap_client_bind_password }}"}
+            - {user: sbx-local, password: "{{ ldap_client_local_password }}", expect: accepted}
+            # From the cache when allowed; the access rule holds offline too.
+            - {user: sbx1, password: "{{ ldap_client_bind_password }}", expect: "{{ ldap_client_sbx1_login }}"}
 
         - name: Read whether sssd knew it was offline
           ansible.builtin.command: sssctl domain-status directory --online
@@ -277,8 +309,6 @@
 
         - name: Log the local account in with sssd stopped, then killed
           ansible.builtin.include_tasks: tasks/ldap-client-sssd-down.yml
-          vars:
-            ldap_client_local_password: "{{ ldap_client_bind_password | hash('sha256') | truncate(24, true, '') }}"
           loop: [stop, kill]
           loop_control:
             loop_var: ldap_client_down

@@ -15,9 +15,29 @@
     that:
       - identity_client is defined
       - identity_client.admin_group is not none
+      - identity_client.login_groups | default(none) is mapping
     fail_msg: >-
-      directory.yaml needs identity_client with bind_password_env and admin_group
-      ("" for nobody); decide them first (make config-validate lists what is pending).
+      directory.yaml needs identity_client with bind_password_env, admin_group
+      ("" for nobody) and login_groups; decide them first (make config-validate lists what is pending).
+
+# login_groups maps inventory groups and host names to directory groups; a host
+# may log in the members of every entry that names it or one of its groups.
+- name: Work out who may log in on this host
+  when: ldap_client_profile == 'production'
+  ansible.builtin.set_fact:
+    ldap_client_login_groups: >-
+      {{ identity_client.login_groups | dict2items
+         | selectattr('key', 'in', group_names + [inventory_hostname])
+         | map(attribute='value') | flatten | unique | sort }}
+
+- name: Refuse a host that no login group covers
+  when: ldap_client_profile == 'production'
+  ansible.builtin.assert:
+    that:
+      - ldap_client_login_groups | length > 0
+    fail_msg: >-
+      identity_client.login_groups in directory.yaml names no group for {{ inventory_hostname }}
+      or its inventory groups ({{ group_names | join(', ') }}). Decide who may log in here first.
 
 - name: Take the production settings from directory.yaml and the environment
   when: ldap_client_profile == 'production'
@@ -66,6 +86,9 @@
     ldap_client_bind_dn: "{{ identity_server.bind_dn }}"
     ldap_client_bind_password: "{{ lookup('ansible.builtin.password', identity_server_sandbox_dir ~ '/bind') }}"
     ldap_client_admin_group: sbx1
+    # sbx1 may log in, sbx2 may not; -e ldap_client_sandbox_login_groups= (empty) tests deny-all.
+    ldap_client_login_groups: >-
+      {{ (ldap_client_sandbox_login_groups | default('sbx1')).split(',') | map('trim') | select | list }}
     ldap_client_ca_file: /usr/local/share/grumpylab-sandbox-ldap-ca.pem
   no_log: true
 
