@@ -1356,3 +1356,83 @@ class OrganizationFolderTests(unittest.TestCase):
     def test_no_project_folder_asks(self):
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": ""}):
             self.assertTrue(self.asked(f"GRUMPYLAB_CONFIG_DIR={self.config} make check"))
+
+
+class OfflineCheckShapeTests(unittest.TestCase):
+    """The usual shapes around an offline check on an own config worktree (grumpyLab-core#195)."""
+
+    def setUp(self):
+        OrganizationFolderTests.setUp(self)                      # the same folder of checkouts
+        self.core_tree = self.core / ".claude/worktrees/branch"
+        self.core_tree.mkdir(parents=True)
+        (self.core_tree / ".git").write_text("gitdir: elsewhere\n")
+        self.theirs = self.folder.parent / "elsewhere"
+        (self.theirs / ".git").mkdir(parents=True)              # another session's checkout
+        self.link_in = Path(self.enterContext(tempfile.TemporaryDirectory())) / "to-core"
+        self.link_in.symlink_to(self.core)                      # a link that resolves into OWN
+
+    def decide(self, command):
+        return agent_guard.decide(command, str(self.folder))
+
+    def test_the_usual_shapes_are_not_asked(self):
+        check = f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-check"
+        for command in (
+                f"cd {self.core} && {check} 2>&1 | tail -8",                  # as an agent writes it
+                f"cd {self.core_tree} && {check}",
+                f"cd core && {check}",                                         # relative to the command's folder
+                f"cd {self.link_in} && {check}",
+                f"{check} 2>&1 | tail -8",
+                f"{check} | tail -n 8",
+                f"{check} 2>&1 | head -5",
+                f"{check} 2>&1",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.core_tree}/scripts/toolbox make config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.core}/scripts/toolbox make tf-check | tail -5",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C core check 2>&1 | tail -3",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core_tree} tb CMD='make config-check' 2>&1 | tail -5"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+
+    def test_anything_around_it_that_is_not_one_of_them_is_asked(self):
+        check = f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-check"
+        for command in (
+                f"cd /tmp && {check}",                                         # not an own checkout
+                f"cd {self.theirs} && {check}",                                # another session's checkout
+                f"cd {self.folder}/linked && {check}",                         # a link out
+                f"cd {self.config}/sub && {check}",                            # inside a checkout, not one
+                f"cd {self.core} && cd /tmp && {check}",
+                f"cd {self.core}/.claude/worktrees/$(id) && {check}",          # a substitution in the path
+                f"cd {self.core}/.claude/worktrees/`id` && {check}",
+                f"cd $HOME/{self.core.name} && {check}",                       # a variable
+                f"cd {self.core}/.claude/worktrees/$HOME && {check}",
+                f"cd {self.core}/.claude/worktrees/* && {check}",              # a glob where a worktree goes
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core}/.claude/worktrees/* config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C '{self.core}/.claude/worktrees/$(id)' config-check",
+                f"cd \"{self.core}\" && {check}",                               # quoted
+                f"cd {self.core}/.claude/worktrees/missing && {check}",        # not a folder that exists
+                f"cd {self.folder}/c* && {check}",                             # a glob
+                f"cd ~/{self.core.name} && {check}",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core}/.claude/worktrees/missing config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.folder}/c* config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C ~/{self.core.name} config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.folder}/c*/scripts/toolbox make config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.theirs}/scripts/toolbox make config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} /tmp/scripts/toolbox make config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.theirs} config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C /tmp config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='make sandbox-up'",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='make check sandbox-up'",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='bash -c id'",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='make check' sandbox-up",
+                f"cd {self.core} && GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make tf-plan-private | tail -8",
+                f"{check} | sh",
+                f"{check} 2>&1 | tail -8 | sh",
+                f"{check} | tail -8; rm -rf x",
+                f"{check} | tail -8 > out",
+                f"{check} > /etc/x",
+                f"{check} | tee out",
+                f"{check} | tail -8 && rm -rf x",
+                f"GRUMPYLAB_CONFIG_DIR={self.folder}/notes scripts/toolbox make config-check | tail -8",
+                f"cd {self.core} && GRUMPYLAB_SECRETS_DIR={self.worktree} scripts/toolbox make config-check"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command))
