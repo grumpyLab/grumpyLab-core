@@ -40,9 +40,38 @@
       vars:
         _config: "{{ lookup('grumpylab_path', folder='config') }}"
 
+    # An editor's Dev Container session writes a credential helper into the
+    # toolbox's persistent home that names its own /tmp script; once the session
+    # is gone, Git still runs it, fails, and then can't ask anyone. A dead one is
+    # left out; a live one stays, since it may hand over the host's credentials.
+    - name: Read Git's credential helpers here
+      ansible.builtin.command:
+        argv: [git, config, --get-all, credential.helper]
+      register: agent_host_credential_helpers
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    # Nothing when no helper is dead. Otherwise Git's list is reset, and the live
+    # helpers are given again, in their order.
+    - name: Leave out a dead editor credential helper
+      ansible.builtin.set_fact:
+        agent_host_credential_args: >-
+          {{ [] if _dead | length == 0 else
+             ['-c', 'credential.helper=']
+             + (['-c'] | product(_live | map('regex_replace', '^', 'credential.helper=')) | flatten | list) }}
+      vars:
+        _helpers: "{{ agent_host_credential_helpers.stdout_lines | default([]) }}"
+        _dead: >-
+          {{ _helpers | map('regex_search', '/tmp/vscode-remote-containers-[A-Za-z0-9._-]+[.]js')
+             | select | reject('file') | list }}
+        _live: "{{ _helpers | reject('search', _dead | map('regex_escape') | join('|') or '(?!)') | list }}"
+
     - name: Ask GitHub for the commit on main
       ansible.builtin.command:
-        argv: [git, -c, safe.directory=*, ls-remote, origin, refs/heads/main]
+        argv: "{{ ['git', '-c', 'safe.directory=*'] + agent_host_credential_args | default([]) + ['ls-remote', 'origin', 'refs/heads/main'] }}"
         chdir: "{{ item.dir }}"
       environment:
         GIT_TERMINAL_PROMPT: "0"

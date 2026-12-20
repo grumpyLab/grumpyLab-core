@@ -16,17 +16,22 @@ How the hosts work, what the converge refuses and what the validation checks: [t
 
 ## 2. Converge (Tier 3)
 
-From your workstation, `workbench01` first:
+From your workstation, in the core's checkout, `workbench01` first. The toolbox has no GitHub credential, so read both commits on main on the host first. With a configuration beside the core, set `GRUMPYLAB_CONFIG_DIR` to its checkout before; without one, the second line reads the core's main again, and the converge doesn't use it:
 
 ```bash
-scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)" ANSIBLE_CHECK=1
+CORE_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)"
+CONFIG_MAIN="$(git -C "${GRUMPYLAB_CONFIG_DIR:-.}" ls-remote origin refs/heads/main | cut -f1)"
 ```
 
 ```bash
-scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)"
+scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN" ANSIBLE_CHECK=1
 ```
 
-**A configuration beside the core:** run these from the core's checkout, with `GRUMPYLAB_CONFIG_DIR` set to the configuration's, and add the configuration repository's commit on main: `AGENT_HOST_CONFIG_MAIN="$(git -C "$GRUMPYLAB_CONFIG_DIR" ls-remote origin refs/heads/main | cut -f1)"`. The guard and the hooks are compared with the core's main, the managed settings with the configuration's.
+```bash
+scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN"
+```
+
+The guard and the hooks are compared with the core's main, the managed settings with the configuration's. Without the two values the converge asks GitHub from inside the toolbox, which works only for a public repository. A credential helper that an editor's Dev Container session left in the toolbox, whose `/tmp/vscode-remote-containers-*.js` is gone, is left out of that request.
 
 Run the second command again: it must report `changed=0`. Then the same for `workbench02`. A converge reloads the account's systemd when it changed a unit, but never restarts Remote Control. So when it changed the service's unit (for example its permission mode), restart Remote Control once on each host, as the account, when no session is working:
 
@@ -40,7 +45,7 @@ Then start a fresh session on each host from claude.ai or the app, and check tha
 ## 3. Validate
 
 ```bash
-scripts/toolbox make ansible-validate-agent-host AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)"
+scripts/toolbox make ansible-validate-agent-host AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN"
 ```
 
 After the second host is converged, run it once without `AGENT_HOST_LIMIT`, so that it compares the hosts.
