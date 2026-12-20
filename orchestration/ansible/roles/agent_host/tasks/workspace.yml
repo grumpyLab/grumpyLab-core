@@ -45,6 +45,37 @@
       $schema: https://json.schemastore.org/claude-code-settings.json
       permissions: "{{ (lookup('ansible.builtin.file', agent_host_workspace_settings_src) | from_json).permissions }}"
 
+# Becoming the account needs the account and acl (Ansible's temporary files for an
+# unprivileged user). Check mode only pretends to install both, so on a fresh host
+# the trust step can't be previewed; a real run never stops here (grumpyLab-core#179).
+- name: Read the installed packages and the account (check mode)
+  when: ansible_check_mode
+  block:
+    - name: Read the installed packages (check mode)
+      ansible.builtin.package_facts:
+
+    - name: Look up the account (check mode)
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ agent_host_user }}"
+        fail_key: false
+
+    - name: Note whether the account can be become (check mode)
+      ansible.builtin.set_fact:
+        agent_host_can_become: >-
+          {{ 'acl' in ansible_facts.packages
+             and (ansible_facts.getent_passwd[agent_host_user] | default(none)) is not none }}
+
+- name: Say what was not previewed
+  ansible.builtin.debug:
+    msg: >-
+      NOT PREVIEWED on {{ inventory_hostname }}: trusting the session folder and the checkouts
+      as {{ agent_host_user }}. Check mode cannot become the account before it and acl exist.
+      A full sandbox run covers it.
+  when:
+    - ansible_check_mode
+    - not agent_host_can_become | bool
+
 # Otherwise the first session after a converge stops at the trust question in a
 # terminal that nobody watches, and Remote Control never connects. Each checkout
 # is trusted too: Claude Code matches the repository git would use to a trusted
@@ -67,3 +98,4 @@
   check_mode: false
   register: agent_host_trust
   changed_when: agent_host_trust.stdout | trim == 'changed'
+  when: not ansible_check_mode or agent_host_can_become | bool
