@@ -17,7 +17,8 @@
 # served signed, and delv, a validating resolver given the zone's own key-signing
 # keys as trust anchors, fully validates its SOA; in the sandbox, a second,
 # validating named with the primary's keys gets each SOA from this server with `ad`. From each client: the SOA and the
-# `validate_names` records over UDP and TCP, and the same recursion checks.
+# `validate_names` records over UDP and TCP, each zone's transfer refused (a client is no
+# peer), and the same recursion checks.
 # The checks change nothing, except that sandbox clients get dig installed.
 - name: Add the production servers and clients to the inventory
   hosts: localhost
@@ -354,6 +355,27 @@
       loop: "{{ dns_server_client_soa.results }}"
       loop_control:
         label: "{{ item.item }}"
+
+    # A client is no peer: only the secondaries (and localhost) may transfer a zone,
+    # so a validation client must never be a secondary.
+    - name: Ask for each zone's transfer, as a non-peer
+      ansible.builtin.command: dig @{{ dns_server_target }} +noall +answer {{ item.name }}. AXFR
+      register: dns_server_client_axfr
+      changed_when: false
+      loop: "{{ dns_server_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Assert each transfer is refused
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines | reject('match', '[ \t]*(;|$)') | list | length == 0
+        fail_msg: >-
+          {{ item.item.name }}: {{ dns_server_target }} transferred the zone to {{ inventory_hostname }},
+          which is no peer ({{ item.stdout_lines | reject('match', '[ \t]*(;|$)') | list | length }} records)
+      loop: "{{ dns_server_client_axfr.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
 
     - name: Query the validation names over UDP and TCP
       vars:
