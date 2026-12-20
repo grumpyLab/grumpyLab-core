@@ -424,7 +424,7 @@ Environment variable and Secrets Manager key names that repeat per node or per h
 
 ### Classes of secret
 
-Names only; the exact key names are in the configuration's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`). Unless a row says otherwise, a secret's source is Bitwarden Secrets Manager; it is also in the root `.env` on the operator's workstation, from which a Make recipe takes only what its target declares (the toolbox container stores none of it); and only the operator may read it. Agents get values only injected at runtime, and may not read `.env` or key files ([rule](#agent-access-requirements)).
+Names only; the exact key names are in the configuration's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`). Unless a row says otherwise, a secret's source is Bitwarden Secrets Manager; it is also in the root `.env` on the operator's workstation, from which a Make recipe in the toolbox takes only what its target declares (the toolbox container stores none of it; for make outside the toolbox see [not covered](../secrets/README.md#runtime-retrieval)); and only the operator may read it. Agents get values only injected at runtime, and may not read `.env` or key files ([rule](#agent-access-requirements)).
 
 | Class | Names | Differences and extra copies | How it is replaced |
 |---|---|---|---|

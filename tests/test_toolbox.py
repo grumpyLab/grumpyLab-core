@@ -1,15 +1,67 @@
 """scripts/toolbox runs in the caller's checkout, worktrees included, through a fake podman."""
 
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+COMPOSE = ROOT / "services/containers/bootstrap/podman-compose/compose.yaml"
+DEVCONTAINER = ROOT / ".devcontainer/devcontainer.json"
+
+
+def env_file_names():
+    """The names .env may hold: .env.example's keys and the Makefile's names, and its per-node prefixes."""
+    keys = {line.split("=", 1)[0].strip() for line in (ROOT / ".env.example").read_text().splitlines()
+            if "=" in line and not line.lstrip().startswith("#")}
+    makefile = (ROOT / "Makefile").read_text().replace("\\\n", " ")
+    prefixes = set()
+    for line in makefile.splitlines():
+        name, _, value = line.partition(":=")
+        if name.strip() in ("OPERATOR_ENV_VARS", "OPERATOR_ENV_PER_NODE"):
+            for word in value.split():
+                if word.endswith("%"):
+                    prefixes.add(word[:-1])
+                elif re.fullmatch(r"[A-Z][A-Z0-9_]*", word):
+                    keys.add(word)
+    return keys, tuple(sorted(prefixes))
+
+
+def env_file_leaks(compose_text, devcontainer_text, keys, prefixes):
+    """Every way the container definitions could take a value from .env."""
+    def named(name):
+        return name in keys or name.startswith(prefixes)
+
+    leaks = []
+    for service, body in (yaml.safe_load(compose_text)["services"] or {}).items():
+        if "env_file" in body:
+            leaks.append(f"{service}: env_file")
+        environment = body.get("environment") or {}
+        names = environment if isinstance(environment, dict) else [item.split("=", 1)[0] for item in environment]
+        leaks += [f"{service}: sets {name}" for name in names if named(name)]
+    # podman compose fills ${NAME} and $NAME from the caller's environment, which can hold all of .env.
+    leaks += [f"compose reads {name}" for name in re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", compose_text) if named(name)]
+    devcontainer = json.loads(devcontainer_text)
+    for flag in devcontainer.get("runArgs") or []:
+        if flag in ("--env-file", "-e", "--env") or flag.startswith(("--env-file=", "--env=", "-e=")):
+            leaks.append(f"devcontainer runArgs {flag}")
+    if "envFile" in devcontainer:
+        leaks.append("devcontainer envFile")
+    for part in ("containerEnv", "remoteEnv"):
+        leaks += [f"devcontainer {part} sets {name}" for name in devcontainer.get(part) or {} if named(name)]
+    leaks += [f"devcontainer reads {name}" for name in re.findall(r"\$\{(?:localEnv|env):([A-Za-z_][A-Za-z0-9_]*)",
+                                                                 devcontainer_text) if named(name)]
+    return leaks
 MOUNT_DEST = "/workspace/grumpyLab"
 
 FAKE_PODMAN = """#!/usr/bin/env bash
@@ -244,19 +296,44 @@ class ToolboxConfigurationMountTests(unittest.TestCase):
         self.assertIn("- ${GRUMPYLAB_CONFIG_HOST_DIR:-../../../../}:/workspace/config", compose)
         self.assertIn("- ../../../../:/workspace/grumpyLab", compose)
 
-    def test_compose_stores_no_env_values_in_the_container(self):
-        """No .env value goes into the container's configuration (docs/technical-specification.md)."""
-        import yaml
+    def test_the_container_definitions_take_nothing_from_the_env_file(self):
+        """No .env value reaches the container's configuration (docs/technical-specification.md)."""
+        keys, prefixes = env_file_names()
+        self.assertIn("CLOUDFLARE_TOKEN", keys)              # the example is read
+        self.assertIn("PROXMOX_API_URL_", prefixes)          # and the per-node names
+        self.assertEqual(env_file_leaks(COMPOSE.read_text(), DEVCONTAINER.read_text(), keys, prefixes), [])
 
-        compose = yaml.safe_load((ROOT / "services/containers/bootstrap/podman-compose/compose.yaml").read_text())
-        keys = {line.split("=", 1)[0] for line in (ROOT / ".env.example").read_text().splitlines()
-                if "=" in line and not line.lstrip().startswith("#")}
-        self.assertIn("CLOUDFLARE_TOKEN", keys)  # the example is read
-        for name, service in compose["services"].items():
-            with self.subTest(service=name):
-                self.assertNotIn("env_file", service)
-                self.assertFalse(set(service.get("environment") or {}) & keys)
-
+    def test_each_way_a_value_could_get_in_is_found(self):
+        keys, prefixes = env_file_names()
+        compose = COMPOSE.read_text()
+        devcontainer = DEVCONTAINER.read_text()
+        service = "    environment:\n"
+        leaks = {
+            "env_file": compose.replace(service, "    env_file: ../../../../.env\n" + service, 1),
+            "a key as a name": compose.replace(service, service + "      CLOUDFLARE_TOKEN: x\n", 1),
+            "a key in list form": re.sub(r"(    environment:\n)(?:      \S.*\n)+",
+                                         r"\1      - PYTHONUNBUFFERED=1\n      - CLOUDFLARE_TOKEN=x\n", compose, count=1),
+            "interpolation": compose.replace(service, service + "      DNS_AUTH: ${CLOUDFLARE_TOKEN}\n", 1),
+            "bare interpolation": compose.replace(service, service + "      DNS_AUTH: $CLOUDFLARE_TOKEN\n", 1),
+            "a per-node key": compose.replace(service, service + "      URL: ${PROXMOX_API_URL_node1}\n", 1),
+        }
+        for name, text in leaks.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(text, compose)
+                self.assertTrue(env_file_leaks(text, devcontainer, keys, prefixes))
+        head = '"service": "toolbox",'
+        for name, extra in {
+                "runArgs --env-file": '"runArgs": ["--env-file", "../.env"],',
+                "runArgs -e": '"runArgs": ["-e", "X=1"],',
+                "runArgs --env=": '"runArgs": ["--env=X=1"],',
+                "envFile": '"envFile": "../.env",',
+                "containerEnv key": '"containerEnv": {"CLOUDFLARE_TOKEN": "x"},',
+                "containerEnv localEnv": '"containerEnv": {"DNS_AUTH": "${localEnv:CLOUDFLARE_TOKEN}"},',
+                "remoteEnv localEnv": '"remoteEnv": {"URL": "${localEnv:PROXMOX_API_URL_node1}"},'}.items():
+            with self.subTest(name=name):
+                text = devcontainer.replace(head, head + "\n  " + extra, 1)
+                self.assertNotEqual(text, devcontainer)
+                self.assertTrue(env_file_leaks(compose, text, keys, prefixes))
 
 # The VM's clock, as an offset from the Mac's in a file; a step sets it to 0 when it works.
 CLOCK_PODMAN = """#!/usr/bin/env bash
