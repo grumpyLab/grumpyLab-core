@@ -294,6 +294,8 @@ ASK_CASES = [
     ("make tf-plan-private", "make-live"),
     ("make env-set ENV_SET_ARGS='fill'", "make-live"),
     ("make agent-access-sudo-grant AGENT_SUDO_HOSTS=x HOURS=1 DRY_RUN=1", "make-live"),
+    # Not in the guard's lists: judged by its recipe, which logs in to the storage hosts.
+    ("make ansible-validate-nfs NFS_LIMIT=nas01", "make-live"),
     # A live target in a nested shell, whatever comes before or after it.
     ("bash -lc 'cd /x && make bootstrap-recreate'", "make-live"),
     ("cd /x && bash -lc 'make bootstrap-recreate' 2>&1 | tail -15", "make-live"),
