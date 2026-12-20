@@ -45,12 +45,12 @@ unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR REPO TITLE 
 # does an example for any goal not in OFFLINE_TARGETS: a new target counts as one
 # that reaches a live system until it is listed here.
 OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox tf-check \
-	test ansible-syntax ansible-lint yaml-lint secret-scan check check-fast test-changed bootstrap-order config-validate \
+	test ansible-syntax ansible-lint yaml-lint secret-scan identity-check check check-fast test-changed bootstrap-order config-validate \
 	config-check dns-install venv show-venv clean-venv certificates-collection
 # Goals that need no installation's configuration: in a core alone they use its
 # test data, so `make help` works on a fresh clone. Every other goal stops there.
 NO_CONFIG_TARGETS := help venv show-venv clean-venv tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox \
-	tf-check test ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check check \
+	tf-check test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check check \
 	check-fast test-changed
 # make check, the validation gate, has its own lookup: the checkout's own
 # configuration, or the core's test data. It ignores GRUMPYLAB_CONFIG_DIR, so a
@@ -273,7 +273,7 @@ else
 export GRUMPYLAB_ENV_ALL := 1
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -874,6 +874,12 @@ ansible-lint:
 yaml-lint:
 	yamllint .
 
+# The identity rules on this branch's own commits, against origin/main
+# (docs/ai-pdlc-specification.md#identity): here as well as in CI, which skips drafts.
+# Git only: no network and no token.
+identity-check:
+	python3 scripts/commit_identity.py
+
 secret-scan:
 	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$(WORKDIR)" \
 		gitleaks git --config .gitleaks.toml --redact=100 --no-banner .
@@ -952,7 +958,7 @@ work-file: venv
 # The full gate (docs/technical-specification.md#validation-gates). tf-check first, alone,
 # since some tests use the same Terraform roots; then the other parts side by side,
 # each part's output printed whole when it ends, and every part run even if one fails.
-CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan publication-check example-names-check
+CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check
 check: tf-check
 	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target $(CHECK_PARTS)
 	@echo "All local validation gates passed."
@@ -961,7 +967,7 @@ check: tf-check
 # While working: the parts that take seconds, and the tests related to what changed
 # since origin/main, slow modules left out (scripts/run-tests.py --changed --skip-slow).
 # Not a gate: `make check` runs before every push.
-CHECK_FAST_PARTS := tf-check ansible-syntax yaml-lint secret-scan publication-check example-names-check test-changed
+CHECK_FAST_PARTS := tf-check ansible-syntax yaml-lint secret-scan identity-check publication-check example-names-check test-changed
 check-fast:
 	@$(MAKE) --no-print-directory -j$(words $(CHECK_FAST_PARTS)) --keep-going --output-sync=target $(CHECK_FAST_PARTS)
 	@echo "Quick checks passed. Before a push: make check."

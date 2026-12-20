@@ -20,7 +20,7 @@ spec = importlib.util.spec_from_file_location("run_tests", ROOT / "scripts/run-t
 run_tests = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_tests)
 
-EVERY_PART = {"test", "tf-check", "ansible-syntax", "ansible-lint", "yaml-lint", "secret-scan",
+EVERY_PART = {"test", "tf-check", "ansible-syntax", "ansible-lint", "yaml-lint", "secret-scan", "identity-check",
               "publication-check", "example-names-check"}
 
 
