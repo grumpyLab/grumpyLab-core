@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, operator  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-20  
 **Status:** Accepted baseline  
 **Scope:** Rules for agent-delivered work: lifecycle, entry gate, deferral, backlog, loop disruptions, identity, hand-off, pull requests, parallel work, and sessions  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -184,7 +184,8 @@ A change to a guardrail is opened by the operator; an agent **MUST NOT** open on
 
 - A PR **MUST** cover one ticket, not one finding or one step of it.
 - Up to three related tickets **MAY** share one PR when they are of the same area and kind, with one commit per ticket and every ticket number in the title. Guardrails, secrets, workflows, work that needs a rehearsal or an operator decision, and work that other work waits on **MUST NOT** share a PR.
-- An agent **MUST NOT** have more than two PRs open. The operator **MAY** allow one more, for one named PR.
+- An agent **MUST NOT** have more than two PRs **in review**: on hold, being reviewed, or being fixed after a review. A PR stays in review until the coordinator has passed it ([holding](#holding)).
+- An agent **MAY** have up to five more PRs open that have passed review and wait only for the operator's merge or decision. A later push puts such a PR back in review, and it counts there again.
 - Work that builds on an open PR **MUST** go into that PR, or wait as a pushed branch until its base is merged. A PR **MUST NOT** wait on another open PR in the same repository.
 
 ### Holding

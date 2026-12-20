@@ -251,7 +251,7 @@ The VMs that Claude Code sessions run on (in the [example lab](./example-lab.yam
   - A name that someone gives is kept, and the hook adds the host in front unless the name already starts or ends with it.
   - The hook never holds up a session: whatever goes wrong, it gives no title.
   - The hook leaves out what looks like a secret, but it can only guess, so a prompt **MUST NOT** hold one: the title goes where the transcript goes.
-- **In the sandbox** (Tier 2), the guest's own login is called `agent` and has sudo, so the account is `agent-sbx` there. It accepts the key that the guest accepts. The guard is the checkout's own, and the managed settings are a [stand-in](../orchestration/ansible/playbooks/files/agent-host-sandbox-settings.json); `-e agent_host_sandbox_settings=<path in the repository>` tries another file. Nobody signs in to Claude on a guest. `--check` on the first converge previews, also on a fresh guest.
+- **In the sandbox** (Tier 2), the guest's own login is called `agent` and has sudo, so the account is `agent-sbx` there. It accepts the key that the guest accepts. The guard is the checkout's own, and the managed settings are a [stand-in](../orchestration/ansible/playbooks/files/agent-host-sandbox-settings.json); `-e agent_host_sandbox_settings=<path in the repository>` tries another file. Nobody signs in to Claude on a guest. `--check` on the first converge previews, also on a fresh guest, except trusting the session folder as the account: before the account and `acl` exist it can't become the account, and says `NOT PREVIEWED`.
 
   ```bash
   scripts/toolbox make sandbox-create SANDBOX_ARGS='agenthost --cores 4 --memory 6144 --disk 40'
@@ -618,7 +618,7 @@ Operator environment bias:
 
 - The repository root `.env` is the canonical local operator environment file.
 - Toolbox-local `.env` files are not supported for bootstrap workflows.
-- Bootstrap automation and compose startup should consume the root `.env` consistently.
+- The toolbox container is created without `.env`: the compose file passes no `env_file`, and neither it nor `.devcontainer/devcontainer.json` reads a `.env` name, so no value from `.env` is stored in the container's configuration. Inside the toolbox, a Make recipe reads from the root `.env` only the settings and secrets its target declares ([`scripts/operator_env.py`](../scripts/operator_env.py)); outside it, macOS's make 3.81 gives every recipe the whole file ([not covered](../secrets/README.md#runtime-retrieval)).
 
 Use [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#macos-prerequisites-and-preflight) for the canonical preflight commands (macOS today; other workstations are a backlog item) and [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#troubleshooting-macos-podman-compose) for troubleshooting and remediation.
 

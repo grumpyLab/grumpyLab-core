@@ -294,6 +294,18 @@ ASK_CASES = [
     ("make tf-plan-private", "make-live"),
     ("make env-set ENV_SET_ARGS='fill'", "make-live"),
     ("make agent-access-sudo-grant AGENT_SUDO_HOSTS=x HOURS=1 DRY_RUN=1", "make-live"),
+    # A live target in a nested shell, whatever comes before or after it.
+    ("bash -lc 'cd /x && make bootstrap-recreate'", "make-live"),
+    ("cd /x && bash -lc 'make bootstrap-recreate' 2>&1 | tail -15", "make-live"),
+    ("bash -lc 'make bootstrap-recreate' 2>&1 | tail -15", "make-live"),
+    ("scripts/toolbox sh -c \"cd /x && make vm-converge ANSIBLE_CHECK=1\"", "make-live"),
+    ("scripts/toolbox bash -lc 'make vm-converge'", "make-live"),
+    ("sh -c 'make vm-converge'", "make-live"),
+    ("env A=1 bash -c 'make vm-converge'", "make-live"),
+    ("( make vm-converge )", "make-live"),
+    ("{ make vm-converge; }", "make-live"),
+    ("bash <<< 'make vm-converge'", "make-live"),
+    ("make tb CMD='make vm-converge'", "make-live"),
     # Nothing may ride along with a sandbox command.
     ("make sandbox-up vm-converge SANDBOX_ARGS=demo", "make-live"),
     ("make sandbox-up some-target SANDBOX_ARGS=demo", "make-tier2-extra"),

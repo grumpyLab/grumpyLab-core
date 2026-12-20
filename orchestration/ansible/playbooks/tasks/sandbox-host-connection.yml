@@ -5,7 +5,11 @@
   vars:
     agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
     agent_access_rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
-    agent_access_rw_key_body: "{{ lookup('ansible.builtin.file', agent_access_rw_key_file ~ '.pub').split()[1] }}"
+    # The Makefile passes the public key in AGENT_RW_SSH_PUBLIC_KEY; an agent host's set names
+    # the file agent-rw.pub, not <private key>.pub (the weekly patch test).
+    agent_access_rw_key_body: >-
+      {{ (lookup('ansible.builtin.env', 'AGENT_RW_SSH_PUBLIC_KEY')
+          or lookup('ansible.builtin.file', agent_access_rw_key_file ~ '.pub')).split()[1] }}
     agent_access_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
     sandbox_login: "{{ sandbox_connect_user | default(outer.bootstrap_user) }}"
   block:

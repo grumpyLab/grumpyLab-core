@@ -1,0 +1,32 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+# The values this invented installation expects (scripts/expected_values.py): one pin
+# of each kind, so that tests/test_installation_values.py runs every path on it.
+---
+pins:
+  - file: hosts/infra/infra-vms.yaml
+    key: [infra_vms, {name: infra01}, address]
+    value: 192.0.2.53
+  - file: hosts/infra/infra-vms.yaml
+    key: [infra_vms, 1, vmid]
+    value: 1054
+  - file: metadata/config/private/dns-server.yaml
+    key: [profiles, production, forwarders]
+    value: []
+  - file: metadata/config/private/proxmox-templates.yaml
+    key: [targets, sandbox, api_via]
+    value: bastion01.lab.example.net
+    why: the outer firewall admits the API only from the jump host
+  - file: metadata/config/private/proxmox-templates.yaml
+    key: [targets, node02, source]
+    value: node01
+  - file: hosts/hypervisors/proxmox-standalone-nodes.yaml
+    key: [hypervisors, {name: node02}, ansible_endpoint]
+    value: 192.0.2.12
+  - fact: dns.reverse_ptr_count
+    value: 10
+  - fact: dns.reverse_ptrs
+    key: [192.0.2.31]
+    value: ns1.lab.example.net.
+  - fact: ansible.play_hosts
+    args: [converge-proxmox-node.yml]
+    value: [node01, node02, node03]

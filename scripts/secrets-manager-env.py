@@ -83,6 +83,37 @@ def retrieve(catalog: dict[str, str], token: str, projects: dict[str, UUID]) -> 
     return values
 
 
+def holders(keys: list[str], token: str, projects: dict[str, UUID]) -> dict[str, list[str]]:
+    """For each key, the configured projects that hold it: from the list of secrets, which holds no values.
+
+    Used by scripts/secrets_check.py, which only asks whether a key exists.
+    """
+    if not valid(token):
+        raise ValueError("BWS_ACCESS_TOKEN must be supplied in the environment or .env")
+
+    from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
+
+    try:
+        client = BitwardenClient(
+            client_settings_from_dict(
+                {
+                    "apiUrl": "https://api.bitwarden.com",
+                    "deviceType": DeviceType.SDK,
+                    "identityUrl": "https://identity.bitwarden.com",
+                    "userAgent": "grumpyLab",
+                }
+            )
+        )
+        require_success(client.auth().login_access_token(token))
+        _, found = find_secrets(client, projects)
+    except ProjectUnreadable:
+        raise
+    except Exception:
+        # SDK exceptions can contain secret-bearing request details.
+        raise RuntimeError("Secrets Manager listing failed") from None
+    return {key: [project for project, _ in found.get(key, [])] for key in keys}
+
+
 def resolve(env_file: Path, catalog: dict[str, str]) -> dict[str, str]:
     file_values = read_env(env_file)
     environment = {key: value for key, value in os.environ.items() if key in catalog and valid(value)}

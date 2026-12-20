@@ -185,7 +185,7 @@ export GRUMPYLAB_ENV_FILE
 OPERATOR_ENV_PER_NODE := PROXMOX_API_URL_% AGENT_RO_TOKEN_ID_% AGENT_RO_TOKEN_SECRET_% \
 	HOST_KEY_READER_TOKEN_SECRET_% SANDBOX_OPERATOR_TOKEN_SECRET_% \
 	TEMPLATE_BUILDER_TOKEN_SECRET_% TERRAFORM_TOKEN_SECRET_%
-OPERATOR_ENV_VARS := CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN \
+OPERATOR_ENV_VARS := CLOUDFLARE_TOKEN \
 	INTERNAL_DNS_HOST INTERNAL_DNS_PORT INTERNAL_DNS_KEY_NAME INTERNAL_DNS_KEY_SECRET INTERNAL_DNS_KEY_ALGORITHM \
 	TF_VAR_ssh_public_key \
 	OPNSENSE_API_URL OPNSENSE_API_KEY OPNSENSE_API_SECRET ARGOCD_SERVER ARGOCD_AUTH_TOKEN RD_URL RD_TOKEN \
@@ -243,7 +243,7 @@ unexport GRUMPYLAB_ENV_ALL
 override GRUMPYLAB_SECRETS :=
 export GRUMPYLAB_SECRETS
 ansible-keys-prepare: private export GRUMPYLAB_SECRETS = ANSIBLE_PRIVATE_KEY_B64@ANSIBLE_PRIVATE_KEY_FILE
-dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CLOUDFLARE_EMAIL CLOUDFLARE_TOKEN
+dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CLOUDFLARE_TOKEN
 dns-server-converge: private export GRUMPYLAB_SECRETS = INTERNAL_DNS_KEY_SECRET
 identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-client-converge: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
@@ -273,7 +273,7 @@ else
 export GRUMPYLAB_ENV_ALL := 1
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -363,6 +363,7 @@ help:
 	@echo "  make bws-push-force"
 	@echo "  make bws-push BWS_PROMPT=KEY   (store one cataloged secret, typed in at a hidden prompt)"
 	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...'   (operator .env changes; see scripts/env-set --help)"
+	@echo "  make secrets-check   (the operator's, in a terminal: where each declared secret comes from, names only)"
 	@echo "  make dns-install"
 	@echo "  make config-validate"
 	@echo "  make dns-validate"
@@ -647,7 +648,7 @@ agent-access-unseed:
 		--jump-address "$(AGENT_ACCESS_JUMP_ADDRESS)" $(foreach h,$(AGENT_ACCESS_SEED_HOSTS),--host $(h))
 
 agent-access-bootstrap:
-	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-agent-access.yml \
 		--limit "$(AGENT_ACCESS_LIMIT)" -e agent_access_connect_user=$(AGENT_ACCESS_CONNECT_USER) \
 		-e agent_sudo_hours=$(AGENT_SUDO_HOURS) $(AGENT_ACCESS_ARGS)
@@ -785,7 +786,7 @@ sandbox-host-patch-test: venv
 	$(PYTHON) scripts/sandbox-patch-test $(PATCH_TEST_ARGS)
 
 sandbox-host-converge:
-	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-sandbox-host.yml \
 		$(if $(SANDBOX_CONNECT_USER),-e sandbox_connect_user=$(SANDBOX_CONNECT_USER)) \
 		$(if $(SANDBOX_NEW_TOKEN),-e proxmox_access_stored_secrets=false) \
@@ -983,6 +984,12 @@ bws-push-force: venv
 env-set: venv
 	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...' (see scripts/env-set --help)" >&2; exit 1; }
 	$(PYTHON) scripts/env-set --env-file "$(GRUMPYLAB_ENV_FILE)" $(ENV_SET_ARGS)
+
+# The operator's, in a terminal: where each declared secret would come from, without
+# any value; Secrets Manager is only asked which keys exist (core#118). It refuses
+# without a terminal, so agents don't run it: it reads .env.
+secrets-check: venv
+	@GRUMPYLAB_ENV_FILE="$(GRUMPYLAB_ENV_FILE)" $(PYTHON) scripts/secrets_check.py
 
 dns-install: venv
 	@echo "Python dependencies ready ($(PYTHON))"
