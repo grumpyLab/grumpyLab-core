@@ -163,5 +163,41 @@ class PlaybookTests(unittest.TestCase):
                     self.assertEqual(hooks[event], [{"hooks": [prompt]}], event)
 
 
+def role_tasks():
+    """Every task of the role, blocks opened, with the file it is in."""
+    def walk(tasks, name):
+        for task in tasks or []:
+            yield name, task
+            for key in ("block", "rescue", "always"):
+                yield from walk(task.get(key), name)
+    for path in sorted((ROLE / "tasks").glob("*.yml")):
+        yield from walk(yaml.safe_load(path.read_text()), path.name)
+
+
+class CheckModeTests(unittest.TestCase):
+    def test_a_preview_enables_or_starts_no_unit_that_it_did_not_write(self):
+        # A preview writes no unit files, so on a fresh host there is nothing to enable or start.
+        installed = set()
+        for _, task in role_tasks():
+            dest = str((task.get("ansible.builtin.template") or {}).get("dest", ""))
+            if dest.startswith("/etc/systemd/system/"):
+                installed.update(task.get("loop") or [dest.rsplit("/", 1)[1]])
+        starts = [(name, task) for name, task in role_tasks()
+                  if (task.get("ansible.builtin.systemd_service") or {}).get("name") in installed
+                  and (task["ansible.builtin.systemd_service"].get("state") == "started"
+                       or task["ansible.builtin.systemd_service"].get("enabled"))]
+        self.assertGreaterEqual(len(starts), 4)
+        for name, task in starts:
+            with self.subTest(file=name, task=task["name"]):
+                self.assertIn("ansible_check_mode", str(task.get("when", "")))
+
+    def test_the_large_download_retries_and_keeps_its_checksum(self):
+        [task] = [task for _, task in role_tasks() if task.get("name") == "Download the binary that the manifest names"]
+        self.assertTrue(task["ansible.builtin.get_url"]["checksum"].startswith("sha256:"))
+        self.assertGreaterEqual(task["retries"], 2)
+        self.assertEqual(task["until"], f"{task['register']} is succeeded")
+        self.assertGreaterEqual(task["ansible.builtin.get_url"]["timeout"], 120)
+
+
 if __name__ == "__main__":
     unittest.main()

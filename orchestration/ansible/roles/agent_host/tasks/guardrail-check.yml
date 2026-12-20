@@ -50,9 +50,22 @@
   loop: [grumpylab-guardrail-check.service, grumpylab-guardrail-check.timer]
   register: agent_host_guardrail_units
 
+# A preview doesn't write the units, so on a host without them there is no
+# timer to start: say so instead of failing, and go on previewing.
+- name: See whether the timer is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/grumpylab-guardrail-check.timer
+  register: agent_host_guardrail_timer_file
+
+- name: Report the timer as not previewed
+  when: ansible_check_mode and not agent_host_guardrail_timer_file.stat.exists
+  ansible.builtin.debug:
+    msg: "NOT PREVIEWED on {{ inventory_hostname }}: starting grumpylab-guardrail-check.timer, whose unit a preview doesn't write"
+
 - name: Start the timer
   ansible.builtin.systemd_service:
     name: grumpylab-guardrail-check.timer
     enabled: true
     state: started
     daemon_reload: "{{ agent_host_guardrail_units is changed }}"
+  when: not ansible_check_mode or agent_host_guardrail_timer_file.stat.exists
