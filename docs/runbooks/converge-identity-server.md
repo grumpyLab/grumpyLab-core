@@ -109,7 +109,7 @@ Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpy
          tls_check: {port: 636}
    ```
 
-3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once per get host, before the first request: it is converged as a Podman host, and the operator has put the provider's token in its credentials file ([the collection's runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#let-the-get-host-renew-on-its-own), step 1). The first command only shows what would be requested; the second requests it, writes live DNS records for the challenge, and sets up the renewal timer:
+3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once, before the first request: the get host is converged as a Podman host, and the provider's token is stored as `CERT_GET_PUT_DNS_TOKEN` in Secrets Manager or `.env` ([secrets](../../secrets/README.md#lookup-mapping)): a scoped API token with *Zone: DNS: Edit* on the certificates' zones only, not `CLOUDFLARE_TOKEN` and never the global API key. The first command only shows what would be requested, and needs no token; the second writes the token to the get host's credentials file (root, `0600`), requests what is due, writes live DNS records for the challenge, and sets up the renewal timer. A rebuilt get host needs only the second again:
 
    ```bash
    scripts/toolbox make certificates-get ANSIBLE_CHECK=1

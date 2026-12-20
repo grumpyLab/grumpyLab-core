@@ -1,0 +1,99 @@
+---
+# The get host's DNS token, from the secrets store to the credentials file that
+# the collection and its renewal timer read (cert_get_put_dns_credentials_file),
+# so that a rebuilt get host renews with no hand step (grumpyLab-config-private#423).
+# make certificates-get declares CERT_GET_PUT_DNS_TOKEN: the caller's environment,
+# then .env, then Secrets Manager (secrets/README.md#runtime-retrieval).
+#
+# A scoped API token only, with DNS edit on the certificates' zones, and never a
+# provider's global key or an email address. The value goes only into the file:
+# every task that holds it has no_log, and no command line carries it.
+#
+# Production refuses a run without it; a preview (check mode) needs none, and
+# reports whether the file is there. A sandbox guest gets a fixed fake value
+# through the same path: nothing is requested there (certificates-settings.yml).
+- name: Name the token's line in the credentials file
+  when: cert_get_put_dns_credentials_file | default('') | length > 0
+  ansible.builtin.set_fact:
+    certificates_dns_token_field: >-
+      {{ certificates_dns_token_field
+         | default(certificates_dns_token_fields[cert_get_put_dns_plugin | default('')] | default('')) }}
+  vars:
+    certificates_dns_token_fields:
+      dns-cloudflare: dns_cloudflare_api_token
+
+- name: Manage the credentials file from the secrets store
+  when: cert_get_put_dns_credentials_file | default('') | length > 0
+  vars:
+    certificates_sandbox: "{{ sandbox_guest | default(false) | bool }}"
+    certificates_dns_token: >-
+      {{ lookup('ansible.builtin.env', 'CERT_GET_PUT_DNS_TOKEN')
+         | default('sandbox-fake-token-not-a-credential' if certificates_sandbox else '', true) }}
+  block:
+    - name: Require a known line for the plugin
+      ansible.builtin.assert:
+        that: certificates_dns_token_field | length > 0
+        fail_msg: >-
+          No credentials line is known for {{ cert_get_put_dns_plugin | default('no plugin') }}:
+          set certificates_dns_token_field in certificates.yaml.
+        quiet: true
+
+    - name: Require the token outside a preview
+      when:
+        - not ansible_check_mode
+        - not certificates_sandbox
+      ansible.builtin.assert:
+        that: certificates_dns_token | length > 0
+        fail_msg: >-
+          CERT_GET_PUT_DNS_TOKEN is empty. Store the get host's scoped DNS token under that
+          name in Secrets Manager or .env (secrets/README.md), not CLOUDFLARE_TOKEN.
+        quiet: true
+
+    - name: Refuse a value that is not a single API token
+      when: certificates_dns_token | length > 0
+      ansible.builtin.assert:
+        that:
+          - certificates_dns_token is match('^[A-Za-z0-9._~+/=-]+$')
+          - cert_get_put_dns_plugin | default('') != 'dns-cloudflare'
+            or certificates_dns_token is not match('^[0-9a-f]{37}$')
+        fail_msg: >-
+          CERT_GET_PUT_DNS_TOKEN must be one scoped API token: no spaces, line breaks or email
+          address, and not the provider's global API key.
+        quiet: true
+
+    - name: Create the credentials folder
+      ansible.builtin.file:
+        path: "{{ cert_get_put_dns_credentials_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      become: "{{ cert_get_put_get_become | default(true) }}"
+
+    - name: Write the credentials file
+      when: certificates_dns_token | length > 0
+      ansible.builtin.copy:
+        dest: "{{ cert_get_put_dns_credentials_file }}"
+        content: "{{ certificates_dns_token_field }} = {{ certificates_dns_token }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      become: "{{ cert_get_put_get_become | default(true) }}"
+      no_log: true
+      diff: false
+
+    - name: Look for the credentials file in a preview without the token
+      when: certificates_dns_token | length == 0
+      ansible.builtin.stat:
+        path: "{{ cert_get_put_dns_credentials_file }}"
+        get_checksum: false
+      become: "{{ cert_get_put_get_become | default(true) }}"
+      register: certificates_dns_file
+
+    - name: Report the credentials file in a preview without the token
+      when: certificates_dns_token | length == 0
+      ansible.builtin.debug:
+        msg: >-
+          {{ cert_get_put_dns_credentials_file }}
+          {{ 'is there' if certificates_dns_file.stat.exists else 'is missing' }};
+          a run without ANSIBLE_CHECK writes it from CERT_GET_PUT_DNS_TOKEN.

@@ -5,7 +5,8 @@
 #
 #   make certificates-get ANSIBLE_CHECK=1      what would be requested (Tier 1)
 #   make certificates-get [CERTIFICATES_ONLY=<name>]
-#       a request writes live DNS records and counts against the CA's limits (Tier 3)
+#       a request writes live DNS records and counts against the CA's limits (Tier 3);
+#       it writes the DNS token, CERT_GET_PUT_DNS_TOKEN, to the credentials file first
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME certificates-get.yml'   (Tier 2)
 #
 # On a sandbox guest it sets up the get host and requests nothing: see
@@ -17,29 +18,10 @@
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/certificates-settings.yml
 
-    # The timer requires the file; the stand-in holds no credential.
-    - name: Give a sandbox guest a stand-in credentials file
-      when:
-        - sandbox_guest | default(false) | bool
-        - cert_get_put_dns_credentials_file | default('') | length > 0
-      become: true
-      block:
-        - name: Create its folder
-          ansible.builtin.file:
-            path: "{{ cert_get_put_dns_credentials_file | dirname }}"
-            state: directory
-            owner: root
-            group: root
-            mode: "0700"
-
-        - name: Write the stand-in
-          ansible.builtin.copy:
-            dest: "{{ cert_get_put_dns_credentials_file }}"
-            content: "# Sandbox stand-in: no credential. Nothing is requested here.\n"
-            owner: root
-            group: root
-            mode: "0600"
-            force: false
+    # From the secrets store, so a rebuilt get host renews with no hand step. The
+    # timer reads the same file. A sandbox guest gets a fake value.
+    - name: Write the DNS token to the credentials file
+      ansible.builtin.import_tasks: tasks/certificates-dns-token.yml
 
 - name: Request or renew certificates
   ansible.builtin.import_playbook: grumpylab.cert_get_put.get

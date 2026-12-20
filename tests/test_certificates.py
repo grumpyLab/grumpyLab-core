@@ -176,5 +176,94 @@ class SettingsPlayTests(unittest.TestCase):
         self.assertIn("dir-z, which the inventory does not have", shown)
 
 
+class DnsTokenTests(unittest.TestCase):
+    """tasks/certificates-dns-token.yml in a local play: the get host's token from
+    the secrets store to its credentials file (grumpyLab-config-private#423)."""
+
+    TOKEN = "Zx9-fake_token_for_tests_only_0123456789"
+
+    def setUp(self):
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("needs ansible-playbook")
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.file = self.folder / "etc/cert_get_put/credentials"
+
+    def run_play(self, *options, token=None, sandbox=False, plugin="dns-cloudflare"):
+        variables = {"sandbox_guest": sandbox, "cert_get_put_get_become": False,
+                     "cert_get_put_dns_plugin": plugin, "cert_get_put_dns_credentials_file": str(self.file)}
+        play = [{"hosts": "localhost", "connection": "local", "gather_facts": False, "vars": variables,
+                 "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-dns-token.yml")}]}]
+        (self.folder / "play.yml").write_text(json.dumps(play))
+        environment = {key: value for key, value in os.environ.items() if key != "CERT_GET_PUT_DNS_TOKEN"}
+        if token is not None:
+            environment["CERT_GET_PUT_DNS_TOKEN"] = token
+        run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-v", *options, "play.yml"], cwd=self.folder,
+                             capture_output=True, text=True,
+                             env={**environment, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+        return run.returncode, run.stdout + run.stderr
+
+    def test_the_token_is_written_for_root_only_and_never_shown(self):
+        code, shown = self.run_play(token=self.TOKEN)
+        self.assertEqual(code, 0, shown)
+        self.assertEqual(self.file.read_text(), f"dns_cloudflare_api_token = {self.TOKEN}\n")
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.file.parent.stat().st_mode & 0o777, 0o700)
+        if os.geteuid() == 0:
+            self.assertEqual((self.file.stat().st_uid, self.file.stat().st_gid), (0, 0))
+        self.assertNotIn(self.TOKEN, shown)
+        # A second run changes nothing.
+        code, shown = self.run_play(token=self.TOKEN)
+        self.assertEqual(code, 0, shown)
+        self.assertRegex(shown, r"changed=0\b")
+
+    def test_production_refuses_to_run_without_the_token(self):
+        code, shown = self.run_play()
+        self.assertNotEqual(code, 0)
+        self.assertIn("CERT_GET_PUT_DNS_TOKEN is empty", shown)
+        self.assertFalse(self.file.exists())
+
+    def test_a_preview_needs_no_token_and_writes_nothing(self):
+        code, shown = self.run_play("--check")
+        self.assertEqual(code, 0, shown)
+        self.assertIn("is missing; a run without ANSIBLE_CHECK", " ".join(shown.split()))
+        self.assertFalse(self.file.exists())
+
+    def test_a_global_key_or_a_value_with_spaces_is_refused_and_not_shown(self):
+        for value, secret in (("0123456789abcdef0123456789abcdef01234", "0123456789abcdef0123456789abcdef01234"),
+                              ("Qv7xSecretPart someone@example.test", "Qv7xSecretPart"),
+                              ("Wm3kFirstLine\nWm3kSecondLine", "Wm3k")):
+            with self.subTest(value=value):
+                code, shown = self.run_play(token=value)
+                self.assertNotEqual(code, 0)
+                self.assertIn("must be one scoped API token", shown)
+                self.assertNotIn(secret, shown)
+                self.assertNotIn("someone@example.test", shown)
+                self.assertFalse(self.file.exists())
+
+    def test_a_sandbox_guest_gets_a_fake_value_through_the_same_path(self):
+        code, shown = self.run_play(sandbox=True)
+        self.assertEqual(code, 0, shown)
+        self.assertEqual(self.file.read_text(), "dns_cloudflare_api_token = sandbox-fake-token-not-a-credential\n")
+
+    def test_an_unknown_plugin_needs_its_line_named(self):
+        code, shown = self.run_play(token=self.TOKEN, plugin="dns-route53")
+        self.assertNotEqual(code, 0)
+        self.assertIn("set certificates_dns_token_field", shown)
+        self.assertNotIn(self.TOKEN, shown)
+
+    def test_the_get_declares_the_token_except_for_a_preview(self):
+        self.assertIn("certificates-get: private export GRUMPYLAB_SECRETS = "
+                      "$(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)", MAKEFILE)
+        self.assertNotIn("CLOUDFLARE_TOKEN", (PLAYBOOKS / "tasks/certificates-dns-token.yml").read_text()
+                         .replace("not CLOUDFLARE_TOKEN", ""))
+        plays = yaml.safe_load((PLAYBOOKS / "certificates-get.yml").read_text())
+        self.assertEqual(plays[0]["tasks"][1]["ansible.builtin.import_tasks"], "tasks/certificates-dns-token.yml")
+        catalog = yaml.safe_load((ROOT / "tests/config/metadata/config/shared/secrets-manager-catalog.yaml")
+                                 .read_text())["keys"]
+        self.assertIn({"name": "CERT_GET_PUT_DNS_TOKEN", "project": "main"}, catalog)
+        self.assertIn("\nCERT_GET_PUT_DNS_TOKEN=\n", (ROOT / ".env.example").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
