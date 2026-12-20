@@ -344,5 +344,105 @@ class TwoProjectPushTests(unittest.TestCase):
                 self.assertEqual(client.created, [])
 
 
+
+class PromptTests(unittest.TestCase):
+    """--prompt KEY: one cataloged value, typed in at a hidden prompt."""
+
+    project_id = UUID("00000000-0000-0000-0000-000000000001")
+    TOKEN = "scoped-token-Abc_123"
+
+    def run_prompt(self, client, key, typed, tty=True, catalog_keys=("CERT_GET_PUT_DNS_TOKEN", "OTHER")):
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "env"
+            catalog = Path(directory) / "catalog.yaml"
+            env.write_text(f"{key}=file-value\n" + ("ANOTHER=other-file-value\n" if key == "OTHER" else "OTHER=other-file-value\n"))
+            catalog.write_text("keys:\n" + "".join(f"  - {name}\n" for name in catalog_keys))
+            arguments = ["push", "--env-file", str(env), "--catalog", str(catalog), "--prompt", key]
+            environment = {"BWS_PROJECT_ID": str(self.project_id), key: "direct-value"}
+            sdk = SimpleNamespace(
+                BitwardenClient=lambda _settings: client,
+                DeviceType=SimpleNamespace(SDK="SDK"),
+                client_settings_from_dict=lambda values: values,
+            )
+            client.logins = 0
+            login = client.login_access_token
+
+            def counted(token):
+                client.logins += 1
+                return login(token)
+
+            client.login_access_token = counted
+            output = io.StringIO()
+            with mock.patch.object(module.sys, "argv", arguments), \
+                 mock.patch.dict(os.environ, {**configuration.child_env(), **environment}, clear=True), \
+                 mock.patch.dict(module.sys.modules, {"bitwarden_sdk": sdk}), \
+                 mock.patch.object(module.sys, "stdin", SimpleNamespace(isatty=lambda: tty)), \
+                 mock.patch.object(module.getpass, "getpass", return_value=typed) as asked, \
+                 mock.patch.object(module, "write_token", return_value="typed-write-token"), \
+                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                result = module.main()
+            text = output.getvalue()
+            for secret in (typed, "file-value", "direct-value", "typed-write-token"):
+                if secret:
+                    self.assertNotIn(secret, text)
+            return result, text, asked
+
+    def test_creates_the_key_from_the_typed_value_only(self):
+        client = FakeClient([self.project_id], [])
+        result, text, asked = self.run_prompt(client, "CERT_GET_PUT_DNS_TOKEN", self.TOKEN)
+        self.assertEqual(result, 0)
+        self.assertEqual(client.created, [("CERT_GET_PUT_DNS_TOKEN", self.TOKEN, [self.project_id])])
+        self.assertEqual(text.strip(), "Created CERT_GET_PUT_DNS_TOKEN")
+        self.assertIn("hidden", asked.call_args.args[0])
+
+    def test_updates_a_differing_value_and_a_second_run_changes_nothing(self):
+        stored = entry("CERT_GET_PUT_DNS_TOKEN", "old-token", [self.project_id])
+        client = FakeClient([self.project_id], [stored])
+        result, text, _ = self.run_prompt(client, "CERT_GET_PUT_DNS_TOKEN", self.TOKEN)
+        self.assertEqual((result, text.strip()), (0, "Updated CERT_GET_PUT_DNS_TOKEN"))
+        self.assertEqual(client.updated[0][:2], ("CERT_GET_PUT_DNS_TOKEN", self.TOKEN))
+        stored.value = self.TOKEN
+        again = FakeClient([self.project_id], [stored])
+        result, text, _ = self.run_prompt(again, "CERT_GET_PUT_DNS_TOKEN", self.TOKEN)
+        self.assertEqual((result, text.strip()), (0, "Unchanged CERT_GET_PUT_DNS_TOKEN"))
+        self.assertEqual((again.created, again.updated), ([], []))
+
+    def test_refused_values_push_nothing_and_never_log_in(self):
+        refused = {
+            "": "empty",
+            "changeme": "empty",
+            "two words": "spaces or line breaks",
+            "line\nbreak": "spaces or line breaks",
+            "a" * 37: "global API key",
+            "0123456789abcdef0123456789ABCDEF01234": "global API key",
+        }
+        for typed, reason in refused.items():
+            with self.subTest(typed=typed):
+                client = FakeClient([self.project_id], [])
+                result, text, _ = self.run_prompt(client, "CERT_GET_PUT_DNS_TOKEN", typed)
+                self.assertEqual(result, 1)
+                self.assertIn(reason, text)
+                self.assertIn("nothing was pushed", text)
+                self.assertEqual((client.created, client.logins), ([], 0))
+
+    def test_the_global_key_shape_is_refused_only_for_scoped_token_keys(self):
+        client = FakeClient([self.project_id], [])
+        result, _, _ = self.run_prompt(client, "OTHER", "a" * 37)
+        self.assertEqual(result, 0)
+        self.assertEqual(client.created[0][:2], ("OTHER", "a" * 37))
+
+    def test_an_unknown_key_or_no_terminal_is_refused_before_any_prompt(self):
+        client = FakeClient([self.project_id], [])
+        result, text, asked = self.run_prompt(client, "NOT_IN_CATALOG", self.TOKEN)
+        self.assertEqual(result, 1)
+        self.assertIn("Unknown catalog key: NOT_IN_CATALOG", text)
+        asked.assert_not_called()
+        result, text, asked = self.run_prompt(client, "CERT_GET_PUT_DNS_TOKEN", self.TOKEN, tty=False)
+        self.assertEqual(result, 1)
+        self.assertIn("run it in a terminal", text)
+        asked.assert_not_called()
+        self.assertEqual((client.created, client.logins), ([], 0))
+
+
 if __name__ == "__main__":
     unittest.main()

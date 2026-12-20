@@ -361,6 +361,7 @@ help:
 	@echo "  make tb CMD='make check'   (run a command in the running toolbox)"
 	@echo "  make bws-push"
 	@echo "  make bws-push-force"
+	@echo "  make bws-push BWS_PROMPT=KEY   (store one cataloged secret, typed in at a hidden prompt)"
 	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...'   (operator .env changes; see scripts/env-set --help)"
 	@echo "  make dns-install"
 	@echo "  make config-validate"
@@ -970,8 +971,9 @@ test-changed:
 bootstrap-order:
 	@cat docs/bootstrap-order.md
 
+# BWS_PROMPT=KEY pushes only that key, typed in at a hidden prompt.
 bws-push: venv
-	$(PYTHON) scripts/push-secrets-manager.py --env-file $(ROOT_ENV_FILE)
+	$(PYTHON) scripts/push-secrets-manager.py --env-file $(ROOT_ENV_FILE) $(if $(BWS_PROMPT),--prompt "$(BWS_PROMPT)")
 
 bws-push-force: venv
 	$(PYTHON) scripts/push-secrets-manager.py --env-file $(ROOT_ENV_FILE) --force
