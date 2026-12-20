@@ -1,0 +1,224 @@
+"""An installation's own values and rules, checked by make config-check.
+
+The core's tests run on invented test data, so they can't hold one installation
+to its decisions. Two kinds of check do, on the configuration given:
+
+- Pins (scripts/expected_values.py): the values an installation lists in
+  metadata/config/private/expected-values.yaml, such as its DNS servers' addresses.
+- Rules: what every installation's configuration must satisfy, such as every
+  template target having images and an identity.
+
+Each runs twice: on the test data here, so that make check in a core alone runs the
+code, and marked real_configuration, so that make config-check runs it on an
+installation.
+"""
+
+import functools
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+import configuration
+
+ROOT = configuration.ROOT
+sys.path.insert(0, str(ROOT / "scripts"))
+import checkout_paths  # noqa: E402
+import dns_server_config  # noqa: E402
+import expected_values  # noqa: E402
+from proxmox_config import Config  # noqa: E402
+
+# The update key's variables, as scripts/env_set.py names them (not imported: it reads
+# the configuration at import).
+TSIG = {"name_env": "INTERNAL_DNS_KEY_NAME", "secret_env": "INTERNAL_DNS_KEY_SECRET",
+        "algorithm_env": "INTERNAL_DNS_KEY_ALGORITHM"}
+CATALOG = "metadata/config/shared/secrets-manager-catalog.yaml"
+BASE = "converge-base.yml"
+NOT_LINUX = ("opnsense", "synology")
+
+
+def write(folder: Path, relative: str, data) -> None:
+    path = folder / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else yaml.safe_dump(data))
+
+
+class LookupTests(unittest.TestCase):
+    DATA = {"vms": [{"name": "a", "id": 1}, {"name": "b", "id": 2}], "flag": False}
+
+    def test_keys_indexes_and_picks(self):
+        self.assertEqual(expected_values.lookup(self.DATA, ["vms", {"name": "b"}, "id"]), 2)
+        self.assertEqual(expected_values.lookup(self.DATA, ["vms", 0, "name"]), "a")
+        self.assertEqual(expected_values.lookup(self.DATA, ["flag"]), False)
+        self.assertEqual(expected_values.lookup(self.DATA, []), self.DATA)
+
+    def test_what_isnt_there_is_missing(self):
+        for key in (["nothing"], ["vms", 5], ["vms", {"name": "c"}], ["flag", "deeper"], ["vms", True],
+                    ["vms", {"name": "a", "id": 1}]):
+            with self.subTest(key=key), self.assertRaises(expected_values.Missing):
+                expected_values.lookup(self.DATA, key)
+
+    def test_a_pick_that_matches_two_items_is_missing(self):
+        with self.assertRaises(expected_values.Missing):
+            expected_values.lookup({"vms": [{"n": 1}, {"n": 1}]}, ["vms", {"n": 1}])
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self):
+        self.config = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write(self.config, "hosts/vms.yaml", {"vms": [{"name": "a", "address": "192.0.2.5"}]})
+
+    def check(self, *pins, raw=None):
+        write(self.config, expected_values.FILE, raw if raw is not None else {"pins": list(pins)})
+        return expected_values.check(self.config)
+
+    def test_an_installation_without_the_file_pins_nothing(self):
+        self.assertEqual(expected_values.check(self.config), [])
+
+    def test_a_pin_that_holds_and_one_that_doesnt(self):
+        key = ["vms", {"name": "a"}, "address"]
+        self.assertEqual(self.check({"file": "hosts/vms.yaml", "key": key, "value": "192.0.2.5", "why": "x"}), [])
+        [problem] = self.check({"file": "hosts/vms.yaml", "key": key, "value": "192.0.2.6"})
+        self.assertIn("expected '192.0.2.6', found '192.0.2.5'", problem)
+
+    def test_a_missing_file_key_or_fact_fails(self):
+        problems = self.check({"file": "hosts/gone.yaml", "key": ["x"], "value": 1},
+                              {"file": "hosts/vms.yaml", "key": ["gone"], "value": 1},
+                              {"fact": "no.such.fact", "value": 1})
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn("gone.yaml not found", problems[0])
+        self.assertIn("no key 'gone'", problems[1])
+        self.assertIn("unknown fact", problems[2])
+
+    def test_malformed_pins_fail(self):
+        problems = self.check({"file": "hosts/vms.yaml"},
+                              {"file": "hosts/vms.yaml", "fact": "dns.reverse_ptr_count", "value": 1},
+                              {"file": "hosts/vms.yaml", "value": 1, "typo": 2},
+                              {"file": "hosts/vms.yaml", "args": ["x"], "value": 1},
+                              "a string")
+        self.assertEqual(len(problems), 5, problems)
+        self.assertIn("unknown field(s) typo", problems[2])
+        self.assertIn("args go with a fact", problems[3])
+
+    def test_a_file_outside_the_configuration_is_refused(self):
+        for path in ("../core/Makefile", "/etc/passwd"):
+            with self.subTest(path=path):
+                [problem] = self.check({"file": path, "value": 1})
+                self.assertIn("not a path in the configuration", problem)
+
+    def test_the_file_has_one_key(self):
+        for raw in ({"pins": [], "other": 1}, ["a list"], {"pins": "not a list"}):
+            with self.subTest(raw=raw):
+                self.assertEqual(len(self.check(raw=raw)), 1)
+        self.assertEqual(self.check(raw=""), [])
+
+    def test_a_playbook_name_is_a_name(self):
+        [problem] = self.check({"fact": "ansible.play_hosts", "args": ["../../Makefile"], "value": []})
+        self.assertIn("no playbook", problem)
+
+
+class PinTests(unittest.TestCase):
+    def test_the_test_data_holds_its_pins(self):
+        self.assertEqual(expected_values.check(configuration.TEST_DATA), [])
+
+    @configuration.real_configuration
+    def test_this_installation_holds_its_pins(self):
+        self.assertEqual(expected_values.check(configuration.CONFIG), [])
+
+
+class Rules:
+    """What every configuration must satisfy. A subclass sets `config`."""
+
+    config: Path
+
+    def path(self, relative: str) -> Path:
+        return checkout_paths.tree(ROOT, self.config) / relative
+
+    def load(self, relative: str):
+        return yaml.safe_load(self.path(relative).read_text())
+
+    def test_the_dns_configuration_has_no_errors(self):
+        # It also refuses a zone record that reuses an infra VM's address.
+        errors, _ = dns_server_config.validate(self.config)
+        self.assertEqual(errors, [])
+
+    def test_the_infra_vm_file_has_the_terraform_shape(self):
+        vms = self.load("hosts/infra/infra-vms.yaml")["infra_vms"]
+        self.assertIsInstance(vms, list)
+        for vm in vms:
+            self.assertEqual([k for k in dns_server_config.VM_KEYS if k not in vm], [], vm.get("name"))
+            self.assertIn(vm["pool"], dns_server_config.POOLS)
+            self.assertIsInstance(vm.get("protection", True), bool)
+            self.assertIsInstance(vm["roles"], list)
+
+    def test_every_template_target_has_images_and_an_identity(self):
+        config = Config(ROOT, self.config)
+        for name in config.target_names():
+            with self.subTest(target=name):
+                target = config.target(name)
+                self.assertTrue(target.images)
+                self.assertTrue(target.identity.secret_env)
+
+    def test_each_agent_ro_secret_is_in_the_catalog(self):
+        catalog = {key["name"] for key in self.load(CATALOG)["keys"]}
+        targets = self.load("metadata/config/private/proxmox-access.yaml")["pve_access_targets"]
+        for name, target in targets.items():
+            agent_ro = (target.get("identities") or {}).get("agent-ro")
+            if agent_ro:
+                self.assertIn(agent_ro["secret_env"], catalog, name)
+
+    def test_the_update_key_names_variables_and_only_its_secret_is_in_the_catalog(self):
+        profile = self.load("metadata/config/private/dns-server.yaml")["profiles"]["production"]
+        self.assertEqual(profile["update_key"], TSIG)
+        catalog = {key["name"] for key in self.load(CATALOG)["keys"]}
+        self.assertIn(TSIG["secret_env"], catalog)
+        self.assertNotIn(TSIG["name_env"], catalog)
+        self.assertNotIn(TSIG["algorithm_env"], catalog)
+
+    def test_the_private_root_has_no_literal_domain_or_infra_address(self):
+        root = self.path("iac/terraform/environments/private")
+        main = re.sub(r" +=", " =", (root / "main.tf").read_text())  # terraform fmt aligns the equals signs
+        self.assertIn("insecure = false", main)
+        self.assertNotIn("insecure = true", main)
+        vms = (root / "vms.tf").read_text()
+        services = self.load("metadata/config/shared/defaults/services.yaml")
+        domain = next(iter(services.values()))["private_domain"]
+        infra = self.load("hosts/infra/infra-vms.yaml")["infra_vms"]
+        for literal in (f'"{domain}"', *(f'"{vm["address"]}"' for vm in infra if vm.get("address"))):
+            self.assertNotIn(literal, vms)
+
+    def test_the_base_reaches_every_managed_linux_host(self):
+        groups = self.load(expected_values.INVENTORY)["all"]["children"]
+        linux = {host for name, group in groups.items() if name not in NOT_LINUX
+                 for host in (group or {}).get("hosts") or {}}
+        self.assertEqual(set(expected_values.play_hosts(self.config, BASE)), linux)
+
+
+class TestDataRules(Rules, unittest.TestCase):
+    config = configuration.TEST_DATA
+
+
+class InstallationRules(unittest.TestCase):
+    config = configuration.CONFIG
+
+    path, load = Rules.path, Rules.load
+
+
+def _marked(rule):
+    # A new function each time: marking the rule itself would mark the test data's copy too.
+    @functools.wraps(rule)
+    def check(self):
+        return rule(self)
+    return configuration.real_configuration(check)
+
+
+# make config-check finds the checks by their mark, on the test method itself.
+for _name in [name for name in vars(Rules) if name.startswith("test_")]:
+    setattr(InstallationRules, _name, _marked(getattr(Rules, _name)))
+
+
+if __name__ == "__main__":
+    unittest.main()
