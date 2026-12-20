@@ -47,6 +47,13 @@ class ConfigCheckTests(unittest.TestCase):
             "unknown path (not in metadata/configuration-layout.tsv): hosts/storage/deeper/nas01.yaml",
             "unknown path (not in metadata/configuration-layout.tsv): metadata/networks/x.yaml"])
 
+    def test_the_patch_tests_record_is_a_known_path(self):
+        """make sandbox-host-patch-test writes one file a day, to be committed."""
+        import patch_sets
+
+        path = f"{patch_sets.DIRECTORY}/2026-12-20.yaml"
+        self.assertTrue(any(regex.match(path) for _, _, regex in config_check.read_layout()), path)
+
     def test_core_files_beside_the_configuration_are_not_looked_at(self):
         self.add("hosts/infra/infra-vms.yaml", "scripts/x.py", "metadata/config/shared/templates/t.yaml")
         self.assertEqual(config_check.check(self.tree, self.layout), [])
