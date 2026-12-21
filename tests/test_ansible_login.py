@@ -80,7 +80,7 @@ class AnsibleLoginTests(unittest.TestCase):
             self.assertEqual(data, {"ansible_host": infra.get(name)}, name)
 
     def test_the_login_is_never_removed_as_the_image_user(self):
-        tasks = yaml.safe_load((ROOT / "orchestration/ansible/roles/cloud_init_base/tasks/main.yml").read_text())
+        tasks = yaml.safe_load((ROOT / "orchestration/ansible/roles/cloud_init_base/tasks/cloud-init.yml").read_text())
         task = next(t for t in tasks if t["name"].startswith("Remove default cloud image user"))
         [condition] = [c for c in task["when"] if "not in" in c]
         for name in ("cloud_init_base_protected_login", "ansible_user", "SUDO_USER"):
@@ -92,7 +92,7 @@ class AnsibleLoginTests(unittest.TestCase):
 
     @unittest.skipUnless(Templar, "ansible-core is needed")
     def test_a_run_as_another_account_keeps_the_configured_login(self):
-        tasks = yaml.safe_load((ROOT / "orchestration/ansible/roles/cloud_init_base/tasks/main.yml").read_text())
+        tasks = yaml.safe_load((ROOT / "orchestration/ansible/roles/cloud_init_base/tasks/cloud-init.yml").read_text())
         task = next(t for t in tasks if t["name"].startswith("Remove default cloud image user"))
         [condition] = [c for c in task["when"] if "not in" in c]
         base = {"cloud_init_base_protected_login": LOGIN, "ansible_user": "someone-else",

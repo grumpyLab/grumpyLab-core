@@ -226,7 +226,7 @@ Every Linux host in the configuration's inventory (`metadata/inventory/private/h
 
 | Part of the base | Role | Exception | Check |
 |---|---|---|---|
-| cloud-init has finished | `cloud_init_base` | Proxmox nodes, which have no cloud-init | The converge stops if cloud-init failed |
+| cloud-init has finished | `cloud_init_base` | Proxmox nodes, and any host installed without cloud-init (a Raspberry Pi from a plain image, for example): the role reports it and does nothing | The converge stops if cloud-init failed |
 | `agent-ro` and `agent-rw`, with the repository's keys; `agent-ro` reads the system logs | `agent_accounts` | Agent VMs: `agent-ro` only | `tests/test_agent_accounts.py`; `scripts/agent-login-check` on the host |
 | Common packages, sshguard, the time zone, the `at` scheduler | `common_baseline` | — | A second run reports no changes |
 | Automatic updates | `common_baseline` | Proxmox nodes, which are patched in stages, and the sandbox host (`testbed01`), which the [weekly patch test](#patch-test) updates. | A second run reports no changes |
