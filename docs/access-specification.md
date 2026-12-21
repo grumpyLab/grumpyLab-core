@@ -284,7 +284,7 @@ For `agent-ro`, this table is guidance: it shows what is known to work, and othe
 | Jump hosts (`bastion01`, `bastion02`) | `scripts/agent-ssh agent-ro@bastion01.lab.example.net '<command>'`, for example with `dig @<server> <name>`, `ping -c <n> <address>`, or `ip neigh` | `agent-ro` |
 | Managed Linux hosts, through a jump host | `scripts/agent-ssh agent-ro@<host>.lab.example.net '<command>'` with commands that need no sudo, such as `lsblk`, `findmnt`, `df`, `ss -tln`, `systemctl status <unit>`, `journalctl -u <unit>` (where readable), `cat` of world-readable files | `agent-ro`, where the `agent_access` role is applied |
 | Proxmox nodes (API) | Read-only API reads: storage, VM lists, and configuration, the API form of `pvesh get`: `make pve-read PVE_READ_ARGS='<node> <path>'`, for example `/cluster/resources`, `/nodes/<node>/storage`, `/nodes/<node>/qemu` | [Tier 1 Proxmox identity](#tier-1-proxmox-identity), where it is applied and its secret stored |
-| OPNsense (API) | `make ansible-validate-opnsense` | A read-only OPNsense API user |
+| OPNsense (API) | `make ansible-validate-opnsense`, and the alias comparison of `opnsense-aliases.yml` in check mode | A read-only OPNsense API user; the comparison also needs its read privilege on the firewall aliases |
 | Proxmox, private Terraform root | `make tf-plan-private` | A read-only plan identity; with a token that can write, the plan is Tier 3 by identity |
 | Converged hosts | `make ansible-check` | `agent-ro`; with Ansible's login it is Tier 3 by identity |
 | Storage hosts (NFS) | `make ansible-validate-nfs`, which reads the export table and changes nothing | A login that can read the export table; with root it is Tier 3 by identity |
