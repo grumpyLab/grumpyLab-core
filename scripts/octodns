@@ -36,6 +36,8 @@ fi
 shift || true
 
 core_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The core's processors (services/dns/processors), for `class: grumpylab_octodns.*`.
+export PYTHONPATH="$core_dir/services/dns/processors${PYTHONPATH:+:$PYTHONPATH}"
 # The configuration tree (scripts/checkout_paths.py); only validate may use an example.
 lookup=live-config-dir
 [[ "$action" == "validate" ]] && lookup=config-dir
