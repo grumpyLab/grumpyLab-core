@@ -1,9 +1,11 @@
 ---
 # The get host's DNS token, from the secrets store to the credentials file that
 # the collection and its renewal timer read (cert_get_put_dns_credentials_file),
-# so that a rebuilt get host renews with no hand step (grumpyLab-config-private#423).
-# make certificates-get declares CERT_GET_PUT_DNS_TOKEN: the caller's environment,
-# then .env, then Secrets Manager (secrets/README.md#runtime-retrieval).
+# so that a rebuilt get host renews with no hand step (the disposable-hosts rule).
+# The get host's converge (converge-podman-host.yml) places it, and make
+# certificates-get runs it again as its first step, so the file is current at
+# every get. Both targets declare CERT_GET_PUT_DNS_TOKEN, which is stored in the
+# secrets manager (secrets/README.md#runtime-retrieval).
 #
 # A scoped API token only, with DNS edit on the certificates' zones, and never a
 # provider's global key or an email address. The value goes only into the file:

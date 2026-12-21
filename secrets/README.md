@@ -201,7 +201,7 @@ One secret per value, named after its environment variable ([rule](../docs/acces
 | Workflow | Secrets Manager key | Consumer environment variable |
 |---|---|---|
 | Public DNS | `CLOUDFLARE_TOKEN` | `CLOUDFLARE_TOKEN` |
-| Certificates (the get host's DNS challenge) | `CERT_GET_PUT_DNS_TOKEN` | `CERT_GET_PUT_DNS_TOKEN`, which `make certificates-get` writes to the get host's credentials file |
+| Certificates (the get host's DNS challenge) | `CERT_GET_PUT_DNS_TOKEN` | `CERT_GET_PUT_DNS_TOKEN`, which the get host's converge and `make certificates-get` write to its credentials file |
 | OPNsense | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | Same names |
 | Ansible SSH | `ANSIBLE_PRIVATE_KEY_B64` | `ANSIBLE_PRIVATE_KEY_B64` |
 | Internal DNS, when enabled | `INTERNAL_DNS_KEY_SECRET` | `INTERNAL_DNS_KEY_SECRET` |

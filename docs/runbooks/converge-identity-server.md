@@ -109,7 +109,7 @@ Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpy
          tls_check: {port: 636}
    ```
 
-3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once, before the first request: the get host is converged as a Podman host, and the provider's token is stored as `CERT_GET_PUT_DNS_TOKEN` in Secrets Manager or `.env` ([secrets](../../secrets/README.md#lookup-mapping)): a scoped API token with *Zone: DNS: Edit* on the certificates' zones only, not `CLOUDFLARE_TOKEN` and never the global API key. The first command only shows what would be requested, and needs no token; the second writes the token to the get host's credentials file (root, `0600`), requests what is due, writes live DNS records for the challenge, and sets up the renewal timer. A rebuilt get host needs only the second again:
+3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once, before the first request: the provider's token is stored as `CERT_GET_PUT_DNS_TOKEN` in Secrets Manager ([secrets](../../secrets/README.md#lookup-mapping)): a scoped API token with *Zone: DNS: Edit* on the certificates' zones only, not `CLOUDFLARE_TOKEN` and never the global API key. The get host's converge as a Podman host (`make podman-converge`) writes it to the host's credentials file (root, `0600`). The first command below only shows what would be requested, and needs no token; the second writes the token again, requests what is due, writes live DNS records for the challenge, and sets up the renewal timer. A rebuilt get host has its token from its converge, and needs only the second again:
 
    ```bash
    scripts/toolbox make certificates-get ANSIBLE_CHECK=1

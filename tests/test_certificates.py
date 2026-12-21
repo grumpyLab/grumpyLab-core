@@ -178,7 +178,7 @@ class SettingsPlayTests(unittest.TestCase):
 
 class DnsTokenTests(unittest.TestCase):
     """tasks/certificates-dns-token.yml in a local play: the get host's token from
-    the secrets store to its credentials file (grumpyLab-config-private#423)."""
+    the secrets store to its credentials file."""
 
     TOKEN = "Zx9-fake_token_for_tests_only_0123456789"
 
@@ -259,6 +259,16 @@ class DnsTokenTests(unittest.TestCase):
         self.assertIn("set certificates_dns_token_field", shown)
         self.assertNotIn(self.TOKEN, shown)
 
+    def test_the_get_hosts_converge_places_the_token_with_the_same_task(self):
+        plays = yaml.safe_load((PLAYBOOKS / "converge-podman-host.yml").read_text())
+        token = [play for play in plays if "DNS token" in play.get("name", "")]
+        self.assertEqual(len(token), 1)
+        self.assertEqual([task["ansible.builtin.import_tasks"] for task in token[0]["tasks"]],
+                         ["tasks/certificates-settings.yml", "tasks/certificates-dns-token.yml"])
+        for task in token[0]["tasks"]:
+            self.assertEqual(task["when"], "inventory_hostname in groups.get('cert_get', [])")
+        self.assertIs(plays.index(token[0]), len(plays) - 1, "after the Podman runtime")
+
     def test_the_get_declares_the_token_except_for_a_preview(self):
         self.assertIn("certificates-get: private export GRUMPYLAB_SECRETS = "
                       "$(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)", MAKEFILE)
@@ -266,6 +276,7 @@ class DnsTokenTests(unittest.TestCase):
                          .replace("not CLOUDFLARE_TOKEN", ""))
         plays = yaml.safe_load((PLAYBOOKS / "certificates-get.yml").read_text())
         self.assertEqual(plays[0]["tasks"][1]["ansible.builtin.import_tasks"], "tasks/certificates-dns-token.yml")
+        self.assertIn("podman-converge: private export GRUMPYLAB_SECRETS = CERT_GET_PUT_DNS_TOKEN", MAKEFILE)
         catalog = yaml.safe_load((ROOT / "tests/config/metadata/config/shared/secrets-manager-catalog.yaml")
                                  .read_text())["keys"]
         self.assertIn({"name": "CERT_GET_PUT_DNS_TOKEN", "project": "main"}, catalog)

@@ -253,9 +253,12 @@ ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_REA
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
 ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY OPNSENSE_API_SECRET
-# The get host's DNS token, which the get writes to its credentials file
-# (certificates-get.yml). A preview writes nothing, so it needs none.
+# The get host's DNS token, which the get writes to its credentials file first,
+# as the converge does (certificates-get.yml). A preview writes nothing, so it needs none.
 certificates-get: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
+# The Podman hosts' converge places the same token on the get host
+# (converge-podman-host.yml), so a rebuilt get host has it.
+podman-converge: private export GRUMPYLAB_SECRETS = CERT_GET_PUT_DNS_TOKEN
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.

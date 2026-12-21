@@ -18,8 +18,9 @@
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/certificates-settings.yml
 
-    # From the secrets store, so a rebuilt get host renews with no hand step. The
-    # timer reads the same file. A sandbox guest gets a fake value.
+    # The same task as the get host's converge (converge-podman-host.yml), run
+    # again here so the token is current at every get. The timer reads the same
+    # file. A sandbox guest gets a fake value.
     - name: Write the DNS token to the credentials file
       ansible.builtin.import_tasks: tasks/certificates-dns-token.yml
 
