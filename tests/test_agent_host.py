@@ -216,6 +216,15 @@ class CheckModeTests(unittest.TestCase):
         self.assertIn("gh.yml", main)
         self.assertIn("agent_host_gh_version", (ROLE / "tasks/credentials-check.yml").read_text())
 
+    def test_the_wrapper_runs_where_the_release_installs_gh(self):
+        # The release's .deb (package gh) installs /usr/bin/gh, as Debian's does.
+        self.assertIn('GH = "/usr/bin/gh"', (ROLE / "files/gh-grumpylab").read_text())
+        self.assertIn("[/usr/bin/gh, --version]", (ROLE / "tasks/credentials-check.yml").read_text())
+        tasks = yaml.safe_load((ROLE / "tasks/gh.yml").read_text())
+        [install] = [task for task in tasks if "ansible.builtin.apt" in task]
+        self.assertNotIn("state", install["ansible.builtin.apt"])  # an upgrade in place, never absent first
+        self.assertFalse(any(task.get("ansible.builtin.apt", {}).get("state") == "absent" for task in tasks))
+
 
 if __name__ == "__main__":
     unittest.main()
