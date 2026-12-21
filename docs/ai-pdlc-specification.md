@@ -171,7 +171,7 @@ The agent **MUST** hand over: the pushed branch and its open PR; a validation re
 
 | State | On GitHub | Meaning |
 |---|---|---|
-| Ready | Not a draft, plain title, checks green, and reviewed if a coordinator reviews the work | The operator may merge it at any time |
+| Ready | Not a draft, plain title, checks green, and reviewed, by the coordinator or its [review session](#review-session), if a coordinator reviews the work | The operator may merge it at any time |
 | On hold | A draft with the label `hold`, whose title starts with `HOLD until <condition>: `. The first line of its text says what it waits for and who takes the mark off | Nobody merges it yet |
 | In work | A draft without `HOLD` | Not finished; nothing to do for the operator |
 
@@ -185,13 +185,13 @@ A change to a guardrail is opened by the operator; an agent **MUST NOT** open on
 
 - A PR **MUST** cover one ticket, not one finding or one step of it.
 - Up to three related tickets **MAY** share one PR when they are of the same area and kind, with one commit per ticket and every ticket number in the title. Guardrails, secrets, workflows, work that needs a rehearsal or an operator decision, and work that other work waits on **MUST NOT** share a PR.
-- An agent **MUST NOT** have more than two PRs **in review**: on hold, being reviewed, or being fixed after a review. A PR stays in review until the coordinator has passed it ([holding](#holding)).
+- An agent **MUST NOT** have more than two PRs **in review**: on hold, being reviewed, or being fixed after a review. A PR stays in review until the coordinator or its [review session](#review-session) has passed it ([holding](#holding)).
 - An agent **MAY** have up to five more PRs open that have passed review and wait only for the operator's merge or decision. A later push puts such a PR back in review, and it counts there again.
 - Work that builds on an open PR **MUST** go into that PR, or wait as a pushed branch until its base is merged. A PR **MUST NOT** wait on another open PR in the same repository.
 
 ### Holding
 
-- When a coordinator reviews the work, every PR an agent opens **MUST** start on hold: a draft titled `HOLD until the Coordinator has read it: `. Only the coordinator takes that mark off: after reading the last commit, it marks the PR ready for review, which starts the Validate run that drafts skip; once the checks are green, it removes the label and the title's `HOLD`. A later push puts it back on. The agent guard refuses to open a PR that is not a draft; it does not check the title, the label or who takes the mark off.
+- When a coordinator reviews the work, every PR an agent opens **MUST** start on hold: a draft titled `HOLD until reviewed: `. Only the coordinator, or its [review session](#review-session), takes that mark off: after reading the last commit, it marks the PR ready for review, which starts the Validate run that drafts skip; once the checks are green, it removes the label and the title's `HOLD`. A later push puts it back on. The agent guard refuses to open a PR that is not a draft; it does not check the title, the label or who takes the mark off.
 - A PR that must wait **MUST** be marked when it is opened, or as soon as anyone finds out, also if it is only for an hour. Whoever finds it marks it at once, then tells its owner.
 - One that needs a PR in another repository merged first **MUST** be titled `HOLD until <repository> PR n is merged: `.
 - While live work needs an unchanged `main` checkout, every open PR that would disturb it **MUST** be on hold too.
@@ -224,11 +224,17 @@ When several agent sessions work at once, usually under a coordinating session:
 | Kind | Where | Used for |
 |---|---|---|
 | The coordinating session | The operator's machine | Planning, briefs, review |
+| The review session | Started by the coordinator on the operator's machine, in temporary worktrees | Reviewing and lifting agents' PRs for the coordinator |
 | Sub-sessions | Started by the coordinator on the operator's machine, each in its own worktree | Repository work |
 | Agent-host sessions | Agent A, Agent B | Work that must run on an agent host; repository work when free |
 | Subagents | Inside a session | Reads and reviews |
 
 - **Who gets what.** The coordinator **SHOULD** actively use every kind. Work that must run on an agent host (converges, host checks, toolboxes) **SHOULD** go to the agent hosts first. Repository-only work **SHOULD** go to sub-sessions by default; the agent hosts **MAY** take it when they are free. Independent pieces **SHOULD** run in parallel, within [parallel work](#parallel-work). The coordinator weighs the usage budget, but **SHOULD NOT** leave ready work idle.
-- **Sub-sessions.** A sub-session **MUST** follow the same rules as an agent: the Coordinator [identity](#identity), PRs opened as drafts [on hold](#holding), review by the coordinator, and only the operator [merges](#merging).
+- **Sub-sessions.** A sub-session **MUST** follow the same rules as an agent: the Coordinator [identity](#identity), PRs opened as drafts [on hold](#holding), review by the coordinator or its review session, and only the operator [merges](#merging).
+- <a id="review-session"></a>**The review session.** The coordinator **MAY** hand the review of agents' PRs to one long-running review session. Wherever this specification has the coordinator review a PR, pass it or take its hold off, the review session **MAY** do it instead. It works and signs as the Coordinator ([identity](#identity)), in temporary worktrees, and **MUST NOT** move the coordinator's checkouts.
+  - **It reviews** each PR's last commit against the ticket's done-when and the specifications. It runs `make check` (for a configuration, `make config-check`) with the PR merged onto `main`. It checks CI, the identity rules, and that public text names no private ticket.
+  - **It lifts** a clean PR as [Holding](#holding) says: marks it ready, waits for green checks, then removes the label and the title's `HOLD`. When a check fails, it stops and puts the PR back to draft.
+  - **It reports** each result to the coordinator, and files the tickets the coordinator asks for.
+  - **Its limits.** It **MUST NOT** merge or turn on auto-merge. It **MUST NOT** write code for a PR it reviews: its findings go to the PR's owner through the coordinator. It **MUST NOT** lift a guardrail PR the operator opened; it reports its findings only.
 - **Announce prompts.** Before any step that may stop at a permission prompt or a question for the operator, an agent-host session **MUST** first send the coordinator one line: "About to ask the operator for X (why)". When the prompt is refused, or still waiting, it **MUST** say so. Those prompts show only in the agent host's own session, which the coordinator cannot read, so a waiting agent looks the same as a working one. A sub-session's prompts show in the operator's app, and need no announcement.
 - **Silence check.** After giving an agent work, the coordinator **MUST** tell the operator which agent has gone quiet when it has sent nothing for 20 minutes.
