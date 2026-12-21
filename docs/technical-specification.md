@@ -622,6 +622,8 @@ Bootstrap ordering has one home: the dependency layers (L0 toolbox through L9 da
 
 ### Operator toolbox prerequisites
 
+**Bootstrap runs from the toolbox.** In the operator's words: "all bootstrap must run from toolbox to ensure portability". Every command of a bootstrap step **MUST** run in the toolbox, and a bootstrap step **MUST NOT** depend on a tool or a file outside it, except Podman (below) and the checkouts it mounts. What only a person can do (accounts at a provider, hardware, a console) runs no command and is outside the rule. Where a step still runs outside the toolbox, it is listed in [core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) until it moves. Where each thing lives in the toolbox is in the [toolbox structure](./toolbox-structure.md).
+
 The bootstrap toolbox **MUST** stay workstation-agnostic; its only host dependency is Podman:
 
 1. Podman must be installed and running (on macOS, an initialized and started `podman machine`).
