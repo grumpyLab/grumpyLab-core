@@ -23,4 +23,15 @@ It needs netplan (Debian and Ubuntu cloud images) and refuses a host without it.
 | `service_addresses_interface` | the default route's interface | Where they go |
 | `service_addresses_prefix` | that interface's prefix length | Their prefix length |
 
-In the sandbox: `-e dns_server_service_address_list=<free NAT address>` on a DNS converge.
+In the sandbox: `-e dns_server_service_address_list=<free NAT address>` on a DNS converge. Take it outside the NAT's DHCP range, so that no new guest is given it.
+
+## Rehearsed with a pair (core#275)
+
+A primary and a secondary, each with a service address, on sandbox guests (2026-12-21; the pair commands are in `converge-dns-server.yml`'s header):
+
+- **Both converge, transfer and validate.** Each converged twice (`changed=0` the second time), the secondary waited for its first transfer, and `validate-dns-server.yml` passed on both. Each answered the zone's SOA, with the same serial, on its own address and on its service address.
+- **The servers talk on their own addresses.** NOTIFY went from the primary's own address to the secondary's, and the secondary's transfers came from its own address. Neither used a service address. The kernel picks the interface's primary address as the source, and a service address is a secondary address on the same subnet. So the ACLs and firewall rules keyed on the VMs' own addresses hold.
+- **A rebuilt primary's serial read** (its zone file removed, then converged again) asked the secondary at its own address and seeded one above the secondary's serial. The secondary then served the new serial on its service address too.
+- **Moving an address:** with the address on a third guest standing in for the old server, the converge stopped at "is in use: another host answered for it". Once the address was removed there, the next converge took it, and the run after that reported `changed=0`.
+
+Not covered: a restart of the VM (netplan's file was written but not re-read), and clients that cached the old server's MAC address. A host on the segment may keep sending to the old MAC until its ARP entry expires, usually within minutes. A cut-over should allow for that.
