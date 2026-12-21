@@ -32,7 +32,7 @@ DATA = configuration.TEST_DATA
 PAIR = yaml.safe_load((DATA / "hosts/firewalls/firewall-pair.yaml").read_text())
 
 
-POLICY = yaml.safe_load((DATA / "hosts/firewalls/firewall-policy.yaml").read_text())
+POLICY = yaml.safe_load((DATA / "metadata/config/private/firewall-policy.yaml").read_text())
 ALIASES_PLAY = yaml.safe_load((PLAYBOOKS / "opnsense-aliases.yml").read_text())[0]
 ALIAS_SEARCH = ALIASES_PLAY["vars"]["opnsense_aliases_search_path"]
 # The firewall's answer when it holds exactly the test data's aliases, in the search's format.
@@ -177,13 +177,13 @@ class AliasPlayTests(PlayTestCase):
         self.assertNotRegex(stdout, r"changed=[1-9]|failed=[1-9]")
 
     def test_without_a_policy_file_the_play_ends(self):
-        (self.config / "hosts/firewalls/firewall-policy.yaml").unlink()
+        (self.config / "metadata/config/private/firewall-policy.yaml").unlink()
         stdout = self.run_on("opnsense-aliases.yml", MASTER, self.serve("master", self.DRIFTED))
         self.assertNotIn("Read the aliases on the firewall", stdout)
         self.assertNotRegex(stdout, r"changed=[1-9]|failed=[1-9]")
 
     def test_a_wrong_alias_in_the_configuration_stops_the_play(self):
-        policy = self.config / "hosts/firewalls/firewall-policy.yaml"
+        policy = self.config / "metadata/config/private/firewall-policy.yaml"
         policy.write_text(yaml.safe_dump({"aliases": [{"name": "9bad", "type": "host", "content": ["192.0.2.1"]}]}))
         result = run_play(self.config, self.folder, "opnsense-aliases.yml", MASTER, self.serve("master"), self.cert_file)
         self.assertNotEqual(result.returncode, 0)

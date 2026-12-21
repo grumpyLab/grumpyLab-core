@@ -13,7 +13,7 @@ spec = importlib.util.spec_from_file_location(
 aliases = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(aliases)
 
-POLICY = yaml.safe_load((configuration.TEST_DATA / "hosts/firewalls/firewall-policy.yaml").read_text())["aliases"]
+POLICY = yaml.safe_load((configuration.TEST_DATA / "metadata/config/private/firewall-policy.yaml").read_text())["aliases"]
 
 
 def alias(**fields):

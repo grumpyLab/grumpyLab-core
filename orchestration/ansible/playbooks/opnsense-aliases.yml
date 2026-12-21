@@ -1,5 +1,5 @@
 ---
-# The firewall aliases in the configuration's hosts/firewalls/firewall-policy.yaml, compared
+# The firewall aliases in the configuration's metadata/config/private/firewall-policy.yaml, compared
 # with what the OPNsense pair has (core#89). It changes nothing: it reports the aliases that
 # are missing or different, as changes in check mode. Writing them is not built yet, so a run
 # without --check reports the same and says that nothing was applied.
@@ -18,7 +18,7 @@
   vars_files:
     - "{{ lookup('grumpylab_path', 'hosts/firewalls/firewall-pair.yaml') }}"
   vars:
-    opnsense_aliases_policy_file: "{{ lookup('grumpylab_path', 'hosts/firewalls/firewall-policy.yaml') }}"
+    opnsense_aliases_policy_file: "{{ lookup('grumpylab_path', 'metadata/config/private/firewall-policy.yaml') }}"
     opnsense_aliases_ca_file: "{{ lookup('grumpylab_path', 'metadata/config/private/opnsense/ca/' ~ inventory_hostname ~ '.pem') }}"
     opnsense_aliases_base_url: "https://{{ ansible_host }}:443"
     opnsense_aliases_api_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_KEY') }}"
