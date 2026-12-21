@@ -3,9 +3,11 @@
 
   agent-key-expiry
 
-The dates are in metadata/config/private/agent-access.yaml; no host is read.
-`make check` runs this. It exits 0 whatever the dates are, so that a key that is
-due never fails an unrelated change. The warning gives the command the renewal
+The dates are in the configuration's metadata/config/private/agent-access.yaml;
+no host is read. `make config-check` runs this, where an installation's own
+configuration is checked. An example, such as the core's test data, has no real
+keys, so it is silent there. It exits 0 whatever the dates are, so that a key
+that is due never fails the check. The warning gives the command the renewal
 starts with, which the core has; the steps after it are the installation's.
 """
 
@@ -16,9 +18,9 @@ from pathlib import Path
 
 import yaml
 
-from checkout_paths import tree
+from checkout_paths import example, tree
 
-CONFIG = tree() / "metadata/config/private/agent-access.yaml"
+ACCESS = "metadata/config/private/agent-access.yaml"
 RENEW = "make env-set ENV_SET_ARGS='agent-keys new'"
 WARN_DAYS = 14
 
@@ -37,6 +39,14 @@ def warnings(config: dict, today: date) -> list[str]:
     return lines
 
 
+def main(config_tree=None, today: date | None = None) -> list[str]:
+    """The warnings for the configuration given, none for an example."""
+    config_tree = tree() if config_tree is None else config_tree
+    if example(config_tree.config):
+        return []
+    return warnings(yaml.safe_load((config_tree / ACCESS).read_text()), today or date.today())
+
+
 if __name__ == "__main__":
-    for line in warnings(yaml.safe_load(CONFIG.read_text()), date.today()):
+    for line in main():
         print(line)

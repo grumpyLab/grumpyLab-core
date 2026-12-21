@@ -980,7 +980,6 @@ CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan identity-c
 check: tf-check
 	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target $(CHECK_PARTS)
 	@echo "All local validation gates passed."
-	@$(PYTHON) scripts/agent-key-expiry
 
 # While working: the parts that take seconds, and the tests related to what changed
 # since origin/main, slow modules left out (scripts/run-tests.py --changed --skip-slow).
@@ -1022,9 +1021,12 @@ dns-install: venv
 # a required path missing, or a file the list doesn't know, is refused.
 # The layout, then the tests that check an installation's own values (tests/configuration.py):
 # they run on the configuration checked and must all run there; an example skips them.
+# Last, the agent keys due within 14 days: a warning that never fails the check,
+# silent on an example.
 config-check:
 	python3 scripts/config_check.py
 	python3 tests/configuration.py real-checks
+	@python3 scripts/agent-key-expiry
 
 config-validate: dns-install
 	$(PYTHON) scripts/validate-config.py
