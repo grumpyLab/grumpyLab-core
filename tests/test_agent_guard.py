@@ -1296,7 +1296,7 @@ class TwoRepositoryTests(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertIsNone(agent_guard.decide(command, str(self.checkout)))
             for command in (
-                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-up",              # not an offline check
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make ansible-check",           # not an offline check
                     f"GRUMPYLAB_CONFIG_DIR={tree} make check sandbox-up",        # one target too many
                     f"GRUMPYLAB_CONFIG_DIR={tree} make check; make sandbox-up",  # a second command
                     f"GRUMPYLAB_CONFIG_DIR={tree} make check && rm -rf x",
@@ -1308,6 +1308,58 @@ class TwoRepositoryTests(unittest.TestCase):
                     f"GRUMPYLAB_CONFIG_DIR={self.folder}/link make check",       # a link out
                     f"GRUMPYLAB_SECRETS_DIR={tree} make check",                  # secrets never
                     f"GRUMPYLAB_CONFIG_DIR={tree} GRUMPYLAB_SECRETS_DIR=/tmp/k make check"):
+                with self.subTest(command=command):
+                    self.assertIsNotNone(agent_guard.decide(command, str(self.checkout)))
+
+    def test_linters_and_sandbox_work_on_an_own_worktree_are_not_asked(self):
+        """grumpyLab-core#195: check-fast and the linters, and the operator's decision for
+        Tier 2 sandbox targets: one alone, at most SANDBOX_ARGS, the path unquoted."""
+        tree = self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        elsewhere = self.folder / "other/.claude/worktrees/branch"
+        elsewhere.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for command in (f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make check-fast",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} make ansible-syntax",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make ansible-lint yaml-lint 2>&1 | tail -20",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} make -C {self.checkout} tb CMD='make yaml-lint'",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make sandbox-list",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make sandbox-up SANDBOX_ARGS='web --ttl 2'",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make sandbox-converge "
+                            "SANDBOX_ARGS='sbx-web converge-base.yml --check'",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make sandbox-exec SANDBOX_ARGS='sbx-web -- uptime'",
+                            f"GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make sandbox-copy "
+                            "SANDBOX_ARGS='sbx-web pull /etc/os-release'",
+                            f"cd {self.checkout} && GRUMPYLAB_CONFIG_DIR={tree} scripts/toolbox make sandbox-down "
+                            "SANDBOX_ARGS='sbx-web' 2>&1 | tail -3"):
+                with self.subTest(command=command):
+                    self.assertIsNone(agent_guard.decide(command, str(self.checkout)))
+            for command in (
+                    # Quoted, or not the session's own worktree.
+                    f"GRUMPYLAB_CONFIG_DIR='{tree}' scripts/toolbox make sandbox-up SANDBOX_ARGS='web'",
+                    f'GRUMPYLAB_CONFIG_DIR="{tree}" make sandbox-list',
+                    f"GRUMPYLAB_CONFIG_DIR={elsewhere} make sandbox-list",
+                    f"GRUMPYLAB_CONFIG_DIR={elsewhere} make yaml-lint",
+                    f"GRUMPYLAB_CONFIG_DIR=/tmp/config make ansible-lint",
+                    # More than one sandbox target, mixed with a check, or another variable.
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-up sandbox-down",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make yaml-lint sandbox-list",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-up SANDBOX_ARGS='web' HOURS=1",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-list SANDBOX_ARGS=x SANDBOX_ARGS=y",
+                    # A second command, or a substitution.
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-list; make sandbox-up",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-list && rm -rf x",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-exec SANDBOX_ARGS='sbx-web -- $(id)'",
+                    # Host, secret and Tier 3 targets.
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make ansible-check",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make ansible-validate-dns",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make agent-host-converge",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make env-set ENV_SET_ARGS='fill'",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make bws-push",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make tf-apply-private",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-host-apply",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-create",
+                    f"GRUMPYLAB_SECRETS_DIR={tree} make sandbox-list"):
                 with self.subTest(command=command):
                     self.assertIsNotNone(agent_guard.decide(command, str(self.checkout)))
 
@@ -1422,7 +1474,7 @@ class OfflineCheckShapeTests(unittest.TestCase):
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} /tmp/scripts/toolbox make config-check",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.theirs} config-check",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C /tmp config-check",
-                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='make sandbox-up'",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='make ansible-check'",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='make check sandbox-up'",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='bash -c id'",
                 f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} tb CMD='make check' sandbox-up",
