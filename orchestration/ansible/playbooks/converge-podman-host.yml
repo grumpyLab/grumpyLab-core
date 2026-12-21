@@ -1,6 +1,6 @@
 ---
 # Platform layer: the hosts that run containers with Podman.
-#   make podman-converge [ANSIBLE_LIMIT=app01]
+#   make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml
   vars:
@@ -15,3 +15,20 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   roles:
     - podman_runtime
+
+# The get host's DNS token, from the secrets manager, so that a rebuilt get host
+# has it with no hand step and its renewal timer can run (the disposable-hosts
+# rule). make certificates-get runs the same task as its first step, so the file
+# is current at every get. A sandbox guest gets a fake value.
+# On the base's hosts, as every play here, and only for those in cert_get.
+- name: Place the certificates' DNS token on the get host
+  hosts: podman_hosts
+  gather_facts: false
+  tasks:
+    - name: Load the certificate settings
+      when: inventory_hostname in groups.get('cert_get', [])
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+    - name: Write the DNS token to the credentials file
+      when: inventory_hostname in groups.get('cert_get', [])
+      ansible.builtin.import_tasks: tasks/certificates-dns-token.yml

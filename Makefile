@@ -189,7 +189,7 @@ export GRUMPYLAB_ENV_FILE
 OPERATOR_ENV_PER_NODE := PROXMOX_API_URL_% AGENT_RO_TOKEN_ID_% AGENT_RO_TOKEN_SECRET_% \
 	HOST_KEY_READER_TOKEN_SECRET_% SANDBOX_OPERATOR_TOKEN_SECRET_% \
 	TEMPLATE_BUILDER_TOKEN_SECRET_% TERRAFORM_TOKEN_SECRET_%
-OPERATOR_ENV_VARS := CLOUDFLARE_TOKEN \
+OPERATOR_ENV_VARS := CLOUDFLARE_TOKEN CERT_GET_PUT_DNS_TOKEN \
 	INTERNAL_DNS_HOST INTERNAL_DNS_PORT INTERNAL_DNS_KEY_NAME INTERNAL_DNS_KEY_SECRET INTERNAL_DNS_KEY_ALGORITHM \
 	TF_VAR_ssh_public_key \
 	OPNSENSE_API_URL OPNSENSE_API_KEY OPNSENSE_API_SECRET ARGOCD_SERVER ARGOCD_AUTH_TOKEN RD_URL RD_TOKEN \
@@ -255,6 +255,14 @@ ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_REA
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
 ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY OPNSENSE_API_SECRET
+# The get host's DNS token, which the get writes to its credentials file first,
+# as the converge does (certificates-get.yml). A preview writes nothing, so it needs none.
+certificates-get: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
+# The Podman hosts' converge places the same token on the get host
+# (converge-podman-host.yml), so a rebuilt get host has it. A preview needs none;
+# a real converge needs it stored, even one limited to another Podman host,
+# because make can't tell which hosts a limit holds.
+podman-converge: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.
@@ -517,7 +525,7 @@ ansible-validate-opnsense:
 		$(if $(OPNSENSE_LIMIT),--limit "$(OPNSENSE_LIMIT)")
 
 podman-converge: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)"
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)" $(ANSIBLE_CHECK_ARGS)
 
 podman-deploy: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
