@@ -1,0 +1,12 @@
+---
+# Extra IPv4 addresses a VM carries for a service, beside its own address: for
+# example ns1's address, which moves to whichever VM serves ns1. From
+# service_addresses in hosts/infra/infra-vms.yaml; empty does nothing but
+# remove the addresses an earlier run added.
+service_addresses: []
+# The interface and prefix length of the VM's own address.
+service_addresses_interface: "{{ ansible_facts.default_ipv4.interface }}"
+service_addresses_prefix: "{{ ansible_facts.default_ipv4.prefix }}"
+# Netplan merges this file's addresses into the interface's own configuration
+# (cloud-init's 50-cloud-init.yaml), so they come back after a restart.
+service_addresses_netplan: /etc/netplan/60-grumpylab-service-addresses.yaml

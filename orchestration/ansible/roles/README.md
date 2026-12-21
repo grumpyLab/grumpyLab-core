@@ -23,6 +23,7 @@ These roles are intended to make a host or reusable host profile converge to a d
 - `qemu_guest_agent/`
 - `local_users/`
 - `ufw_firewall/`
+- `service_addresses/` — extra IPv4 addresses a VM carries for a service, such as `ns1`'s
 - `autofs_client/`
 - `udhcpd_server/`
 - `nginx_webserver/`

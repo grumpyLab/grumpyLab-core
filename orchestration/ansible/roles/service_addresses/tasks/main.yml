@@ -1,0 +1,91 @@
+---
+- name: Require netplan
+  ansible.builtin.stat:
+    path: /etc/netplan
+  register: service_addresses_netplan_dir
+
+- name: Refuse a host without netplan
+  ansible.builtin.assert:
+    that: service_addresses_netplan_dir.stat.isdir | default(false)
+    fail_msg: service_addresses works with netplan (Debian and Ubuntu cloud images); this host has no /etc/netplan.
+    quiet: true
+
+- name: Read the addresses an earlier run added
+  ansible.builtin.slurp:
+    src: "{{ service_addresses_netplan }}"
+  register: service_addresses_old_file
+  failed_when: false
+
+- name: Read the interface's addresses
+  ansible.builtin.command: ip -4 -o addr show dev {{ service_addresses_interface }}
+  register: service_addresses_ip
+  changed_when: false
+  check_mode: false  # read-only; must run in check mode too
+
+- name: Work out what to add and remove
+  ansible.builtin.set_fact:
+    service_addresses_add: "{{ service_addresses | map('string') | difference(_present) | list }}"
+    service_addresses_remove: "{{ _old | difference(service_addresses | map('string') | list) | intersect(_present) | list }}"
+  vars:
+    _present: >-
+      {{ service_addresses_ip.stdout_lines | map('regex_replace', '^.* inet ([0-9.]+)/.*$', '\1') | list }}
+    _old: >-
+      {{ ((service_addresses_old_file.content | default('') | b64decode | from_yaml | default({}, true))
+          .network.ethernets[service_addresses_interface].addresses | default([]))
+         | map('regex_replace', '/[0-9]+$', '') | list }}
+
+- name: Install arping, to find an address still in use
+  when: service_addresses_add | length > 0
+  ansible.builtin.package:
+    name: iputils-arping
+    state: present
+
+# Another host that still has the address (for example the old server before
+# a cut-over) answers the probe: stop, never take an address that is in use.
+- name: Probe each new address
+  when: not ansible_check_mode
+  ansible.builtin.command: arping -D -q -c 3 -w 4 -I {{ service_addresses_interface }} {{ item }}
+  register: service_addresses_probe
+  changed_when: false
+  failed_when: false
+  loop: "{{ service_addresses_add }}"
+
+- name: Refuse an address that another host still answers on
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: >-
+      {{ item.item }} is in use: another host answered for it on {{ service_addresses_interface }}
+      (arping exit {{ item.rc }}). Free it there first, for example the old server at a cut-over.
+    quiet: true
+  loop: "{{ service_addresses_probe.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Add each new address now
+  ansible.builtin.command: ip addr add {{ item }}/{{ service_addresses_prefix }} dev {{ service_addresses_interface }}
+  changed_when: true
+  loop: "{{ service_addresses_add }}"
+
+- name: Remove each address that was taken out of the list
+  ansible.builtin.command: ip addr del {{ item }}/{{ service_addresses_prefix }} dev {{ service_addresses_interface }}
+  changed_when: true
+  loop: "{{ service_addresses_remove }}"
+
+- name: Keep the addresses after a restart
+  when: service_addresses | length > 0
+  ansible.builtin.copy:
+    dest: "{{ service_addresses_netplan }}"
+    content: |
+      # Managed by grumpyLab (service_addresses): service addresses beside the VM's own.
+      {{ {'network': {'version': 2, 'ethernets': {service_addresses_interface:
+          {'addresses': service_addresses | map('string') | map('regex_replace', '$', '/' ~ service_addresses_prefix) | list}}}}
+         | to_nice_yaml(indent=2) }}
+    owner: root
+    group: root
+    mode: "0600"  # netplan warns about files others can read
+
+- name: Remove the file when no service address is left
+  when: service_addresses | length == 0
+  ansible.builtin.file:
+    path: "{{ service_addresses_netplan }}"
+    state: absent
