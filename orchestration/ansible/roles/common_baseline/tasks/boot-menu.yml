@@ -1,0 +1,33 @@
+---
+# The boot menu waits, so that the boot line can be changed at the console
+# when SSH and the guest agent both fail (docs/runbooks/vm-without-ssh.md).
+# Cloud images start at once: Debian sets GRUB_TIMEOUT=0 in
+# /etc/default/grub.d/15_timeout.cfg, Ubuntu hides the menu in
+# 50-cloudimg-settings.cfg, also after a failed start. A later file in grub.d wins over both. Rocky's
+# grub2-mkconfig reads only /etc/default/grub.
+- name: Make the boot menu wait (grub.d)
+  ansible.builtin.copy:
+    dest: "{{ common_baseline_boot_menu_dropin }}"
+    content: |
+      # Managed by grumpyLab (common_baseline): the menu waits, so that the
+      # boot line can be changed at the console.
+      GRUB_TIMEOUT={{ common_baseline_boot_menu_timeout }}
+      GRUB_TIMEOUT_STYLE=menu
+      # Ubuntu, after a start that didn't finish: the case that needs the menu.
+      GRUB_RECORDFAIL_TIMEOUT={{ common_baseline_boot_menu_timeout }}
+    owner: root
+    group: root
+    mode: "0644"
+  when: common_baseline_os.boot_menu_dropin
+  notify: Rebuild the boot menu
+
+- name: Make the boot menu wait (/etc/default/grub)
+  ansible.builtin.lineinfile:
+    path: /etc/default/grub
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+  loop: "{{ {'GRUB_TIMEOUT': common_baseline_boot_menu_timeout, 'GRUB_TIMEOUT_STYLE': 'menu'} | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: not common_baseline_os.boot_menu_dropin
+  notify: Rebuild the boot menu

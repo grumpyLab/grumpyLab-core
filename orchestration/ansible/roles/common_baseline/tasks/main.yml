@@ -144,3 +144,11 @@
 - name: Install and enable the at job scheduler
   ansible.builtin.include_tasks: scheduler.yml
   when: common_baseline_manage_at
+
+# VMs only: a physical host has its own console, and a container no boot menu.
+- name: Make the boot menu wait
+  ansible.builtin.include_tasks: boot-menu.yml
+  when:
+    - common_baseline_boot_menu_timeout is not none
+    - ansible_facts.virtualization_role | default('') == 'guest'
+    - ansible_facts.virtualization_type | default('') == 'kvm'

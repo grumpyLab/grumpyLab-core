@@ -218,6 +218,7 @@ Every Linux host in the configuration's inventory (`metadata/inventory/private/h
 | Automatic updates | `common_baseline` | Proxmox nodes, which are patched in stages, and the sandbox host (`testbed01`), which the [weekly patch test](#patch-test) updates. | A second run reports no changes |
 | Extra local accounts: none today. Never one for emergencies ([rule](./access-specification.md#logins-on-hosts)) | `local_users` | — | `tests/test_baseline_family_maps.py` |
 | Guest agent | `qemu_guest_agent` | Physical hosts | A second run reports no changes |
+| A boot menu that waits 3 seconds, so the boot line can be changed at the console ([runbook](./runbooks/vm-without-ssh.md#3-the-console-with-a-changed-boot-line)) | `common_baseline` | Physical hosts and containers | A second run reports no changes |
 
 Hosts without the base, each with its reason, are in `agent_access_exceptions` in the configuration's `metadata/config/private/agent-access.yaml`. A described host that is neither in `managed_linux` nor listed fails `tests/test_agent_accounts.py`. The sandbox host is not in the inventory: `converge-sandbox-host.yml` adds it while it runs and applies the base to it. It is disposable; [how long it may live](#sandbox-host-rules) is specified with the sandbox.
 
