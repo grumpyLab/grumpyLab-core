@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-21
 
 This directory contains a **CLI/operator-only** bootstrap environment for `grumpyLab`.
 
@@ -29,6 +29,7 @@ Versions are pinned in the [`Containerfile`](Containerfile) and [`requirements.t
 - `gitleaks` 8.30.1 (checksum verified)
 - `bws` (Bitwarden Secrets Manager CLI, pinned to 1.0.0, checksum verified) and the Bitwarden Python SDK
 - Python-based repo/script dependencies, including OctoDNS
+- `certbot` 5.12.1 with its Cloudflare DNS plugin, for issuing certificates from the toolbox at bootstrap and as the failsafe ([certificates](../../../../docs/technical-specification.md#certificates)). The build fails if the plugin is missing
 
 The Rundeck CLI (`rd`) is not included; the PyPI package named `rd` is an unrelated tool. Add the Rundeck CLI when Rundeck workflows become active.
 

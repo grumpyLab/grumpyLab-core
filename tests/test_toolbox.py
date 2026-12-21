@@ -359,6 +359,32 @@ esac
 """
 
 
+class ToolboxImageCertbotTests(unittest.TestCase):
+    """certbot and its Cloudflare plugin are in the image, pinned, and the build checks them."""
+
+    BUILD = ROOT / "services/containers/bootstrap/podman-compose"
+
+    def test_certbot_and_its_plugin_are_pinned_exactly(self):
+        lines = [line.split("#", 1)[0].strip() for line in (self.BUILD / "requirements.txt").read_text().splitlines()]
+        pins = dict(line.split("==", 1) for line in lines if "==" in line)
+        for package in ("certbot", "certbot-dns-cloudflare", "cloudflare"):
+            with self.subTest(package=package):
+                self.assertRegex(pins.get(package, ""), r"^[0-9]+[.][0-9]+[.][0-9]+$")
+        # The plugin is released with certbot, at the same version.
+        self.assertEqual(pins["certbot"], pins["certbot-dns-cloudflare"])
+        # Each package appears once, and only with ==.
+        named = [line for line in lines if re.split(r"[<>=!~ ;\[]", line, maxsplit=1)[0]
+                 in ("certbot", "certbot-dns-cloudflare", "cloudflare")]
+        self.assertEqual(len(named), 3)
+        self.assertTrue(all(re.match(r"^[a-z-]+==[0-9.]+$", line) for line in named), named)
+
+    def test_the_build_fails_without_the_plugin(self):
+        containerfile = (self.BUILD / "Containerfile").read_text().replace("\\\n", " ")
+        install = next(line for line in containerfile.splitlines() if "bootstrap-requirements.txt" in line and "pip install" in line)
+        self.assertIn("certbot --version", install)
+        self.assertIn("grep -qx '\\* dns-cloudflare'", install)
+
+
 class ToolboxClockTests(unittest.TestCase):
     """On macOS the toolbox steps the Podman VM's clock before it runs (grumpyLab-core#133)."""
 
