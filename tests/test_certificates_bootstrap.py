@@ -122,7 +122,11 @@ class PlayTests(unittest.TestCase):
         self.store = self.folder / "store"
         self.installed = self.folder / "installed"
         self.installed.mkdir()
-        self.mark = self.folder / "no-agent-host"
+        # The folder every toolbox has; elsewhere than on an agent host, an empty stand-in.
+        self.agent_root = self.folder / "grumpylab-agent"
+        self.agent_root.mkdir()
+        (self.agent_root / "README.md").write_text("No agent secrets\n")
+        self.agent_set = self.agent_root / "secrets"
         self.mounts = self.folder / "mountinfo"
         self.mounts.write_text(mountinfo("/workspace/grumpyLab"))
         self.defaults = self.folder / "defaults.yml"
@@ -151,7 +155,7 @@ class PlayTests(unittest.TestCase):
         extra = {
             "certificates_acme": acme,
             "cert_get_put_state_dir": str(self.store),
-            "certificates_bootstrap_agent_mark": str(self.mark),
+            "certificates_bootstrap_agent_set": str(self.agent_set),
             "certificates_bootstrap_mountinfo": str(self.mounts),
             # The collection on main before its local runner still asks for an image.
             "cert_get_put_image": "docker.io/certbot/dns-cloudflare@sha256:" + "0" * 64,
@@ -176,9 +180,21 @@ class PlayTests(unittest.TestCase):
         self.assertIn(text, shown)
         self.assertNotIn("Due:", shown)
 
-    def test_an_agent_host_is_refused(self):
-        self.mark.mkdir()
+    def test_an_agent_host_is_refused_by_its_fetched_set(self):
+        self.agent_set.mkdir()
         self.refused("This toolbox runs on an agent host")
+
+    def test_an_agent_host_is_refused_by_the_sets_status_file(self):
+        (self.agent_root / "secrets-status.json").write_text("{}\n")
+        self.refused("This toolbox runs on an agent host")
+
+    def test_the_operators_toolbox_with_the_empty_stand_in_passes(self):
+        for name in ("dir-a-ldap", "dir-b-ldap", "web"):
+            self.install(name, 60)
+        code, shown = self.run_play("--check")
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertNotIn("This toolbox runs on an agent host", shown)
+        self.assertIn("Nothing is due.", shown)
 
     def test_a_store_on_a_mount_is_refused(self):
         self.mounts.write_text(mountinfo(str(self.folder)))

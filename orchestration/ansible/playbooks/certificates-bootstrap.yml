@@ -18,8 +18,13 @@
   connection: local
   gather_facts: false
   vars:
-    # Where the toolbox mounts an agent host's fetched secrets (scripts/toolbox).
-    certificates_bootstrap_agent_mark: "{{ lookup('ansible.builtin.env', 'GRUMPYLAB_AGENT_SECRETS_ROOT') or '/run/grumpylab-agent' }}"
+    # An agent host's fetched set (scripts/agent_secrets.py). Every toolbox has the
+    # folder above it, /run/grumpylab-agent, which elsewhere is an empty stand-in;
+    # only an agent host has the set or its status file. An older podman-compose
+    # passes compose.yaml's ${…} through unfilled.
+    certificates_bootstrap_agent_set: >-
+      {{ (lookup('ansible.builtin.env', 'GRUMPYLAB_AGENT_SECRETS') | regex_replace('^[$][{].*', ''))
+         or '/run/grumpylab-agent/secrets' }}
     certificates_bootstrap_mountinfo: /proc/self/mountinfo
     # The installed collection's get settings, where Ansible looks for collections.
     certificates_bootstrap_collection_defaults: >-
@@ -33,20 +38,25 @@
         fail_msg: CERTIFICATES_ACME is staging or production.
         quiet: true
 
-    - name: Look for the mark of an agent host
+    - name: Look for the marks of an agent host
       ansible.builtin.stat:
-        path: "{{ certificates_bootstrap_agent_mark }}"
+        path: "{{ item }}"
         get_checksum: false
+      loop:
+        - "{{ certificates_bootstrap_agent_set }}"
+        - "{{ certificates_bootstrap_agent_set }}-status.json"
       register: certificates_bootstrap_agent
 
     # Agents never hold the store or the token (docs/access-specification.md#agent-access-requirements).
     - name: Refuse an agent host
       ansible.builtin.assert:
-        that: not certificates_bootstrap_agent.stat.exists
+        that: found | length == 0
         fail_msg: >-
-          This toolbox runs on an agent host ({{ certificates_bootstrap_agent_mark }} is there). Certificates are
-          issued from the operator's toolbox only.
+          This toolbox runs on an agent host ({{ found | join(', ') }} is there). Certificates are issued from the
+          operator's toolbox only.
         quiet: true
+      vars:
+        found: "{{ certificates_bootstrap_agent.results | selectattr('stat.exists') | map(attribute='item') | list }}"
 
     - name: Read the mounts of the toolbox
       ansible.builtin.slurp:
