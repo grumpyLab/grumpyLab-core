@@ -66,6 +66,13 @@
   changed_when: true
   loop: "{{ service_addresses_add }}"
 
+# Neighbours that still map an added address to another MAC (the old server's,
+# after a cut-over) update their ARP entry at once, instead of when it expires.
+- name: Announce each new address
+  ansible.builtin.command: arping -U -q -c 3 -I {{ service_addresses_interface }} {{ item }}
+  changed_when: false
+  loop: "{{ service_addresses_add }}"
+
 - name: Remove each address that was taken out of the list
   ansible.builtin.command: ip addr del {{ item }}/{{ service_addresses_prefix }} dev {{ service_addresses_interface }}
   changed_when: true
