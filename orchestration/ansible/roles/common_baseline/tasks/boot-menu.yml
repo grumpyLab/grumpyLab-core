@@ -5,6 +5,16 @@
 # /etc/default/grub.d/15_timeout.cfg, Ubuntu hides the menu in
 # 50-cloudimg-settings.cfg, also after a failed start. A later file in grub.d wins over both. Rocky's
 # grub2-mkconfig reads only /etc/default/grub.
+# A VM installed from an ISO may have no grub.d yet; grub-mkconfig reads it if present.
+- name: Create the boot settings directory
+  ansible.builtin.file:
+    path: "{{ common_baseline_boot_menu_dropin | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: common_baseline_os.boot_menu_dropin
+
 - name: Make the boot menu wait (grub.d)
   ansible.builtin.copy:
     dest: "{{ common_baseline_boot_menu_dropin }}"
@@ -31,3 +41,19 @@
     label: "{{ item.key }}"
   when: not common_baseline_os.boot_menu_dropin
   notify: Rebuild the boot menu
+
+# Rocky can hide the menu after a good start (menu_auto_hide in grubenv),
+# whatever the timeout says.
+- name: Read the boot loader's environment
+  ansible.builtin.command: grub2-editenv list
+  register: common_baseline_grubenv
+  changed_when: false
+  check_mode: false  # read-only; must run in check mode too
+  when: not common_baseline_os.boot_menu_dropin
+
+- name: Show the boot menu after a good start too
+  ansible.builtin.command: grub2-editenv - unset menu_auto_hide
+  changed_when: true
+  when:
+    - not common_baseline_os.boot_menu_dropin
+    - common_baseline_grubenv.stdout_lines | select('match', '^menu_auto_hide=') | list | length > 0
