@@ -19,6 +19,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 import configuration  # noqa: E402  (the configuration the tests are given)
+import checkout_paths  # noqa: E402  (on the path through configuration)
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 ROLES = ROOT / "orchestration/ansible/roles"
 STEP = "agent_accounts"
@@ -153,11 +154,36 @@ class KeyTests(unittest.TestCase):
         self.assertRegex((ROOT / "Makefile").read_text(), r"(?m)^env-set:")
         self.assertEqual(script("env_set.py").parse_args(["agent-keys", "new"]).action, "new")
 
-    def test_check_ends_with_the_warning_and_cannot_fail_on_it(self):
-        recipe = re.search(r"^check:.*\n((?:\t.*\n)+)", (ROOT / "Makefile").read_text(), re.M)[1]
-        self.assertTrue(recipe.rstrip().endswith("scripts/agent-key-expiry"))
-        result = subprocess.run([ROOT / "scripts/agent-key-expiry"], capture_output=True, text=True, check=False)
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
+    def test_config_check_ends_with_the_warning_and_check_does_not_run_it(self):
+        makefile = (ROOT / "Makefile").read_text()
+        recipe = lambda goal: re.search(rf"^{goal}:.*\n((?:\t.*\n)+)", makefile, re.M)[1]
+        self.assertTrue(recipe("config-check").rstrip().endswith("scripts/agent-key-expiry"))
+        self.assertNotIn("agent-key-expiry", recipe("check"))
+
+    def test_the_test_data_gives_no_warning_whatever_its_dates(self):
+        expiry = script("agent-key-expiry")
+        test_data = checkout_paths.Tree(ROOT, ROOT / "tests/config")
+        self.assertTrue(checkout_paths.example(test_data.config))
+        self.assertEqual(expiry.main(test_data, date(2999, 1, 1)), [])
+        result = subprocess.run([ROOT / "scripts/agent-key-expiry"], capture_output=True, text=True, check=False,
+                                env={**os.environ, checkout_paths.CONFIG_VARIABLE: str(test_data.config)})
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_a_real_configuration_warns_within_14_days(self):
+        expiry = script("agent-key-expiry")
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder)
+            (config / checkout_paths.MARKER).write_text("example: false\n")
+            access = config / expiry.ACCESS
+            access.parent.mkdir(parents=True)
+            access.write_text(yaml.safe_dump({"agent_access_public_keys": {
+                "agent-ro": [{"key": "k", "expires": "2027-03-31"}],
+                "agent-rw": [{"key": "l", "expires": "2027-06-30"}]}}))
+            real = checkout_paths.Tree(ROOT, config)
+            self.assertEqual(expiry.main(real, date(2027, 3, 16)), [])
+            lines = expiry.main(real, date(2027, 3, 20))
+            self.assertEqual(len(lines), 1)
+            self.assertIn("agent-ro SSH key stops working on 2027-03-31 (in 11 days)", lines[0])
 
 
 class RoleTests(unittest.TestCase):

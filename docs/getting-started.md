@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** People who set up a grumpyLab working folder  
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-20
 
 ## The repositories
 
@@ -77,7 +77,7 @@ scripts/toolbox make check
 ```
 
 1. `bootstrap-quickstart` builds and starts the toolbox ([toolbox README](../services/containers/bootstrap/podman-compose/README.md)). It needs Podman with a compose provider. `GRUMPYLAB_CONFIG_HOST_DIR` mounts the configuration into it.
-2. `config-check` checks the configuration against the core.
+2. `config-check` checks the configuration against the core, and ends with a warning for each agent SSH key that expires within 14 days. The warning never fails it, and an example configuration gives none.
 3. `check` runs the core's own gates.
 
 What comes next is in the [bootstrap order](./bootstrap-order.md).
