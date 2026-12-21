@@ -4,7 +4,7 @@
 $ORIGIN {{ zone.name }}.
 $TTL {{ zone.default_ttl | default(300) }}
 @ IN SOA {{ bind9_server_soa.mname }} {{ bind9_server_soa.rname }} (
-    {{ now(utc=true, fmt='%Y%m%d') }}01 ; serial
+    {{ bind9_server_seed_serials[zone.name] }} ; serial
     {{ bind9_server_soa.refresh }} ; refresh
     {{ bind9_server_soa.retry }} ; retry
     {{ bind9_server_soa.expire }} ; expire

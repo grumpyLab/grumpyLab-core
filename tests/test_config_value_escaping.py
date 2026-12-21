@@ -114,7 +114,10 @@ class TxtRecordTests(unittest.TestCase):
         soa = {"mname": "ns1.example.test.", "rname": "hostmaster.example.test.",
                "refresh": 1, "retry": 1, "expire": 1, "minimum": 1}
         zone = {"name": "example.test", "records": {"note": {"type": "TXT", "value": value}}}
-        text = env.get_template("zone.db.j2").render(zone=zone, bind9_server_soa=soa)
+        text = env.get_template("zone.db.j2").render(zone=zone, bind9_server_soa=soa,
+                                                    bind9_server_seed_serials={"example.test": 2026010104})
+        # The role chooses the serial (above the secondaries'); the template only writes it.
+        self.assertIn("2026010104 ; serial", text)
         return next(line for line in text.splitlines() if line.startswith("note "))
 
     def test_backslash_and_quote_are_escaped(self):
