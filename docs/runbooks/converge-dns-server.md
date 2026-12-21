@@ -12,7 +12,7 @@ How the servers work, what the converge refuses and what the validation checks: 
 
 1. Settle the `DECIDE` and `DISCOVER` values in `dns-server.yaml` and `hosts/infra/infra-vms.yaml`, including the VM names (`name_confirmed`). `make config-validate` lists what is still pending.
 2. Provision the VMs (Tier 3): the private root plans each VM in `hosts/infra/infra-vms.yaml` that is listed in `enabled_vms` in its `vms.tf`. Run `make tf-plan-private`, review, `make tf-apply-private`. Uncomment the `dns_servers` group in `metadata/inventory/private/hosts.yml`.
-3. Pin each SSH host key: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`.
+3. Pin each SSH host key: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`. After a rebuild the VM has a new key: on the host (not in the toolbox), `make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's.
 4. Create the TSIG key: `make env-set ENV_SET_ARGS='tsig-key'` generates it, sets `INTERNAL_DNS_KEY_NAME`, `INTERNAL_DNS_KEY_SECRET` and `INTERNAL_DNS_KEY_ALGORITHM` in `.env`, and pushes the secret to Secrets Manager ([`secrets/README.md`](../../secrets/README.md#changing-env)). `INTERNAL_DNS_HOST` and `INTERNAL_DNS_PORT` are needed only for the cut-over (section 4). Run the playbooks in the toolbox, or export these on the host.
 
 ## 2. Converge (Tier 3)

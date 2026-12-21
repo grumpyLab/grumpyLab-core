@@ -1,4 +1,5 @@
 import base64
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -151,6 +152,19 @@ class CliTests(unittest.TestCase):
         self.assertIn(OTHER, self.known.read_text())
         self.assertEqual(self.run_cli("infra01.example", "--write", "--replace"), 0)
         self.assertNotIn(OTHER, self.known.read_text())
+
+    def test_json_reports_the_read_and_writes_nothing(self):
+        self.known.write_text(f"infra01.example,infra01 {OTHER}\n")
+        self.assertEqual(self.run_cli("infra01.example", "--json"), 0)
+        data = json.loads(self.out[0])
+        self.assertEqual((data["node"], data["vmid"]), ("node1", 1053))
+        self.assertEqual(data["names"], ["infra01.example", "infra01", "192.0.2.53"])
+        self.assertEqual(data["keys"], [{"key": KEY, "fingerprint": fingerprint(KEY)}])
+        self.assertEqual(data["pinned"], [fingerprint(OTHER)])
+        self.assertIn(OTHER, self.known.read_text())
+
+    def test_json_refuses_write(self):
+        self.assertEqual(self.run_cli("infra01.example", "--json", "--write"), 2)
 
     def test_missing_key_type_fails(self):
         self.assertEqual(self.run_cli("infra01.example", "--type", "rsa"), 1)

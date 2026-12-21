@@ -10,7 +10,7 @@ How the hosts work, what the converge refuses and what the validation checks: [t
 
 ## 1. Before the first converge
 
-1. The VM exists and its SSH host key is pinned ([`vm-template-workflow.md`](../vm-template-workflow.md)). It needs no converge of its own first: this one starts with the [base](../technical-specification.md#base-configuration).
+1. The VM exists and its SSH host key is pinned ([`vm-template-workflow.md`](../vm-template-workflow.md)). After a rebuild the VM has a new key: on the host (not in the toolbox), `make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's. It needs no converge of its own first: this one starts with the [base](../technical-specification.md#base-configuration).
 2. Set `agent_host_authorized_keys` and commit the managed settings file. `make config-validate` lists what is pending.
 3. The checkout is an up-to-date `main`.
 
