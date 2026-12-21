@@ -3,7 +3,7 @@
 **Kind:** runbook  
 **Audience:** Operator  
 **Last updated:** 2026-12-21  
-**Status:** Draft. It describes `make certificates-bootstrap` as planned in [core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262), which isn't built yet  
+**Status:** Draft until its first run against Let's Encrypt. `make certificates-bootstrap` is built ([core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262)) and tested in local plays  
 **Scope:** Issuing and installing certificates from the operator's toolbox, at bootstrap and as the failsafe when the get host is lost: the token, staging, production, renewal, and what a recreate or a killed run leaves
 
 Names here are examples: the certificates `dir-a-ldap` and `dir-b-ldap` for the two directory servers `dir-a` and `dir-b.lab.example.net`. The rules are in the technical specification, [bootstrap from the toolbox](../technical-specification.md#bootstrap-from-the-toolbox). The installation's decision records say when its bootstrap ends and a get host takes over. Every run except a preview (`ANSIBLE_CHECK=1`) is Tier 3: it writes live DNS records for the challenge, counts against the CA's rate limits, and restarts services ([tiers](../technical-specification.md#access-tiers)).

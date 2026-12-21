@@ -1,0 +1,266 @@
+"""make certificates-bootstrap: certificates from the toolbox (grumpyLab-core#262).
+
+The refusals, the due read and the token's handling, in local plays against
+certificates made here. Nothing reaches a certificate authority or a DNS
+provider: the plays run in check mode, or stop at a refusal."""
+
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ANSIBLE = ROOT / "orchestration/ansible"
+PLAYBOOKS = ANSIBLE / "playbooks"
+COLLECTION = ANSIBLE / "collections/ansible_collections/grumpylab/cert_get_put"
+sys.path.insert(0, str(PLAYBOOKS / "filter_plugins"))
+
+from certificates_bootstrap import certificates_mounts_over  # noqa: E402
+
+TOKEN = "token-of-the-bootstrap-test-only"
+
+
+def recipe(target):
+    match = re.search(rf"^{re.escape(target)}:([^\n]*)\n((?:\t[^\n]*\n)+)", (ROOT / "Makefile").read_text(), re.M)
+    if not match:
+        raise AssertionError(f"no target {target}")
+    return match.group(1), match.group(2)
+
+
+def mountinfo(*points):
+    """Lines as /proc/self/mountinfo writes them; the fifth field is the mount point."""
+    lines = ["21 1 0:20 / / rw,relatime - overlay overlay rw"]
+    lines += [f"{30 + n} 21 0:{40 + n} / {point} rw - bind /dev/x rw" for n, point in enumerate(points)]
+    return "\n".join(lines) + "\n"
+
+
+class MountTests(unittest.TestCase):
+    STORE = "/var/lib/grumpylab/certificates"
+
+    def test_a_store_in_the_containers_own_file_system_passes(self):
+        self.assertEqual(certificates_mounts_over(mountinfo("/workspace/grumpyLab", "/etc/hosts"), self.STORE), [])
+
+    def test_a_mount_at_above_or_below_the_store_is_named(self):
+        for point in ("/var/lib/grumpylab/certificates", "/var/lib", "/var/lib/grumpylab/certificates/production"):
+            with self.subTest(point=point):
+                self.assertEqual(certificates_mounts_over(mountinfo(point), self.STORE), [point])
+
+    def test_a_name_that_only_starts_the_same_is_not_a_mount_over_it(self):
+        self.assertEqual(certificates_mounts_over(mountinfo("/var/lib/grumpylab/certificates-old"), self.STORE), [])
+
+    def test_escaped_spaces_are_read(self):
+        self.assertEqual(certificates_mounts_over(mountinfo("/var/lib/grumpy\\040lab"), "/var/lib/grumpy lab/x"),
+                         ["/var/lib/grumpy lab"])
+
+
+class WiringTests(unittest.TestCase):
+    def test_the_target_passes_the_settings_and_never_cert_get_put_only(self):
+        needs, body = recipe("certificates-bootstrap")
+        self.assertIn("certificates-collection", needs)
+        self.assertIn("$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-bootstrap.yml $(CERTIFICATES_BOOTSTRAP_ARGS) "
+                      "$(ANSIBLE_CHECK_ARGS)", body)
+        self.assertNotIn("CERTIFICATES_ONLY_ARGS", body)
+        makefile = (ROOT / "Makefile").read_text()
+        self.assertIn("CERTIFICATES_ACME ?= staging\n", makefile)
+        self.assertIn("-e @$(ANSIBLE_PLAYBOOK_DIR)/vars/certificates-bootstrap.yml -e certificates_acme=$(CERTIFICATES_ACME)",
+                      makefile)
+
+    def test_the_token_is_declared_except_for_a_preview(self):
+        self.assertIn("certificates-bootstrap: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)\n",
+                      (ROOT / "Makefile").read_text())
+
+    def test_the_settings_make_the_toolbox_the_get_host(self):
+        settings = yaml.safe_load((PLAYBOOKS / "vars/certificates-bootstrap.yml").read_text())
+        self.assertEqual(settings["cert_get_put_runner"], "local")
+        self.assertEqual(settings["cert_get_put_get_host"], "localhost")
+        self.assertEqual(settings["cert_get_put_state_dir"], "/var/lib/grumpylab/certificates")
+        self.assertIs(settings["cert_get_put_get_become"], False)
+        self.assertIs(settings["cert_get_put_timer_enabled"], False)
+        self.assertEqual(settings["cert_get_put_dns_credentials_file"], "")
+        # The lookup, read as the play runs: never a value in the file.
+        self.assertEqual(settings["cert_get_put_dns_credentials"],
+                         {"dns_cloudflare_api_token": "{{ lookup('ansible.builtin.env', 'CERT_GET_PUT_DNS_TOKEN') }}"})
+
+
+def certificate(name, days_left):
+    """A self-signed certificate for one name, with this many days left."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = dt.datetime.now(dt.timezone.utc)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    built = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+             .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=90 - days_left))
+             .not_valid_after(now + dt.timedelta(days=days_left))
+             .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+             .sign(key, hashes.SHA256()))
+    return built.public_bytes(serialization.Encoding.PEM).decode()
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook") and COLLECTION.is_dir(),
+                     "needs ansible-playbook and the collection (make certificates-collection)")
+class PlayTests(unittest.TestCase):
+    """certificates-bootstrap.yml itself, with targets on this machine (connection local)."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.config = self.folder / "config"
+        (self.config / "metadata/config/private").mkdir(parents=True)
+        (self.config / "grumpylab-config.yaml").write_text("example: false\n")
+        self.store = self.folder / "store"
+        self.installed = self.folder / "installed"
+        self.installed.mkdir()
+        self.mark = self.folder / "no-agent-host"
+        self.mounts = self.folder / "mountinfo"
+        self.mounts.write_text(mountinfo("/workspace/grumpyLab"))
+        self.defaults = self.folder / "defaults.yml"
+        self.defaults.write_text("cert_get_put_runner: podman\n")
+        (self.folder / "ansible.cfg").write_text(
+            "[defaults]\n"
+            f"lookup_plugins = {ANSIBLE / 'plugins/lookup'}\n"
+            f"collections_path = {ANSIBLE / 'collections'}\n")
+        local = {"ansible_connection": "local", "ansible_python_interpreter": sys.executable, "ansible_become": False}
+        (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {
+            "cert_get": {"hosts": {"getter": {}}},
+            "directory": {"hosts": {"dir-a": local, "dir-b": local}},
+            "webs": {"hosts": {"web-1": local}}}}}))
+        entries = []
+        for name, host in (("dir-a-ldap", "dir-a"), ("dir-b-ldap", "dir-b"), ("web", "web-1")):
+            entries.append({"name": name, "names": [f"{name}.lab.example.net"], "renew_before_days": 45, "targets": [{
+                "hosts": [host], "files": [{"content": "fullchain", "path": str(self.installed / f"{name}.pem")}]}]})
+        (self.config / "metadata/config/private/certificates.yaml").write_text(yaml.safe_dump({
+            "cert_get_put_certificates": entries, "cert_get_put_agree_tos": True,
+            "cert_get_put_check_days": 14, "cert_get_put_dns_propagation_seconds": 30}))
+
+    def install(self, name, days_left):
+        (self.installed / f"{name}.pem").write_text(certificate(f"{name}.lab.example.net", days_left))
+
+    def run_play(self, *options, acme="production", only=None, find_collection=False):
+        extra = {
+            "certificates_acme": acme,
+            "cert_get_put_state_dir": str(self.store),
+            "certificates_bootstrap_agent_mark": str(self.mark),
+            "certificates_bootstrap_mountinfo": str(self.mounts),
+            # The collection on main before its local runner still asks for an image.
+            "cert_get_put_image": "docker.io/certbot/dns-cloudflare@sha256:" + "0" * 64,
+        }
+        if only:
+            extra["certificates_only"] = [only]
+        if not find_collection:
+            extra["certificates_bootstrap_collection_defaults"] = str(self.defaults)
+        run = subprocess.run(
+            ["ansible-playbook", "-vvv", "-i", "inventory.yml", "-e", f"@{PLAYBOOKS / 'vars/certificates-bootstrap.yml'}",
+             "-e", json.dumps(extra), *options, str(PLAYBOOKS / "certificates-bootstrap.yml")],
+            cwd=self.folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.config),
+                 "ANSIBLE_NOCOLOR": "1", "CERT_GET_PUT_DNS_TOKEN": TOKEN})
+        shown = " ".join((run.stdout + run.stderr).split())
+        self.assertNotIn(TOKEN, shown)
+        return run.returncode, shown
+
+    def refused(self, text, **options):
+        code, shown = self.run_play("--check", **options)
+        self.assertNotEqual(code, 0, shown[-3000:])
+        self.assertIn(text, shown)
+        self.assertNotIn("Due:", shown)
+
+    def test_an_agent_host_is_refused(self):
+        self.mark.mkdir()
+        self.refused("This toolbox runs on an agent host")
+
+    def test_a_store_on_a_mount_is_refused(self):
+        self.mounts.write_text(mountinfo(str(self.folder)))
+        self.refused(f"{self.folder} is mounted there")
+
+    def test_a_collection_without_the_local_runner_is_refused(self):
+        self.defaults.write_text("cert_get_put_image: ''\n")
+        self.refused("has no cert_get_put_runner")
+
+    def collection_copy(self, defaults):
+        """The installed collection, copied where the play's Ansible looks first, with these get settings."""
+        copy = self.folder / "collections/ansible_collections/grumpylab/cert_get_put"
+        shutil.copytree(COLLECTION, copy)
+        (copy / "roles/get/defaults/main.yml").write_text(defaults)
+        config = (self.folder / "ansible.cfg").read_text()
+        (self.folder / "ansible.cfg").write_text(config.replace(
+            "collections_path = ", f"collections_path = {self.folder / 'collections'}:"))
+
+    def test_the_installed_collection_is_found_where_ansible_looks(self):
+        self.collection_copy("cert_get_put_image: ''\n")
+        code, shown = self.run_play("--check", find_collection=True)
+        self.assertNotEqual(code, 0)
+        self.assertIn("has no cert_get_put_runner", shown)
+        shutil.rmtree(self.folder / "collections")
+        self.collection_copy("cert_get_put_runner: podman\n")
+        for name in ("dir-a-ldap", "dir-b-ldap", "web"):
+            self.install(name, 60)
+        code, shown = self.run_play("--check", find_collection=True)
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertIn("Nothing is due.", shown)
+
+    def test_only_staging_or_production(self):
+        self.refused("CERTIFICATES_ACME is staging or production", acme="custom")
+
+    def test_a_killed_runs_credentials_are_removed_first(self):
+        (self.store / "credentials.x1y2").mkdir(parents=True)
+        (self.store / "credentials.x1y2/credentials").write_text("dns_cloudflare_api_token = left\n")
+        self.install("dir-a-ldap", 60)
+        self.install("dir-b-ldap", 60)
+        self.install("web", 60)
+        code, shown = self.run_play()
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertFalse((self.store / "credentials.x1y2").exists())
+
+    def test_production_requests_only_what_the_targets_serve_as_due(self):
+        self.install("dir-a-ldap", 60)
+        self.install("dir-b-ldap", 20)
+        # web has nothing installed: missing is due too.
+        code, shown = self.run_play("--check")
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertIn("Due: dir-b-ldap, web", shown)
+        self.assertIn("dir-a-ldap on dir-a: not due", shown)
+        # The collection counts whole days left, so a certificate made with 20 has 19.
+        self.assertRegex(shown, r"dir-b-ldap on dir-b: (19|20) days are left")
+        self.assertIn("would be requested from the production environment", shown)
+
+    def test_nothing_due_requests_and_installs_nothing_even_with_an_empty_store(self):
+        for name in ("dir-a-ldap", "dir-b-ldap", "web"):
+            self.install(name, 60)
+        code, shown = self.run_play()
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertIn("Nothing is due.", shown)
+        self.assertNotIn("Choose the certificates that certbot supplies", shown)
+        self.assertNotIn("Refuse staging certificates unless allowed", shown)
+        self.assertFalse(self.store.exists())
+
+    def test_one_certificate_by_name(self):
+        code, shown = self.run_play("--check", only="web")
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertIn("Due: web", shown)
+        self.assertNotIn("dir-a-ldap on dir-a", shown)
+
+    def test_staging_reads_no_target_and_installs_nothing(self):
+        for name in ("dir-a-ldap", "dir-b-ldap", "web"):
+            self.install(name, 60)
+        code, shown = self.run_play("--check", acme="staging")
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertIn("Staging: get requests what its own store lacks or has due", shown)
+        self.assertNotIn("on dir-a:", shown)
+        self.assertIn("would be requested from the staging environment", shown)
+        self.assertNotIn("Refuse staging certificates unless allowed", shown)
+
+
+if __name__ == "__main__":
+    unittest.main()
