@@ -3,7 +3,7 @@
 **Kind:** specification  
 **Audience:** Operators, agents and contributors who change the toolbox or what runs in it  
 **Last updated:** 2026-12-21  
-**Status:** Proposed. The certificate store's place is the operator's to decide ([below](#first-case-the-certificate-store))  
+**Status:** Proposed. The certificate store's place is decided ([below](#first-case-the-certificate-store))  
 **Scope:** The operator's toolbox container: where each thing in it lives, who owns it, what survives a recreate, the rule for placing new things, the settings that move a location, and the checks for break-glass, repair and cleanup  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
@@ -19,11 +19,12 @@ The container runs as `root`, so `HOME` is `/root`. Its working directory is `/w
 ├── usr/local/lib/python3.13/         IMAGE   pip packages from requirements.txt
 ├── workspace/
 │   ├── grumpyLab/                    BIND    the core checkout, rw (worktrees under .claude/worktrees/)
-│   │   ├── secrets/runtime/                  gitignored: key files (GRUMPYLAB_KEY_DIR)
+│   │   ├── secrets/runtime/                  gitignored: key files (GRUMPYLAB_KEY_DIR), in the configuration's main checkout
 │   │   └── orchestration/ansible/collections/  gitignored: collections that make installs
 │   └── config/                       BIND    the configuration checkout, rw
-├── root/                             VOLUME  grumpylab-bootstrap-home: tools' own caches and state
-│   ├── .ansible/                             Ansible's temporary files and user collections
+│       └── secrets/runtime/certificates/     gitignored: the certificate store (CERTIFICATES_STORE)
+├── root/                             VOLUME  podman-compose_grumpylab-bootstrap-home: tools' own caches and state
+│   ├── .ansible/                             Ansible's temporary files; make installs no collection here
 │   └── .terraform.d/                         Terraform's plugin cache and CLI state
 ├── run/grumpylab-agent/              BIND    ro: an agent host's fetched secrets; elsewhere an empty stand-in
 └── (everything else)                 LAYER   the container's own file system
@@ -34,7 +35,7 @@ The container runs as `root`, so `HOME` is `/root`. Its working directory is `/w
 | `/usr/local/bin`, `/usr/local/lib/python3.13` | image | `Containerfile`, `requirements.txt` | Pinned tools and Python packages | rebuilt from the same pins |
 | `/workspace/grumpyLab` | bind, rw | `compose.yaml` (the core checkout) | The core, its worktrees, and the gitignored files that recipes write | host files, kept |
 | `/workspace/config` | bind, rw | `compose.yaml` (`GRUMPYLAB_CONFIG_HOST_DIR`) | The configuration | host files, kept |
-| `/root` | named volume | `compose.yaml` (`grumpylab-bootstrap-home`) | The tools' own caches and state in their usual places | **kept**: `--force-recreate` keeps volumes |
+| `/root` | named volume | `compose.yaml` (`grumpylab-bootstrap-home`, which Podman names `podman-compose_grumpylab-bootstrap-home` after the compose folder) | The tools' own caches and state in their usual places | **kept**: `--force-recreate` keeps volumes |
 | `/run/grumpylab-agent` | bind, ro | `compose.yaml` (`GRUMPYLAB_AGENT_SECRETS_ROOT`) | An agent host's fetched secrets (`scripts/agent_secrets.py`); elsewhere the empty `no-agent-secrets/` | host files, kept |
 | the rest (`/var`, `/opt`, `/srv`, `/tmp`, `/etc`) | container layer | — | Nothing of grumpyLab's, except what a decision record places there | **thrown away** |
 
@@ -46,11 +47,11 @@ The folder `/run/grumpylab-agent` exists in **every** toolbox. Only the fetched 
 
 A change that adds, moves or removes anything in the toolbox:
 
-1. **Tools** and their dependencies **MUST** be built into the image, pinned in `Containerfile` or `requirements.txt`. Nothing is installed into a running container.
+1. **Tools** and their dependencies **MUST** be built into the image, pinned in `Containerfile` or `requirements.txt`. No tool is installed into a running container. Ansible collections are not tools here: make installs them from their pins into the checkout's gitignored `orchestration/ansible/collections`, under rule 2, and never into `/root/.ansible/collections`, which is on Ansible's search path only.
 2. **Files for a repository**, and files a recipe makes from one, **MUST** live in a bind, under the checkout they belong to. Generated files there **MUST** be gitignored.
 3. **A tool's own caches and state** **MUST** stay in the tool's usual place under `/root`. grumpyLab does not move or configure them, unless a setting below says otherwise.
 4. **grumpyLab's own state** in the toolbox **MUST** be at a location that has a setting in [the settings](#settings-that-move-a-location), with one default. It **MUST NOT** be created directly under `/`, `/etc`, `/var` or `/opt`, unless a decision record names that path. The certificate store is the [first case](#first-case-the-certificate-store).
-5. **Secret values** **MUST NOT** be written into the container layer or `/root`, except for the length of one run, in a private folder that the run removes also after a failure. Keys at rest go only where a decision record places them.
+5. **Secret values** **MUST NOT** be written into the container layer or `/root`, except for the length of one run, in a private folder that the run removes also after a failure. Keys at rest go only where a decision record places them: a setting alone is not enough. The certificate store is in the key folder, where keys at rest already go, and its decision record is revised to say so ([first case](#first-case-the-certificate-store)).
 6. **A new mount** **MUST** be added in `compose.yaml` and to the table above in the same change, with its host side, mode, owner and what a recreate does to it.
 7. **Every location** in the table **MUST** have its checks in [break-glass, repair and cleanup](#break-glass-repair-and-cleanup).
 
@@ -68,7 +69,7 @@ Each setting has one default, and this table is where it is documented. Other do
 | `GRUMPYLAB_TOOLBOX_CONTAINER`, `GRUMPYLAB_TOOLBOX_IMAGE` | `grumpylab-bootstrap-toolbox`, `localhost/grumpylab-bootstrap-toolbox:latest` | Which container and image `scripts/toolbox` uses | `scripts/toolbox` |
 | `collections_path` | `orchestration/ansible/collections` first | Where make installs collections | `orchestration/ansible/ansible.cfg` |
 | `BUNDLE_DIR` | `recovery-bundles` | Where `make recovery-bundles` writes | `Makefile` |
-| `CERTIFICATES_STORE` | **to be decided** | The bootstrap certificate store | [First case](#first-case-the-certificate-store) |
+| `CERTIFICATES_STORE` | `secrets/runtime/certificates` in the configuration's main checkout (the key folder plus `/certificates`) | The bootstrap certificate store, the collection's `cert_get_put_state_dir` | `Makefile` ([first case](#first-case-the-certificate-store)) |
 
 ## Break-glass, repair and cleanup
 
@@ -77,45 +78,39 @@ These are run from the host with `scripts/toolbox`. Except where marked, they on
 | Area | Look | Repair or clean up |
 |---|---|---|
 | The image | `scripts/toolbox sh -c 'terraform version; ansible --version; certbot --version'` | `make bootstrap-recreate` rebuilds from the pins; `scripts/toolbox` warns when the running image is older |
-| The binds | `podman inspect --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} {{.Mode}}{{println}}{{end}}' grumpylab-bootstrap-toolbox` (on the host) | Recreate with the right `GRUMPYLAB_CONFIG_HOST_DIR` |
+| The binds | `podman inspect --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{println}}{{end}}' grumpylab-bootstrap-toolbox` (on the host) | Recreate with the right `GRUMPYLAB_CONFIG_HOST_DIR` |
 | Gitignored files in the checkouts | `git -C <checkout> status --ignored --short` (on the host) | Delete by hand. `secrets/runtime` holds keys: delete only what you can fetch again |
-| The home volume | `scripts/toolbox ls -la /root` | `podman volume rm grumpylab-bootstrap-home` after stopping the toolbox (**changes**: clears every tool's cache and state) |
+| The home volume | `scripts/toolbox ls -la /root`; on the host, `podman volume ls` | Remove the container first (`podman compose down` in the compose folder), since `podman volume rm` refuses a volume that a container uses, even a stopped one; then `podman volume rm podman-compose_grumpylab-bootstrap-home` and `make bootstrap-compose-up` (**changes**: clears every tool's cache and state) |
+| The certificate store (the operator only; agents never open it) | On the host, in the configuration's main checkout: `ls -la secrets/runtime/certificates`; `make certificates-store` | Delete an environment's folder; the next run requests what is due ([first case](#first-case-the-certificate-store)) |
 | Agent host's set | `scripts/toolbox python3 scripts/agent_secrets.py status` (names and dates, never a value) | The agent host's own service; see its runbook |
 | The container layer | `scripts/toolbox ls -la /var/lib /opt` | `make bootstrap-recreate` (**changes**) |
 
 ## First case: the certificate store
 
-`make certificates-bootstrap` ([core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262)) keeps keys, certificates and the ACME account key in a store, one folder per CA environment (`<store>/staging`, `<store>/production`). The technical specification, as merged, puts it at `/var/lib/grumpylab/certificates` in the container layer. That breaks rule 4. **Where it goes is the operator's decision. Nothing is chosen here.**
+`make certificates-bootstrap` ([core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262)) keeps keys, certificates and the ACME account key in a store, one folder per CA environment (`<store>/staging`, `<store>/production`).
 
-Whatever is chosen:
-- The setting is `CERTIFICATES_STORE`, a Make variable with one default, documented in the settings table above.
-- The target passes it to the playbook. The playbook sets the collection's `cert_get_put_state_dir` from it, and `put` picks up from there by default.
-- The runbook names only the setting.
-- One read-only target, `make certificates-store`, prints the path, the environments, and each certificate's names and dates, never a key.
+**Decided by the operator: beside the key files.** In the operator's words: "beside the key files is reasonable; final docs/toolbox-structure.md should settle this question". The store is the `certificates` folder in the configuration's key folder, `secrets/runtime/certificates` in the configuration's main checkout (`scripts/checkout_paths.py secrets-dir`, plus `/certificates`). A worktree uses the main checkout's, as it does for the keys.
 
-| | **A. Home volume** | **B. Container layer** | **C. A volume of its own** | **D. Beside the key files** |
-|---|---|---|---|---|
-| Default | `/root/grumpylab/certificates` | `/opt/grumpylab/certificates` | volume `grumpylab-certificates` at `/root/grumpylab/certificates` | `secrets/runtime/certificates` in the main checkout |
-| Found by hand | `scripts/toolbox ls ~/grumpylab/certificates` | `scripts/toolbox ls /opt/grumpylab/certificates` | as A, plus `podman volume inspect` | on the host, in the checkout |
-| After a recreate | kept | **gone**: what is due is requested again | kept | kept |
-| Cleanup | `rm -rf ~/grumpylab/certificates`, or remove the home volume | a recreate | `podman volume rm grumpylab-certificates`, which removes nothing else | delete the folder on the host |
-| Against | Keys at rest under `/root`, where `ansible-keys-prepare` refuses key folders today, for no written reason. The merged texts say a recreate discards the store | A path under `/`. Keys gone after every recreate, inside the CA's limit of 5 per week | One more volume to know | Keys in a host folder inside a checkout, gitignored. The decision record rejected a host folder as not portable |
-| What else changes | The mount refusal checks for binds instead | Nothing more | A volume in `compose.yaml`, and the refusal as in A | The refusal allows `secrets/runtime`, and `make check`'s secret scan keeps covering it |
+- **The setting** is `CERTIFICATES_STORE`, a Make variable whose default is that folder ([settings](#settings-that-move-a-location)). The target **MUST** always pass it to the playbook, which sets the collection's `cert_get_put_state_dir` from it. Without it, the store lands at the collection's default, `/var/lib/cert_get_put`, in the container layer, and a recreate loses it. `put` picks up from there by default.
+- **Secrets rules.** The store holds private keys, so everything that applies to `secrets/runtime` applies to it ([access specification](./access-specification.md#secrets-manager-integration)). Agents **MUST NOT** open, copy or show anything in it. The guard's protected paths already cover `secrets/runtime/`, also as an argument to a command. The store **MUST NOT** be copied to a repository, the secrets manager or another host.
+- **The mount refusal.** The store reaches the toolbox through the bind of the checkout that holds it, so a mount above the store is expected. The target **MUST** refuse to run when the store isn't inside the key folder of the configuration in use, or when a mount is at or below the store, since that would put it somewhere this page doesn't list.
+- **Out of commits.** `secrets/runtime/` is gitignored in every checkout, so the store is never staged. `make check`'s secret scan reads the commits (`gitleaks git`), not the ignored folder. A key that got committed anyway is caught there.
+- **Portable.** The path is relative to the configuration's checkout, so the store moves with it to another machine or folder. Certbot writes the absolute path into the store's renewal files, though: a store reached at another path is refused (`cert_get_put`'s check), and its certificates are requested again.
+- **A recreate keeps it.** It is a host folder, not part of the container. "Toolbox recreate should not request certs" holds.
+- **The decision record.** The installation's decision record for the bootstrap store rejected a host folder. Its revision is a pull request in the configuration, and the operator's merge of it is the acceptance. Until then, #262 doesn't merge.
+- **One read-only target**, `make certificates-store`, prints the path, the environments, and each certificate's names and dates, never a key.
 
-**Recommendation (the operator decides): A.** `/root` is where the toolbox already keeps state, and `~` is where anyone looks first. It isn't in a repository. It avoids requesting again after a recreate, which fits "toolbox recreate should not request certs". It reverses one stated consequence ("a recreate discards it"), so the decision record and the merged texts have to say so. The undocumented refusal of key folders under the home has to get its reason, or be lifted for this store. If the store must go with every recreate, take B.
+Also considered, and not taken: the home volume at `/root/grumpylab/certificates` (keys at rest under `/root`, where `ansible-keys-prepare` refuses key folders); the container layer at `/opt/grumpylab/certificates` (lost after every recreate, inside the CA's limit of 5 per week); and a volume of its own (one more thing to know).
 
-Commands for A, with the default path (`certbot` and `openssl` are in the image):
+The operator's commands, on the host, in the configuration's main checkout (`openssl` and `find` on the host; `certbot` only in the toolbox, through the target):
 
 ```bash
-scripts/toolbox ls -la /root/grumpylab/certificates /root/grumpylab/certificates/production/live
-scripts/toolbox certbot certificates --config-dir /root/grumpylab/certificates/production \
-  --work-dir /tmp/certbot --logs-dir /tmp/certbot
-scripts/toolbox openssl x509 -in /root/grumpylab/certificates/production/live/<name>/cert.pem -noout -subject -dates
-scripts/toolbox find /root/grumpylab/certificates -maxdepth 1 -name 'credentials.*'   # must print nothing
-scripts/toolbox sh -c 'test -e /root/grumpylab/certificates && echo "still there" || echo empty'
+ls -la secrets/runtime/certificates secrets/runtime/certificates/production/live
+openssl x509 -in secrets/runtime/certificates/production/live/<name>/cert.pem -noout -subject -dates
+find secrets/runtime/certificates -maxdepth 1 -name 'credentials.*'   # must print nothing
+make certificates-store                                               # certbot's view, names and dates only
+rm -rf secrets/runtime/certificates/staging                           # cleanup: staging can always be requested again
 ```
-
-Certbot writes absolute paths into a store. A store moved to another path is refused (`cert_get_put`'s check), and its certificates are requested again.
 
 ### What the local runner relies on
 
@@ -124,8 +119,8 @@ Certbot writes absolute paths into a store. A store moved to another path is ref
 | What | Where, in the toolbox | Rule | After the run |
 |---|---|---|---|
 | certbot and its DNS plugin | `/usr/local/bin/certbot`, from `requirements.txt` (`cert_get_put_certbot_command`, default `certbot`) | 1 | in the image |
-| The store's parent | `cert_get_put_state_dir`, set only from `CERTIFICATES_STORE`; the collection has no toolbox path of its own | 4 | kept, by the chosen option |
-| The store | `<state dir>/<staging or production>`, certbot's `--config-dir`; its renewal files name this absolute path | 4 | kept, by the chosen option |
+| The store's parent | `cert_get_put_state_dir`, always set from `CERTIFICATES_STORE`; the collection has no toolbox path of its own | 4 | kept: a host folder |
+| The store | `<state dir>/<staging or production>`, certbot's `--config-dir`; its renewal files name this absolute path | 4 | kept: a host folder |
 | The run's credentials folder | `<state dir>/credentials.<random>`, mode 0700, files 0600: the DNS credentials and, for a CA that binds accounts, certbot's account settings. The ACME account key itself is in the store | 5 | removed by the role, also after a failure; a run killed before that leaves it, and the target's first play removes any `credentials.*` |
 | certbot's work and logs dirs | `<credentials folder>/work`, `<credentials folder>/logs` (`--work-dir`, `--logs-dir`) | 5 | removed with the credentials folder |
 | certbot's default dirs | `/etc/letsencrypt`, `/var/lib/letsencrypt`, `/var/log/letsencrypt` | — | not used: all three are given on the command line |
@@ -138,8 +133,9 @@ Because the logs go with the credentials, a failed run's certbot log file is not
 
 These existing things break the rules above. Nothing moves in the change that adds this document.
 
-- **The certificate store's fixed path:** `/var/lib/grumpylab/certificates`, in the [technical specification](./technical-specification.md#bootstrap-from-the-toolbox), the runbook [Issue certificates from the toolbox](./runbooks/issue-bootstrap-certificates.md), and the installation's decision record. It breaks rule 4 until the operator decides ([core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262)).
-- **The home refusal for key folders:** `ansible-keys-prepare` refuses a key folder under `$HOME` or `/root`, and no document says why. Rule 5 needs its reason written down, or the refusal changed.
+- **The certificate store's old path:** the merged [technical specification](./technical-specification.md#bootstrap-from-the-toolbox) and the runbook [Issue certificates from the toolbox](./runbooks/issue-bootstrap-certificates.md) still say `/var/lib/grumpylab/certificates`, outside every mount. [core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262) follows the decision: `CERTIFICATES_STORE`, the changed mount refusal, `make certificates-store`, and both texts. The installation's decision record is revised in the configuration.
+- **The home refusal for key folders:** `ansible-keys-prepare` refuses a key folder under `$HOME` or `/root`, and no document says why. Rule 5 needs its reason written down, or the refusal changed. It no longer bears on the certificate store.
 - **Settings documented in several places:** `.env.example`, Makefile comments and the specifications each describe some of the settings above. They are to link here instead of repeating the defaults.
 - **The agent mark:** the technical specification's "Bootstrap from the toolbox" says the agent host is recognized by `/run/grumpylab-agent`, which every toolbox has. The fixed check is on the #262 branch; the text is to follow it.
+- **An orphaned home volume:** an older podman-compose named the volume `podmancompose_grumpylab-bootstrap-home`, without the hyphen. Where it is still there, no container uses it. Remove it after checking that it holds nothing wanted (`podman volume inspect`, then `podman volume rm`).
 - **Links:** the access specification names the toolbox's store, without a path, in its secrets table. It is to link here once its current writer is done. The specifications table in `AGENTS.md` is to list this document.
