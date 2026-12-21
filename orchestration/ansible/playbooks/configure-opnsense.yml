@@ -1,7 +1,11 @@
 ---
-# OPNsense convergence. Read-only for now: it runs the API checks in
-# validate-opnsense.yml and changes nothing. The firewall's own configuration stays the
-# source of truth; selected objects (aliases, then the inter-segment rules) are added
-# here later as check-mode-first tasks.
+# OPNsense convergence. It changes nothing yet: it runs the API checks in
+# validate-opnsense.yml, then compares the aliases the configuration names with the
+# firewall's (opnsense-aliases.yml), reporting differences as changes in check mode. The
+# firewall's own configuration stays the source of truth until writing aliases is built;
+# the inter-segment rules come after the aliases.
 - name: Validate the OPNsense HA pair
   ansible.builtin.import_playbook: validate-opnsense.yml
+
+- name: Compare the firewall aliases
+  ansible.builtin.import_playbook: opnsense-aliases.yml

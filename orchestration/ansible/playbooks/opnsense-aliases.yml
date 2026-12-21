@@ -1,0 +1,93 @@
+---
+# The firewall aliases in the configuration's metadata/config/private/firewall-policy.yaml, compared
+# with what the OPNsense pair has (core#89). It changes nothing: it reports the aliases that
+# are missing or different, as changes in check mode. Writing them is not built yet, so a run
+# without --check reports the same and says that nothing was applied.
+#   - Without the policy file the play ends at once: an installation that keeps its aliases
+#     only on the firewall loses nothing.
+#   - Only the CARP master is compared (the node with the lowest advskew). HA sync copies
+#     aliases to the backup where it is set to.
+#   - Aliases the file doesn't name are not compared, and never removed.
+# The one request is a GET, with the read-only API user of validate-opnsense.yml. The path
+# and the search's fields are assumed from the API and are to be confirmed against the live
+# release (filter_plugins/opnsense_aliases.py).
+- name: Compare the firewall aliases with the configuration
+  hosts: opnsense
+  connection: local
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/firewalls/firewall-pair.yaml') }}"
+  vars:
+    opnsense_aliases_policy_file: "{{ lookup('grumpylab_path', 'metadata/config/private/firewall-policy.yaml') }}"
+    opnsense_aliases_ca_file: "{{ lookup('grumpylab_path', 'metadata/config/private/opnsense/ca/' ~ inventory_hostname ~ '.pem') }}"
+    opnsense_aliases_base_url: "https://{{ ansible_host }}:443"
+    opnsense_aliases_api_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_KEY') }}"
+    opnsense_aliases_api_secret: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_SECRET') }}"
+    opnsense_aliases_search_path: /api/firewall/alias/search_item?current=1&rowCount=-1
+    opnsense_aliases_master: "{{ (nodes | sort(attribute='carp_advskew') | first).name }}"
+  tasks:
+    - name: End where the configuration names no aliases
+      ansible.builtin.meta: end_play
+      when: opnsense_aliases_policy_file is not file
+
+    - name: Compare only on the CARP master
+      ansible.builtin.meta: end_host
+      when: inventory_hostname != opnsense_aliases_master
+
+    - name: Load the firewall policy
+      ansible.builtin.include_vars:
+        file: "{{ opnsense_aliases_policy_file }}"
+        name: opnsense_aliases_policy
+
+    - name: Check the configuration's aliases
+      ansible.builtin.assert:
+        that: opnsense_aliases_errors | length == 0
+        fail_msg: "firewall-policy.yaml: {{ opnsense_aliases_errors | join('; ') }}"
+        quiet: true
+      vars:
+        opnsense_aliases_errors: "{{ opnsense_aliases_policy.aliases | default([]) | opnsense_alias_errors }}"
+
+    - name: Read the aliases on the firewall
+      ansible.builtin.uri:
+        url: "{{ opnsense_aliases_base_url }}{{ opnsense_aliases_search_path }}"
+        method: GET
+        url_username: "{{ opnsense_aliases_api_key }}"
+        url_password: "{{ opnsense_aliases_api_secret }}"
+        force_basic_auth: true
+        validate_certs: true
+        ca_path: "{{ opnsense_aliases_ca_file }}"
+        use_proxy: false
+        status_code: 200
+      # A read: it runs in check mode too, so that the comparison sees real answers.
+      check_mode: false
+      register: opnsense_aliases_response
+
+    - name: Compare them
+      ansible.builtin.set_fact:
+        opnsense_aliases_diff: >-
+          {{ opnsense_aliases_policy.aliases | default([])
+             | opnsense_alias_diff(opnsense_aliases_response.json.rows | default([])) }}
+
+    - name: Report an alias the firewall lacks
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: alias {{ item }} is missing"
+      loop: "{{ opnsense_aliases_diff.missing }}"
+      changed_when: ansible_check_mode
+
+    - name: Report an alias that differs
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: alias {{ item.name }}: {{ item.fields | join('; ') }}"
+      loop: "{{ opnsense_aliases_diff.different }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: ansible_check_mode
+
+    - name: Say that nothing was applied
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: {{ opnsense_aliases_diff.missing | length }} missing and
+          {{ opnsense_aliases_diff.different | length }} different aliases were not applied:
+          writing aliases is not built yet, so the firewall is unchanged
+      when:
+        - not ansible_check_mode
+        - (opnsense_aliases_diff.missing + opnsense_aliases_diff.different) | length > 0

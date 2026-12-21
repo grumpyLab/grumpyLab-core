@@ -112,9 +112,10 @@ class ValidateOpnsenseTests(unittest.TestCase):
                 self.assertTrue(uri["validate_certs"], task["name"])
                 self.assertIn("ca_path", uri, task["name"])
 
-    def test_configure_only_validates(self):
+    def test_configure_validates_then_compares_the_aliases(self):
         plays = yaml.safe_load((PLAYBOOKS / "configure-opnsense.yml").read_text())
-        self.assertEqual([p.get("ansible.builtin.import_playbook") for p in plays], ["validate-opnsense.yml"])
+        self.assertEqual([p.get("ansible.builtin.import_playbook") for p in plays],
+                         ["validate-opnsense.yml", "opnsense-aliases.yml"])
 
 
 if __name__ == "__main__":

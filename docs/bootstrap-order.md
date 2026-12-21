@@ -20,7 +20,7 @@ Every path below climbs the same layers. A layer depends only on the layers abov
 | L0 Toolbox | The core and the configuration, bootstrap pod, root `.env`, Secrets Manager access, pinned host keys and CAs | [Operator toolbox](#operator-toolbox) |
 | L1 Storage | Storage appliance (`nas01`) NFS exports, FS segment | Ansible validation (`configure-synology.yml`) |
 | L2 Virtualization | Proxmox VE nodes (`node01`-`node03`), bridges `vmbr0-3`, Proxmox access model and pinned CAs | Ansible (`proxmox-access-bootstrap`) |
-| L3 Network and policy | OPNsense HA pair (`fw01a`, `fw01b`), shared gateway `192.0.2.1`, segment gateways, egress | OPNsense's own configuration; validated read-only (`validate-opnsense.yml`) |
+| L3 Network and policy | OPNsense HA pair (`fw01a`, `fw01b`), shared gateway `192.0.2.1`, segment gateways, egress | OPNsense's own configuration; validated read-only (`validate-opnsense.yml`), and the configuration's aliases compared with it in check mode (`opnsense-aliases.yml`) |
 | L4 Images and provisioning | Cloud templates ([`vm-template-workflow.md`](./vm-template-workflow.md)); Terraform roots in the configuration, modules in the core | `pve-template`, Terraform |
 | L5 Foundational services | Private DNS resolvers and zones (ADR-006, [`services/dns/`](../services/dns/README.md)), then LDAP identity (OpenLDAP, ADR-009), on `infra01` and `infra02`, and the DMZ resolver `dmz-dns01` | Terraform VMs, Ansible, OctoDNS |
 | L6 Configuration convergence | Baseline roles for every Linux host | Ansible roles |
