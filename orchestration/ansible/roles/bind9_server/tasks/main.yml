@@ -161,6 +161,83 @@
     mode: "0644"
   notify: Reload named
 
+# A zone is seeded once, when its file is missing: on a new or rebuilt primary.
+# Its serial must be above what the secondaries still serve, or they keep their
+# old copy and never transfer the new one. So the seed is the higher of today's
+# first serial (YYYYMMDD01) and one above the highest secondary's. A secondary
+# that doesn't answer is reported and left out.
+- name: Find the zone files already seeded
+  when: bind9_server_role == 'primary'
+  ansible.builtin.stat:
+    path: "{{ bind9_server_zone_dir }}/db.{{ zone.name }}"
+  register: bind9_server_zone_files
+  loop: "{{ bind9_server_zones }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"
+
+- name: Read each secondary's serial for a zone to seed
+  when: bind9_server_role == 'primary'
+  ansible.builtin.command: dig @{{ item.1 }} +short +time=3 +tries=2 {{ item.0 }}. SOA
+  register: bind9_server_secondary_serials
+  changed_when: false
+  failed_when: false
+  check_mode: false  # read-only; must run in check mode too
+  loop: >-
+    {{ bind9_server_zone_files.results | default([]) | rejectattr('stat.exists')
+       | map(attribute='zone.name') | product(bind9_server_secondaries) | list }}
+  loop_control:
+    label: "{{ item.0 }} @{{ item.1 }}"
+
+- name: Report a secondary whose serial couldn't be read
+  when: item.rc != 0 or item.stdout.split() | length != 7  # an SOA answer has 7 fields
+  ansible.builtin.debug:
+    msg: >-
+      SECONDARY NOT READ: {{ item.item.1 }} gave no serial for {{ item.item.0 }}
+      (dig exit {{ item.rc }}: {{ item.stderr ~ item.stdout }}); the seed ignores it.
+  loop: "{{ bind9_server_secondary_serials.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.0 }} @{{ item.item.1 }}"
+
+- name: Choose each zone's first serial
+  when: bind9_server_role == 'primary'
+  ansible.builtin.set_fact:
+    bind9_server_seed_serials: >-
+      {{ bind9_server_seed_serials | default({}) | combine({zone.name: ([_today] + _above) | max}) }}
+    bind9_server_secondary_serial_values: >-
+      {{ bind9_server_secondary_serial_values | default({}) | combine({zone.name: _serials}) }}
+  vars:
+    _today: "{{ (now(utc=true, fmt='%Y%m%d') ~ '01') | int }}"
+    _serials: >-
+      {{ bind9_server_secondary_serials.results | default([]) | selectattr('item.0', 'equalto', zone.name)
+         | selectattr('rc', 'equalto', 0) | map(attribute='stdout') | map('split')
+         | selectattr('6', 'defined') | rejectattr('7', 'defined') | map(attribute='2')
+         | select('match', '^[0-9]+$') | map('int') | list }}
+    _above: "{{ [(_serials | max | int) + 1] if _serials else [] }}"
+  loop: "{{ bind9_server_zones }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"
+
+- name: Report each zone's first serial
+  when: bind9_server_role == 'primary'
+  ansible.builtin.debug:
+    msg: >-
+      {{ zone.name }}: seeded with {{ bind9_server_seed_serials[zone.name] }} if its file is new; the secondaries answered
+      {{ bind9_server_secondary_serials.results | default([]) | selectattr('item.0', 'equalto', zone.name)
+         | map(attribute='stdout') | list }}, read as {{ bind9_server_secondary_serial_values[zone.name] }}
+  loop: "{{ bind9_server_zone_files.results | default([]) | rejectattr('stat.exists') | map(attribute='zone') | list }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"
+
+- name: Refuse a serial beyond its 32 bits
+  when: bind9_server_role == 'primary' and bind9_server_zones | length > 0
+  ansible.builtin.assert:
+    that: bind9_server_seed_serials.values() | max <= 4294967295
+    fail_msg: "A secondary serves a serial at the 32-bit limit: {{ bind9_server_seed_serials }}"
+    quiet: true
+
 # Primaries only. force: false: once seeded, named owns the file (dynamic updates and their
 # journal); re-rendering it would discard updates and reset the serial.
 - name: Seed each zone file from its octoDNS source

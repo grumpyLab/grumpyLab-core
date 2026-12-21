@@ -4,6 +4,12 @@ acl "grumpylab-query" {
 {% for cidr in bind9_server_query_sources %}
     {{ cidr }};
 {% endfor %}
+{% if bind9_server_role == 'secondary' %}
+    // A rebuilt primary reads this secondary's serial before seeding a zone.
+{%   for address in bind9_server_primaries %}
+    {{ address }};
+{%   endfor %}
+{% endif %}
 };
 
 acl "grumpylab-secondaries" {

@@ -13,7 +13,7 @@
 # is on, outside names resolve at the first try and broken DNSSEC is refused), and
 # (sandbox only, because it writes to the zone) an RFC2136 update with the
 # TSIG key is applied and removed on a primary. A secondary must serve each
-# zone with its primaries' SOA serial; a primary that doesn't answer is reported
+# zone with its primaries' SOA serial and records; a primary that doesn't answer is reported
 # as PRIMARY DOWN (dig exit 9 only), and the secondary is checked alone. With a DNSSEC policy, each zone is
 # served signed, and delv, a validating resolver given the zone's own key-signing
 # keys as trust anchors, fully validates its SOA; in the sandbox, a second,
@@ -248,6 +248,40 @@
       loop: "{{ dns_server_primary_soa.results }}"
       loop_control:
         label: "{{ item.item.0.name }} @{{ item.item.1 }}"
+
+    # The same serial with other records means a primary seeded below what
+    # the secondary still had: the secondary never transferred the new zone.
+    - name: Transfer each zone from each answering primary
+      when: dns_server_my_role == 'secondary' and item.rc != 9
+      ansible.builtin.command: dig @{{ item.item.1 }} +noall +answer +nottlid +time=3 +tries=2 {{ item.item.0.name }}. AXFR
+      register: dns_server_primary_axfr
+      changed_when: false
+      loop: "{{ dns_server_primary_soa.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.0.name }} @{{ item.item.1 }}"
+
+    - name: Assert the secondary serves its primaries' records
+      when: dns_server_my_role == 'secondary' and item.rc is defined
+      vars:
+        dns_server_local_records: >-
+          {{ (dns_server_axfr.results | selectattr('item.name', 'equalto', item.item.item.0.name)
+              | map(attribute='stdout_lines') | first) | map('regex_replace', '\s+', ' ') | sort | unique | list }}
+        dns_server_primary_records: >-
+          {{ item.stdout_lines | map('regex_replace', '\s+', ' ') | sort | unique | list }}
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+          - dns_server_primary_records | length > 0
+          - dns_server_primary_records == dns_server_local_records
+        fail_msg: >-
+          {{ item.item.item.0.name }}: primary {{ item.item.item.1 }}
+          {{ ('failed the transfer (exit ' ~ item.rc ~ '): ' ~ item.stderr ~ item.stdout) if item.rc != 0 else
+             'serves other records. Only on the primary: '
+             ~ (dns_server_primary_records | difference(dns_server_local_records) | join('; '))
+             ~ '. Only here: ' ~ (dns_server_local_records | difference(dns_server_primary_records) | join('; ')) }}
+      loop: "{{ dns_server_primary_axfr.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.item.0.name }} @{{ item.item.item.1 }}"
 
     - name: Query a name outside the served zones
       when: not (dns_server.recursion | bool)

@@ -17,6 +17,8 @@ def render(**overrides) -> str:
     values = {
         "ansible_managed": "managed",
         "bind9_server_query_sources": ["192.0.2.0/24", "203.0.113.0/24"],
+        "bind9_server_role": "primary",
+        "bind9_server_primaries": [],
         "bind9_server_secondaries": [],
         "bind9_server_cache_dir": "/var/cache/bind",
         "bind9_server_listen_on": ["any"],
@@ -39,6 +41,15 @@ class Bind9RecursionTests(unittest.TestCase):
         acl = text.split('acl "grumpylab-query" {', 1)[1].split("};", 1)[0]
         self.assertEqual(acl.split(), ["localhost;", "192.0.2.0/24;", "203.0.113.0/24;"])
         self.assertNotIn("forwarders", text)
+
+    def test_a_secondary_answers_its_primaries(self):
+        # A rebuilt primary reads the secondary's serial before seeding a zone.
+        def acl(text):
+            return text.split('acl "grumpylab-query" {', 1)[1].split("};", 1)[0]
+        secondary = acl(render(bind9_server_role="secondary", bind9_server_primaries=["198.51.100.1"]))
+        self.assertIn("198.51.100.1;", secondary.split())
+        primary = acl(render(bind9_server_primaries=["198.51.100.1"]))
+        self.assertNotIn("198.51.100.1;", primary.split())
 
     def test_forwarders_and_authoritative_only(self):
         self.assertIn("forwarders { 192.0.2.1; };", render(bind9_server_forwarders=["192.0.2.1"]))
