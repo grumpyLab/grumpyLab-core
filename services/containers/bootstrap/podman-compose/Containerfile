@@ -74,7 +74,11 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir -r /tmp/bootstrap-requirements.txt \
     && rm /tmp/bootstrap-requirements.txt \
     && test "$(command -v ansible)" = /usr/local/bin/ansible \
-    && ansible-doc -t module community.general.ufw >/dev/null
+    && ansible-doc -t module community.general.ufw >/dev/null \
+    && certbot --version \
+    && certbot plugins --text --config-dir /tmp/certbot --work-dir /tmp/certbot --logs-dir /tmp/certbot \
+       | grep -qx '\* dns-cloudflare' \
+    && rm -rf /tmp/certbot
 
 # Tells Make and repo scripts to use this image's Python, not the host's .venv.
 ENV GRUMPYLAB_TOOLBOX=1
