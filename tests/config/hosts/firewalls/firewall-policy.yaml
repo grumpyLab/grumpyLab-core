@@ -1,0 +1,16 @@
+# Test data: invented, written for the tests (core#89). Addresses from docs/example-lab.yaml.
+# The firewall aliases that orchestration/ansible/playbooks/opnsense-aliases.yml compares.
+---
+aliases:
+  - name: dns_servers
+    type: host
+    content: [192.0.2.10, 192.0.2.11]
+    description: The DNS servers
+  - name: private_net
+    type: network
+    content: [203.0.113.0/24]
+    description: The private segment
+  - name: ldap_ports
+    type: port
+    content: ["389", "636"]
+    description: LDAP and LDAPS
