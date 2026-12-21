@@ -1614,7 +1614,7 @@ def _question_tier2_make(options, targets, values):
               (name == "PYTHON" and re.fullmatch(r"python3?|(\S*/)?\.venv/bin/python3?", values[name]))]
     if extra:
         _ask("make-tier2-extra", f"make {targets[0]} together with {extra[0]}")
-    elif _redirected():
+    elif _redirected() and not _own_config_sandbox(_run.text):
         _ask("make-tier2-extra", f"make {targets[0]} with {_redirected().group(1)} set")
     for name, value in values.items():
         if "sandbox-converge" in targets and re.search(r"\{\{|\{%", value):
@@ -2174,8 +2174,14 @@ REDIRECTING_VARIABLES = re.compile(
 
 
 # The offline checks an agent may run on a branch of its own configuration
-# (grumpyLab-config-private#405, the operator's choice B).
-OFFLINE_CHECK_TARGETS = {"config-check", "tf-check", "check"}
+# (grumpyLab-config-private#405, the operator's choice B; the linters and check-fast,
+# grumpyLab-core#195).
+OFFLINE_CHECK_TARGETS = {"config-check", "tf-check", "check", "check-fast", "ansible-syntax", "ansible-lint", "yaml-lint"}
+# Tier 2 sandbox work on a branch of its own configuration (grumpyLab-core#195, the
+# operator's decision): one of these targets alone, with at most SANDBOX_ARGS, and
+# only with the worktree's path written plainly, without quotes.
+OWN_CONFIG_SANDBOX_TARGETS = {"sandbox-up", "sandbox-converge", "sandbox-exec", "sandbox-copy",
+                              "sandbox-down", "sandbox-list"}
 
 
 def _own_checkouts(own):
@@ -2231,7 +2237,9 @@ def _offline_check(command, checkouts=()):
         [cd OWN &&] GRUMPYLAB_CONFIG_DIR=… [[OWN/]scripts/toolbox] make [-C OWN] <targets> [2>&1] [| tail|head -N]
         [cd OWN &&] GRUMPYLAB_CONFIG_DIR=… make -C OWN tb CMD='make <targets>' [2>&1] [| tail|head -N]
 
-    OWN is an own checkout or a worktree directly under one; <targets> are OFFLINE_CHECK_TARGETS."""
+    OWN is an own checkout or a worktree directly under one; <targets> are OFFLINE_CHECK_TARGETS,
+    or one of OWN_CONFIG_SANDBOX_TARGETS with at most a SANDBOX_ARGS=… word, when the
+    GRUMPYLAB_CONFIG_DIR value is not quoted."""
     command = OFFLINE_CHECK_FILTER.sub("", command, count=1)
     moved = OFFLINE_CHECK_CD.match(command)
     if moved:
@@ -2246,6 +2254,7 @@ def _offline_check(command, checkouts=()):
         return False
     if not words or not words[0].startswith("GRUMPYLAB_CONFIG_DIR="):
         return False
+    plain_value = re.search(r"(?<![\w$])GRUMPYLAB_CONFIG_DIR=(?![\"'])", command) is not None
     words = words[1:]
     toolbox = words[0] if words else ""
     if toolbox in ("scripts/toolbox", "./scripts/toolbox"):
@@ -2269,7 +2278,22 @@ def _offline_check(command, checkouts=()):
             if inner[:1] != ["make"]:
                 return False
             words = inner[1:]
-    return bool(words) and set(words) <= OFFLINE_CHECK_TARGETS
+    if bool(words) and set(words) <= OFFLINE_CHECK_TARGETS:
+        return True
+    return (plain_value and len(words) in (1, 2) and words[0] in OWN_CONFIG_SANDBOX_TARGETS
+            and all(word.startswith("SANDBOX_ARGS=") for word in words[1:]))
+
+
+def _own_config_sandbox(command):
+    """True for sandbox work on the session's own config worktree (grumpyLab-core#195): the
+    only redirecting setting is GRUMPYLAB_CONFIG_DIR, it names an own worktree, and the
+    command has one of the shapes in _offline_check."""
+    checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
+    if {match.group(1) for match in REDIRECTING_ENVIRONMENT.finditer(command)} != {"GRUMPYLAB_CONFIG_DIR"}:
+        return False
+    values = [value for name, value in REDIRECTING_VARIABLES.findall(command)]
+    return (len(values) == 1 and _own_worktree(values[0], checkouts)
+            and _offline_check(command, checkouts))
 
 
 def _redirection(command):
