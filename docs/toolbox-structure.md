@@ -81,7 +81,7 @@ These are run from the host with `scripts/toolbox`. Except where marked, they on
 | The binds | `podman inspect --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{println}}{{end}}' grumpylab-bootstrap-toolbox` (on the host) | Recreate with the right `GRUMPYLAB_CONFIG_HOST_DIR` |
 | Gitignored files in the checkouts | `git -C <checkout> status --ignored --short` (on the host) | Delete by hand. `secrets/runtime` holds keys: delete only what you can fetch again |
 | The home volume | `scripts/toolbox ls -la /root`; on the host, `podman volume ls` | Remove the container first (`podman compose down` in the compose folder), since `podman volume rm` refuses a volume that a container uses, even a stopped one; then `podman volume rm podman-compose_grumpylab-bootstrap-home` and `make bootstrap-compose-up` (**changes**: clears every tool's cache and state) |
-| The certificate store (the operator only; agents never open it) | On the host, in the configuration's main checkout: `ls -la secrets/runtime/certificates`; `make certificates-store` | Delete an environment's folder; the next run requests what is due ([first case](#first-case-the-certificate-store)) |
+| The certificate store (the operator only; agents never open it) | On the host, in the configuration's main checkout: `ls -la secrets/runtime/certificates`. From the core: `GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox make certificates-store` | Delete an environment's folder; the next run requests what is due ([first case](#first-case-the-certificate-store)) |
 | Agent host's set | `scripts/toolbox python3 scripts/agent_secrets.py status` (names and dates, never a value) | The agent host's own service; see its runbook |
 | The container layer | `scripts/toolbox ls -la /var/lib /opt` | `make bootstrap-recreate` (**changes**) |
 
@@ -98,18 +98,22 @@ These are run from the host with `scripts/toolbox`. Except where marked, they on
 - **Portable.** The path is relative to the configuration's checkout, so the store moves with it to another machine or folder. Certbot writes the absolute path into the store's renewal files, though: a store reached at another path is refused (`cert_get_put`'s check), and its certificates are requested again.
 - **A recreate keeps it.** It is a host folder, not part of the container. "Toolbox recreate should not request certs" holds.
 - **The decision record.** The installation's decision record for the bootstrap store rejected a host folder. Its revision is a pull request in the configuration, and the operator's merge of it is the acceptance. Until then, #262 doesn't merge.
-- **One read-only target**, `make certificates-store`, prints the path, the environments, and each certificate's names and dates, never a key.
+- **One read-only target**, `make certificates-store`, run in the toolbox from the core like every target (`GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox make certificates-store`), prints the path, the environments, and each certificate's names and dates, never a key.
 
 Also considered, and not taken: the home volume at `/root/grumpylab/certificates` (keys at rest under `/root`, where `ansible-keys-prepare` refuses key folders); the container layer at `/opt/grumpylab/certificates` (lost after every recreate, inside the CA's limit of 5 per week); and a volume of its own (one more thing to know).
 
-The operator's commands, on the host, in the configuration's main checkout (`openssl` and `find` on the host; `certbot` only in the toolbox, through the target):
+In the toolbox, the store is always at `/workspace/config/secrets/runtime/certificates/<staging or production>`, whatever the folder on the host, as long as the toolbox was created with `GRUMPYLAB_CONFIG_HOST_DIR` set to the configuration's main checkout. Its default is the core, so a toolbox created without it has the core at `/workspace/config`, and a configuration elsewhere is refused as outside the mounts: recreate it with the setting. So the commands below work on any workstation. The operator runs the toolbox commands from the core's checkout, and `ls` and `rm` on the host, in the configuration's main checkout:
 
 ```bash
+# On the host, in the configuration's main checkout
 ls -la secrets/runtime/certificates secrets/runtime/certificates/production/live
-openssl x509 -in secrets/runtime/certificates/production/live/<name>/cert.pem -noout -subject -dates
-find secrets/runtime/certificates -maxdepth 1 -name 'credentials.*'   # must print nothing
-make certificates-store                                               # certbot's view, names and dates only
-rm -rf secrets/runtime/certificates/staging                           # cleanup: staging can always be requested again
+rm -rf secrets/runtime/certificates/staging          # cleanup: staging can always be requested again
+
+# From the core's checkout, through the toolbox
+scripts/toolbox openssl x509 -in /workspace/config/secrets/runtime/certificates/production/live/<name>/cert.pem \
+  -noout -subject -dates
+scripts/toolbox find /workspace/config/secrets/runtime/certificates -maxdepth 1 -name 'credentials.*'   # must print nothing
+GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox make certificates-store   # names and dates only
 ```
 
 ### What the local runner relies on
@@ -139,4 +143,5 @@ These existing things break the rules above. Nothing moves in the change that ad
 - **The agent mark:** the technical specification's "Bootstrap from the toolbox" says the agent host is recognized by `/run/grumpylab-agent`, which every toolbox has. The fixed check is on the #262 branch; the text is to follow it.
 - **An orphaned home volume:** an older podman-compose named the volume `podmancompose_grumpylab-bootstrap-home`, without the hyphen. Where it is still there, no container uses it. Remove it after checking that it holds nothing wanted (`podman volume inspect`, then `podman volume rm`).
 - **Bootstrap steps outside the toolbox:** the [rule](./technical-specification.md#operator-toolbox-prerequisites) has open exceptions: the host `.venv`, Git and `gh` with the operator's GitHub login (pull requests, bundles, `host-key-repin`, `github-check`), the sandbox host's command "not in the toolbox", the secrets manager helpers run with `.venv/bin/python`, and keys that a step reads from the workstation's key folder outside the toolbox, such as the initial key for Ansible's login. Each, with its file and line, is in [core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288). The audit moves nothing here.
+- **The configuration's mount:** `make bootstrap-recreate` without `GRUMPYLAB_CONFIG_HOST_DIR` mounts the core at `/workspace/config` (compose's default), even when make has found the configuration in the same run. It is to pass that path, or refuse, never mount the core silently ([core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288)).
 - **Links:** the access specification names the toolbox's store, without a path, in its secrets table. It is to link here once its current writer is done. The specifications table in `AGENTS.md` is to list this document. [`bootstrap-order.md`](./bootstrap-order.md#operator-toolbox)'s "Operator toolbox" is to link the rule once its current writer is done.
