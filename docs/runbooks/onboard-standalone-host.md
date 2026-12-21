@@ -42,7 +42,7 @@ make tf-plan-private        # review: one VM added, nothing else changed
 make tf-apply-private
 ```
 
-Then pin its SSH host key, read out of band: `make pve-host-key HOST_KEY_ARGS='app01 --write'`. After a rebuild the VM has a new key: on the host (not in the toolbox), `make host-key-repin REPIN_HOST=app01` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it.
+Then pin its SSH host key, read out of band: `make pve-host-key HOST_KEY_ARGS='app01 --write'`. After a rebuild the VM has a new key: on the host (not in the toolbox), `make host-key-repin REPIN_HOST=app01` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's.
 
 ## 5. Converge (Tier 3)
 
