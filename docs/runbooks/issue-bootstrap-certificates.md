@@ -12,7 +12,9 @@ Names here are examples: the certificates `dir-a-ldap` and `dir-b-ldap` for the 
 
 - `make certificates-bootstrap` runs certbot inside the toolbox, through the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection, and installs what it got in the same run, one target after the other.
 - It requests only what a target serves as due: missing, or fewer than `renew_before_days` (45) left. A run with nothing due changes nothing.
-- The keys, the certificates and the ACME account key stay in the toolbox container, at `/var/lib/grumpylab/certificates`. They're never in a host folder, a repository or the secrets manager, and a recreate of the toolbox discards them.
+- The keys, the certificates and the ACME account key stay in the store, in the configuration's key folder: on the host `<configuration checkout>/secrets/runtime/certificates`, in the toolbox `/workspace/config/secrets/runtime/certificates` ([one folder, two paths](../toolbox-structure.md#two-checkouts-two-mounts)). They're never in a repository or the secrets manager, and a recreate of the toolbox keeps them.
+- The toolbox must have the configuration mounted. If it doesn't, recreate it on the host: `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-recreate`.
+- To see what the store holds, names and dates only, in the toolbox: `GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox make certificates-store`.
 - It runs only when you call it. Building, recreating or starting the toolbox issues nothing.
 - It refuses to run on an agent host.
 
@@ -73,19 +75,19 @@ scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production
 
 Only certificates within 45 days are requested and installed. The rest are left alone.
 
-## 5. After a recreate of the toolbox
+## 5. After a recreate of the toolbox, or on a new workstation
 
-`make bootstrap-recreate` discards the store: the keys, the certificates and the ACME account key. Nothing is lost that matters:
+`make bootstrap-recreate` keeps the store: it is a folder in the configuration's checkout, not in the container. On a new workstation, or after you delete it, the store is empty, and nothing is lost that matters:
 
 - the servers keep serving what they have;
 - the next run reads what they serve and requests nothing until a certificate is due;
 - when one is due, the run registers a new ACME account and makes a new key.
 
-Don't back up the store or copy it out of the container to keep it.
+Don't back up the store or copy it to another place to keep it.
 
 ## 6. A run that was killed
 
-A run stopped hard, before its cleanup, can leave a `credentials.*` folder holding the token in the store's state folder. The next run removes it before anything else. To get rid of it at once, recreate the toolbox. If the container may have been read by someone else in the meantime, treat the token as leaked: replace it at Cloudflare, store the new value as in step 1, and revoke the old one.
+A run stopped hard, before its cleanup, can leave a `credentials.*` folder holding the token in the store's state folder. The next run removes it before anything else. To get rid of it at once, on the host: `rm -rf <configuration checkout>/secrets/runtime/certificates/credentials.*`. If the folder may have been read by someone else in the meantime, treat the token as leaked: replace it at Cloudflare, store the new value as in step 1, and revoke the old one.
 
 A run killed between the request and the install has a new certificate in the store that isn't installed. The next run installs it, because the target still serves the old one as due.
 
@@ -94,7 +96,7 @@ A run killed between the request and the install has a new certificate in the st
 Once a get host issues the certificates, this path stays for when that host is lost:
 
 1. See how much time there is: `scripts/toolbox make certificates-check`, or the [`openssl` command](certificate-renewal-failure.md#how-much-time-there-is).
-2. Run [step 4](#4-renew-while-the-bootstrap-lasts-tier-3). It issues and installs only what is due, from the toolbox's own store.
+2. Run [step 4](#4-renew-while-the-bootstrap-lasts-tier-3). It issues and installs only what is due, from the toolbox's store.
 3. Rebuild the get host. Its store starts empty, so its first `get` requests every certificate again, which uses one of the 5 a week for each set of names.
 
 Keep running step 4 every 14 days until the get host renews on its own again.

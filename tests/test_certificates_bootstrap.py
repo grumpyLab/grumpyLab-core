@@ -127,6 +127,38 @@ def certificate(name, days_left):
     return built.public_bytes(serialization.Encoding.PEM).decode()
 
 
+class StoreListingTests(unittest.TestCase):
+    """make certificates-store: names and dates, never a key."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        import certificates_store
+        self.describe = certificates_store.describe
+        self.store = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.store)
+
+    def test_the_target_runs_the_listing_with_the_store(self):
+        _, body = recipe("certificates-store")
+        self.assertIn('scripts/certificates_store.py "$(CERTIFICATES_STORE)"', body)
+
+    def test_names_and_dates_without_any_key(self):
+        live = self.store / "production/live/dir-a-ldap"
+        live.mkdir(parents=True)
+        (live / "cert.pem").write_text(certificate("dir-a-ldap.lab.example.net", 60))
+        (live / "privkey.pem").write_text("KEY-THAT-MUST-NOT-SHOW\n")
+        (self.store / "credentials.ab12").mkdir()
+        shown = "\n".join(self.describe(self.store))
+        self.assertIn("staging: none", shown)
+        self.assertIn("production: 1 certificate(s)", shown)
+        self.assertRegex(shown, r"dir-a-ldap: dir-a-ldap\.lab\.example\.net; until \d{4}-\d\d-\d\d, (59|60) days left")
+        self.assertIn("credentials.ab12", shown)
+        self.assertNotIn("KEY-THAT-MUST-NOT-SHOW", shown)
+
+    def test_no_store_yet(self):
+        self.assertEqual(self.describe(self.store / "missing"), [f"{self.store / 'missing'}: no store yet"])
+
+
 @unittest.skipUnless(shutil.which("ansible-playbook") and COLLECTION.is_dir(),
                      "needs ansible-playbook and the collection (make certificates-collection)")
 class PlayTests(unittest.TestCase):

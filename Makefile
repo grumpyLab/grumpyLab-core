@@ -337,6 +337,7 @@ help:
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
 	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
 	@echo "  make certificates-bootstrap [CERTIFICATES_ACME=staging|production] [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]"
+	@echo "  make certificates-store   (the toolbox's certificate store: names and dates, never a key)"
 	@echo "      (Tier 3: from the toolbox, request what the targets serve as due, install and check it)"
 	@echo "  make recovery-bundles|recovery-bundles-check [BUNDLE_DIR=recovery-bundles]   (Git bundles of the configuration, the core and the collection, and their check)"
 	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
@@ -590,7 +591,7 @@ ansible-validate-ldap-client: ansible-keys-prepare
 
 # Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
-.PHONY: certificates-collection certificates-get certificates-put certificates-check certificates-bootstrap
+.PHONY: certificates-collection certificates-get certificates-put certificates-check certificates-bootstrap certificates-store
 certificates-collection:
 	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections
 
@@ -606,6 +607,10 @@ certificates-put: certificates-collection ansible-keys-prepare
 # (docs/technical-specification.md#bootstrap-from-the-toolbox). Tier 3 but a preview.
 certificates-bootstrap: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-bootstrap.yml $(CERTIFICATES_BOOTSTRAP_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Reads only cert.pem files: names and dates, never a key.
+certificates-store:
+	@python3 scripts/certificates_store.py "$(CERTIFICATES_STORE)"
 
 # Read-only: every installed and served certificate of the list.
 certificates-check: certificates-collection ansible-keys-prepare
