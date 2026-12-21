@@ -121,7 +121,11 @@ CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$
 # From the toolbox: the CA's environment, and the one certificate by name. Not
 # cert_get_put_only, which as an extra variable would win over the due selection.
 CERTIFICATES_ACME ?= staging
+# The store is in the configuration's key folder (docs/toolbox-structure.md#first-case-the-certificate-store).
+CERTIFICATES_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
+CERTIFICATES_STORE ?= $(CERTIFICATES_KEY_DIR)/certificates
 CERTIFICATES_BOOTSTRAP_ARGS = -e @$(ANSIBLE_PLAYBOOK_DIR)/vars/certificates-bootstrap.yml -e certificates_acme=$(CERTIFICATES_ACME) \
+	-e '{"certificates_store": "$(CERTIFICATES_STORE)", "certificates_key_dir": "$(CERTIFICATES_KEY_DIR)"}' \
 	$(if $(CERTIFICATES_ONLY),-e '{"certificates_only": ["$(CERTIFICATES_ONLY)"]}')
 # The configuration's own collection list, else the core's (which follows main).
 CERTIFICATES_REQUIREMENTS = $(firstword $(wildcard $(CONFIG_DIR)/metadata/config/private/certificates-collection.yaml) \

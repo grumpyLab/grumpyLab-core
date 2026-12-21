@@ -63,17 +63,15 @@
         path: "{{ certificates_bootstrap_mountinfo }}"
       register: certificates_bootstrap_mounts
 
-    - name: Refuse a store on a mount
+    - name: Refuse a store outside the key folder
       ansible.builtin.assert:
-        that: mounts | length == 0
-        fail_msg: >-
-          The store {{ cert_get_put_state_dir }} must be in the toolbox container's own file system, but
-          {{ mounts | join(', ') }} is mounted there. Keys never go to a host folder or a volume.
+        that: problem | length == 0
+        fail_msg: "{{ problem }}"
         quiet: true
       vars:
-        mounts: >-
+        problem: >-
           {{ certificates_bootstrap_mounts.content | b64decode
-             | certificates_mounts_over(cert_get_put_state_dir) }}
+             | certificates_store_problem(certificates_store | default(''), certificates_key_dir | default('')) }}
 
     - name: Read the collection's get settings
       ansible.builtin.slurp:

@@ -23,7 +23,7 @@ PLAYBOOKS = ANSIBLE / "playbooks"
 COLLECTION = ANSIBLE / "collections/ansible_collections/grumpylab/cert_get_put"
 sys.path.insert(0, str(PLAYBOOKS / "filter_plugins"))
 
-from certificates_bootstrap import certificates_mounts_over  # noqa: E402
+from certificates_bootstrap import certificates_store_problem  # noqa: E402
 
 TOKEN = "token-of-the-bootstrap-test-only"
 
@@ -42,23 +42,38 @@ def mountinfo(*points):
     return "\n".join(lines) + "\n"
 
 
-class MountTests(unittest.TestCase):
-    STORE = "/var/lib/grumpylab/certificates"
+class StoreTests(unittest.TestCase):
+    KEYS = "/workspace/config/secrets/runtime"
+    STORE = KEYS + "/certificates"
 
-    def test_a_store_in_the_containers_own_file_system_passes(self):
-        self.assertEqual(certificates_mounts_over(mountinfo("/workspace/grumpyLab", "/etc/hosts"), self.STORE), [])
+    def problem(self, *points, store=STORE, keys=KEYS):
+        return certificates_store_problem(mountinfo(*points), store, keys)
 
-    def test_a_mount_at_above_or_below_the_store_is_named(self):
-        for point in ("/var/lib/grumpylab/certificates", "/var/lib", "/var/lib/grumpylab/certificates/production"):
+    def test_a_store_in_the_key_folder_under_the_checkouts_mount_passes(self):
+        self.assertEqual(self.problem("/workspace/grumpyLab", "/workspace/config", "/run/grumpylab-agent"), "")
+
+    def test_a_store_outside_the_key_folder_is_refused(self):
+        for store in ("/var/lib/grumpylab/certificates", "/workspace/config/secrets/runtime-old/certificates",
+                      self.KEYS, self.KEYS + "/../certificates"):
+            with self.subTest(store=store):
+                self.assertIn("must be inside the configuration's key folder", self.problem(store=store))
+
+    def test_a_mount_at_or_below_the_store_is_named(self):
+        for point in (self.STORE, self.STORE + "/production"):
             with self.subTest(point=point):
-                self.assertEqual(certificates_mounts_over(mountinfo(point), self.STORE), [point])
+                self.assertIn(f"{point} is mounted there", self.problem("/workspace/config", point))
 
-    def test_a_name_that_only_starts_the_same_is_not_a_mount_over_it(self):
-        self.assertEqual(certificates_mounts_over(mountinfo("/var/lib/grumpylab/certificates-old"), self.STORE), [])
+    def test_a_name_that_only_starts_the_same_is_not_a_mount_in_it(self):
+        self.assertEqual(self.problem(self.STORE + "-old"), "")
+
+    def test_unset_or_relative_paths_are_refused(self):
+        self.assertIn("must both be set", self.problem(store=""))
+        self.assertIn("must both be set", self.problem(keys=""))
+        self.assertIn("absolute paths", self.problem(store="secrets/runtime/certificates", keys="secrets/runtime"))
 
     def test_escaped_spaces_are_read(self):
-        self.assertEqual(certificates_mounts_over(mountinfo("/var/lib/grumpy\\040lab"), "/var/lib/grumpy lab/x"),
-                         ["/var/lib/grumpy lab"])
+        self.assertIn("/k f/certificates is mounted there",
+                      certificates_store_problem(mountinfo("/k\\040f/certificates"), "/k f/certificates", "/k f"))
 
 
 class WiringTests(unittest.TestCase):
@@ -72,6 +87,10 @@ class WiringTests(unittest.TestCase):
         self.assertIn("CERTIFICATES_ACME ?= staging\n", makefile)
         self.assertIn("-e @$(ANSIBLE_PLAYBOOK_DIR)/vars/certificates-bootstrap.yml -e certificates_acme=$(CERTIFICATES_ACME)",
                       makefile)
+        # Always, so the store never falls back to the collection's default in the container layer.
+        self.assertIn('-e \'{"certificates_store": "$(CERTIFICATES_STORE)", "certificates_key_dir": "$(CERTIFICATES_KEY_DIR)"}\'',
+                      makefile)
+        self.assertIn("CERTIFICATES_STORE ?= $(CERTIFICATES_KEY_DIR)/certificates\n", makefile)
 
     def test_the_token_is_declared_except_for_a_preview(self):
         self.assertIn("certificates-bootstrap: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)\n",
@@ -81,7 +100,7 @@ class WiringTests(unittest.TestCase):
         settings = yaml.safe_load((PLAYBOOKS / "vars/certificates-bootstrap.yml").read_text())
         self.assertEqual(settings["cert_get_put_runner"], "local")
         self.assertEqual(settings["cert_get_put_get_host"], "localhost")
-        self.assertEqual(settings["cert_get_put_state_dir"], "/var/lib/grumpylab/certificates")
+        self.assertEqual(settings["cert_get_put_state_dir"], "{{ certificates_store }}")
         self.assertIs(settings["cert_get_put_get_become"], False)
         self.assertIs(settings["cert_get_put_timer_enabled"], False)
         self.assertEqual(settings["cert_get_put_dns_credentials_file"], "")
@@ -119,7 +138,8 @@ class PlayTests(unittest.TestCase):
         self.config = self.folder / "config"
         (self.config / "metadata/config/private").mkdir(parents=True)
         (self.config / "grumpylab-config.yaml").write_text("example: false\n")
-        self.store = self.folder / "store"
+        self.keys = self.folder / "runtime"
+        self.store = self.keys / "certificates"
         self.installed = self.folder / "installed"
         self.installed.mkdir()
         # The folder every toolbox has; elsewhere than on an agent host, an empty stand-in.
@@ -154,7 +174,8 @@ class PlayTests(unittest.TestCase):
     def run_play(self, *options, acme="production", only=None, find_collection=False):
         extra = {
             "certificates_acme": acme,
-            "cert_get_put_state_dir": str(self.store),
+            "certificates_store": str(self.store),
+            "certificates_key_dir": str(self.keys),
             "certificates_bootstrap_agent_set": str(self.agent_set),
             "certificates_bootstrap_mountinfo": str(self.mounts),
             # The collection on main before its local runner still asks for an image.
@@ -197,8 +218,16 @@ class PlayTests(unittest.TestCase):
         self.assertIn("Nothing is due.", shown)
 
     def test_a_store_on_a_mount_is_refused(self):
-        self.mounts.write_text(mountinfo(str(self.folder)))
-        self.refused(f"{self.folder} is mounted there")
+        self.mounts.write_text(mountinfo(str(self.folder), str(self.store)))
+        self.refused(f"{self.store} is mounted there")
+
+    def test_a_store_outside_the_key_folder_is_refused(self):
+        self.store = self.folder / "elsewhere"
+        self.refused("must be inside the configuration's key folder")
+
+    def test_the_store_is_always_passed(self):
+        self.store = ""
+        self.refused("CERTIFICATES_STORE and the key folder must both be set")
 
     def test_a_collection_without_the_local_runner_is_refused(self):
         self.defaults.write_text("cert_get_put_image: ''\n")

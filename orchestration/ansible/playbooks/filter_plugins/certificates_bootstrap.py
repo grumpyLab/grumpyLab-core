@@ -11,13 +11,8 @@ def _unescape(field: str) -> str:
     return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), field)
 
 
-def certificates_mounts_over(mountinfo: str, path: str) -> list[str]:
-    """The mount points, other than /, at the path, above it or below it.
-
-    The store must be in the container's own file system: a mount at or above it
-    would keep the keys outside the container, and one below it would put a part of
-    the store there.
-    """
+def certificates_mounts_within(mountinfo: str, path: str) -> list[str]:
+    """The mount points at the path or below it."""
     path = posixpath.normpath(path)
     found = []
     for line in mountinfo.splitlines():
@@ -25,13 +20,31 @@ def certificates_mounts_over(mountinfo: str, path: str) -> list[str]:
         if len(fields) < 5:
             continue
         point = posixpath.normpath(_unescape(fields[4]))
-        if point == "/":
-            continue
-        if path == point or path.startswith(point + "/") or point.startswith(path + "/"):
+        if point == path or point.startswith(path.rstrip("/") + "/"):
             found.append(point)
     return sorted(set(found))
 
 
+def certificates_store_problem(mountinfo: str, store: str, key_dir: str) -> str:
+    """Why the store can't be used, or '' when it can.
+
+    The store is in the configuration's key folder (docs/toolbox-structure.md#first-case-the-certificate-store),
+    which the toolbox reaches through its mount of the checkout: a mount above the store is expected. A mount at
+    or below it would put the keys, or a part of them, somewhere else.
+    """
+    if not store or not key_dir:
+        return "CERTIFICATES_STORE and the key folder must both be set."
+    if not (posixpath.isabs(store) and posixpath.isabs(key_dir)):
+        return f"The store {store} and the key folder {key_dir} must be absolute paths."
+    store, key_dir = posixpath.normpath(store), posixpath.normpath(key_dir)
+    if not store.startswith(key_dir.rstrip("/") + "/"):
+        return f"The store {store} must be inside the configuration's key folder {key_dir}."
+    mounts = certificates_mounts_within(mountinfo, store)
+    if mounts:
+        return f"The store {store} must be in the key folder itself, but {', '.join(mounts)} is mounted there."
+    return ""
+
+
 class FilterModule:
     def filters(self):
-        return {"certificates_mounts_over": certificates_mounts_over}
+        return {"certificates_store_problem": certificates_store_problem}
