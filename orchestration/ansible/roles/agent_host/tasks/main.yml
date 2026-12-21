@@ -40,6 +40,9 @@
     update_cache: true
     cache_valid_time: 3600
 
+- name: Install gh
+  ansible.builtin.import_tasks: gh.yml
+
 - name: Create the agent account
   ansible.builtin.import_tasks: account.yml
 

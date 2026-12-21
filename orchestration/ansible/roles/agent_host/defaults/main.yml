@@ -111,11 +111,17 @@ agent_host_status_reader: agent-ro
 agent_host_claude_channel: stable
 agent_host_claude_url: https://downloads.claude.ai/claude-code-releases
 
+# gh from its release (tasks/gh.yml), not Debian's: `gh pr edit` needs 2.73.0 or
+# newer. The checksums are the release's gh_<version>_checksums.txt.
+agent_host_gh_version: 2.108.0
+agent_host_gh_sha256:
+  amd64: 76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f
+  arm64: dc79baf37de1cd59e48ea51176ab2e2f86822da14fc1f7aec7a9c5f6792843ac
+
 agent_host_packages:
   # Sessions and repository work
   - tmux
   - git
-  - gh
   - make
   - jq
   - rsync
