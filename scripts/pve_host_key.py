@@ -12,11 +12,14 @@ guest agent reports on the VM.
 Without --write the known_hosts lines are printed for review. --write adds them
 to metadata/config/private/ssh/known_hosts; a different key already pinned for
 the same name is refused unless --replace (verify why it changed first).
+--json prints what was read as one JSON object instead, and writes nothing:
+scripts/host-key-repin uses it after a rebuild.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import socket
 import sys
 from typing import Callable
@@ -38,6 +41,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="host key type to pin (default: ed25519)")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--replace", action="store_true")
+    parser.add_argument("--json", action="store_true", help="print what was read as JSON; never writes")
     return parser.parse_args(argv)
 
 
@@ -54,6 +58,9 @@ def main(argv: list[str], config: Config | None = None, api_factory: Callable | 
     args = parse_args(argv)
     if args.replace and not args.write:
         err("--replace needs --write")
+        return 2
+    if args.json and args.write:
+        err("--json only reads: leave out --write")
         return 2
     try:
         config = config or Config()
@@ -98,6 +105,15 @@ def main(argv: list[str], config: Config | None = None, api_factory: Callable | 
         for key in keys:
             err(f"{node}/{vmid}: {key.split()[0]} {fingerprint(key)}")
         known_hosts = config.tree / PATHS["known_hosts"]
+        if args.json:
+            lines = known_hosts.read_text().splitlines() if known_hosts.exists() else []
+            plan = plan_known_hosts(lines, names, keys)
+            out(json.dumps({
+                "host": args.host, "node": node, "vmid": vmid, "names": names,
+                "keys": [{"key": key, "fingerprint": fingerprint(key)} for key in keys],
+                "pinned": [fingerprint(" ".join(old.split()[1:3])) for old, _ in plan.conflicts],
+            }, sort_keys=True))
+            return 0
         if args.write:
             plan = apply_known_hosts(known_hosts, names, keys, replace=args.replace)
             for line in plan.add:
