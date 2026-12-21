@@ -211,15 +211,18 @@ def service_names(vms: list, zone: str) -> dict[str, dict]:
     """Service names derived from roles: {name: {"type": "A"|"CNAME", "value": ...}}.
 
     DNS VMs in list order, primaries first, are ns1, ns2, ... as A records on
-    the VM's address (the zone's NS records name them, and an NS target may
-    not be a CNAME); ldap VMs are ldapNN (counting from 01) as CNAMEs to the VM.
+    the VM's first service address, or else its address (the zone's NS records
+    name them, and an NS target may not be a CNAME); ldap VMs are ldapNN (counting from 01) as CNAMEs to the VM.
     """
     names: dict[str, dict] = {}
     vms = [vm for vm in vms if isinstance(vm, dict)]
     dns = [vm for vm in vms if "dns-primary" in (vm.get("roles") or [])]
     dns += [vm for vm in vms if "dns-secondary" in (vm.get("roles") or []) and vm not in dns]
     for index, vm in enumerate(dns, 1):
-        names[DERIVED_NAMES["dns"].format(index)] = {"type": "A", "value": vm.get("address"), "vm": vm.get("name")}
+        # A service address, when the VM has one, carries the name: it can move to
+        # another VM without the name changing (service_addresses in the VM data).
+        address = (vm.get("service_addresses") or [vm.get("address")])[0]
+        names[DERIVED_NAMES["dns"].format(index)] = {"type": "A", "value": address, "vm": vm.get("name")}
     for index, vm in enumerate((vm for vm in vms if "ldap" in (vm.get("roles") or [])), 1):
         names[DERIVED_NAMES["ldap"].format(index)] = {"type": "CNAME", "value": f"{vm.get('name')}.{zone}.", "vm": vm.get("name")}
     return names
@@ -246,6 +249,7 @@ def _vms(root: Path) -> tuple[list[str], list[str]]:
     if (root / SEGMENTS).exists():
         segments = (yaml.safe_load((root / SEGMENTS).read_text()) or {}).get("network_segments") or {}
     seen: dict[str, set] = {"name": set(), "address": set(), "vmid": set()}
+    service_seen: set[str] = set()
     primary_nodes, secondary_nodes = set(), set()
     for vm in vms:
         if not isinstance(vm, dict):
@@ -288,6 +292,22 @@ def _vms(root: Path) -> tuple[list[str], list[str]]:
                 cidr = (segments.get(vm.get("segment")) or {}).get("cidr")
                 if cidr and parsed not in ipaddress.IPv4Network(cidr):
                     errors.append(f"{where}.address: {address} is outside segment {vm.get('segment')} ({cidr})")
+        service = vm.get("service_addresses", [])
+        if not isinstance(service, list):
+            errors.append(f"{where}.service_addresses: must be a list of IPv4 addresses")
+            service = []
+        for value in service:
+            try:
+                parsed = ipaddress.IPv4Address(str(value))
+            except ValueError:
+                errors.append(f"{where}.service_addresses: invalid IPv4 address {value!r}")
+                continue
+            cidr = (segments.get(vm.get("segment")) or {}).get("cidr")
+            if cidr and parsed not in ipaddress.IPv4Network(cidr):
+                errors.append(f"{where}.service_addresses: {value} is outside segment {vm.get('segment')} ({cidr})")
+            if str(value) in service_seen:
+                errors.append(f"{where}.service_addresses: {value} is used by another VM")
+            service_seen.add(str(value))
         if not vm.get("template_image") or not vm.get("datastore_id"):
             errors.append(f"{where}: set template_image and datastore_id")
         vmid = vm.get("vmid")
@@ -307,6 +327,8 @@ def _vms(root: Path) -> tuple[list[str], list[str]]:
                 secondary_nodes.add(node)
     if not any(isinstance(vm, dict) and "dns-primary" in (vm.get("roles") or []) for vm in vms):
         errors.append(f"{VMS}: give at least one VM the dns-primary role")
+    for value in sorted(service_seen & {str(address) for address in seen["address"]}):
+        errors.append(f"{VMS}: service address {value} is also a VM's own address")
     if primary_nodes & secondary_nodes:
         errors.append(f"{VMS}: a DNS secondary shares a Proxmox node with a primary "
                       f"({', '.join(sorted(primary_nodes & secondary_nodes))})")

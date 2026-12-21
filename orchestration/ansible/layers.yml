@@ -17,7 +17,7 @@ layers:
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
   service:
-    roles: [bind9_server, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, udhcpd_server]
+    roles: [bind9_server, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
     playbooks:
       - converge-dhcp-server.yml
       - converge-dns-server.yml

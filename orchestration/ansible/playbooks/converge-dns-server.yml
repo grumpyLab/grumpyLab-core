@@ -16,6 +16,7 @@
 # guest). A primary/secondary pair is rehearsed with extra variables:
 #   ... SANDBOX_ARGS='sbx-dns-p converge-dns-server.yml --group dns_servers -e infra_vm=infra01 -e dns_server_peers=<secondary IP>'
 #   ... SANDBOX_ARGS='sbx-dns-s converge-dns-server.yml --group dns_servers -e infra_vm=infra02 -e dns_server_peers=<primary IP>'
+# A service address is rehearsed with -e dns_server_service_address_list=<free NAT IP>.
 # DNSSEC signing (the profile's dnssec_policy) is rehearsed with
 # -e dns_server_dnssec_policy=default on both runs.
 #
@@ -139,6 +140,11 @@
       ufw_rules: "{{ dns_server_ufw_rules }}"
       # Changed query sources or peers remove their old rules.
       ufw_prune_comment: DNS (dns-server.yaml)
+    # ns1's and ns2's addresses when the VM serves them (service_addresses in
+    # infra-vms.yaml); named listens on every address.
+    - role: service_addresses
+      tags: [dns, service_addresses]
+      service_addresses: "{{ dns_server_service_addresses }}"
     - role: bind9_server
       tags: [dns]
       bind9_server_zones: "{{ dns_server_zones }}"

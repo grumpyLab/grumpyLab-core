@@ -200,6 +200,30 @@ class DnsServerConfigTests(unittest.TestCase):
         names = dns_server_config.service_names(list(reversed(self.vms["infra_vms"])), dns_server_config.private_domain(CONFIG))
         self.assertEqual(names["ns1"]["vm"], "infra01")
 
+    def test_service_addresses_carry_the_ns_names(self):
+        self.place_vms()
+        first, second = self.vms["infra_vms"]
+        first["service_addresses"] = ["192.0.2.11"]
+        errors, _ = self.validate()
+        self.assertEqual([e for e in errors if "service_addresses" in e or "service address" in e], [])
+        names = dns_server_config.service_names(self.vms["infra_vms"], dns_server_config.private_domain(CONFIG))
+        self.assertEqual(names["ns1"], {"type": "A", "value": "192.0.2.11", "vm": "infra01"})
+        self.assertEqual(names["ns2"]["value"], "192.0.2.54")  # no service address: the VM's own
+
+    def test_rejects_bad_service_addresses(self):
+        self.place_vms()
+        first, second = self.vms["infra_vms"]
+        first["service_addresses"] = ["192.0.2.11", "not-an-ip", "203.0.113.5", "192.0.2.54"]
+        second["service_addresses"] = ["192.0.2.11"]
+        errors, _ = self.validate()
+        joined = "\n".join(errors)
+        for text in ("invalid IPv4 address 'not-an-ip'", "203.0.113.5 is outside segment",
+                     "192.0.2.11 is used by another VM", "service address 192.0.2.54 is also a VM's own address"):
+            self.assertIn(text, joined)
+        first["service_addresses"] = "192.0.2.11"
+        errors, _ = self.validate()
+        self.assertTrue(any("must be a list" in e for e in errors))
+
     def test_rejects_bad_reverse_zones(self):
         self.data["reverse_zones"] = {"from": "nope.example", "networks": ["192.0.2.0/25", "192.0.0.0/16"],
                                       "ptr_names": {"192.0.2.53": "infra01"}}
