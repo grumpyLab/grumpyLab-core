@@ -257,8 +257,10 @@ ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY O
 # as the converge does (certificates-get.yml). A preview writes nothing, so it needs none.
 certificates-get: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
 # The Podman hosts' converge places the same token on the get host
-# (converge-podman-host.yml), so a rebuilt get host has it.
-podman-converge: private export GRUMPYLAB_SECRETS = CERT_GET_PUT_DNS_TOKEN
+# (converge-podman-host.yml), so a rebuilt get host has it. A preview needs none;
+# a real converge needs it stored, even one limited to another Podman host,
+# because make can't tell which hosts a limit holds.
+podman-converge: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.
@@ -520,7 +522,7 @@ ansible-validate-opnsense:
 		$(if $(OPNSENSE_LIMIT),--limit "$(OPNSENSE_LIMIT)")
 
 podman-converge: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)"
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)" $(ANSIBLE_CHECK_ARGS)
 
 podman-deploy: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(ANSIBLE_LIMIT)"

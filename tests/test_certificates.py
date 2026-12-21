@@ -276,7 +276,8 @@ class DnsTokenTests(unittest.TestCase):
                          .replace("not CLOUDFLARE_TOKEN", ""))
         plays = yaml.safe_load((PLAYBOOKS / "certificates-get.yml").read_text())
         self.assertEqual(plays[0]["tasks"][1]["ansible.builtin.import_tasks"], "tasks/certificates-dns-token.yml")
-        self.assertIn("podman-converge: private export GRUMPYLAB_SECRETS = CERT_GET_PUT_DNS_TOKEN", MAKEFILE)
+        self.assertIn("podman-converge: private export GRUMPYLAB_SECRETS = "
+                      "$(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)", MAKEFILE)
         catalog = yaml.safe_load((ROOT / "tests/config/metadata/config/shared/secrets-manager-catalog.yaml")
                                  .read_text())["keys"]
         self.assertIn({"name": "CERT_GET_PUT_DNS_TOKEN", "project": "main"}, catalog)

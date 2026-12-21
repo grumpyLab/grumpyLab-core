@@ -9,7 +9,8 @@
 #
 # A scoped API token only, with DNS edit on the certificates' zones, and never a
 # provider's global key or an email address. The value goes only into the file:
-# every task that holds it has no_log, and no command line carries it.
+# the task that writes it has no_log, the checks before it are quiet asserts
+# whose messages never include it, and no command line carries it.
 #
 # Production refuses a run without it; a preview (check mode) needs none, and
 # reports whether the file is there. A sandbox guest always gets a fixed fake
@@ -50,7 +51,7 @@
         that: certificates_dns_token | length > 0
         fail_msg: >-
           CERT_GET_PUT_DNS_TOKEN is empty. Store the get host's scoped DNS token under that
-          name in Secrets Manager or .env (secrets/README.md), not CLOUDFLARE_TOKEN.
+          name in Secrets Manager (secrets/README.md), not CLOUDFLARE_TOKEN.
         quiet: true
 
     - name: Refuse a value that is not a single API token

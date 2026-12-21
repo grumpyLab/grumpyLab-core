@@ -1,6 +1,6 @@
 ---
 # Platform layer: the hosts that run containers with Podman.
-#   make podman-converge [ANSIBLE_LIMIT=app01]
+#   make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml
   vars:
