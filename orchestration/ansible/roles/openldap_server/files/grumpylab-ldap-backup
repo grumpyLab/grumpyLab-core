@@ -5,6 +5,12 @@
 # whenever something changed, so that each day's state stays recoverable. The
 # file holds password hashes; the repository is readable by root only and has
 # no remote. Restore with `grumpylab-ldap-load --backup COMMIT --replace`.
+#
+# With /etc/ldap/grumpylab/offsite.conf, it also writes the export, encrypted
+# with age to the configured recipients, into the configured directory on a
+# share: HOST-DATE.ldif.age, kept for keep_days. Restore from one with
+#   age -d -i KEY HOST-DATE.ldif.age > /root/restore.ldif
+#   grumpylab-ldap-load /root/restore.ldif --replace
 set -euo pipefail
 umask 077
 
@@ -22,3 +28,19 @@ if ! git diff --cached --quiet; then
 fi
 touch .git/grumpylab-last-backup
 echo "$count entries saved at $(git log -1 --format=%h)"
+
+conf=/etc/ldap/grumpylab/offsite.conf
+[[ -f $conf ]] || exit 0
+dir=$(sed -n 's/^dir=//p' "$conf")
+keep=$(sed -n 's/^keep_days=//p' "$conf")
+recipients=()
+while read -r key; do recipients+=(-r "$key"); done < <(sed -n 's/^recipient=//p' "$conf")
+[[ -n $dir && -n $keep && ${#recipients[@]} -gt 0 ]] || { echo "$conf is incomplete" >&2; exit 1; }
+# A share that isn't mounted would leave the copy on this host, which is no copy.
+[[ -d $dir && -w $dir ]] || { echo "$dir is not a writable directory; is the share mounted?" >&2; exit 1; }
+host=$(hostname -s)
+target="$dir/$host-$(date -u +%Y-%m-%d).ldif.age"
+age "${recipients[@]}" -o "$target.tmp" directory.ldif
+mv "$target.tmp" "$target"
+find "$dir" -maxdepth 1 -name "$host-*.ldif.age" -mtime +"$keep" -delete
+echo "encrypted copy written to $target"

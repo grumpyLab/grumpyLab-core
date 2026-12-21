@@ -135,6 +135,9 @@
         openldap_server_reader_password: "{{ identity_server_reader_password }}"
         openldap_server_ca_file: "{{ identity_server_ca_file }}"
         openldap_server_schemas: "{{ identity_server_schemas }}"
+        # The off-host copy (offsite_recipients and offsite_dir in the profile); none when unset.
+        openldap_server_offsite_recipients: "{{ identity_server.offsite_recipients | default([]) }}"
+        openldap_server_offsite_dir: "{{ identity_server.offsite_dir | default('') }}"
       tags: [ldap]
 
     # What cert_get_put does in production, from the throwaway CA.

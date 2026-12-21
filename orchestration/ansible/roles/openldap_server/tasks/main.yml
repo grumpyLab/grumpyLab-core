@@ -202,6 +202,47 @@
     enabled: true
     state: started
 
+- name: Refuse half an off-host copy
+  ansible.builtin.assert:
+    that:
+      - (openldap_server_offsite_recipients | length > 0) == (openldap_server_offsite_dir | length > 0)
+      - openldap_server_offsite_recipients | reject('match', '^age1[0-9a-z]{58}$') | list | length == 0
+      - openldap_server_offsite_dir | length == 0 or openldap_server_offsite_dir is match('^/')
+      - openldap_server_offsite_keep_days | int > 0
+    fail_msg: >-
+      Set openldap_server_offsite_recipients (age public keys, age1...) and openldap_server_offsite_dir
+      (an absolute path on a mounted share) together, or neither.
+    quiet: true
+
+- name: Install age for the off-host copy
+  when: openldap_server_offsite_recipients | length > 0
+  ansible.builtin.package:
+    name: age
+    state: present
+
+# Read by grumpylab-ldap-backup; no file means no off-host copy.
+- name: Describe the off-host copy
+  ansible.builtin.copy:
+    dest: "{{ openldap_server_conf_dir }}/offsite.conf"
+    content: |
+      # Managed by Ansible (openldap_server role): where grumpylab-ldap-backup
+      # puts the encrypted export, and for whom it is encrypted.
+      dir={{ openldap_server_offsite_dir }}
+      keep_days={{ openldap_server_offsite_keep_days | int }}
+      {% for recipient in openldap_server_offsite_recipients %}
+      recipient={{ recipient }}
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0600"
+  when: openldap_server_offsite_recipients | length > 0
+
+- name: Remove the off-host copy's settings when it is turned off
+  ansible.builtin.file:
+    path: "{{ openldap_server_conf_dir }}/offsite.conf"
+    state: absent
+  when: openldap_server_offsite_recipients | length == 0
+
 # Not the ldap-git-backup package: it keeps the entries deleted from the
 # directory, and its schedule needs cron, which Debian 13's cloud image lacks.
 - name: Install the daily backup

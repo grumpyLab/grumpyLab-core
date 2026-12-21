@@ -51,6 +51,14 @@ openldap_server_max_size: 1073741824
 # stats logs each connection, bind DN and search, never a password.
 openldap_server_log_level: stats
 openldap_server_backup_calendar: "*-*-* 04:00:00"
+# The daily backup also writes an export encrypted with age to each of these
+# recipients (public keys, age1...) into openldap_server_offsite_dir: a share
+# mounted from another host, so a copy survives the server. Both empty: no
+# copy leaves the host. The private key is never on the server.
+openldap_server_offsite_recipients: []
+openldap_server_offsite_dir: ""
+# Days an encrypted export stays in openldap_server_offsite_dir.
+openldap_server_offsite_keep_days: 30
 
 # Debian layout (the only family the role supports). The tools in files/ name
 # the same paths.
