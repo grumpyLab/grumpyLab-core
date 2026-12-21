@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-20  
+**Last updated:** 2026-12-21  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -124,7 +124,7 @@ Certificate implementation currently assumes:
 
 The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection does this for every certificate: it requests and renews them with certbot in a container, and installs them on the hosts. No separate certbot service is used besides it.
 
-**Where it runs.** The configuration names one Podman host in the inventory group `cert_get`: the get host. It holds every key and the provider's token, and nothing on it reaches another host. Installing runs from the toolbox, as Ansible does for every other converge, until a scheduler on a Podman host takes it over:
+**Where it runs.** The configuration names one Podman host in the inventory group `cert_get`: the get host. It holds every key and the provider's token, and nothing on it reaches another host. Installing runs from the toolbox, as Ansible does for every other converge, until a scheduler on a Podman host takes it over. Before a get host issues, and as the failsafe when it is lost, the toolbox issues too ([bootstrap from the toolbox](#bootstrap-from-the-toolbox)):
 
 | Job | Where, and how | It does | When it fails |
 |---|---|---|---|
@@ -150,6 +150,20 @@ The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put
 The steps for a failed renewal are in the runbook [Respond to a failed certificate renewal](./runbooks/certificate-renewal-failure.md).
 
 Supporting services such as this one are typically expected to run as private operator-managed services unless a different placement is documented.
+
+#### Bootstrap from the toolbox
+
+Before a get host issues, and afterwards as the failsafe when it is lost, the operator issues and installs certificates from the toolbox with `make certificates-bootstrap` ([core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262), being built). The installation's decision records say when its bootstrap ends. The steps are in the runbook [Issue certificates from the toolbox](./runbooks/issue-bootstrap-certificates.md).
+
+- **certbot in the toolbox.** certbot and its Cloudflare plugin are pinned in the toolbox image ([toolbox](../services/containers/bootstrap/podman-compose/README.md)). The collection's `get` role runs them on `localhost` through its local runner, without Podman; its `put` installs, as on the get host's path.
+- **The store** is a fixed path in the toolbox container's own filesystem, `/var/lib/grumpylab/certificates`, mode `0700`, outside every mount. It holds the keys, the certificates and the ACME account key. It has no host folder, volume or backup, so a recreate of the toolbox discards it. The target **MUST** refuse to run when the path is a mount. The store **MUST NOT** be copied to a repository, the secrets manager or another host.
+- **Only on an explicit call.** Issuing **MUST** run only when the operator calls the target. No build, recreate or start of the toolbox issues anything.
+- **Only what is due, installed in the same run.** A production run first reads the certificate each target serves, and requests only those that are missing or within `renew_before_days`. An empty store, as after a recreate, is no reason to request. What a run requested, it **MUST** install in the same run with the collection's `put`, one target after the other in the restart order above, and check.
+- **The token** is `CERT_GET_PUT_DNS_TOKEN`, from the secrets manager or `.env`, declared for the run except in a preview. The collection gets it as a value with `no_log`, writes it to a temporary `0600` file for certbot, and removes the file after the run, also after a failure. A run killed before that can leave a `credentials.*` folder in the store; the next run removes it first.
+- **Agent hosts.** The target **MUST** refuse to run on an agent host. Agents never hold the store or the token ([access](./access-specification.md#agent-access-requirements)).
+- **Staging and production.** `CERTIFICATES_ACME=staging`, the default, or `production`, each with its own store under the store path. A staging run proves the token, the plugin and the challenge: it requests what its own store lacks or has due, and installs nothing, because `put` refuses staging certificates. Production is asked for explicitly. `CERTIFICATES_ONLY=<name>` and `ANSIBLE_CHECK=1` work as for `certificates-get`. Every run but a preview is Tier 3, like `certificates-get` and `certificates-put` together.
+- **Renewal while the bootstrap lasts.** This path has no timer. Renewal starts at 45 days left and validation fails at 30, so the operator runs it at least every 14 days; a run with nothing due changes nothing.
+- **The failsafe.** Once a get host issues, this path stays for when that host is lost: the same target issues and installs what is due from the toolbox's own store until the get host is rebuilt. The two stores are separate, so a rebuilt get host requests every certificate again at its first `get`.
 
 ---
 

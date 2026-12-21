@@ -1,0 +1,100 @@
+# Issue Certificates from the Toolbox
+
+**Kind:** runbook  
+**Audience:** Operator  
+**Last updated:** 2026-12-21  
+**Status:** Draft. It describes `make certificates-bootstrap` as planned in [core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262), which isn't built yet  
+**Scope:** Issuing and installing certificates from the operator's toolbox, at bootstrap and as the failsafe when the get host is lost: the token, staging, production, renewal, and what a recreate or a killed run leaves
+
+Names here are examples: the certificates `dir-a-ldap` and `dir-b-ldap` for the two directory servers `dir-a` and `dir-b.lab.example.net`. The rules are in the technical specification, [bootstrap from the toolbox](../technical-specification.md#bootstrap-from-the-toolbox). The installation's decision records say when its bootstrap ends and a get host takes over. Every run except a preview (`ANSIBLE_CHECK=1`) is Tier 3: it writes live DNS records for the challenge, counts against the CA's rate limits, and restarts services ([tiers](../technical-specification.md#access-tiers)).
+
+## How it works
+
+- `make certificates-bootstrap` runs certbot inside the toolbox, through the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection, and installs what it got in the same run, one target after the other.
+- It requests only what a target serves as due: missing, or fewer than `renew_before_days` (45) left. A run with nothing due changes nothing.
+- The keys, the certificates and the ACME account key stay in the toolbox container, at `/var/lib/grumpylab/certificates`. They're never in a host folder, a repository or the secrets manager, and a recreate of the toolbox discards them.
+- It runs only when you call it. Building, recreating or starting the toolbox issues nothing.
+- It refuses to run on an agent host.
+
+## 1. Store the token (Tier 3, once)
+
+The DNS challenge needs a scoped Cloudflare API token with *Zone: DNS: Edit* on the zone of each name, never the global API key. It's `CERT_GET_PUT_DNS_TOKEN`, separate from octoDNS's `CLOUDFLARE_TOKEN`.
+
+1. Create the token at Cloudflare, and give it an expiry.
+2. The installation's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`) must list `CERT_GET_PUT_DNS_TOKEN`. Until it does, `bws-push` refuses the key as unknown.
+3. Store it, with the value typed at a hidden prompt:
+
+   ```bash
+   scripts/toolbox make bws-push BWS_PROMPT=CERT_GET_PUT_DNS_TOKEN
+   ```
+
+A value in `.env` overrides the stored one, as for every secret. The run gets the token as a value. The collection writes it to a temporary `0600` file for certbot and removes it after the run, also after a failure. It is never on a command line, and never in a file between runs.
+
+## 2. Staging first (Tier 3)
+
+Staging proves the token, the plugin and the challenge against Let's Encrypt's staging CA, which has its own, wider limits. It's the default, with a store of its own. A staging run requests what its own store lacks or has due, whatever the targets serve. The collection's `put` refuses staging certificates, so a staging run installs nothing.
+
+```bash
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=staging ANSIBLE_CHECK=1
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=staging
+```
+
+If the second run fails, go by the collection's [table of messages](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#when-something-fails), and check the token as in [a failed renewal](certificate-renewal-failure.md#2-check-the-dns-providers-token-tier-1). Don't move to production until staging passes. Five failed validations per name in an hour block that name for the hour.
+
+## 3. Production, one certificate at a time (Tier 3)
+
+The service must already run on its target, for example slapd after the [LDAP converge](converge-identity-server.md#5-certificates). Preview, then the first server of a pair, and the second only once the first serves its new certificate ([restart order](../technical-specification.md#certificates)):
+
+```bash
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY=dir-a-ldap ANSIBLE_CHECK=1
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY=dir-a-ldap
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY=dir-b-ldap ANSIBLE_CHECK=1
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY=dir-b-ldap
+```
+
+The preview shows what each target serves and what would be requested. The real run requests, installs, restarts the service, and checks that it serves the new certificate. If the service doesn't start, or doesn't send the new certificate, the collection puts the previous files back.
+
+Then check everything, which only reads:
+
+```bash
+scripts/toolbox make certificates-check
+```
+
+Let's Encrypt allows 5 certificates for the same set of names every 7 days. A real run that requested and then failed to install has used one of them, so fix the cause before running it again.
+
+## 4. Renew while the bootstrap lasts (Tier 3)
+
+There's no timer on this path. Renewal starts at 45 days left, and a service's validation fails at 30 days left, so run it at least every 14 days:
+
+```bash
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production ANSIBLE_CHECK=1
+scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production
+```
+
+Only certificates within 45 days are requested and installed. The rest are left alone.
+
+## 5. After a recreate of the toolbox
+
+`make bootstrap-recreate` discards the store: the keys, the certificates and the ACME account key. Nothing is lost that matters:
+
+- the servers keep serving what they have;
+- the next run reads what they serve and requests nothing until a certificate is due;
+- when one is due, the run registers a new ACME account and makes a new key.
+
+Don't back up the store or copy it out of the container to keep it.
+
+## 6. A run that was killed
+
+A run stopped hard, before its cleanup, can leave a `credentials.*` folder holding the token in the store's state folder. The next run removes it before anything else. To get rid of it at once, recreate the toolbox. If the container may have been read by someone else in the meantime, treat the token as leaked: replace it at Cloudflare, store the new value as in step 1, and revoke the old one.
+
+A run killed between the request and the install has a new certificate in the store that isn't installed. The next run installs it, because the target still serves the old one as due.
+
+## 7. As the failsafe
+
+Once a get host issues the certificates, this path stays for when that host is lost:
+
+1. See how much time there is: `scripts/toolbox make certificates-check`, or the [`openssl` command](certificate-renewal-failure.md#how-much-time-there-is).
+2. Run [step 4](#4-renew-while-the-bootstrap-lasts-tier-3). It issues and installs only what is due, from the toolbox's own store.
+3. Rebuild the get host. Its store starts empty, so its first `get` requests every certificate again, which uses one of the 5 a week for each set of names.
+
+Keep running step 4 every 14 days until the get host renews on its own again.

@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-20  
+**Last updated:** 2026-12-21  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -306,6 +306,7 @@ How to grant, renew and revoke it is in the [`agent_access` README](../orchestra
 ### Agent access requirements
 
 - agent credentials **MUST** be distinct from operator and automation credentials, least-privilege, and revocable independently; the one exception is [copies to the agent VMs](#copies-to-the-agent-vms)
+- agents **MUST NOT** reach the certificate stores or the certificates' DNS token: the token **MUST NOT** be in a secrets-manager project an agent can read, and the toolbox path refuses to run on an agent host ([certificates](./technical-specification.md#bootstrap-from-the-toolbox))
 - agent SSH access **MUST** use two local accounts, each with its own key and a UID/GID reserved by an LDAP placeholder (the configuration's `metadata/config/shared/defaults/agent-access.yaml`; an installation's jump hosts and key sources in its `metadata/config/private/agent-access.yaml`): `agent-ro` for Tier 1, which **MUST NOT** have sudo, and `agent-rw` for Tiers 2–3, whose passwordless sudo **MUST** be an [elevated-access](#elevated-access) grant, except on [the sandbox host](#standing-sudo); downstream hosts **MUST** accept both keys only from the agent jump hosts
 - `agent-ro` may read system logs, through the groups `systemd-journal` and `adm` where a host has them. These are its only groups. Logs can hold names, addresses, and whatever a program writes by mistake, so a program that logs a secret is a defect to fix at the source
 - the agents' public keys are kept in the configuration's `agent-access.yaml`, each with the date it is to be replaced, and hosts accept exactly those. The date is tracked there, not enforced on each host; `make check` warns from 14 days before
@@ -441,7 +442,8 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 | People's password hashes | — | In the directory and its backups only, not in Bitwarden or `.env` | Each person's password |
 | Host passwords | — | `root` on physical devices and the firewalls; VMs have none. Kept by the operator outside the repository, and never in Secrets Manager, Vault, `.env` or Git | — |
 | Container secrets | Per service | Root-owned files, mode `0600`, on the Podman host ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)) | Change it in Bitwarden, then converge |
-| TLS private keys | — | Not in Bitwarden: made where `cert_get_put` runs, with copies there and on the server | [Certificates](./technical-specification.md#certificates) |
+| TLS private keys | — | Not in Bitwarden or a repository: made where `cert_get_put` runs, with copies there and on the server. That is the get host, or the operator's toolbox at bootstrap and as the failsafe, whose store is in its container only and goes with a recreate | [Certificates](./technical-specification.md#certificates) |
+| ACME account key | — | Not in Bitwarden or a repository: in the store where `cert_get_put` runs, as the TLS keys are. A recreate of the toolbox discards the toolbox's, and the next request registers a new account | [Bootstrap from the toolbox](./technical-specification.md#bootstrap-from-the-toolbox) |
 | Terraform state, variables and saved plans | — | Not in Bitwarden. Local files that can contain secret inputs | — |
 | Storage appliance service credentials | — | Protected input: operator-local environment or Ansible variables | — |
 | Argo CD and Rundeck tokens | `ARGOCD_AUTH_TOKEN`, `RD_TOKEN` | — | — |
@@ -456,6 +458,7 @@ Which secrets an agent VM may hold, and which it never may, is an operator decis
 - secret values, in any file ([handling](#handling))
 - the Bitwarden machine token ([rule](#secrets-manager-integration))
 - `.env`, key files under `secrets/runtime/`, Terraform state, `terraform.tfvars` and saved plans
+- the certificate stores, with their TLS private keys and ACME account keys ([certificates](./technical-specification.md#bootstrap-from-the-toolbox))
 
 Public keys, SSH host keys, CA certificates, token IDs and key names are not secrets and may be in Git.
 

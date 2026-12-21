@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-21  
 **Status:** Active runbook  
 **Scope:** Converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
@@ -108,6 +108,8 @@ Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpy
            - {name: slapd, action: restart}
          tls_check: {port: 636}
    ```
+
+Steps 3 and 4 are the get host's path. Before a get host issues, or when it is lost, issue and install them from the toolbox instead, one server at a time: [Issue certificates from the toolbox](issue-bootstrap-certificates.md).
 
 3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once per get host, before the first request: it is converged as a Podman host, and the operator has put the provider's token in its credentials file ([the collection's runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#let-the-get-host-renew-on-its-own), step 1). The first command only shows what would be requested; the second requests it, writes live DNS records for the challenge, and sets up the renewal timer:
 

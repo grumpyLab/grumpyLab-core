@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-21  
 **Status:** Active runbook  
 **Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
 
@@ -15,6 +15,8 @@ A failed renewal leaves weeks, not hours ([how renewal works](../technical-speci
 ```bash
 openssl s_client -connect dir-a.lab.example.net:636 </dev/null 2>/dev/null | openssl x509 -noout -enddate
 ```
+
+If the get host is lost, or there's none yet, certificates come from the toolbox: [Issue certificates from the toolbox](issue-bootstrap-certificates.md#7-as-the-failsafe). Checking the token (step 2) and restarting by hand (step 5) apply there too, except that the toolbox reads the token from the secrets manager or `.env` at each run, not from a file.
 
 ## 1. Find which job failed (Tier 1)
 
