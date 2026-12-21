@@ -198,6 +198,33 @@ class CheckModeTests(unittest.TestCase):
         self.assertEqual(task["until"], f"{task['register']} is succeeded")
         self.assertGreaterEqual(task["ansible.builtin.get_url"]["timeout"], 120)
 
+    def test_gh_comes_pinned_from_its_release(self):
+        # Debian's gh is older than 2.73.0, whose `gh pr edit` fails on classic project cards.
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertNotIn("gh", defaults["agent_host_packages"])
+        version = tuple(int(part) for part in defaults["agent_host_gh_version"].split("."))
+        self.assertGreaterEqual(version, (2, 73, 0))
+        self.assertEqual(set(defaults["agent_host_gh_sha256"]), {"amd64", "arm64"})
+        for checksum in defaults["agent_host_gh_sha256"].values():
+            self.assertRegex(checksum, r"^[0-9a-f]{64}$")
+        tasks = yaml.safe_load((ROLE / "tasks/gh.yml").read_text())
+        [download] = [task for task in tasks if "ansible.builtin.get_url" in task]
+        self.assertEqual(download["ansible.builtin.get_url"]["checksum"],
+                         "sha256:{{ agent_host_gh_sha256[agent_host_gh_arch] }}")
+        self.assertEqual(download["until"], f"{download['register']} is succeeded")
+        main = [task.get("ansible.builtin.import_tasks") for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
+        self.assertIn("gh.yml", main)
+        self.assertIn("agent_host_gh_version", (ROLE / "tasks/credentials-check.yml").read_text())
+
+    def test_the_wrapper_runs_where_the_release_installs_gh(self):
+        # The release's .deb (package gh) installs /usr/bin/gh, as Debian's does.
+        self.assertIn('GH = "/usr/bin/gh"', (ROLE / "files/gh-grumpylab").read_text())
+        self.assertIn("[/usr/bin/gh, --version]", (ROLE / "tasks/credentials-check.yml").read_text())
+        tasks = yaml.safe_load((ROLE / "tasks/gh.yml").read_text())
+        [install] = [task for task in tasks if "ansible.builtin.apt" in task]
+        self.assertNotIn("state", install["ansible.builtin.apt"])  # an upgrade in place, never absent first
+        self.assertFalse(any(task.get("ansible.builtin.apt", {}).get("state") == "absent" for task in tasks))
+
 
 if __name__ == "__main__":
     unittest.main()

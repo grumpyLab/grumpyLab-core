@@ -1,0 +1,28 @@
+---
+# gh from its own release, pinned with its checksum: the Debian package is too
+# old for GitHub's retirement of classic projects. Before 2.73.0 `gh pr edit`
+# fails reading a pull request's classic project cards (cli/cli#10942).
+# The release's package is also named gh and installs /usr/bin/gh, which the
+# account's wrapper (/usr/local/bin/gh, files/gh-grumpylab) runs. It upgrades
+# Debian's package in place, nothing is removed first, and dpkg renames the new
+# file over the old: the wrapper always finds a gh. Debian's lower version
+# never replaces it on an upgrade.
+- name: Choose gh's package for this architecture
+  ansible.builtin.set_fact:
+    agent_host_gh_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
+
+- name: Download gh {{ agent_host_gh_version }}
+  ansible.builtin.get_url:
+    url: "https://github.com/cli/cli/releases/download/v{{ agent_host_gh_version }}/gh_{{ agent_host_gh_version }}_linux_{{ agent_host_gh_arch }}.deb"
+    dest: "/var/cache/apt/archives/gh_{{ agent_host_gh_version }}_linux_{{ agent_host_gh_arch }}.deb"
+    checksum: "sha256:{{ agent_host_gh_sha256[agent_host_gh_arch] }}"
+    mode: "0644"
+    timeout: 120
+  register: agent_host_gh_download
+  retries: 3
+  until: agent_host_gh_download is succeeded
+
+- name: Install gh {{ agent_host_gh_version }}
+  ansible.builtin.apt:
+    deb: "/var/cache/apt/archives/gh_{{ agent_host_gh_version }}_linux_{{ agent_host_gh_arch }}.deb"
+  when: not ansible_check_mode
