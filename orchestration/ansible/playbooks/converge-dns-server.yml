@@ -16,7 +16,9 @@
 # guest). A primary/secondary pair is rehearsed with extra variables:
 #   ... SANDBOX_ARGS='sbx-dns-p converge-dns-server.yml --group dns_servers -e infra_vm=infra01 -e dns_server_peers=<secondary IP>'
 #   ... SANDBOX_ARGS='sbx-dns-s converge-dns-server.yml --group dns_servers -e infra_vm=infra02 -e dns_server_peers=<primary IP>'
-# A service address is rehearsed with -e dns_server_service_address_list=<free NAT IP>.
+# A service address is rehearsed with -e dns_server_service_address_list=<free NAT IP>,
+# on one guest or on each guest of a pair, outside the NAT's DHCP range
+# (roles/service_addresses/README.md has what a pair rehearsal showed).
 # DNSSEC signing (the profile's dnssec_policy) is rehearsed with
 # -e dns_server_dnssec_policy=default on both runs.
 #
