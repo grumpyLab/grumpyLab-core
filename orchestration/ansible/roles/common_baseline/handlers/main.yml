@@ -10,3 +10,8 @@
   ansible.builtin.service:
     name: "{{ common_baseline_os.ssh_service }}"
     state: reloaded
+
+- name: Rebuild the boot menu
+  ansible.builtin.command:
+    argv: "{{ common_baseline_os.boot_menu_rebuild }}"
+  changed_when: true

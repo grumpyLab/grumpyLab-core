@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operators  
-**Last updated:** 2026-12-13  
+**Last updated:** 2026-12-20  
 **Status:** Proven 2026-12-13 on a Debian 13 sandbox guest with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
 **Scope:** Getting root on a VM when its SSH or network doesn't work. VMs have no account or password for this
 
@@ -47,9 +47,9 @@ Terraform sees a difference until the disk is back, so run no plan in between. A
 
 ## 3. The console with a changed boot line
 
-**Does not work on VMs as they are built today.** Debian's cloud image sets `GRUB_TIMEOUT=0`: the boot menu starts the system at once and ignores the keyboard. The base image would have to make it wait.
+**Works only on a VM that has had the base since its boot menu waits.** Cloud images start the system at once and ignore the keyboard: Debian's sets `GRUB_TIMEOUT=0`, Ubuntu's hides the menu. The [base](../technical-specification.md#base-configuration) makes the menu of every VM wait 3 seconds. A VM built before that waits only after its next base converge.
 
-With a menu that waits 3 seconds it works, and needs nothing that runs in the VM:
+With the menu waiting it works, and needs nothing that runs in the VM:
 
 1. Open the VM's console in the node's web interface, and restart the VM.
 2. At the menu press `e`. Go down to the line that starts with `linux`, press `End`, and add a space and `rw init=/bin/bash`. Press `Ctrl-x`.
@@ -67,4 +67,4 @@ On one guest, in this order:
 | Disk on another VM | The same guest, now locked out | Disk read and changed |
 | Boot line, menu waits 3 seconds | The same guest, still locked out | Root shell; SSH and the guest agent were enabled again, and worked after the restart |
 
-Not tested: Rocky and Ubuntu, LVM storage, and the `qm` commands themselves. The test used the API calls behind them.
+Not tested: the boot line on Rocky and Ubuntu, LVM storage, and the `qm` commands themselves. The test used the API calls behind them. On Rocky and Ubuntu guests only the base's change was tested: their generated menus wait 3 seconds (Ubuntu also after a failed start), a second converge changes nothing, and they restart normally.

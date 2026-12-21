@@ -22,6 +22,8 @@ common_baseline_family:
     auto_update_packages: [unattended-upgrades]
     auto_update_timers: []
     auto_update_config: {}
+    boot_menu_dropin: true
+    boot_menu_rebuild: [update-grub]
   RedHat:
     package_names:
       software-properties-common: null
@@ -35,6 +37,8 @@ common_baseline_family:
     auto_update_config:
       upgrade_type: security
       apply_updates: "yes"
+    boot_menu_dropin: false
+    boot_menu_rebuild: [grub2-mkconfig, -o, /boot/grub2/grub.cfg]
 # Per release (distribution-major version, for example Debian-13) package
 # renames, applied on top of the family's: Debian dropped
 # software-properties-common in 13 (trixie); Ubuntu still ships it.
@@ -43,5 +47,9 @@ common_baseline_release_package_names:
     software-properties-common: null
   Debian-14:
     software-properties-common: null
+# Seconds the boot menu waits on a VM (tasks/boot-menu.yml); null leaves the
+# image's setting.
+common_baseline_boot_menu_timeout: 3
+common_baseline_boot_menu_dropin: /etc/default/grub.d/99-grumpylab-boot-menu.cfg
 common_baseline_sshguard_whitelist_path: /etc/sshguard/whitelist
 common_baseline_auto_update_config_path: /etc/dnf/automatic.conf
