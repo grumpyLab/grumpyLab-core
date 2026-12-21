@@ -1311,6 +1311,44 @@ class TwoRepositoryTests(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertIsNotNone(agent_guard.decide(command, str(self.checkout)))
 
+    def test_an_own_worktree_value_must_be_plain(self):
+        """grumpyLab-core#278: a quote inside the value, or a glob in it, is asked, even when
+        the folder it would name is an own worktree."""
+        worktrees = self.checkout / ".claude/worktrees"
+        (worktrees / "branch").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for command in (f"GRUMPYLAB_CONFIG_DIR={worktrees}/'branch' make config-check",
+                            f'GRUMPYLAB_CONFIG_DIR={worktrees}/"branch" scripts/toolbox make check',
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/* make config-check",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/bra?ch scripts/toolbox make check-fast",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/[b]ranch make yaml-lint",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/'branch' scripts/toolbox make sandbox-list",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/* scripts/toolbox make sandbox-list"):
+                with self.subTest(command=command):
+                    # Asked: by config-redirect, or by a more specific rule that comes first.
+                    self.assertIsNotNone(agent_guard.decide(command, str(self.checkout)))
+            # The plain path, and the whole value in one pair of quotes, still pass.
+            for command in (f"GRUMPYLAB_CONFIG_DIR={worktrees}/branch make config-check",
+                            f"GRUMPYLAB_CONFIG_DIR='{worktrees}/branch' make config-check"):
+                with self.subTest(command=command):
+                    self.assertIsNone(agent_guard.decide(command, str(self.checkout)))
+
+    def test_a_make_argument_refusal_names_the_variable_first_form(self):
+        """grumpyLab-core#278: only the environment variable reaches the toolbox."""
+        tree = self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for target in ("config-check", "yaml-lint", "sandbox-list"):
+                with self.subTest(target=target):
+                    decision = agent_guard.decide(f"scripts/toolbox make {target} GRUMPYLAB_CONFIG_DIR={tree}",
+                                                  str(self.checkout))
+                    # config-redirect, or for a Tier 2 target the more specific make-tier2-extra first.
+                    self.assertIn(decision.rule_id, ("config-redirect", "make-tier2-extra"))
+                    self.assertIn("GRUMPYLAB_CONFIG_DIR=<own worktree> scripts/toolbox make <target>", decision.detail)
+            # The variable-first form is not given the hint.
+            decision = agent_guard.decide(f"GRUMPYLAB_CONFIG_DIR={self.folder}/other make check", str(self.checkout))
+            self.assertNotIn("put the variable first", decision.detail)
+
     def test_linters_and_sandbox_work_on_an_own_worktree_are_not_asked(self):
         """grumpyLab-core#195: check-fast and the linters, and the operator's decision for
         Tier 2 sandbox targets: one alone, at most SANDBOX_ARGS, the path unquoted."""

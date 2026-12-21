@@ -1613,7 +1613,8 @@ def _question_tier2_make(options, targets, values):
               (name in MAKE_TIER2_VALUES and re.fullmatch(MAKE_TIER2_VALUES[name], values[name])) and not
               (name == "PYTHON" and re.fullmatch(r"python3?|(\S*/)?\.venv/bin/python3?", values[name]))]
     if extra:
-        _ask("make-tier2-extra", f"make {targets[0]} together with {extra[0]}")
+        hint = _make_argument_hint(_run.text) if extra[0] == "GRUMPYLAB_CONFIG_DIR" else ""
+        _ask("make-tier2-extra", f"make {targets[0]} together with {extra[0]}{hint}")
     elif _redirected() and not _own_config_sandbox(_run.text):
         _ask("make-tier2-extra", f"make {targets[0]} with {_redirected().group(1)} set")
     for name, value in values.items():
@@ -2209,6 +2210,37 @@ def _own_worktree(value, checkouts):
     return any(parent == os.path.join(checkout, ".claude", "worktrees") for checkout in checkouts)
 
 
+def _plain_own_worktree(raw, checkouts):
+    """True when the value as written names an own worktree plainly (grumpyLab-core#278).
+
+    The value may be wrapped in one pair of quotes, and nothing else: a quote inside
+    it, a glob, a variable or any other character the shell would change makes it
+    not plain. It must also be a folder that exists."""
+    value = raw
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        value = raw[1:-1]
+    return (OFFLINE_CHECK_PLAIN_PATH.fullmatch(value) is not None and os.path.isdir(value)
+            and _own_worktree(value, checkouts))
+
+
+def _make_argument_hint(command):
+    """The variable-first form, when GRUMPYLAB_CONFIG_DIR is given as a make argument.
+
+    Only the environment variable reaches the toolbox, so `make <target> GRUMPYLAB_CONFIG_DIR=…`
+    would not work there anyway (grumpyLab-core#278)."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ""
+    if "make" not in words:
+        return ""
+    after = words[words.index("make") + 1:]
+    if not any(word.startswith("GRUMPYLAB_CONFIG_DIR=") for word in after):
+        return ""
+    return ("; to check your own config worktree, put the variable first: "
+            "GRUMPYLAB_CONFIG_DIR=<own worktree> scripts/toolbox make <target>")
+
+
 def _own_tree(path, checkouts):
     """True for an own checkout or a worktree directly under one, read from the command's directory.
 
@@ -2254,7 +2286,8 @@ def _offline_check(command, checkouts=()):
         return False
     if not words or not words[0].startswith("GRUMPYLAB_CONFIG_DIR="):
         return False
-    plain_value = re.search(r"(?<![\w$])GRUMPYLAB_CONFIG_DIR=(?![\"'])", command) is not None
+    given = [value for name, value in REDIRECTING_VARIABLES.findall(command) if name == "GRUMPYLAB_CONFIG_DIR"]
+    plain_value = len(given) == 1 and not any(quote in given[0] for quote in "\"'")
     words = words[1:]
     toolbox = words[0] if words else ""
     if toolbox in ("scripts/toolbox", "./scripts/toolbox"):
@@ -2292,18 +2325,18 @@ def _own_config_sandbox(command):
     if {match.group(1) for match in REDIRECTING_ENVIRONMENT.finditer(command)} != {"GRUMPYLAB_CONFIG_DIR"}:
         return False
     values = [value for name, value in REDIRECTING_VARIABLES.findall(command)]
-    return (len(values) == 1 and _own_worktree(values[0], checkouts)
+    return (len(values) == 1 and _plain_own_worktree(values[0], checkouts)
             and _offline_check(command, checkouts))
 
 
 def _redirection(command):
     """A variable set to point the tools elsewhere than the session's own checkouts, or None."""
     checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
-    for name, value in REDIRECTING_VARIABLES.findall(command or ""):
-        value = value.strip("\"'")
+    for name, raw in REDIRECTING_VARIABLES.findall(command or ""):
+        value = raw.strip("\"'")
         if os.path.realpath(value) in checkouts:
             continue
-        if name == "GRUMPYLAB_CONFIG_DIR" and _own_worktree(value, checkouts) and _offline_check(command, checkouts):
+        if name == "GRUMPYLAB_CONFIG_DIR" and _plain_own_worktree(raw, checkouts) and _offline_check(command, checkouts):
             continue
         return f"{name}={value}"
     return None
@@ -2316,7 +2349,8 @@ def decide(command, cwd=None):
         decision = _inspect_text(command)
         redirected = _redirection(command)
         if redirected:  # asked last: a more specific question comes first
-            _ask("config-redirect", f"{redirected} points the tools at another configuration, host keys or secrets")
+            _ask("config-redirect", f"{redirected} points the tools at another configuration, host keys or secrets"
+                                    f"{_make_argument_hint(command)}")
         return decision or next(iter(_run.questions), None)
     except Exception:
         return _deny("parse", "could not parse the command; simplify it or run it yourself")
