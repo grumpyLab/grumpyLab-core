@@ -99,7 +99,9 @@ The platform **MUST NOT**:
 
 - Every VM and container **MUST** be rebuildable by automation from the repositories and the configuration, with no hand step between the start of the build and a host that serves. This covers the platform's own VMs, the agent hosts and the sandbox host and its guests.
 - Every secret it needs **MUST** come from the secrets manager or `.env`, by the [secrets convention](./access-specification.md#secrets-manager-integration), and be written by the converge or the deployment. A secret **MUST NOT** be placed on a host by hand, and a host **MUST NOT** be the only copy of a secret that the next build needs.
-- A secret that the host makes itself and that only it uses (an SSH host key, a TLS private key, a DNSSEC signing key) is made again by the rebuild. Where something outside depends on it, the [technical specification](./technical-specification.md) says how the rebuild replaces it.
+- A secret that the host makes itself and that only it uses (an SSH host key, a TLS private key, a DNSSEC signing key) is made again by the rebuild.
+- An approved rebuild **MUST NOT** need a hand step to re-pin or re-trust what the host made again: its SSH host keys in the pinned `known_hosts`, any TLS pin, and the DNSSEC DS records at the parent. The rebuild's own automation **MUST** update that trust, or the trust **MUST** rest on something that survives the rebuild, such as a CA that signs host keys. Which mechanism is open ([grumpyLab-core#253](https://github.com/grumpyLab/grumpyLab-core/issues/253)).
+  - **Not yet:** today, re-pinning is a manual Make step after the rebuild. `make pve-host-key HOST_KEY_ARGS='<vm> --write'` for a Proxmox VM, and `make sandbox-host-key` for the sandbox host, read the new key over the guest agent, and the operator commits it to the pinned `known_hosts` ([host keys](./access-specification.md#agent-jump-hosts)). Sandbox guests and template build VMs are already pinned by their tooling. A DS record isn't published yet ([DNSSEC](./technical-specification.md#private-dns-servers)), so there is none to replace.
 
 Outside the rule, each with its handling:
 
