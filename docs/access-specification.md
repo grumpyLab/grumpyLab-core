@@ -51,7 +51,8 @@ Ansible's login has one name on every host (`deploy` in the example lab; the inv
 - each place that runs Ansible **MUST** have its own key for Ansible's login, so that one can be revoked without the others. Rundeck's key differs from the operator workstation's. How the keys are made, stored and installed changes how a secret is sourced, so it needs [its own decision](#secrets-manager-integration) first (unchecked)
 - people **MUST** sign in to Rundeck with their own LDAP account. Rundeck has one local emergency account, for when LDAP is down
 - Proxmox, OPNsense and other services with an API **MUST** get their own scoped tokens; Ansible's login is not used for them
-- the Rundeck host (`automation01`) **MUST** be protected like the directory servers, and **MUST NOT** be the general-purpose Podman VM
+- the automation hosts (`automation01` and `automation02`), which run Rundeck and Ansible's scheduled runs, **MUST** be protected like the directory servers, and **MUST NOT** be the general-purpose Podman VM. Two of them give redundancy, as for the directory servers. They are not needed at bootstrap: until they are up, the toolbox runs Ansible ([bootstrap order](./bootstrap-order.md#services))
+- an automation host's key for Ansible's login **MUST** be made on that host and **MUST NOT** leave it, nor be stored in the secrets manager; a rebuilt host makes a new one. Hosts **MUST** accept it only from that host's address (`from=` in `authorized_keys`), and its public key reaches the configuration through a pull request (unchecked)
 
 ### The directory (LDAP)
 

@@ -3,7 +3,7 @@
 **Kind:** specification (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/bootstrap-order.md`  
-**Last updated:** 2026-12-20
+**Last updated:** 2026-12-21
 **Audience:** Operators, maintainers, agents  
 **Scope:** Platform dependency layers and the ordered paths through them: build from scratch, failure recovery, and AI-PDLC enablement
 
@@ -107,10 +107,11 @@ Step 11 can run at any time after step 3. Step 14 can run in parallel with step 
 |---|---|---|---|---|---|
 | 17 | L5 | Provision the DNS resolver VMs with Terraform and converge them; then LDAP ([DNS runbook](./runbooks/converge-dns-server.md), [identity runbook](./runbooks/converge-identity-server.md)) | 7, 8, 9; 10 for its check | 3 | Resolution from each segment; LDAP bind; [agent login](#agent-login-check) |
 | 18 | L6 | Converge every host with Ansible | 17 | 3 | A converge re-run reports no changes; [agent login](#agent-login-check) |
-| 19 | L7 | Stand up observability | 18 | 3 | Metrics, logs, and alerts visible |
-| 20 | L8 | Deliver containers and Kubernetes workloads; bootstrap Argo CD; certificates | 18 | 3 | Service health; Argo CD sync healthy |
-| 21 | L8 | Optional: a package cache, then point every Debian and Rocky host and the template builds at it ([grumpyLab-core#57](https://github.com/grumpyLab/grumpyLab-core/issues/57)). Every step before it works without it | 20 | 3 | A host and a template build install a package through it |
-| 22 | L9 | Add Rundeck day-2 jobs | 18, 19 | 3 | Jobs run on schedule |
+| 19 | L6 | **Automation hosts** (`automation01`, `automation02`), placed like the directory servers: provision with Terraform and converge them. Each makes its own key for Ansible's login, which hosts accept only from its address ([specification](./access-specification.md#ansibles-login-and-rundeck)). Until they are up, the toolbox runs Ansible; no earlier step needs them | 7, 8, 9, 17, 18 | 3 | A check-mode play from each one passes with its own key; the key is refused from any other address |
+| 20 | L7 | Stand up observability | 18 | 3 | Metrics, logs, and alerts visible |
+| 21 | L8 | Deliver containers and Kubernetes workloads; bootstrap Argo CD; certificates | 18, 19 | 3 | Service health; Argo CD sync healthy |
+| 22 | L8 | Optional: a package cache, then point every Debian and Rocky host and the template builds at it ([grumpyLab-core#57](https://github.com/grumpyLab/grumpyLab-core/issues/57)). Every step before it works without it | 21 | 3 | A host and a template build install a package through it |
+| 23 | L9 | Add Rundeck day-2 jobs | 18, 19, 20 | 3 | Jobs run on schedule |
 
 <a id="agent-login-check"></a>
 **Every build ends with the agent login check.** The converge creates `agent-ro` and `agent-rw` on every host ([`agent_accounts`](../orchestration/ansible/roles/agent_accounts/README.md)); this shows that they work, through a jump host and with a pinned host key. It needs no admin login and changes nothing. It must print `PASS`, with the system logs readable:
