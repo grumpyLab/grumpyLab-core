@@ -4,9 +4,23 @@ set -euo pipefail
 if [[ "${1:-}" != "--operator-env-loaded" ]]; then
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   # It declares its own secrets, whoever calls it: what the providers in
-  # services/dns/config.yaml read. The Cloudflare token is fetched when missing,
-  # as for the dns-* targets; the internal key only passes from .env (PREFIX*).
-  export GRUMPYLAB_SECRETS="CLOUDFLARE_TOKEN INTERNAL_DNS_KEY_SECRET*"
+  # services/dns/config.yaml read, each fetched when missing. The internal key
+  # only where that file reads it: another installation may not have one.
+  export GRUMPYLAB_SECRETS="CLOUDFLARE_TOKEN"
+  case "${1:-plan}" in
+    validate | plan | sync | apply | doit | force)
+      if [[ -n "${2:-}" && "$2" != -* ]]; then
+        declared_config="$2"
+      else
+        lookup=live-config-dir
+        [[ "${1:-plan}" == "validate" ]] && lookup=config-dir
+        declared_config="$(python3 "$script_dir/checkout_paths.py" "$lookup")/services/dns/config.yaml"
+      fi
+      if grep -qE '^[^#]*env/INTERNAL_DNS_KEY_SECRET([^A-Z0-9_]|$)' "$declared_config"; then
+        GRUMPYLAB_SECRETS+=" INTERNAL_DNS_KEY_SECRET"
+      fi
+      ;;
+  esac
   unset GRUMPYLAB_ENV_ALL
   exec python3 "$script_dir/operator_env.py" /bin/bash "$script_dir/octodns" --operator-env-loaded "$@"
 fi
