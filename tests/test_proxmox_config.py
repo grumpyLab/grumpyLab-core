@@ -193,6 +193,24 @@ class InvalidConfigTests(unittest.TestCase):
         self.assertIn("vmid_block must be 9N00-9N99", errors)
         self.assertIn("test_vmid_block must mirror vmid_block", errors)
 
+    def test_a_building_target_needs_a_login(self):
+        self.mutate("placement", lambda d: d["targets"]["node01"].pop("login_user"))
+        self.assertIn("target node01: login_user must be a Linux login name", self.errors())
+
+    def test_the_login_differs_from_the_images_own_user(self):
+        # The template test checks that the image's own user is gone.
+        self.mutate("placement", lambda d: d["targets"]["node01"].update(login_user="debian"))
+        self.assertIn("login_user debian is the default user of image debian-13", self.errors())
+
+    def test_the_sandbox_templates_log_in_as_the_guests_login(self):
+        self.mutate("placement", lambda d: d["targets"]["sandbox"].update(login_user="deploy"))
+        self.assertIn("login_user deploy must be agent-sandbox.yaml inner.guest.user (agent)", self.errors())
+
+    def test_a_replicated_target_has_no_login_of_its_own(self):
+        self.mutate("placement", lambda d: d["targets"]["node02"].update(login_user="deploy"))
+        self.assertIn("a replicated target carries source instead of build settings; remove login_user",
+                      self.errors())
+
     def test_sandbox_host_vmid_follows_its_address(self):
         self.mutate("sandbox", lambda d: d["outer"].update(vmid=2900))
         self.assertIn("outer.vmid must be 1070", self.errors())

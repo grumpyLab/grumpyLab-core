@@ -245,6 +245,10 @@ class NamingTests(unittest.TestCase):
         self.assertIsNone(ci.lifecycle_of(parsed | {"current"}))
         with self.assertRaises(ValueError):
             ci.template_tags(image, "1", D256, built, "golden")
+        # A template with its login baked in says so; older ones have no such tag.
+        baked = ci.parse_tags(ci.tags_value(ci.template_tags(image, "1", D256, built, "candidate", login="deploy")))
+        self.assertEqual(ci.tag_value(baked, "login"), "deploy")
+        self.assertIsNone(ci.tag_value(parsed, "login"))
 
     def test_allocation(self):
         self.assertEqual(ci.allocate_vmid(range(9100, 9103), {9100, 9101}), 9102)

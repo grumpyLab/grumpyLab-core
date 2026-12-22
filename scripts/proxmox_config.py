@@ -43,7 +43,9 @@ PATHS = {
 }
 
 # Build settings a replicated target does not carry: it restores, never builds.
-BUILD_ONLY_KEYS = ("image_cache_storage", "snippets_storage", "build_network", "ssh_jumps", "api_via")
+BUILD_ONLY_KEYS = ("image_cache_storage", "snippets_storage", "build_network", "ssh_jumps", "api_via", "login_user")
+# A Linux login name, for login_user.
+LOGIN_NAME = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
 IMAGE_ID = re.compile(r"^[a-z][a-z0-9.-]*[a-z0-9]$")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -132,6 +134,10 @@ class Target:
     # both nodes mount that carries the dump. None on a building target.
     source: str | None = None
     transfer_storage: str | None = None
+    # The login every template of a building target carries as cloud-init's
+    # default user (/etc/cloud/cloud.cfg.d), so its VMs need no ciuser. None
+    # on a replicated target, whose templates carry their source's.
+    login_user: str | None = None
 
     @property
     def replica(self) -> bool:
@@ -314,6 +320,7 @@ class Config:
             pending=pending,
             source=source,
             transfer_storage=raw.get("transfer_storage"),
+            login_user=None if source is not None else raw.get("login_user"),
         )
 
     # Validation --------------------------------------------------------------
@@ -350,6 +357,8 @@ class Config:
                 errors.append(f"target {name}: invalid secret_env {target.identity.secret_env}")
             if target.replica:
                 errors.extend(self._validate_replica(target, targets))
+            else:
+                errors.extend(self._validate_login(target, images))
             if target.kind == "hypervisor":
                 outer_blocks.append((name, target.vmid_block))
                 outer_blocks.append((f"{name} test", target.test_vmid_block))
@@ -363,6 +372,23 @@ class Config:
         errors.extend(sandbox_errors)
         pending.extend(sandbox_pending)
         return errors, sorted(set(pending))
+
+    def _validate_login(self, target: Target, images: dict[str, dict]) -> list[str]:
+        where = f"target {target.name}"
+        login = target.login_user
+        if not login or not LOGIN_NAME.match(login):
+            return [f"{where}: login_user must be a Linux login name (the templates' cloud-init default user)"]
+        errors = []
+        # The test of a template checks that the image's own user is gone, so
+        # the login must differ from it.
+        for image_id in target.images:
+            if (images.get(image_id, {}).get("guest") or {}).get("default_user") == login:
+                errors.append(f"{where}: login_user {login} is the default user of image {image_id}")
+        if target.kind == "sandbox":
+            guest_user = ((self.sandbox.get("inner") or {}).get("guest") or {}).get("user")
+            if login != guest_user:
+                errors.append(f"{where}: login_user {login} must be agent-sandbox.yaml inner.guest.user ({guest_user})")
+        return errors
 
     @staticmethod
     def _validate_replica(target: Target, targets: dict[str, Target]) -> list[str]:

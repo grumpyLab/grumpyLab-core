@@ -286,7 +286,7 @@ def template_name(image_id: str, built: dt.date, digest: str) -> str:
 
 
 def template_tags(image: dict, version: str, digest: str, built: dt.date, lifecycle: str,
-                  base_vmid: int | None = None) -> list[str]:
+                  base_vmid: int | None = None, login: str | None = None) -> list[str]:
     if lifecycle not in LIFECYCLE:
         raise ValueError(f"unknown lifecycle {lifecycle}")
     tags = {
@@ -302,6 +302,10 @@ def template_tags(image: dict, version: str, digest: str, built: dt.date, lifecy
         # Derived templates record the base template they were built from, so
         # promotion can move a derived template only together with its base.
         tags.add(f"base-{base_vmid}")
+    if login:
+        # The login baked in as cloud-init's default user: clones need no
+        # ciuser. Templates built before it have no such tag.
+        tags.add(tag_safe(f"login-{login}"))
     return sorted(tags)
 
 

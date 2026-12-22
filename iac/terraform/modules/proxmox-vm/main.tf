@@ -8,11 +8,16 @@ terraform {
 }
 
 # Templates are found by tags (docs/technical-specification.md#cloud-template-lifecycle):
-# the one `current` template of the catalog image on this node.
+# the one `current` template of the catalog image on this node. With
+# cloud_init_login_from_template, it must also carry login-<cloud_init_user>:
+# a template without it would give the keys to the image's own user.
 data "proxmox_virtual_environment_vms" "template" {
   count     = var.template_vm_id == null ? 1 : 0
   node_name = var.node_name
-  tags      = ["template", "current", "img-${lower(replace(var.template_image, "/[^a-zA-Z0-9_.+-]+/", "-"))}"]
+  tags = concat(
+    ["template", "current", "img-${lower(replace(var.template_image, "/[^a-zA-Z0-9_.+-]+/", "-"))}"],
+    var.cloud_init_login_from_template ? ["login-${lower(var.cloud_init_user)}"] : [],
+  )
 
   filter {
     name   = "template"
@@ -94,8 +99,10 @@ resource "proxmox_virtual_environment_vm" "vm" {
       }
     }
 
+    # From a template with the login baked in, only the keys: they go to
+    # cloud-init's default user, which is that login.
     user_account {
-      username = var.cloud_init_user
+      username = var.cloud_init_login_from_template ? null : var.cloud_init_user
       keys     = [var.ssh_public_key]
     }
 
@@ -112,6 +119,11 @@ resource "proxmox_virtual_environment_vm" "vm" {
   serial_device {}
 
   lifecycle {
+    # An explicit template_vm_id skips the tag lookup, so its login can't be checked.
+    precondition {
+      condition     = !var.cloud_init_login_from_template || (var.template_vm_id == null && local.template_vm_id != null)
+      error_message = "cloud_init_login_from_template needs the image's current template tagged login-${var.cloud_init_user} (core#176) and no template_vm_id; refresh the templates or leave it false."
+    }
     # The clone source matters only at creation. Promoting a new `current`
     # template must not replace running VMs; rebuild from a new template with
     # an explicit `terraform apply -replace`.
