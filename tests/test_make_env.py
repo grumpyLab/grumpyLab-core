@@ -375,19 +375,20 @@ class AutomationKeyTests(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
         from operator_env import recipe_environment
 
-        def variable(file_values, caller=None):
+        def variable(file_values, caller=None, command=()):
             return recipe_environment(caller or {}, {"GRUMPYLAB_KEY_DIR": str(self.key.parent), **file_values},
-                                      self.root, add_secrets=lambda *_: None).get("TF_VAR_ssh_public_key")
+                                      self.root, add_secrets=lambda *_: None, command=command).get("TF_VAR_ssh_public_key")
 
         self.assertIsNone(variable({}))
         self.key.with_suffix(".pub").write_text("ssh-ed25519 AAAA file\n")
         self.assertEqual(variable({}), "ssh-ed25519 AAAA file")
-        # Every recipe comes through here, make help too: a bad file is a warning.
+        # Every recipe line comes through here, make help's hundred too: only the command that needs it warns.
         for bad in (b"\xff\xfe\x00", b"not a key"):
             self.key.with_suffix(".pub").write_bytes(bad)
-            with contextlib.redirect_stderr(io.StringIO()) as warned:
-                self.assertIsNone(variable({}))
-            self.assertIn("is not a readable public key", warned.getvalue())
+            for command, warnings in ((["-c", "echo help"], 0), (["-c", "python3 scripts/private-tf plan"], 1)):
+                with contextlib.redirect_stderr(io.StringIO()) as warned:
+                    self.assertIsNone(variable({}, command=command))
+                self.assertEqual(warned.getvalue().count("is not a readable public key"), warnings)
         self.assertEqual(variable({"ANSIBLE_PUBLIC_KEY": "ssh-ed25519 AAAA env"}), "ssh-ed25519 AAAA env")
         self.assertEqual(variable({"TF_VAR_ssh_public_key": "ssh-ed25519 AAAA set"}), "ssh-ed25519 AAAA set")
         self.assertEqual(variable({}, {"TF_VAR_ssh_public_key": "ssh-ed25519 AAAA caller"}), "ssh-ed25519 AAAA caller")

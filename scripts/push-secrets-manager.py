@@ -21,10 +21,12 @@ import sys
 from uuid import UUID
 
 from checkout_paths import require_live, tree
+import login_key
 from operator_env import read_env
 from secrets_manager_catalog import (
     PROJECT_SETTINGS,
     catalog_projects,
+    every_copy,
     find_secrets,
     present,
     project_ids,
@@ -70,6 +72,23 @@ def value_problem(key: str, value: str) -> str | None:
     if key in SCOPED_TOKENS and GLOBAL_API_KEY.fullmatch(value):
         return "looks like a global API key (37 hex digits); give a scoped API token"
     return None
+
+
+OTHER_KEY = 3  # the exit status of --login-key when another key is stored
+
+
+def another_login_key(client, projects: dict[str, UUID], ours: str) -> list[str]:
+    """Where this token sees a login key other than ours (its public key). It may see more than the read token."""
+    others = []
+    for name, copies in every_copy(client, projects, [login_key.PRIVATE, login_key.PUBLIC]).items():
+        for where, value in copies:
+            try:
+                same = login_key.body(name, value) == ours
+            except ValueError:
+                same = False
+            if not same:
+                others.append(f"{name} in {where}")
+    return others
 
 
 def push(client, projects: dict[str, UUID], catalog: dict[str, str], values: dict[str, str], force: bool) -> int:
@@ -130,6 +149,8 @@ def main() -> int:
     parser.add_argument("--only", action="append", default=[], metavar="KEY")
     parser.add_argument("--prompt", metavar="KEY",
                         help="push only KEY, typed in at a hidden prompt, over any stored value")
+    parser.add_argument("--login-key", action="store_true",
+                        help="for env-set ansible-key: push nothing, and exit with 3, when another login key is stored")
     args = parser.parse_args()
     if args.prompt and args.only:
         parser.error("--prompt pushes one key; leave out --only")
@@ -173,6 +194,11 @@ def main() -> int:
             )
         )
         require_success(client.auth().login_access_token(token))
+        if args.login_key:
+            others = another_login_key(client, projects, login_key.private_body(os.environ.get(login_key.PRIVATE, "")))
+            if others:
+                print(f"Error: another key is stored: {', '.join(others)}; nothing was pushed", file=sys.stderr)
+                return OTHER_KEY
         return push(client, projects, catalog, values, args.force)
     except (OSError, ValueError, ImportError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

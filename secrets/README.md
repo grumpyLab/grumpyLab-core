@@ -291,8 +291,11 @@ scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
 
 It asks for the Bitwarden write token at a hidden prompt. It first looks for
 either half of a key in the key folder, the environment, `.env` and every
-project that the read token can see, and never replaces one. A key in a project
-that the read token can't see goes unnoticed, so give it a token that sees all.
+project that the read token can see, and never replaces one. When it finds none,
+it says where it looked and asks for the word `new`. A key in a project that the
+read token can't see doesn't show there. Before anything is stored, the write
+token looks as well, and when it sees another key, the new one is removed. Until
+it is stored, a new key waits as `ansible-automation.key.new`, which nothing uses.
 
 With a key that exists already, run `make ansible-keys-prepare` first, which
 writes its files, and then the command above: it only stores what isn't stored

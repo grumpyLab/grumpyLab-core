@@ -17,6 +17,7 @@ from secrets_manager_catalog import (
     PROJECT_SETTINGS,
     ProjectUnreadable,
     catalog_projects,
+    every_copy,
     find_secrets,
     present,
     project_ids,
@@ -27,7 +28,6 @@ from secrets_manager_catalog import (
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = tree() / "metadata/config/shared/secrets-manager-catalog.yaml"
 valid = present
-UNNAMED = "a project that BWS_PROJECT_ID and BWS_PROJECT_ID_AGENTS don't name"
 
 
 def retrieve(catalog: dict[str, str], token: str, projects: dict[str, UUID]) -> dict[str, str]:
@@ -125,20 +125,12 @@ def everywhere(keys: list[str], token: str, projects: dict[str, UUID]) -> dict[s
 
     from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
 
-    names = {project_id: name for name, project_id in projects.items()}
     try:
         client = BitwardenClient(client_settings_from_dict({
             "apiUrl": "https://api.bitwarden.com", "deviceType": DeviceType.SDK,
             "identityUrl": "https://identity.bitwarden.com", "userAgent": "grumpyLab"}))
         require_success(client.auth().login_access_token(token))
-        organization, _ = find_secrets(client, projects)
-        copies: dict[str, list[tuple[str, str]]] = {key: [] for key in keys}
-        for item in require_success(client.secrets().list(str(organization))).data:
-            if item.key in copies:
-                where = [names[project] for project in item.project_ids if project in names]
-                copies[item.key].append((" and ".join(where) or UNNAMED,
-                                         require_success(client.secrets().get(str(item.id))).value))
-        return copies
+        return every_copy(client, projects, keys)
     except ProjectUnreadable:
         raise
     except Exception:
