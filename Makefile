@@ -410,6 +410,7 @@ ansible-keys-prepare:
 	fi; \
 	mkdir -p "$$resolved_key_dir"; \
 	chmod 700 "$$resolved_key_dir"; \
+	umask 077; \
 	private_key_file="$${ANSIBLE_PRIVATE_KEY_FILE}"; \
 	if [[ "$$private_key_file" != /* ]]; then private_key_file="$(WORKDIR)/$$private_key_file"; fi; \
 	public_key_file="$${ANSIBLE_PUBLIC_KEY_FILE}"; \

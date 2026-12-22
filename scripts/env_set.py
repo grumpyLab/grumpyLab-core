@@ -45,11 +45,13 @@ agent-keys  Renew the agents' SSH keys.
             repository does not list, because no host would accept it. `back`
             undoes the switch. All three are safe to re-run.
 ansible-key Make the key pair for Ansible's login (ed25519) when none exists yet,
-            in the key folder, and push it to Secrets Manager. It never replaces
-            a key: one in the key folder is kept, and pushed when it isn't
-            stored yet; one in .env or Secrets Manager is only named. When it
-            can't tell (Secrets Manager doesn't answer, or only a public half
-            is left), it makes nothing. .env is not changed. A re-run after a
+            in the key folder, and push it to Secrets Manager. It first looks
+            for either half in the key folder, the environment, .env and every
+            Secrets Manager project that the token can read. A key it finds is
+            never replaced: one in the key folder is kept, and pushed when none
+            is stored; one elsewhere is only named. When two keys differ, when
+            only a public half is left, or when Secrets Manager doesn't answer,
+            it makes and pushes nothing. .env is not changed. A re-run after a
             failed push is safe.
 read-token  Store a new operations-read token as BWS_ACCESS_TOKEN. It is typed
             in at a hidden prompt and first used to fetch every catalog key
@@ -83,7 +85,7 @@ import time
 from typing import Callable
 
 from checkout_paths import require_live, secrets_dir, tree
-from operator_env import NAME, present, read_env
+from operator_env import NAME, present, read_env, recipe_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = tree() / "metadata/config/shared/secrets-manager-catalog.yaml"
@@ -565,12 +567,12 @@ def cmd_agent_keys(ctx: Context) -> int:
     return 1 if code else 0
 
 
-def stored_in(key: str, settings: dict[str, str]) -> list[str]:
-    """The Secrets Manager projects that hold a key. Raises when that can't be told."""
+def stored_copies(keys: list[str], settings: dict[str, str]) -> dict[str, list[tuple[str, str]]]:
+    """Every copy of each key in Secrets Manager: (where, value). Raises when that can't be told."""
     from secrets_manager_catalog import project_ids
     from secrets_runtime import _helper
 
-    return _helper().holders([key], settings.get("BWS_ACCESS_TOKEN", "").strip(), project_ids(settings, environ={}))[key]
+    return _helper().everywhere(keys, settings.get("BWS_ACCESS_TOKEN", "").strip(), project_ids(settings, environ={}))
 
 
 def ssh_keygen(*args: str) -> str:
@@ -580,71 +582,120 @@ def ssh_keygen(*args: str) -> str:
     return run.stdout
 
 
+def private_text(encoded: str) -> str:
+    """A stored private key without its line breaks, to compare: they differ by how it was stored."""
+    try:
+        return "".join(base64.b64decode(encoded, validate=False).decode().split())
+    except ValueError:
+        return "(not a key)"
+
+
+def public_body(line: str) -> str:
+    return " ".join(line.split()[:2])
+
+
+def public_file_text(path: Path) -> str:
+    try:
+        return path.read_text().strip() if path.exists() else ""
+    except (OSError, ValueError):
+        raise EnvSetError(f"{path.name}: not a readable public key; nothing was made or pushed") from None
+
+
+def make_key(key: Path) -> None:
+    """An ed25519 pair's private half at `key`, complete from the start and never over another file."""
+    key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".ansible-key.", dir=key.parent))
+    try:
+        ssh_keygen("-q", "-t", "ed25519", "-N", "", "-C", "ansible@grumpylab", "-f", str(work / "key"))
+        os.link(work / "key", key)  # unlike a rename, never replaces a file
+    except FileExistsError:
+        raise EnvSetError(f"{key.name}: another run has just made it; run this again") from None
+    finally:
+        shutil.rmtree(work)
+
+
 def cmd_ansible_key(ctx: Context) -> int:
-    args, environ = ctx.args, ctx.environ if ctx.environ is not None else os.environ
+    """First every trace of a key, wherever make or Ansible could find one; then the decision; then the work."""
+    args, environ = ctx.args, dict(ctx.environ if ctx.environ is not None else os.environ)
     require_live()  # an example configuration has no hosts that this key could open
     catalog = catalog_keys(args.catalog)
     if ANSIBLE_PRIVATE not in catalog:
         raise EnvSetError(f"not a Secrets Manager catalog key: {ANSIBLE_PRIVATE}; nothing was made")
-    key = Path(environ.get("ANSIBLE_PRIVATE_KEY_FILE") or args.key_dir / ANSIBLE_KEY)
-    public = Path(environ.get("ANSIBLE_PUBLIC_KEY_FILE") or key.with_suffix(".pub"))
 
-    if key.exists():
-        ctx.out(f"{key.name}: exists, kept")
-    else:
-        if present(ctx.env.values.get(ANSIBLE_PRIVATE, "")):
-            ctx.out(f"{ANSIBLE_PRIVATE}: there is a key in .env; nothing made. make ansible-keys-prepare writes its file.")
-            return 0
-        settings = {**ctx.env.values, **{name: environ[name] for name in BWS_KEYS if present(environ.get(name, ""))}}
-        try:
-            projects = stored_in(ANSIBLE_PRIVATE, settings)
-        except (ValueError, RuntimeError, ImportError, OSError) as exc:
-            raise EnvSetError(f"can't tell whether a key is stored already ({exc}); nothing was made") from None
-        if projects:
-            ctx.out(f"{ANSIBLE_PRIVATE}: there is a key in Secrets Manager ({', '.join(projects)}); nothing made. "
-                    "make ansible-keys-prepare writes its file.")
+    # The files as make's recipes find them, also when scripts/env-set is started directly.
+    if args.key_dir:
+        environ["GRUMPYLAB_KEY_DIR"] = str(args.key_dir)
+    recipe = recipe_environment(environ, ctx.env.values, ROOT, add_secrets=lambda *_: None)
+    key, public = (ROOT / recipe[name] for name in ("ANSIBLE_PRIVATE_KEY_FILE", "ANSIBLE_PUBLIC_KEY_FILE"))
+
+    # The caller's environment wins over .env, as in a recipe, but both are looked at.
+    def given(name: str) -> list[tuple[str, str]]:
+        found = (("the environment", environ.get(name, "")), (".env", ctx.env.values.get(name, "")))
+        return [(f"{name} in {where}", value) for where, value in found if present(value)]
+
+    settings = {**ctx.env.values, **{name: environ[name] for name in BWS_KEYS if present(environ.get(name, ""))}}
+    try:
+        stored = stored_copies([ANSIBLE_PRIVATE, ANSIBLE_PUBLIC], settings)
+    except (ValueError, RuntimeError, ImportError, OSError) as exc:
+        raise EnvSetError(f"can't tell whether a key is stored already ({exc}); nothing was made or pushed") from None
+
+    def in_secrets_manager(name: str) -> list[tuple[str, str]]:
+        return [(f"{name} in Secrets Manager ({where})", value) for where, value in stored[name]]
+
+    privates = given(ANSIBLE_PRIVATE) + in_secrets_manager(ANSIBLE_PRIVATE)
+    publics = given(ANSIBLE_PUBLIC) + given("TF_VAR_ssh_public_key") + in_secrets_manager(ANSIBLE_PUBLIC)
+    public_text = public_file_text(public)
+    if public_text:
+        publics.append((public.name, public_text))
+
+    if not key.exists():
+        if privates:
+            ctx.out(f"There is a key already: {', '.join(where for where, _ in privates)}. Nothing made.")
+            ctx.out("make ansible-keys-prepare writes its files. Then run this again: it stores what isn't stored yet.")
             return 0
         # A public half alone means that there was a key, and hosts may still accept it.
-        left = [name for name in (ANSIBLE_PUBLIC, "TF_VAR_ssh_public_key") if present(ctx.env.values.get(name, ""))]
-        left += [public.name] if public.exists() else []
-        if left:
-            raise EnvSetError(f"only a public half is left ({', '.join(left)}): hosts may still accept that key. "
-                              "Find its private half, or remove these first; nothing was made")
+        if publics:
+            raise EnvSetError(f"only a public half is left ({', '.join(where for where, _ in publics)}): hosts may still "
+                              "accept that key. Find its private half, or remove these first; nothing was made")
+        if key != ROOT / recipe["GRUMPYLAB_KEY_DIR"] / ANSIBLE_KEY:
+            raise EnvSetError(f"ANSIBLE_PRIVATE_KEY_FILE names {key}, which isn't there. It may be a file that the toolbox "
+                              "doesn't see. Clear the setting if there is no such key; nothing was made")
         if args.dry_run:
             ctx.out(f"{key.name}: would be made and pushed")
             return 0
-        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(prefix=".ansible-key.", dir=key.parent))
-        try:
-            ssh_keygen("-q", "-t", "ed25519", "-N", "", "-C", "ansible@grumpylab", "-f", str(work / "key"))
-            os.link(work / "key", key)  # unlike a rename, never replaces a file
-        except FileExistsError:
-            raise EnvSetError(f"{key.name}: another run has just made it; run this again") from None
-        finally:
-            shutil.rmtree(work)
+        make_key(key)
         ctx.out(f"{key.name}: made (ed25519, mode 600)")
+    else:
+        ctx.out(f"{key.name}: exists, kept")
 
-    line = " ".join(ssh_keygen("-y", "-f", str(key)).split()[:2])
-    if public.exists() and public.stat().st_size:
-        if public.read_text().split()[:2] != line.split():
-            raise EnvSetError(f"{public.name} doesn't fit {key.name}; nothing was pushed")
-    elif not args.dry_run:
+    line = public_body(ssh_keygen("-y", "-f", str(key)))
+    encoded = base64.b64encode(key.read_bytes()).decode()
+    others = [where for where, value in privates if private_text(value) != private_text(encoded)]
+    others += [where for where, value in publics if public_body(value) != line]
+    if others:
+        raise EnvSetError(f"{key.name} is not the only key: another one is in {', '.join(others)}. Find out which one the "
+                          "hosts accept before you change either; nothing was pushed")
+    if not public_text and not args.dry_run:
         public.write_text(f"{line} ansible@grumpylab\n")
         public.chmod(0o644)
         ctx.out(f"{public.name}: written")
     ctx.out(f"  public: {line}")
 
-    values = {ANSIBLE_PRIVATE: base64.b64encode(key.read_bytes()).decode()}
-    if ANSIBLE_PUBLIC in catalog:
-        values[ANSIBLE_PUBLIC] = public.read_text().strip() if public.exists() else line
-    # Without --force: a different key that is stored already stays.
+    values = {ANSIBLE_PRIVATE: encoded, ANSIBLE_PUBLIC: public_text or f"{line} ansible@grumpylab"}
+    values = {name: value for name, value in values.items() if name in catalog and not stored[name]}
+    for name in (ANSIBLE_PRIVATE, ANSIBLE_PUBLIC):
+        for where, _ in stored[name]:
+            ctx.out(f"{name}: stored already ({where})")
+    if not values:
+        return 0
+    # Without --force: a different key that was stored meanwhile stays.
     try:
         code = ctx.push(list(values), values=values)
     except EnvSetError as exc:
         ctx.out(f"Not pushed: {exc}")
         code = 1
     if code != 0:
-        ctx.out("The key is in the key folder, but it is not stored. Run the same command again to push it.")
+        ctx.out("The key is in the key folder, but not everything is stored. Run the same command again.")
         return 1
     return 0
 
@@ -724,7 +775,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--agent-access", type=Path, default=AGENT_ACCESS, help="the file that lists the public keys")
 
     p = sub.add_parser("ansible-key", help="make the key for Ansible's login when none exists, and push it")
-    p.add_argument("--key-dir", type=Path, default=secrets_dir(ROOT))
+    p.add_argument("--key-dir", type=Path, help="default: GRUMPYLAB_KEY_DIR, or the configuration's key folder")
 
     sub.add_parser("read-token", help="store a new operations-read token in .env")
 

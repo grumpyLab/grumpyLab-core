@@ -27,6 +27,7 @@ from secrets_manager_catalog import (
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = tree() / "metadata/config/shared/secrets-manager-catalog.yaml"
 valid = present
+UNNAMED = "a project that BWS_PROJECT_ID and BWS_PROJECT_ID_AGENTS don't name"
 
 
 def retrieve(catalog: dict[str, str], token: str, projects: dict[str, UUID]) -> dict[str, str]:
@@ -112,6 +113,37 @@ def holders(keys: list[str], token: str, projects: dict[str, UUID]) -> dict[str,
         # SDK exceptions can contain secret-bearing request details.
         raise RuntimeError("Secrets Manager listing failed") from None
     return {key: [project for project, _ in found.get(key, [])] for key in keys}
+
+
+def everywhere(keys: list[str], token: str, projects: dict[str, UUID]) -> dict[str, list[tuple[str, str]]]:
+    """Every copy of each key that the token can read: (where, value), also in projects that no setting names.
+
+    For scripts/env_set.py ansible-key, which must not overlook a key that exists.
+    """
+    if not valid(token):
+        raise ValueError("BWS_ACCESS_TOKEN must be supplied in the environment or .env")
+
+    from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
+
+    names = {project_id: name for name, project_id in projects.items()}
+    try:
+        client = BitwardenClient(client_settings_from_dict({
+            "apiUrl": "https://api.bitwarden.com", "deviceType": DeviceType.SDK,
+            "identityUrl": "https://identity.bitwarden.com", "userAgent": "grumpyLab"}))
+        require_success(client.auth().login_access_token(token))
+        organization, _ = find_secrets(client, projects)
+        copies: dict[str, list[tuple[str, str]]] = {key: [] for key in keys}
+        for item in require_success(client.secrets().list(str(organization))).data:
+            if item.key in copies:
+                where = [names[project] for project in item.project_ids if project in names]
+                copies[item.key].append((" and ".join(where) or UNNAMED,
+                                         require_success(client.secrets().get(str(item.id))).value))
+        return copies
+    except ProjectUnreadable:
+        raise
+    except Exception:
+        # SDK exceptions can contain secret-bearing request details.
+        raise RuntimeError("Secrets Manager listing failed") from None
 
 
 def resolve(env_file: Path, catalog: dict[str, str]) -> dict[str, str]:

@@ -144,6 +144,20 @@ def add_declared_secrets(environment: dict[str, str], settings: dict[str, str] |
         environment.update(fetch(needs, {**(settings or {}), **environment}))
 
 
+def public_key_in(path: Path) -> str:
+    """The public key in a file, or "". Every recipe comes through here, so a bad file only gives a warning."""
+    if not path.is_file():
+        return ""
+    try:
+        text = path.read_text().strip()
+    except (OSError, ValueError):
+        text = "?"
+    if text and not text.startswith(("ssh-", "ecdsa-", "sk-")):
+        print(f"Warning: {path.name} is not a readable public key; TF_VAR_ssh_public_key stays unset", file=sys.stderr)
+        return ""
+    return text
+
+
 def recipe_environment(caller: dict[str, str], file_values: dict[str, str], checkout: Path,
                        add_secrets=add_declared_secrets) -> dict[str, str]:
     """The recipe's environment: the caller's, and from .env what it may use."""
@@ -177,9 +191,8 @@ def recipe_environment(caller: dict[str, str], file_values: dict[str, str], chec
     # The public half that cloud-init puts on every VM: no step by hand. A value that is set wins.
     if not present(environment.get("TF_VAR_ssh_public_key", "")):
         public = environment.get("ANSIBLE_PUBLIC_KEY", "")
-        public_file = Path(environment["ANSIBLE_PUBLIC_KEY_FILE"])
-        if not present(public) and public_file.is_file():
-            public = public_file.read_text().strip()
+        if not present(public):
+            public = public_key_in(checkout / environment["ANSIBLE_PUBLIC_KEY_FILE"])
         if present(public):
             environment["TF_VAR_ssh_public_key"] = public
     # The token and the project settings from .env serve the fetch only.

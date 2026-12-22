@@ -1,6 +1,7 @@
 # check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 import base64
 import contextlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -381,9 +382,19 @@ class AutomationKeyTests(unittest.TestCase):
         self.assertIsNone(variable({}))
         self.key.with_suffix(".pub").write_text("ssh-ed25519 AAAA file\n")
         self.assertEqual(variable({}), "ssh-ed25519 AAAA file")
+        # Every recipe comes through here, make help too: a bad file is a warning.
+        for bad in (b"\xff\xfe\x00", b"not a key"):
+            self.key.with_suffix(".pub").write_bytes(bad)
+            with contextlib.redirect_stderr(io.StringIO()) as warned:
+                self.assertIsNone(variable({}))
+            self.assertIn("is not a readable public key", warned.getvalue())
         self.assertEqual(variable({"ANSIBLE_PUBLIC_KEY": "ssh-ed25519 AAAA env"}), "ssh-ed25519 AAAA env")
         self.assertEqual(variable({"TF_VAR_ssh_public_key": "ssh-ed25519 AAAA set"}), "ssh-ed25519 AAAA set")
         self.assertEqual(variable({}, {"TF_VAR_ssh_public_key": "ssh-ed25519 AAAA caller"}), "ssh-ed25519 AAAA caller")
+
+    def test_the_private_key_is_never_open_to_others(self):
+        _, body = (ROOT / "Makefile").read_text().split("\nansible-keys-prepare:\n", 1)
+        self.assertLess(body.index("umask 077"), body.index("base64 --decode >"))
 
     def test_retired_raw_name_is_not_read(self):
         result = self.prepare("ANSIBLE_PRIVATE_KEY=leftover-value\n")

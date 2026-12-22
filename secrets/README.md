@@ -289,8 +289,15 @@ scripts/toolbox make env-set ENV_SET_ARGS='--dry-run ansible-key'
 scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
 ```
 
-It asks for the Bitwarden write token at a hidden prompt. It never replaces a
-key: with one in the key folder, it only stores what isn't stored yet.
+It asks for the Bitwarden write token at a hidden prompt. It first looks for
+either half of a key in the key folder, the environment, `.env` and every
+project that the read token can see, and never replaces one. A key in a project
+that the read token can't see goes unnoticed, so give it a token that sees all.
+
+With a key that exists already, run `make ansible-keys-prepare` first, which
+writes its files, and then the command above: it only stores what isn't stored
+yet, such as the public half. When it finds two keys that differ, it stores
+nothing. Find out which one the hosts accept before changing either.
 
 After that, supply the private key directly or resolve `ANSIBLE_PRIVATE_KEY_B64` with the
 read-only helper, then run `make ansible-keys-prepare` and `make ansible-keys-check`.
