@@ -10,10 +10,24 @@ acl "grumpylab-query" {
     {{ address }};
 {%   endfor %}
 {% endif %}
+{% if bind9_server_outside_secondaries | length > 0 %}
+    // Outside secondaries ask for each zone's SOA before they transfer it.
+{%   for address in bind9_server_outside_secondaries %}
+    {{ address }};
+{%   endfor %}
+{% endif %}
 };
 
 acl "grumpylab-secondaries" {
 {% for address in bind9_server_secondaries %}
+    {{ address }};
+{% else %}
+    none;
+{% endfor %}
+};
+
+acl "grumpylab-outside-secondaries" {
+{% for address in bind9_server_outside_secondaries %}
     {{ address }};
 {% else %}
     none;

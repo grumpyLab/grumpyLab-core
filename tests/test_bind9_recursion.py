@@ -20,6 +20,7 @@ def render(**overrides) -> str:
         "bind9_server_role": "primary",
         "bind9_server_primaries": [],
         "bind9_server_secondaries": [],
+        "bind9_server_outside_secondaries": [],
         "bind9_server_cache_dir": "/var/cache/bind",
         "bind9_server_listen_on": ["any"],
         "bind9_server_listen_on_v6": ["none"],

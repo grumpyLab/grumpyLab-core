@@ -164,7 +164,8 @@
 # A zone is seeded once, when its file is missing: on a new or rebuilt primary.
 # Its serial must be above what the secondaries still serve, or they keep their
 # old copy and never transfer the new one. So the seed is the higher of today's
-# first serial (YYYYMMDD01) and one above the highest secondary's. A secondary
+# first serial (YYYYMMDD01) and one above the highest secondary's, outside
+# secondaries included. A secondary
 # that doesn't answer is reported and left out.
 - name: Find the zone files already seeded
   when: bind9_server_role == 'primary'
@@ -185,7 +186,7 @@
   check_mode: false  # read-only; must run in check mode too
   loop: >-
     {{ bind9_server_zone_files.results | default([]) | rejectattr('stat.exists')
-       | map(attribute='zone.name') | product(bind9_server_secondaries) | list }}
+       | map(attribute='zone.name') | product(bind9_server_secondaries + bind9_server_outside_secondaries) | list }}
   loop_control:
     label: "{{ item.0 }} @{{ item.1 }}"
 
