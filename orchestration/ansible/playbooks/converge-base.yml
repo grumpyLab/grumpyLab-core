@@ -24,6 +24,8 @@
     # Every agent login comes from these; sshd must never penalize them.
     common_baseline_ssh_penalty_exempt: >-
       {{ (lookup('ansible.builtin.file', agent_accounts_config ~ '/private/agent-access.yaml') | from_yaml).agent_access_key_sources }}
+    base_operators_file: "{{ agent_accounts_config ~ '/private/operators.yaml' }}"
+    base_operators: "{{ (lookup('ansible.builtin.file', base_operators_file) | from_yaml).operators }}"
     # Proxmox nodes are patched in stages by orchestrate-package-maintenance.yml,
     # so unattended upgrades stay off there.
     common_baseline_manage_unattended_upgrades: "{{ 'proxmox' not in group_names }}"
@@ -58,5 +60,9 @@
       tags: [baseline, common_baseline]
     - role: local_users
       tags: [baseline, local_users]
+      # The people with their own login here (docs/access-specification.md#operators).
+      # Without the file nothing is said about them (null), which is not the same as none.
+      local_users_operators: >-
+        {{ base_operators | operators_for_host(inventory_hostname, group_names) if base_operators_file is exists else none }}
     - role: qemu_guest_agent  # does nothing on a physical host
       tags: [baseline, qemu_guest_agent]

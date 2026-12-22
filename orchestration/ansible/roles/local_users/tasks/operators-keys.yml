@@ -1,0 +1,105 @@
+---
+# The keys are root's files, like the agent accounts' (agent_access): a home belongs to its
+# user, who could point ~/.ssh at another account's. The list is exact: a key that leaves it
+# is gone after the next run. sshd reads nothing from the operators' homes.
+- name: Create the directory for root-owned authorized keys
+  ansible.builtin.file:
+    path: /etc/ssh/authorized_keys.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: local_users_operators_present | length > 0
+
+- name: Install the operators' keys
+  ansible.builtin.copy:
+    dest: "/etc/ssh/authorized_keys.d/{{ item.name }}"
+    content: "{{ item.public_keys | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ local_users_operators | default([], true) | rejectattr('state', 'equalto', 'absent') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# An operator who comes back after a removal has an expired account.
+- name: Read when the operators' accounts expire
+  ansible.builtin.command:
+    argv: [getent, -s, files, shadow, "{{ item }}"]
+  loop: "{{ local_users_operators_present }}"
+  register: local_users_shadow
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false
+  no_log: true  # the line holds the password's hash
+
+- name: Take the expiry off a returned operator
+  ansible.builtin.command:
+    argv: [usermod, --expiredate, "", "{{ item.item }}"]
+  loop: "{{ local_users_shadow.results }}"
+  when: item.rc == 0 and item.stdout.split(':')[7] | length > 0
+  changed_when: true
+  no_log: true
+
+- name: Point sshd at the operators' keys
+  when: local_users_operators_present | length > 0
+  block:
+    - name: Require that sshd reads its drop-in folder
+      ansible.builtin.command:
+        argv: [grep, -Eq, '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf', /etc/ssh/sshd_config]
+      changed_when: false
+      check_mode: false  # read-only
+
+    # SSH passwords stay off for them on every host: the password is for sudo only.
+    - name: Let sshd read the operators' keys only from there, and never take a password
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (local_users): the operators' keys are root's to change.
+          Match User {{ local_users_operators_present | join(',') }}
+              AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
+              AuthenticationMethods publickey
+        validate: /usr/sbin/sshd -t -f %s
+      register: local_users_sshd_dropin
+
+- name: Remove the operators' sshd settings when there is none
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
+    state: absent
+  when: local_users_operators_present | length == 0
+  register: local_users_sshd_removed
+
+- name: Reload the SSH server when its settings changed
+  when: local_users_sshd_dropin is changed or local_users_sshd_removed is changed
+  block:
+    - name: Test the whole SSH server configuration
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t]
+      changed_when: false
+      check_mode: false  # read-only
+
+    # The unit is ssh.service on Debian and sshd.service on Red Hat.
+    - name: Find the SSH server's unit
+      ansible.builtin.command:
+        argv: [systemctl, list-unit-files, --no-legend, ssh.service, sshd.service]
+      register: local_users_sshd_units
+      changed_when: false
+      check_mode: false  # read-only
+
+    - name: Reload the SSH server
+      ansible.builtin.systemd_service:
+        name: "{{ local_users_sshd_units.stdout_lines | map('split') | map('first') | first }}"
+        state: reloaded
+  rescue:
+    # The running sshd still has its old settings; don't leave a file it can't start with.
+    - name: Take the operators' sshd settings away again
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
+        state: absent
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: The SSH server's settings failed their check with the operators' file; it was removed and nothing was reloaded.

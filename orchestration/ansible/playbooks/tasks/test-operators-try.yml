@@ -1,0 +1,26 @@
+---
+# One round of test-operators.yml: apply `rehearsal_operators`, then try to log in
+# over SSH on the guest itself with each throwaway key.
+- name: "Apply the list: {{ round }}"
+  ansible.builtin.include_role:
+    name: local_users
+  vars:
+    managed_local_users: []
+    local_users_operators: "{{ rehearsal_operators }}"
+
+- name: "Try each login: {{ round }}"
+  ansible.builtin.command:
+    argv: [ssh, -i, "/root/operators-test/{{ item.key }}", -o, BatchMode=yes, -o, IdentitiesOnly=yes, -o,
+           StrictHostKeyChecking=accept-new, "{{ item.user }}@127.0.0.1", id, -nG]
+  loop: "{{ rehearsal_logins }}"
+  register: rehearsal_tries
+  changed_when: false
+  failed_when: false
+
+- name: "Require what was expected: {{ round }}"
+  ansible.builtin.assert:
+    that: (item.rc == 0) == item.item.works and (not item.item.works or (item.stdout.split() | sort) == (item.item.groups | sort))
+    fail_msg: "{{ item.item }}: rc {{ item.rc }}, groups '{{ item.stdout }}'"
+  loop: "{{ rehearsal_tries.results }}"
+  loop_control:
+    label: "{{ item.item.user }} with {{ item.item.key }}"

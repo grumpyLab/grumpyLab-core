@@ -12,6 +12,7 @@ from proxmox_config import Config, ConfigError
 import agent_access_config
 import dns_server_config
 import identity_server_config
+import operators_config
 import publication_check
 import vm_size_classes
 
@@ -128,6 +129,7 @@ def main() -> int:
 
     errors.extend(validate_secrets_catalog(root))
     errors.extend(validate_jump_hosts(root))
+    errors.extend(operators_config.validate(root))
     proxmox_errors, proxmox_pending = validate_proxmox(root)
     errors.extend(proxmox_errors)
     for item in proxmox_pending:

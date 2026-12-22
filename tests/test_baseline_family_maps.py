@@ -107,12 +107,18 @@ class FamilyMapTests(unittest.TestCase):
         self.assertEqual(sorted(render(variables, "{{ _missing }}")), ["cdrom", "docker", "lpadmin", "plugdev"])
 
     def test_an_empty_list_renders_in_every_loop(self):
-        variables = {**load(ROLES / "local_users/defaults/main.yml"), "managed_local_users": [],
+        variables = {**load(ROLES / "local_users/defaults/main.yml"), "managed_local_users": [], "local_users_accounts": [],
                      "local_users_uid_owner": {"results": []}, "local_users_gid_owner": {"results": []}}
-        loops = [t["loop"] for t in load(ROLES / "local_users/tasks/main.yml") if "loop" in t]
+        loops = [t for t in load(ROLES / "local_users/tasks/main.yml") if "loop" in t]
         self.assertGreater(len(loops), 4)
-        for loop in loops:
-            self.assertEqual(render(variables, loop), [], loop)
+        for step in loops:
+            self.assertEqual(render({**variables, **step.get("vars", {})}, step["loop"]), [], step["name"])
+
+    def test_a_home_needs_no_create_home_setting(self):
+        step = task("local_users", "Ensure parents of managed home directories exist")
+        accounts = [{"name": "a", "home": "/home/a"}, {"name": "b", "home": "/srv/b/b", "create_home": True},
+                    {"name": "c", "home": "/no/c", "create_home": False}, {"name": "d"}]
+        self.assertEqual(sorted(render({"local_users_accounts": accounts, **step["vars"]}, step["loop"])), ["/home", "/srv/b"])
 
 
 class NoEmergencyAccountTests(unittest.TestCase):

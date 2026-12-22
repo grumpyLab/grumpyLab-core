@@ -1,0 +1,135 @@
+---
+# Sandbox rehearsal of the operators (role local_users) with invented people: login by key,
+# sudo only with the password, a changed key, a lost group, both ways of removing one, and a
+# return. Runs only on a disposable sandbox guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-operators.yml'
+- name: Rehearse the operators on a sandbox guest
+  hosts: sandbox_guests
+  become: true
+  gather_facts: true
+  vars:
+    one: {name: opone, uid: 2001, group: opone, group_id: 2001, groups: [sudo, adm], shell: /bin/bash, home: /home/opone,
+          public_keys: ["{{ rehearsal_public.results[0].stdout | default('') }}"], state: present}
+    two: {name: optwo, uid: 2002, group: optwo, group_id: 2002, groups: [adm], shell: /bin/bash, home: /home/optwo,
+          public_keys: ["{{ rehearsal_public.results[1].stdout | default('') }}"], state: present}
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Make throwaway keys
+      ansible.builtin.shell:
+        cmd: mkdir -p -m 700 /root/operators-test && cd /root/operators-test && ssh-keygen -q -t ed25519 -N '' -f {{ item }}
+        creates: "/root/operators-test/{{ item }}"
+      loop: [a, b, c]
+
+    - name: Read their public halves
+      ansible.builtin.command: "cat /root/operators-test/{{ item }}.pub"
+      loop: [a, b, c]
+      register: rehearsal_public
+      changed_when: false
+
+    - name: Two operators
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: Two operators
+        rehearsal_operators: ["{{ one }}", "{{ two }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, sudo, adm]}
+          - {user: optwo, key: b, works: true, groups: [optwo, adm]}
+          - {user: opone, key: b, works: false}
+
+    - name: Sudo without a password set
+      ansible.builtin.command: ssh -i /root/operators-test/a -o BatchMode=yes opone@127.0.0.1 sudo -n true
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.rc == 0 or 'password is required' not in rehearsal_sudo.stderr
+
+    - name: Set a throwaway sudo password as set-operator-password.yml does
+      ansible.builtin.include_role:
+        name: local_users
+        tasks_from: password
+      vars:
+        local_users_password_name: opone
+        local_users_password_hash: "{{ 'throwaway-test-1' | password_hash('sha512') }}"
+
+    - name: Sudo with the password
+      ansible.builtin.command: ssh -i /root/operators-test/a -o BatchMode=yes opone@127.0.0.1 "sudo -S -p '' id -u"
+      args:
+        stdin: throwaway-test-1
+      register: rehearsal_sudo
+      changed_when: false
+      failed_when: rehearsal_sudo.stdout != '0'
+
+    - name: Show what SSH offers without a key
+      ansible.builtin.command: ssh -o BatchMode=yes -o PubkeyAuthentication=no opone@127.0.0.1 true
+      register: rehearsal_offer
+      changed_when: false
+      failed_when: "rehearsal_offer.rc == 0 or 'Permission denied (publickey)' not in rehearsal_offer.stderr"
+
+    - name: A changed key and a lost group
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: A changed key and a lost group
+        rehearsal_operators:
+          - "{{ one | combine({'public_keys': [rehearsal_public.results[2].stdout], 'groups': ['adm']}) }}"
+          - "{{ two }}"
+        rehearsal_logins:
+          - {user: opone, key: a, works: false}
+          - {user: opone, key: c, works: true, groups: [opone, adm]}
+
+    - name: A person's hand-made account, as a host may have one
+      ansible.builtin.user:
+        name: byhand
+        uid: 1500
+
+    - name: Read which login Ansible uses here
+      ansible.builtin.command: printenv SUDO_USER
+      register: rehearsal_login
+      changed_when: false
+
+    - name: Entries that would take over another account, and a list that says nothing
+      ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+      loop:
+        - {round: Ansible's own login, why: is the login Ansible uses, list: ["{{ one | combine({'name': rehearsal_login.stdout}) }}"]}
+        - {round: A system account, why: already an account with uid, list: ["{{ one | combine({'name': 'backup'}) }}"]}
+        - {round: A hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand'}) }}"]}
+        - {round: Removing a hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand', 'state': 'absent'}) }}"]}
+        - {round: No list at all, why: has operators, list: null}
+      loop_control:
+        loop_var: refusal
+        label: "{{ refusal.round }}"
+
+    - name: One absent, one gone from the list
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: One absent, one gone from the list
+        rehearsal_operators: ["{{ one | combine({'state': 'absent'}) }}"]
+        rehearsal_logins:
+          - {user: opone, key: c, works: false}
+          - {user: optwo, key: b, works: false}
+
+    - name: Read what is left of them
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail; for u in opone optwo; do id -nG $u; getent shadow $u | cut -d: -f2,8; done;
+          ls -d /home/opone /home/optwo; ls /etc/ssh/authorized_keys.d | grep -c '^op' || true;
+          ls /etc/ssh/sshd_config.d | grep -c operators || true; wc -c < /etc/grumpylab/operators
+        executable: /bin/bash
+      register: rehearsal_left
+      changed_when: false
+
+    - name: Require an expired account without password, groups or key, and the home
+      ansible.builtin.assert:
+        that: rehearsal_left.stdout_lines == ['opone', '!:1', 'optwo', '!:1', '/home/opone', '/home/optwo', '0', '0', '0']
+        fail_msg: "{{ rehearsal_left.stdout_lines }}"
+
+    - name: One returns
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: One returns
+        rehearsal_operators: ["{{ one }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, sudo, adm]}
+          - {user: optwo, key: b, works: false}

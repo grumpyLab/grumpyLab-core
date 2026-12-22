@@ -46,6 +46,7 @@ outside:
     configure-synology.yml: Appliance
     install-github-app-key.yml: The operator's key for one agent host
     install-agent-secrets-token.yml: The operator's Bitwarden token for one agent host
+    set-operator-password.yml: An operator's sudo password, typed in
     orchestrate-package-maintenance.yml: Day-2 operations
     orchestrate-reboots.yml: Day-2 operations
     patch-sandbox-host.yml: Day-2 operations
@@ -54,6 +55,7 @@ outside:
     agent-rw-sudo.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
+    test-operators.yml: Rehearsal in the sandbox
     test-agent-host-github.yml: Rehearsal in the sandbox
     test-agent-host-secrets.yml: Rehearsal in the sandbox
     test-agent-rw-sudo.yml: Rehearsal in the sandbox
@@ -80,6 +82,10 @@ exceptions:
     roles: []
     no_base: true
     reason: Connects as agent-rw, before the nodes have Ansible's login
+  set-operator-password.yml:
+    roles: [local_users]
+    no_base: true
+    reason: Only sets a password on an account that the base already made
   converge-sandbox-host.yml:
     roles: [agent_accounts]
     reason: Grants agent-rw's sudo, which the base never does
