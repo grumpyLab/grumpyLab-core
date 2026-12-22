@@ -62,6 +62,14 @@ class OutsideSecondaryTests(unittest.TestCase):
         self.assertEqual(acl(text, "grumpylab-outside-secondaries"), [OUTSIDE])
         self.assertEqual(acl(text, "grumpylab-secondaries"), ["192.0.2.32"])
 
+    def test_they_may_query_the_soa(self):
+        # Outside query_sources too: a refused SOA query means the zone is never refreshed.
+        for role, primaries in (("primary", []), ("secondary", ["192.0.2.31"])):
+            text = render("named.conf.options.j2", bind9_server_role=role, bind9_server_primaries=primaries)
+            self.assertIn(OUTSIDE, acl(text, "grumpylab-query"), role)
+        text = render("named.conf.options.j2", bind9_server_outside_secondaries=[])
+        self.assertEqual(acl(text, "grumpylab-query"), ["localhost", "192.0.2.0/24"])
+
     def test_a_primary_allows_and_notifies_them(self):
         for key in ({}, {"name": "update-key", "algorithm": "hmac-sha256", "secret": "x"}):
             text = render("named.conf.local.j2", bind9_server_update_key=key)
