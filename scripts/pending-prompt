@@ -8,9 +8,17 @@ agent-ro:
 
 - PermissionRequest: the tool, and what it would do, are added for the session;
 - PostToolUse and PostToolUseFailure: that same call is taken off again;
-- Stop, UserPromptSubmit and SessionEnd: whatever the session still had from
-  before is taken off. A prompt the user refused, or a call that Auto refused,
-  has no event of its own, so it stays until the turn ends.
+- PostToolBatch: every call of the model's last answer has its result, so none of
+  them waits any more. This is how a call that was refused automatically leaves,
+  while the agent works on, and one that a person refused to a subagent;
+- Interrupt: a person refused a prompt of the main agent (No or Esc);
+- Stop and UserPromptSubmit: the turn ended, or a new one began.
+
+Each of these takes off only the prompts of the agent it comes from: a subagent
+can wait on a prompt while the main agent works on, or ends its turn. All of the
+session's prompts are taken off by SessionEnd, and by a Stop that says nothing runs
+in the background any more: a subagent that a person stopped has no event of its own.
+Tried with the real program (grumpyLab-core#318).
 
 What it writes names the call, and nothing that could be a secret. No pattern
 can recognize every secret, so it keeps only words known to be safe:
@@ -130,6 +138,11 @@ def what(tool: str, tool_input) -> str:
     return shorten(clean(value)) if isinstance(value, str) else ""
 
 
+def owner(agent: str) -> str:
+    """Whose prompt it is, as the start of an entry's id: the main agent's or one subagent's."""
+    return "sub" + hashlib.sha256(agent.encode()).hexdigest()[:8] if agent else "main"
+
+
 def fingerprint(tool, tool_input) -> str:
     """Which call it is, from what is shown anyway: a hash of the whole input could
     be tried against guesses of a secret in it."""
@@ -156,21 +169,24 @@ def change(prompts: dict, data: dict, now: float) -> bool:
                          and now - e["since"] < FORGET_AFTER]
 
     entries = sessions.get(session, [])
+    mine = owner(agent) + "-"
     if event == "PermissionRequest":
         tool = data.get("tool_name")
         if not isinstance(tool, str):
             return False
-        mark = fingerprint(tool, data.get("tool_input"))
+        mark = mine + fingerprint(tool, data.get("tool_input"))
         entries = [e for e in entries if e.get("id") != mark]
         entries.append({"id": mark, "tool": shorten(clean(tool), 80), "what": what(tool, data.get("tool_input")),
                         "since": int(now), "subagent": bool(agent),
                         "cwd": shorten(clean(data["cwd"])) if isinstance(data.get("cwd"), str) else ""})
         entries = entries[-MAX_PER_SESSION:]
     elif event in ("PostToolUse", "PostToolUseFailure"):
-        mark = fingerprint(data.get("tool_name"), data.get("tool_input"))
+        mark = mine + fingerprint(data.get("tool_name"), data.get("tool_input"))
         entries = [e for e in entries if e.get("id") != mark]
-    elif event in ("Stop", "UserPromptSubmit", "SessionEnd"):
-        entries = [e for e in entries if e["since"] > now]
+    elif event == "SessionEnd" or (event == "Stop" and data.get("background_tasks") == []):
+        entries = []
+    elif event in ("PostToolBatch", "Interrupt", "Stop", "UserPromptSubmit"):
+        entries = [e for e in entries if not str(e.get("id")).startswith(mine)]
     else:
         return False
     if entries:
