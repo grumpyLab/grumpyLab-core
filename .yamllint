@@ -2,8 +2,11 @@
 # yamllint configuration for repository YAML (run via `make yaml-lint`).
 extends: default
 
+# Collections that make installs are not ours (gitignored), and make check installs
+# them again while this runs: a file that is gone between listing and reading fails it.
 ignore: |
   .venv/
+  **/orchestration/ansible/collections/
   **/.terraform/
   services/dns/rendered/
 
