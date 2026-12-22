@@ -378,6 +378,11 @@ class ToolboxImageCertbotTests(unittest.TestCase):
         self.assertEqual(len(named), 3)
         self.assertTrue(all(re.match(r"^[a-z-]+==[0-9.]+$", line) for line in named), named)
 
+    def test_dig_is_in_the_image_and_the_build_runs_it(self):
+        containerfile = (self.BUILD / "Containerfile").read_text().replace("\\\n", " ")
+        install = next(line for line in containerfile.splitlines() if "apt-get install" in line)
+        self.assertRegex(install, r"\sbind9-dnsutils\s.*&& dig -v")
+
     def test_the_build_fails_without_the_plugin(self):
         containerfile = (self.BUILD / "Containerfile").read_text().replace("\\\n", " ")
         install = next(line for line in containerfile.splitlines() if "bootstrap-requirements.txt" in line and "pip install" in line)

@@ -50,7 +50,7 @@ A zone change is undone the way it was made: through Git and a plan, never by ed
 2. **Validate it:** `make config-validate`, then `make dns-validate`.
 3. **Plan it:** `make dns-plan`. The plan must show exactly the reverse of the change, and nothing else. If it shows more, someone changed the provider in between: stop and resolve that first.
 4. **Apply it** (Tier 3), once the plan is a clean revert: `make dns-apply`.
-5. **Check:** the changed names resolve as before, from a public resolver for the public zone, or from a client of the private servers, for example `dig +short www.example.net @192.0.2.53`.
+5. **Check:** the changed names resolve as before, from a public resolver for the public zone, or from a client of the private servers, for example `scripts/toolbox dig +short www.example.net @192.0.2.53`.
 6. **Merge the revert** through a pull request like any change, so that `main` and the provider agree again.
 
 The private zone's server takes records only through RFC2136 updates after the cut-over. Its rollback is in the [DNS server runbook](../../docs/runbooks/converge-dns-server.md#7-roll-back).
