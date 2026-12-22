@@ -257,13 +257,29 @@ class DnsServerConfigTests(unittest.TestCase):
         for text in ("reverse_zones.from", "must be a /8, /16 or /24", "overlaps", "absolute name"):
             self.assertIn(text, joined)
 
-    def test_production_key_names_environment_variables_only(self):
-        self.data["profiles"]["production"]["update_key"]["secret"] = "c2VjcmV0"
-        errors, _ = self.validate()
-        self.assertTrue(any("never values" in error for error in errors))
-        self.data["profiles"]["production"]["update_key"] = {"generate": True, "name": "k", "algorithm": "hmac-sha256"}
-        errors, _ = self.validate()
-        self.assertTrue(any("not generate" in error for error in errors))
+    def test_the_production_key_is_the_primarys_own_or_named_as_before(self):
+        production = self.data["profiles"]["production"]
+        self.assertTrue(production["update_key"]["generate"])
+        production["update_key"] = {"name_env": "A_NAME", "secret_env": "A_SECRET", "algorithm_env": "AN_ALGORITHM"}
+        self.assertEqual(self.validate()[0], [])
+        production["update_key"]["secret"] = "c2VjcmV0"
+        self.assertTrue(any("never values" in error for error in self.validate()[0]))
+        production["update_key"] = {"generate": True, "name": "k", "algorithm": "hmac-sha256", "secret": "c2VjcmV0"}
+        self.assertTrue(any("never values" in error for error in self.validate()[0]))
+        production["update_key"] = {"generate": True, "name": "a b", "algorithm": "hmac-md5"}
+        self.assertEqual(len(self.validate()[0]), 2)
+
+    def test_octodns_signs_with_the_primarys_key(self):
+        provider = {"class": "octodns_bind.Rfc2136Provider", "host": "192.0.2.53", "key_name": "grumpylab-update",
+                    "key_algorithm": "hmac-sha256", "key_secret": "env/INTERNAL_DNS_KEY_SECRET"}
+        config = self.tmp / dns_server_config.OCTODNS
+        for change, wrong in (({}, None), ({"key_name": "other"}, "key_name"), ({"key_algorithm": None}, "key_algorithm"),
+                              ({"key_secret": "env/SOMETHING_ELSE"}, "key_secret")):
+            with self.subTest(change=change):
+                config.write_text(yaml.safe_dump({"providers": {"live": {**provider, **change}, "files": {"class": "x"}}}))
+                errors, _ = self.validate()
+                self.assertEqual([error.split(":")[0] for error in errors],
+                                 [f"services/dns/config.yaml live.{wrong}"] if wrong else [])
 
     def test_rejects_unsupported_record_types_and_unknown_names(self):
         zone = self.tmp / "services/dns/zones/lab.example.net.yaml"

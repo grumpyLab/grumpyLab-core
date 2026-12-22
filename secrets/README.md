@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-20
+**Last updated:** 2026-12-22
 
 Do not store plaintext credentials in this repository.
 
@@ -183,7 +183,7 @@ Make targets and the Proxmox tools fetch a secret when they need it, so `.env` c
 - **Each recipe line fetches on its own,** and there is no cache, so a fetched value never outlives the command. A target with several lines logs in to Bitwarden once per line, and only while `.env` lacks the value.
 - **On an agent host** the agents project's secrets are already in memory: the `agent_host` role's fetch writes them to `/run/grumpylab-agent/secrets`. A key that neither the environment nor `.env` holds comes from that set before Secrets Manager, so the order is: environment, `.env`, the fetched set, Secrets Manager. The agent SSH tools (`scripts/agent-ssh`, the sandbox tools) take `agent-ro.key` and `agent-rw.key` from the set when the checkout's `secrets/runtime` has neither. The toolbox mounts the set's folder read-only, so each daily replacement shows without a recreate. A set whose token has expired, or that lacks a key a command needs, stops it with the key's name and `python3 scripts/agent_secrets.py status`, which shows the set's state and never a value. The operator's machine has no set, and nothing changes there. The code is [`scripts/agent_secrets.py`](../scripts/agent_secrets.py).
 - **Not covered:** make 3.81, macOS's own, has no `private`, so outside the toolbox no target can declare, and every recipe gets the whole file, as before. That is the one use of `GRUMPYLAB_ENV_ALL`, which only the `Makefile` sets, and only there.
-- **`scripts/octodns`** declares its own secrets, whoever calls it: `CLOUDFLARE_TOKEN`, and `INTERNAL_DNS_KEY_SECRET` when `services/dns/config.yaml` reads it (`env/INTERNAL_DNS_KEY_SECRET`, for the RFC2136 provider). Each is fetched when missing, as for the `dns-*` targets.
+- **`scripts/octodns`** declares its own secret, whoever calls it: `CLOUDFLARE_TOKEN`, fetched when missing, as for the `dns-*` targets. The [DNS update key](../docs/access-specification.md#the-dns-update-key) isn't one of them: it is read from the DNS primary.
 
 The code is [`scripts/secrets_runtime.py`](../scripts/secrets_runtime.py). A new target that needs a secret declares it in the `Makefile`, and a test checks every declared name against the catalog.
 
@@ -203,7 +203,6 @@ One secret per value, named after its environment variable ([rule](../docs/acces
 | Public DNS | `CLOUDFLARE_TOKEN` | `CLOUDFLARE_TOKEN` |
 | OPNsense | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | Same names |
 | Ansible SSH | `ANSIBLE_PRIVATE_KEY_B64` | `ANSIBLE_PRIVATE_KEY_B64` |
-| Internal DNS, when enabled | `INTERNAL_DNS_KEY_SECRET` | `INTERNAL_DNS_KEY_SECRET` |
 | Argo CD / Rundeck, when enabled | `ARGOCD_AUTH_TOKEN`, `RD_TOKEN` | Same names |
 | Agent access, when enabled | `AGENT_RO_SSH_PRIVATE_KEY_B64`, `AGENT_RW_SSH_PRIVATE_KEY_B64`, `AGENT_RO_TOKEN_SECRET_<NODE>`, `SANDBOX_TOKEN_SECRET` | Same names |
 | Templates and sandbox host, when enabled | `TEMPLATE_BUILDER_TOKEN_SECRET_NODE01`, `SANDBOX_OPERATOR_TOKEN_SECRET_NODE01`, `TERRAFORM_TOKEN_SECRET_NODE01` | Same names |
@@ -243,17 +242,10 @@ The recurring cases use the reviewed tool `scripts/env-set` (`make env-set ENV_S
 | Fill missing or empty keys from Secrets Manager, from [either project](#two-projects) (never overwrites; read-only token is enough) | `fill KEY ...` or `fill --all` |
 | Remove keys the repository no longer uses (refuses a key that `.env.example` or the catalog still lists; does not change Secrets Manager) | `remove KEY ...` |
 | Push named keys to Secrets Manager, each to [its own project](#two-projects) (asks for the write token) | `push KEY ... [--force]` |
-| Create the TSIG key for RFC2136 DNS updates and push its secret (asks for the write token) | `tsig-key [--name NAME] [--replace]` |
 | Renew the agents' SSH keys: create new ones, put them in use and push them, or go back (`switch` and `back` ask for the write token) | `agent-keys new`, `agent-keys switch`, `agent-keys back` |
 | Store a new operations-read token as `BWS_ACCESS_TOKEN`: typed in at a hidden prompt, stored only if it fetches every catalog key. Then revoke the old token in Bitwarden and run `make bootstrap-recreate` | `read-token` |
 
 Token files are deleted only after a successful push.
-
-`tsig-key` generates an `hmac-sha256` key and sets `INTERNAL_DNS_KEY_NAME` (default `grumpylab-update`), `INTERNAL_DNS_KEY_SECRET` and `INTERNAL_DNS_KEY_ALGORITHM`. Only the secret goes to Secrets Manager; the name and algorithm are plain settings and stay in `.env`.
-
-- A secret already in `.env` is kept and pushed, never regenerated, so after a failed push run the same command again.
-- `--replace` generates a new key and overwrites the old one in both places ([key rotation](../docs/runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key)). If its push fails, run `push INTERNAL_DNS_KEY_SECRET --force`; repeating `--replace` generates yet another key.
-- If the push reports a collision, Secrets Manager already holds a different key and is left unchanged. To keep the new key, run `push INTERNAL_DNS_KEY_SECRET --force`. To keep the old one, run `rename INTERNAL_DNS_KEY_SECRET=INTERNAL_DNS_KEY_SECRET_UNUSED`, then `fill INTERNAL_DNS_KEY_SECRET`.
 
 A one-off script is still acceptable for a change the tool does not cover, under the same rule.
 

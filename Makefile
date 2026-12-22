@@ -257,7 +257,9 @@ override GRUMPYLAB_SECRETS :=
 export GRUMPYLAB_SECRETS
 ansible-keys-prepare: private export GRUMPYLAB_SECRETS = ANSIBLE_PRIVATE_KEY_B64@ANSIBLE_PRIVATE_KEY_FILE
 dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CLOUDFLARE_TOKEN
-dns-server-converge: private export GRUMPYLAB_SECRETS = INTERNAL_DNS_KEY_SECRET
+# Only for an installation whose settings still name the key's variable; otherwise the primary has the only copy.
+dns_key_from_env = $(if $(shell grep -E '^[^\#]*secret_env:' "$(CONFIG_DIR)/metadata/config/private/dns-server.yaml" 2>/dev/null),INTERNAL_DNS_KEY_SECRET)
+dns-server-converge: private export GRUMPYLAB_SECRETS = $(dns_key_from_env)
 identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-client-converge: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
 ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD
@@ -327,6 +329,7 @@ help:
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-logs PODMAN_SERVICE=whoami [ANSIBLE_LIMIT=app01]"
+	@echo "  make dns-key-rotate [ANSIBLE_CHECK=1]   (Tier 3, the operator's: a new DNS update key on the primary; asks for a word)"
 	@echo "  make dns-server-converge [DNS_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the DNS VMs from dns-server.yaml)"
 	@echo "  make dhcp-server-converge [DHCP_LIMIT=host] [ANSIBLE_CHECK=1]   (Tier 3: the hosts in the group dhcp_servers)"
 	@echo "  make foundation-converge [ANSIBLE_CHECK=1]   (Tier 3: the foundational services foundation.yaml lists, in order)"
@@ -387,7 +390,7 @@ help:
 	@echo "  make bws-push"
 	@echo "  make bws-push-force"
 	@echo "  make bws-push BWS_PROMPT=KEY   (store one cataloged secret, typed in at a hidden prompt)"
-	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys|ansible-key ...'   (operator .env changes; see scripts/env-set --help)"
+	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|agent-keys|ansible-key ...'   (operator .env changes; see scripts/env-set --help)"
 	@echo "  make secrets-check   (the operator's, in a terminal: where each declared secret comes from, names only)"
 	@echo "  make dns-install"
 	@echo "  make config-validate"
@@ -550,7 +553,7 @@ podman-logs: ansible-keys-prepare
 # Private authoritative DNS servers from
 # metadata/config/private/dns-server.yaml; docs/runbooks/converge-dns-server.md.
 # Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
-# playbooks. The converge reads the update key from INTERNAL_DNS_KEY_*.
+# playbooks. The primary makes the update key itself.
 .PHONY: dns-server-converge ansible-validate-dns dhcp-server-converge
 # The DHCP servers, the inventory group dhcp_servers (docs/runbooks/converge-dhcp-server.md).
 dhcp-server-converge: ansible-keys-prepare
@@ -561,6 +564,11 @@ dhcp-server-converge: ansible-keys-prepare
 # own target, in order, stopping at the first failure; ANSIBLE_CHECK=1 previews them all.
 foundation-converge:
 	@$(PYTHON) scripts/foundation_converge.py
+
+# Replaces the key for signed DNS updates; the primary has the only copy. The operator's; Tier 3.
+.PHONY: dns-key-rotate
+dns-key-rotate: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/rotate-dns-key.yml $(ANSIBLE_CHECK_ARGS)
 
 dns-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-dns-server.yml \
@@ -1054,7 +1062,7 @@ bws-push-force: venv
 # Operator changes to the root .env: backup first, names only, hidden token
 # prompt, safe to re-run (docs/technical-specification.md#secrets-manager-integration).
 env-set: venv
-	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys|ansible-key ...' (see scripts/env-set --help)" >&2; exit 1; }
+	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|agent-keys|ansible-key ...' (see scripts/env-set --help)" >&2; exit 1; }
 	$(PYTHON) scripts/env-set --env-file "$(GRUMPYLAB_ENV_FILE)" $(ENV_SET_ARGS)
 
 # The operator's, in a terminal: where each declared secret would come from, without

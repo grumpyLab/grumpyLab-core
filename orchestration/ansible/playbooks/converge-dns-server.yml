@@ -7,9 +7,9 @@
 #
 # Production: the first play adds every VM in hosts/infra/infra-vms.yaml with
 # a dns-primary or dns-secondary role to dns_servers, and stops while an
-# address is a DECIDE placeholder; primaries take the update key from the
-# INTERNAL_DNS_KEY_* environment variables, secondaries transfer from the
-# primaries. Other roles on the same VMs (ldap) are not converged here.
+# address is a DECIDE placeholder; a primary makes the update key itself
+# when it has none, secondaries transfer from the primaries. Other roles on
+# the same VMs (ldap) are not converged here.
 # Sandbox: `sandbox-converge` supplies a one-guest inventory with
 # sandbox_guest set and limits the run to it, so the first play is skipped and
 # the sandbox profile applies (NAT subnet sources, a key generated on the
@@ -70,13 +70,17 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  vars:
+    dns_server_update_key_old: "{{ dns_server.update_key.secret_env is defined }}"
   pre_tasks:
     - name: Load the DNS server settings
       ansible.builtin.import_tasks: tasks/dns-server-settings.yml
       tags: [always]
 
-    - name: Read the production update key from the environment
-      when: dns_server_profile_name == 'production' and dns_server_my_role == 'primary'
+    # The settings before the primary made its own key named environment variables. They work
+    # until the installation's settings have changed; then the two tasks for them go.
+    - name: Read the update key from the environment (old settings)
+      when: dns_server_update_key_old and dns_server_my_role == 'primary'
       ansible.builtin.set_fact:
         dns_server_update_key:
           name: "{{ lookup('ansible.builtin.env', dns_server.update_key.name_env) }}"
@@ -85,8 +89,8 @@
       no_log: true
       tags: [always]
 
-    - name: Use the profile's generated update key
-      when: dns_server_profile_name != 'production' and dns_server_my_role == 'primary'
+    - name: Let the primary make its update key, or keep the one it has
+      when: not dns_server_update_key_old and dns_server_my_role == 'primary'
       ansible.builtin.set_fact:
         dns_server_update_key: "{{ dns_server.update_key }}"
       tags: [always]
@@ -97,8 +101,8 @@
         dns_server_update_key: {}
       tags: [always]
 
-    - name: Require the production update key
-      when: dns_server_profile_name == 'production' and dns_server_my_role == 'primary'
+    - name: Require the update key from the environment (old settings)
+      when: dns_server_update_key_old and dns_server_my_role == 'primary'
       ansible.builtin.assert:
         that:
           - dns_server_update_key.name | length > 0

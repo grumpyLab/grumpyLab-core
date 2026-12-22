@@ -1,0 +1,72 @@
+---
+# A new DNS update key on the primary, which is the only place that has one. octoDNS reads it
+# there at its next run. Runbook: docs/runbooks/converge-dns-server.md, section 6.
+#
+#   make dns-key-rotate [ANSIBLE_CHECK=1]   (Tier 3, the operator's; asks for a word)
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME rotate-dns-key.yml'   (after converge-dns-server.yml)
+#
+# The key never leaves the primary here: grumpylab-dns-key-rotate makes it, proves it and puts
+# the old one back if anything fails.
+- name: Find the DNS primary and ask
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+  tasks:
+    - name: Add the DNS primary to the inventory
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: dns_key_primary
+        ansible_host: "{{ item.address }}"
+      loop: "{{ infra_vms | selectattr('roles', 'contains', 'dns-primary') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+    - name: Require a DNS primary
+      ansible.builtin.assert:
+        that: groups['dns_key_primary'] | default([]) | length > 0
+        fail_msg: No VM in hosts/infra/infra-vms.yaml has the role dns-primary.
+        quiet: true
+
+    - name: Ask for a clear word
+      when: not ansible_check_mode
+      ansible.builtin.pause:
+        prompt: "This replaces the DNS update key on {{ groups['dns_key_primary'] | join(', ') }}. A make dns-apply that runs meanwhile fails. Type rotate"
+      register: dns_key_word
+
+    - name: Stop without it
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that: dns_key_word.user_input | default('') == 'rotate'
+        fail_msg: Nothing was changed.
+        quiet: true
+
+- name: Replace the DNS update key
+  hosts: dns_key_primary
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
+  vars:
+    _key: "{{ profiles['sandbox' if sandbox_guest | default(false) | bool else 'production'].update_key }}"
+  tasks:
+    - name: Require the primary's own key
+      ansible.builtin.assert:
+        that: _key.generate | default(false) | bool
+        fail_msg: >-
+          update_key in dns-server.yaml still names environment variables. Give it generate, name and
+          algorithm first (docs/runbooks/converge-dns-server.md#1-before-the-first-converge).
+        quiet: true
+
+    - name: Make, prove and keep the new key
+      ansible.builtin.script:
+        cmd: >-
+          {{ lookup('grumpylab_path', 'orchestration/ansible/roles/bind9_server/files/grumpylab-dns-key-rotate') }}
+          {{ [_key.name, _key.algorithm, zones[0].name] | map('quote') | join(' ') }}
+      register: dns_key_rotated
+      changed_when: "'ROTATED' in dns_key_rotated.stdout"
+
+    - name: Say what was done
+      ansible.builtin.debug:
+        msg: "{{ dns_key_rotated.stdout_lines | default(['Check mode: the key would be replaced.'], true) }}"

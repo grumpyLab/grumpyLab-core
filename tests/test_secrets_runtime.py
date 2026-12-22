@@ -223,7 +223,7 @@ class MakefileTests(unittest.TestCase):
         catalog = catalog_projects(CATALOG)
         words = " ".join(words for _, words in self.declarations)
         octodns = " ".join(re.findall(r'GRUMPYLAB_SECRETS\+?="([^"]*)"', (ROOT / "scripts/octodns").read_text()))
-        self.assertEqual(octodns.split(), ["CLOUDFLARE_TOKEN", "INTERNAL_DNS_KEY_SECRET"])  # by name, so each is fetched
+        self.assertEqual(octodns.split(), ["CLOUDFLARE_TOKEN"])  # by name, so it is fetched
         self.assertLessEqual(set(octodns.split()), set(catalog))
         prefixes = set(re.findall(r"\b[A-Z][A-Z0-9_]+\*", words))
         self.assertGreaterEqual(len(prefixes), 6)
@@ -244,7 +244,7 @@ class MakefileTests(unittest.TestCase):
 
     def test_every_secret_with_a_make_consumer_is_declared(self):
         declared = " ".join(words for _, words in self.declarations)
-        for key in ("CLOUDFLARE_TOKEN", "INTERNAL_DNS_KEY_SECRET", "OPNSENSE_API_SECRET", "LDAP_READER_PASSWORD",
+        for key in ("CLOUDFLARE_TOKEN", "OPNSENSE_API_SECRET", "LDAP_READER_PASSWORD",
                     "LDAP_BIND_PASSWORD", "LDAP_ADMIN_PASSWORD", "ANSIBLE_PRIVATE_KEY_B64"):
             self.assertIn(key, declared)
 

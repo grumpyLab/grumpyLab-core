@@ -33,8 +33,7 @@ import dns_server_config  # noqa: E402
 import expected_values  # noqa: E402
 from proxmox_config import Config  # noqa: E402
 
-# The update key's variables, as scripts/env_set.py names them (not imported: it reads
-# the configuration at import).
+# The variables an installation's old settings name for the update key.
 TSIG = {"name_env": "INTERNAL_DNS_KEY_NAME", "secret_env": "INTERNAL_DNS_KEY_SECRET",
         "algorithm_env": "INTERNAL_DNS_KEY_ALGORITHM"}
 CATALOG = "metadata/config/shared/secrets-manager-catalog.yaml"
@@ -195,13 +194,16 @@ class Rules:
             if agent_ro:
                 self.assertIn(agent_ro["secret_env"], catalog, name)
 
-    def test_the_update_key_names_variables_and_only_its_secret_is_in_the_catalog(self):
-        profile = self.load("metadata/config/private/dns-server.yaml")["profiles"]["production"]
-        self.assertEqual(profile["update_key"], TSIG)
-        catalog = {key["name"] for key in self.load(CATALOG)["keys"]}
-        self.assertIn(TSIG["secret_env"], catalog)
-        self.assertNotIn(TSIG["name_env"], catalog)
-        self.assertNotIn(TSIG["algorithm_env"], catalog)
+    def test_the_update_key_is_the_primarys_own(self):
+        # Or, until the installation's settings have changed, the variables named before, with the secret in the catalog.
+        key = self.load("metadata/config/private/dns-server.yaml")["profiles"]["production"]["update_key"]
+        catalog = {entry["name"] for entry in self.load(CATALOG)["keys"]}
+        if key.get("generate"):
+            self.assertEqual(set(key), {"generate", "name", "algorithm"})
+            self.assertNotIn(TSIG["secret_env"], catalog)
+        else:
+            self.assertEqual(key, TSIG)
+            self.assertIn(TSIG["secret_env"], catalog)
 
     def test_the_private_root_has_no_literal_domain_or_infra_address(self):
         root = self.path("iac/terraform/environments/private")

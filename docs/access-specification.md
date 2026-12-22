@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-21  
+**Last updated:** 2026-12-22  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -431,6 +431,17 @@ Secret values and machine access tokens **MUST** be kept out of metadata and Git
 
 Environment variable and Secrets Manager key names that repeat per node or per host **MUST** put the type first (the service or identity, then the kind of value) and the unique part (node or host name) last, for example `TERRAFORM_TOKEN_SECRET_NODE02` or `AGENT_RO_TOKEN_ID_NODE01`, so that related names sort together. Lists of such names (the catalog, `.env.example`, the `Makefile`) **SHOULD** be ordered by type, then node.
 
+<a id="the-dns-update-key"></a>
+### The DNS update key
+
+The TSIG key that signs changes to the internal zones. It is quick to make again and one server uses it, so it isn't in Secrets Manager.
+
+- **The DNS primary makes it and has the only copy,** in named's key file, readable by root and `named`. The converge makes it when there is none, so a rebuilt primary has a new one, and otherwise leaves it alone. Secondaries take no key: they transfer by address.
+- **octoDNS reads it from the primary** over Ansible's login at the start of each run, and holds it in that run's environment only. It **MUST NOT** be put in `.env`, Secrets Manager, a file elsewhere, a process argument or any output. So a run that needs it, a plan too, also needs Ansible's login.
+- **`make dns-key-rotate` replaces it** (Tier 3, the operator's; it asks for a word).
+- Its name and algorithm are no secrets: `update_key` in `dns-server.yaml`, and the same in octoDNS's `config.yaml`; `make config-validate` compares them.
+- An installation whose `update_key` still names environment variables (`secret_env`) keeps working from those until it has changed. That form goes once none uses it.
+
 ### SSH key handling
 
 - Private keys **MUST NOT** be stored in user home directories.
@@ -448,7 +459,7 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 |---|---|---|---|
 | Bitwarden machine token | `BWS_ACCESS_TOKEN` | Not in Bitwarden | Revoke at once if `.env` may be exposed |
 | Cloudflare DNS credentials | `CLOUDFLARE_TOKEN` (a scoped API token, no account email) | — | — |
-| Internal DNS update key | `INTERNAL_DNS_KEY_SECRET` | Also on the primary DNS server, readable by root and `named` | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
+| Internal DNS update key | Not in Secrets Manager | Only on the primary DNS server, readable by root and `named` ([rules](#the-dns-update-key)) | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
 | OPNsense API credentials | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | — | — |
 | Ansible key | `ANSIBLE_PRIVATE_KEY_B64` | Also a key file under `secrets/runtime/`; the public half is on every VM that Terraform builds | — |
 | Agent SSH keys | `AGENT_RO_SSH_PRIVATE_KEY_B64`, `AGENT_RW_SSH_PRIVATE_KEY_B64` | Also key files under `secrets/runtime/` | Before the date recorded with each key |

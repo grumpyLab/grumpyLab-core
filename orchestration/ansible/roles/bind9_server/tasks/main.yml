@@ -131,6 +131,7 @@
   no_log: true
   notify: Reload named
 
+# An existing key stays, whoever made it. Only grumpylab-dns-key-rotate replaces it.
 - name: Generate the update key on the host
   when: bind9_server_update_key.generate | default(false) | bool
   ansible.builtin.shell:
@@ -142,6 +143,32 @@
       mv {{ (bind9_server_key_dir ~ '/update.key') | quote }}.tmp {{ (bind9_server_key_dir ~ '/update.key') | quote }}
     creates: "{{ bind9_server_key_dir }}/update.key"
   notify: Reload named
+
+# named.conf.local names the key, so a kept key under another name would stop named.
+- name: Count the lines that name the key the settings name
+  when: bind9_server_update_key.generate | default(false) | bool
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -cE
+      - >-
+        ^(key "{{ bind9_server_update_key.name | regex_escape }}" \{|[[:space:]]*algorithm {{ bind9_server_update_key.algorithm }};)$
+      - "{{ bind9_server_key_dir }}/update.key"
+  register: bind9_server_key_named
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse a kept key with another name or algorithm
+  when:
+    - bind9_server_update_key.generate | default(false) | bool
+    - not (ansible_check_mode and bind9_server_key_named.rc == 2)  # no key file yet
+  ansible.builtin.assert:
+    that: bind9_server_key_named.stdout == '2'
+    fail_msg: >-
+      {{ bind9_server_key_dir }}/update.key isn't the key {{ bind9_server_update_key.name }} ({{ bind9_server_update_key.algorithm }})
+      that dns-server.yaml names. Give dns-server.yaml the name and algorithm in that file.
+    quiet: true
 
 - name: Configure server options
   ansible.builtin.template:
