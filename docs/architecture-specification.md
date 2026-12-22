@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-20  
 **Status:** Accepted baseline  
 **Scope:** Architectural goals, intended outcomes, principles, and design biases  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -91,6 +91,27 @@ The platform **MUST NOT**:
 - **Foundational dependencies SHOULD remain simple and independently recoverable**
 - **Runtime placement SHOULD reflect failure-domain impact**
 - **Every service MUST have an operational model, not just a deployment artifact**
+- **Every VM and container MUST be disposable** ([below](#disposable-hosts))
+
+### Disposable hosts
+
+<a id="disposable-hosts"></a>Every VM and every container is disposable: losing one costs a rebuild, never knowledge that lived only on it.
+
+- Every VM and container **MUST** be rebuildable by automation from the repositories and the configuration, with no hand step between the start of the build and a host that serves. This covers the platform's own VMs, the agent hosts and the sandbox host and its guests.
+- Every secret it needs **MUST** come from the secrets manager or `.env`, by the [secrets convention](./access-specification.md#secrets-manager-integration), and be written by the converge or the deployment. A secret **MUST NOT** be placed on a host by hand, and a host **MUST NOT** be the only copy of a secret that the next build needs.
+- A secret that the host makes itself and that only it uses (an SSH host key, a TLS private key, a DNSSEC signing key) is made again by the rebuild.
+- An approved rebuild **MUST NOT** need a hand step to re-pin or re-trust what the host made again: its SSH host keys in the pinned `known_hosts`, any TLS pin, and the DNSSEC DS records at the parent. The rebuild's own automation **MUST** update that trust, or the trust **MUST** rest on something that survives the rebuild, such as a CA that signs host keys. Which mechanism is open ([grumpyLab-core#253](https://github.com/grumpyLab/grumpyLab-core/issues/253)).
+  - **Not yet:** re-pinning still has a hand step. After the rebuild, `make host-key-repin REPIN_HOST=<fqdn>` reads the new key through the guest agent and opens a held PR that pins it; the operator compares the fingerprint and merges (`make sandbox-host-key` for the sandbox host) ([host keys](./access-specification.md#agent-jump-hosts)). Sandbox guests and template build VMs are already pinned by their tooling. A DS record isn't published yet ([DNSSEC](./technical-specification.md#private-dns-servers)), so there is none to replace.
+
+Outside the rule, each with its handling:
+
+| Outside the rule | How it is handled |
+|---|---|
+| Data: the directory's entries, people's password hashes, zone contents, application data | Not part of the build. After a rebuild it is copied from the other server of a pair (the directory, DNS secondaries), or restored from a backup ([backup jobs](./technical-specification.md#backup-jobs)) by the documented steps |
+| Physical devices: the Proxmox nodes and the firewalls | Not disposable. Their `root` passwords are kept by the operator outside the repository ([classes of secret](./access-specification.md#classes-of-secret)) |
+| The secrets manager's own machine token (`BWS_ACCESS_TOKEN`) | In the operator's `.env`; it is how every other secret is read |
+| One-time steps at an outside service (creating a GitHub App, a provider token, a Proxmox token) | The operator makes it and stores it in the secrets manager or `.env`; from there the build uses it with no further hand step |
+| An agent host's own credentials (its GitHub App key, its secrets-manager token), which are [recreated, not stored](./access-specification.md#reissuable-secrets) | After a rebuild, the operator issues new ones at the issuer and installs them with their playbooks (`make agent-github-key`, `make agent-secrets-token`); nothing else in the rebuild is by hand |
 
 ### Architecture boundaries
 
@@ -277,6 +298,7 @@ The rules above, in short:
 - the core **MUST NOT** hold a fact of one installation; each installation keeps its own in its configuration
 - services **MUST** be classified as `public`, `private`, or `hybrid`
 - the platform **MUST** stay automation-first and Git-driven
+- every VM and container **MUST** be rebuildable by automation, with its secrets from the secrets manager or `.env`, never placed by hand ([disposable hosts](#disposable-hosts))
 - foundational services **SHOULD** run on VMs, for recovery and lifecycle clarity
 - redundant services **MUST** run **two** instances; private DNS runs **three**
 - while a system is migrated, its live state **MUST** be treated as the source of truth until the replacement is promoted and live
