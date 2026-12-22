@@ -29,7 +29,7 @@ The repository keeps implementation concerns separated so contributors can place
 | `services/dns/` | OctoDNS configuration, rendered outputs, and zone definitions |
 | `hosts/`, `virtual-machines/`, `metadata/` | Descriptive system intent and execution inputs |
 
-For the contributor-facing placement guide, see [`repo-structure.md`](./repo-structure.md).
+Where each concern lives is in the [repository structure](./repo-structure.md) specification.
 
 ### The core and a configuration
 

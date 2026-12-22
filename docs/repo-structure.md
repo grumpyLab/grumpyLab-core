@@ -1,26 +1,37 @@
 # Repository Structure
 
 **Kind:** specification  
-**Audience:** Contributors, maintainers, operators  
-**Last updated:** 2026-12-12  
-**Status:** Active contributor guide  
-**Scope:** Repository placement guidance, concern boundaries, and decision rules  
+**Audience:** Agents, contributors, maintainers, operators  
+**Last updated:** 2026-12-22  
+**Status:** Accepted  
+**Scope:** Every top-level folder of the core and of a configuration, what belongs in it, and the placement rules  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
 > Use [`README.md`](../README.md) as the navigation hub, [`architecture-specification.md`](./architecture-specification.md) for architectural intent, and [`technical-specification.md`](./technical-specification.md) for the implementation baseline, and [`access-specification.md`](./access-specification.md) for accounts, access and secrets. This specification says where each concern lives.
 
 `grumpyLab` is organized by concern so contributors can quickly tell the difference between **what exists**, **how a node should look**, and **how changes are coordinated**.
 
-## Top-level concerns
+## Top-level folders
 
-Each concern **MUST** live in its top-level directory:
+Every file **MUST** be in the folder for its concern. A top-level folder that isn't in this table **MUST NOT** be added without a change here, which the operator approves. `tests/test_repo_structure.py` compares the table with the core's folders and with the paths a configuration may have.
 
-- `iac/` — declarative infrastructure state and provisioning
-- `orchestration/` — cross-system workflows, GitOps sync, and day-2 jobs
-- `services/` — runtime service definitions, DNS, Kubernetes, container layouts, and bootstrap operator scaffolding
-- `hosts/` — private host metadata plus public provider-oriented host references
-- `virtual-machines/` — VM templates, roles, and instance definitions
-- `metadata/` — inventories, shared config, naming standards, and overrides
+"Side" says which tree has the folder: the core, a configuration, or both. Which paths inside it are the configuration's is in the [data specification](./data-specification.md#configuration-tree).
+
+| Folder | Side | What belongs in it |
+|---|---|---|
+| `docs/` | both | Documents, by their [kind](./data-specification.md#document-kinds). Specifications are in the core only. |
+| `hosts/` | configuration | The machines that exist or are planned, physical and virtual, and what they are |
+| `iac/` | both | Infrastructure as code: Terraform modules in the core, the environments that use them in the configuration |
+| `metadata/` | both | Facts and shared settings that tools read: configuration, inventory, networks, naming |
+| `orchestration/` | core | Ansible roles and playbooks, Argo CD and Rundeck. Playbooks that test or validate a host are here too, beside the roles they use. |
+| `scripts/` | both | Commands and the modules they import. No tests. |
+| `secrets/` | core | A README in Git. Its `runtime` folder is the local place for key files that tools write and read; it is ignored by Git and **MUST NOT** be committed. |
+| `services/` | both | What runs: DNS, container definitions, Kubernetes manifests |
+| `tests/` | both | All automated tests that need no host, whatever they test, and the core's invented configuration (`tests/config`) |
+| `virtual-machines/` | both | On its way out: it moves into `metadata/virtual-machines/` and `hosts/`. New files **MUST NOT** go here. |
+| `.claude/`, `.devcontainer/`, `.github/` | both | What those tools read, at the place where they look for it |
+
+The root holds only what a tool or a reader looks for there, such as `README.md`, `AGENTS.md`, `Makefile` and the ignore and lint settings.
 
 ## Configuration management vs orchestration
 
@@ -43,7 +54,7 @@ In `grumpyLab`, this is primarily represented by:
 
 - `orchestration/ansible/roles/`
 - Ansible task logic that configures a node or role idempotently
-- host and VM facts from `hosts/`, `virtual-machines/`, and `metadata/`
+- host and VM facts from `hosts/` and `metadata/`
 
 ### Orchestration
 
@@ -71,14 +82,16 @@ In `grumpyLab`, this is primarily represented by:
 | Configuration management | How should a node be configured? | Ansible roles and idempotent host tasks | `orchestration/ansible/roles/` |
 | Orchestration | How should changes be coordinated across systems? | Argo CD, Rundeck, ordered Ansible playbooks | `orchestration/` |
 | Runtime services | What workloads should run? | Kubernetes manifests, container definitions, DNS zones | `services/` |
-| Facts and inventory | What systems exist and how are they categorized? | YAML metadata and inventory | `hosts/`, `virtual-machines/`, `metadata/` |
+| Facts and inventory | What systems exist and how are they categorized? | YAML metadata and inventory | `hosts/`, `metadata/` |
+| Tooling | How is all this run and checked? | Commands, unit tests | `scripts/`, `tests/` |
 
 ## Placement rules
 
 - What configures a node **MUST** be configuration management (roles).
 - What coordinates several systems or ordered steps **MUST** be orchestration.
-- What describes what exists **MUST** go under `metadata/`, `hosts/` or `virtual-machines/`.
+- A machine, physical or virtual, **MUST** be described under `hosts/`, in one place only. Other facts and shared settings **MUST** go under `metadata/`.
 - What declares a workload or service endpoint **MUST** go under `services/`.
+- A command, and a module that only commands import, **MUST** go under `scripts/`; a unit test **MUST** go under `tests/`, never beside what it tests.
 - Hypervisor metadata **MUST** be named for what it describes: standalone names for independent nodes, and `*cluster*.yaml` only for clustered hypervisors.
 - `metadata/inventory/` **SHOULD** stay minimal: grouping, connection endpoints, and only the Ansible variables that execution needs. Richer architectural facts **SHOULD NOT** be in the inventory unless Ansible needs them.
 
@@ -92,11 +105,17 @@ Start
 ├─ Are you defining infrastructure that should exist?
 │  └─ Yes → `iac/`
 │
-├─ Are you describing hosts, VMs, networks, inventory, or shared facts?
-│  └─ Yes → `metadata/`, `hosts/`, or `virtual-machines/`
+├─ Are you describing a machine, physical or virtual?
+│  └─ Yes → `hosts/`
+│
+├─ Are you describing networks, inventory, naming, or shared facts and settings?
+│  └─ Yes → `metadata/`
 │
 ├─ Are you defining a service, DNS record, manifest, or container workload?
 │  └─ Yes → `services/`
+│
+├─ Are you writing a command that people, agents or make run?
+│  └─ Yes → `scripts/`, and its unit tests in `tests/`
 │
 ├─ Are you configuring a node to reach a desired state?
 │  └─ Yes → configuration management → usually `orchestration/ansible/roles/`
