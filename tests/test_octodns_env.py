@@ -98,6 +98,50 @@ class OctodnsEnvironmentTests(unittest.TestCase):
                                   "local-token", extra=tool)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
+    def run_with_config(self, config, stored=(), action="plan", env_file=""):
+        """The wrapper on a config file of its own, with a fetched set that holds `stored`; prints what octoDNS got."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".env").write_text(env_file)
+            (root / "config.yaml").write_text(config)
+            secrets = root / "set"
+            secrets.mkdir()
+            for name in stored:
+                (secrets / name).write_text(f"stored-{name}")
+            for name in ("octodns-sync", "octodns-validate"):
+                (root / name).write_text('#!/bin/bash\necho "key=${INTERNAL_DNS_KEY_SECRET-unset} token=${CLOUDFLARE_TOKEN-unset}"\n')
+                (root / name).chmod(0o700)
+            environment = {"PATH": f"{root}:{os.environ.get('PATH', '/usr/bin:/bin')}", "TMPDIR": str(root),
+                           "GRUMPYLAB_CONFIG_DIR": os.environ["GRUMPYLAB_CONFIG_DIR"], "GRUMPYLAB_TOOLBOX": "1",
+                           "GRUMPYLAB_ENV_FILE": str(root / ".env"), "GRUMPYLAB_AGENT_SECRETS": str(secrets)}
+            return subprocess.run(["/bin/bash", str(WRAPPER), action, str(root / "config.yaml")], cwd=root,
+                                  env=environment, capture_output=True, text=True, check=False)
+
+    USES_KEY = "providers:\n  live:\n    key_secret: env/INTERNAL_DNS_KEY_SECRET\n"
+
+    def test_the_internal_key_is_fetched_when_the_config_reads_it(self):
+        for action in ("plan", "validate"):
+            result = self.run_with_config(self.USES_KEY, ("CLOUDFLARE_TOKEN", "INTERNAL_DNS_KEY_SECRET"), action)
+            self.assertEqual(result.stdout, "key=stored-INTERNAL_DNS_KEY_SECRET token=stored-CLOUDFLARE_TOKEN\n", result.stderr)
+
+    def test_a_key_the_config_reads_and_nobody_holds_stops_the_run(self):
+        result = self.run_with_config(self.USES_KEY, ("CLOUDFLARE_TOKEN",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("INTERNAL_DNS_KEY_SECRET", result.stderr)
+
+    def test_another_installation_needs_no_internal_key(self):
+        for config in ("providers: {}\n", "  # key_secret: env/INTERNAL_DNS_KEY_SECRET\n",
+                       "providers:\n  x:\n    y: env/INTERNAL_DNS_KEY_SECRET_OLD\n"):
+            result = self.run_with_config(config, ("CLOUDFLARE_TOKEN",))
+            self.assertEqual((result.returncode, result.stdout), (0, "key=unset token=stored-CLOUDFLARE_TOKEN\n"), result.stderr)
+
+    def test_a_missing_config_file_is_named(self):
+        result = subprocess.run(["/bin/bash", str(WRAPPER), "plan", "/nonexistent/config.yaml"],
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("/nonexistent/config.yaml", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

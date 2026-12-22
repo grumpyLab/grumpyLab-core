@@ -222,9 +222,11 @@ class MakefileTests(unittest.TestCase):
         # A family's names differ only in a node suffix: a prefix never takes in another family.
         catalog = catalog_projects(CATALOG)
         words = " ".join(words for _, words in self.declarations)
-        words += " " + re.search(r'GRUMPYLAB_SECRETS="([^"]*)"', (ROOT / "scripts/octodns").read_text()).group(1)
+        octodns = " ".join(re.findall(r'GRUMPYLAB_SECRETS\+?="([^"]*)"', (ROOT / "scripts/octodns").read_text()))
+        self.assertEqual(octodns.split(), ["CLOUDFLARE_TOKEN", "INTERNAL_DNS_KEY_SECRET"])  # by name, so each is fetched
+        self.assertLessEqual(set(octodns.split()), set(catalog))
         prefixes = set(re.findall(r"\b[A-Z][A-Z0-9_]+\*", words))
-        self.assertGreaterEqual(len(prefixes), 7)
+        self.assertGreaterEqual(len(prefixes), 6)
         for prefix in sorted(prefixes):
             with self.subTest(prefix=prefix):
                 self.assertTrue(operator_env.PREFIX_NAME.fullmatch(prefix[:-1]))
