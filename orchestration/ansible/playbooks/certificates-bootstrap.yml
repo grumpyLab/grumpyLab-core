@@ -155,22 +155,38 @@
           register: certificates_served
           failed_when: false
 
-        # What the target serves when it answers, else what is installed.
+        # What the target serves when it answers, else what is installed. A file that is
+        # there but can't be read is a problem, not a missing certificate.
+        #
+        # The collection also calls it a problem when the certificate's whole lifetime is
+        # shorter than the renewal window, and then gives no reasons. A service's temporary
+        # certificate is like that (openldap_server makes one for 30 days). So ask again
+        # with no window: a reason that is left (other names, another key type, expired)
+        # means that this is not the certificate of the list, which is then due. With no
+        # reason left, the list's own certificate has the problem, and the run stops below.
         - name: Decide what is due
           ansible.builtin.set_fact:
             certificates_readings: >-
               {{ certificates_readings | default([]) + [{'name': item.0.certificate.name, 'id': item.0.id,
-                   'reasons': (item.0.certificate | grumpylab.cert_get_put.cert_decide(pem, false)).reasons}] }}
+                   'reasons': [] if unread else decision.reasons or replaceable,
+                   'problem': unread or ('' if replaceable else decision.problem)}] }}
           vars:
             served: "{{ item.2.certificates | default([]) }}"
+            unread: >-
+              {{ '' if served or item.1.certificates is defined
+                 else 'the installed certificate could not be read: ' ~ item.1.msg | default('no reason given') }}
             pem: "{{ (served if served else item.1.certificates | default([])) | join('\n') }}"
+            decision: "{{ item.0.certificate | grumpylab.cert_get_put.cert_decide(pem, false) }}"
+            replaceable: >-
+              {{ (item.0.certificate | combine({'renew_before_days': 0}) | grumpylab.cert_get_put.cert_decide(pem, false)).reasons
+                 if decision.problem else [] }}
           loop: "{{ certificates_plans | zip(certificates_installed.results, certificates_served.results) }}"
           loop_control:
             label: "{{ item.0.id }}"
 
         - name: Report what is due here
           ansible.builtin.debug:
-            msg: "{{ item.id }} on {{ inventory_hostname }}: {{ item.reasons | join(', ') or 'not due' }}"
+            msg: "{{ item.id }} on {{ inventory_hostname }}: {{ 'PROBLEM: ' ~ item.problem if item.problem else item.reasons | join(', ') or 'not due' }}"
           loop: "{{ certificates_readings | default([]) }}"
           loop_control:
             label: "{{ item.id }}"
@@ -178,12 +194,28 @@
         - name: Keep the names that are due
           ansible.builtin.set_fact:
             certificates_due_here: "{{ certificates_readings | default([]) | selectattr('reasons') | map(attribute='name') | unique }}"
+            certificates_problems_here: >-
+              {{ certificates_readings | default([]) | selectattr('problem') | map(attribute='id')
+                 | map('regex_replace', '$', ' on ' ~ inventory_hostname) | list }}
 
 - name: Choose what to request
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
+    # Before anything is requested or installed, and in a preview too.
+    - name: Stop on a problem with what a target has
+      ansible.builtin.assert:
+        that: problems | length == 0
+        fail_msg: >-
+          Nothing was requested. See the PROBLEM lines above for {{ problems | join(', ') }}. Fix them, or name
+          another certificate with CERTIFICATES_ONLY.
+        quiet: true
+      vars:
+        problems: >-
+          {{ groups['cert_get_put_targets'] | default([]) | map('extract', hostvars)
+             | map(attribute='certificates_problems_here', default=[]) | flatten }}
+
     - name: Collect what the targets serve as due
       ansible.builtin.set_fact:
         certificates_due: >-

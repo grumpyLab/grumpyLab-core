@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -311,6 +312,60 @@ class PlayTests(unittest.TestCase):
         # The collection counts whole days left, so a certificate made with 20 has 19.
         self.assertRegex(shown, r"dir-b-ldap on dir-b: (19|20) days are left")
         self.assertIn("would be requested from the production environment", shown)
+
+    def test_a_preview_only_reports_a_killed_runs_credentials(self):
+        (self.store / "credentials.x1y2").mkdir(parents=True)
+        for name in ("dir-a-ldap", "dir-b-ldap", "web"):
+            self.install(name, 60)
+        code, shown = self.run_play("--check")
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertRegex(shown, r"changed: \[localhost\] => \(item=\S*/credentials\.x1y2\)")
+        self.assertTrue((self.store / "credentials.x1y2").is_dir())
+
+    def placeholder(self, name, subject, *options):
+        """openldap_server's own command for its temporary certificate, so that a change there is tested here."""
+        tasks = yaml.safe_load((ANSIBLE / "roles/openldap_server/tasks/main.yml").read_text())
+        command = next(task["ansible.builtin.command"]["cmd"] for task in tasks
+                       if task["name"] == "Make a self-signed certificate until the real one is installed")
+        self.assertIn("-days 30", command)
+        command = (command.replace("{{ openldap_server_key_file }}", str(self.folder / "placeholder.key"))
+                   .replace("{{ openldap_server_certificate_file }}", str(self.installed / f"{name}.pem")))
+        self.assertNotIn("{{", command)
+        words = shlex.split(command)
+        if subject:
+            words[words.index("-subj") + 1] = subject
+        subprocess.run([*words, *options], check=True, capture_output=True)
+
+    def test_a_services_temporary_certificate_is_due(self):
+        # 30 days, inside the list's window of 45: the collection reports a problem and no reasons.
+        self.placeholder("dir-a-ldap", None)
+        self.install("dir-b-ldap", 60)
+        self.install("web", 60)
+        code, shown = self.run_play("--check")
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertIn("dir-a-ldap on dir-a: the names changed", shown)
+        self.assertIn("Due: dir-a-ldap", shown)
+        self.assertNotIn("Nothing is due.", shown)
+        self.assertIn("would be requested from the production environment", shown)
+
+    def test_the_lists_own_certificate_shorter_than_its_window_stops_the_run(self):
+        # The right names and key type, for 30 days: requesting it again would never settle.
+        self.placeholder("dir-a-ldap", "/CN=dir-a-ldap.lab.example.net",
+                         "-addext", "subjectAltName=DNS:dir-a-ldap.lab.example.net")
+        self.install("dir-b-ldap", 20)
+        self.install("web", 60)
+        self.refused("Nothing was requested. See the PROBLEM lines above for")
+        code, shown = self.run_play("--check")
+        self.assertRegex(shown, r"dir-a-ldap on dir-a: PROBLEM: .*the renewal window \(45 days\)")
+        self.assertNotIn("would be requested", shown)
+
+    def test_an_installed_certificate_that_cannot_be_read_stops_the_run(self):
+        # A folder in its place fails to open for every user, root in the toolbox included.
+        (self.installed / "dir-a-ldap.pem").mkdir()
+        self.install("dir-b-ldap", 20)
+        self.install("web", 60)
+        self.refused("dir-a-ldap on dir-a: PROBLEM: the installed certificate could not be read: cannot read")
+        self.refused("Nothing was requested.")
 
     def test_nothing_due_requests_and_installs_nothing_even_with_an_empty_store(self):
         for name in ("dir-a-ldap", "dir-b-ldap", "web"):
