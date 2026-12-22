@@ -104,3 +104,19 @@ def find_secrets(client, projects: dict[str, UUID]) -> tuple[object, dict[str, l
             if project_id in item.project_ids:
                 found.setdefault(item.key, []).append((project, item))
     return organization, found
+
+
+UNNAMED = "a project that BWS_PROJECT_ID and BWS_PROJECT_ID_AGENTS don't name"
+
+
+def every_copy(client, projects: dict[str, UUID], keys: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """Every copy of each key that the client's token can read: (where, value), also in projects no setting names."""
+    organization, _ = find_secrets(client, projects)
+    names = {project_id: name for name, project_id in projects.items()}
+    copies: dict[str, list[tuple[str, str]]] = {key: [] for key in keys}
+    for item in require_success(client.secrets().list(str(organization))).data:
+        if item.key in copies:
+            where = [names[project] for project in item.project_ids if project in names]
+            copies[item.key].append((" and ".join(where) or UNNAMED,
+                                     require_success(client.secrets().get(str(item.id))).value))
+    return copies

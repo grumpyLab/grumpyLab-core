@@ -387,7 +387,7 @@ help:
 	@echo "  make bws-push"
 	@echo "  make bws-push-force"
 	@echo "  make bws-push BWS_PROMPT=KEY   (store one cataloged secret, typed in at a hidden prompt)"
-	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...'   (operator .env changes; see scripts/env-set --help)"
+	@echo "  make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys|ansible-key ...'   (operator .env changes; see scripts/env-set --help)"
 	@echo "  make secrets-check   (the operator's, in a terminal: where each declared secret comes from, names only)"
 	@echo "  make dns-install"
 	@echo "  make config-validate"
@@ -410,6 +410,7 @@ ansible-keys-prepare:
 	fi; \
 	mkdir -p "$$resolved_key_dir"; \
 	chmod 700 "$$resolved_key_dir"; \
+	umask 077; \
 	private_key_file="$${ANSIBLE_PRIVATE_KEY_FILE}"; \
 	if [[ "$$private_key_file" != /* ]]; then private_key_file="$(WORKDIR)/$$private_key_file"; fi; \
 	public_key_file="$${ANSIBLE_PUBLIC_KEY_FILE}"; \
@@ -418,20 +419,19 @@ ansible-keys-prepare:
 		if [[ -n "$${ANSIBLE_PRIVATE_KEY_B64:-}" ]]; then \
 			if printf '%s' "$${ANSIBLE_PRIVATE_KEY_B64}" | base64 --decode > "$$private_key_file" 2>/dev/null; then :; else printf '%s' "$${ANSIBLE_PRIVATE_KEY_B64}" | base64 -D > "$$private_key_file"; fi; \
 		else \
-			echo "Missing key material. Set ANSIBLE_PRIVATE_KEY_FILE or ANSIBLE_PRIVATE_KEY_B64." >&2; exit 1; \
+			echo "Missing key material. Set ANSIBLE_PRIVATE_KEY_FILE or ANSIBLE_PRIVATE_KEY_B64, or at bootstrap make the key: make env-set ENV_SET_ARGS=ansible-key" >&2; exit 1; \
 		fi; \
 	fi; \
 	chmod 600 "$$private_key_file"; \
 	if [[ ! -s "$$public_key_file" ]]; then \
-		if [[ -z "$${ANSIBLE_PUBLIC_KEY:-}" ]]; then \
-			echo "Missing ANSIBLE_PUBLIC_KEY and public key file not present: $$public_key_file" >&2; exit 1; \
+		public_key="$${ANSIBLE_PUBLIC_KEY:-}"; \
+		if [[ -z "$$public_key" ]]; then \
+			public_key="$$(ssh-keygen -y -f "$$private_key_file" </dev/null)" || \
+				{ echo "No ANSIBLE_PUBLIC_KEY, no $$public_key_file, and it can't be derived from $$private_key_file" >&2; exit 1; }; \
 		fi; \
-		printf '%s\n' "$${ANSIBLE_PUBLIC_KEY}" > "$$public_key_file"; \
+		printf '%s\n' "$$public_key" > "$$public_key_file"; \
 	fi; \
-	chmod 644 "$$public_key_file"; \
-	if [[ -z "$${TF_VAR_ssh_public_key:-}" && -n "$${ANSIBLE_PUBLIC_KEY:-}" ]]; then \
-		echo "Notice: export TF_VAR_ssh_public_key from ANSIBLE_PUBLIC_KEY for Terraform workflows."; \
-	fi
+	chmod 644 "$$public_key_file"
 
 ansible-keys-check: ansible-keys-prepare
 	@set -euo pipefail; \
@@ -1054,7 +1054,7 @@ bws-push-force: venv
 # Operator changes to the root .env: backup first, names only, hidden token
 # prompt, safe to re-run (docs/technical-specification.md#secrets-manager-integration).
 env-set: venv
-	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys ...' (see scripts/env-set --help)" >&2; exit 1; }
+	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|tsig-key|agent-keys|ansible-key ...' (see scripts/env-set --help)" >&2; exit 1; }
 	$(PYTHON) scripts/env-set --env-file "$(GRUMPYLAB_ENV_FILE)" $(ENV_SET_ARGS)
 
 # The operator's, in a terminal: where each declared secret would come from, without

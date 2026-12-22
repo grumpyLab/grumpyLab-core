@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 import shlex
 import sys
+from typing import Sequence
 
 from checkout_paths import redirect, secrets_dir
 
@@ -144,9 +145,25 @@ def add_declared_secrets(environment: dict[str, str], settings: dict[str, str] |
         environment.update(fetch(needs, {**(settings or {}), **environment}))
 
 
+def public_key_in(path: Path, warn: bool) -> str:
+    """The public key in a file, or "". Every recipe line comes through here, so a bad file stops none of
+    them, and only the command that needs the key warns."""
+    if not path.is_file():
+        return ""
+    try:
+        text = path.read_text().strip()
+    except (OSError, ValueError):
+        text = "?"
+    if text and not text.startswith(("ssh-", "ecdsa-", "sk-")):
+        if warn:
+            print(f"Warning: {path.name} is not a readable public key; TF_VAR_ssh_public_key stays unset", file=sys.stderr)
+        return ""
+    return text
+
+
 def recipe_environment(caller: dict[str, str], file_values: dict[str, str], checkout: Path,
-                       add_secrets=add_declared_secrets) -> dict[str, str]:
-    """The recipe's environment: the caller's, and from .env what it may use."""
+                       add_secrets=add_declared_secrets, command: Sequence[str] = ()) -> dict[str, str]:
+    """The environment for `command`, a recipe line: the caller's, and from .env what it may use."""
     environment = dict(caller)
     everything = caller.get(ALL, "") == "1"
     declared = declarations(environment)
@@ -174,6 +191,14 @@ def recipe_environment(caller: dict[str, str], file_values: dict[str, str], chec
             environment[name] = default
     if not present(environment.get("TEMPLATE_SSHKEY", "")):
         environment["TEMPLATE_SSHKEY"] = environment["ANSIBLE_PUBLIC_KEY_FILE"]
+    # The public half that cloud-init puts on every VM: no step by hand. A value that is set wins.
+    if not present(environment.get("TF_VAR_ssh_public_key", "")):
+        public = environment.get("ANSIBLE_PUBLIC_KEY", "")
+        if not present(public):
+            public = public_key_in(checkout / environment["ANSIBLE_PUBLIC_KEY_FILE"],
+                                   warn=any("private-tf" in word for word in command))
+        if present(public):
+            environment["TF_VAR_ssh_public_key"] = public
     # The token and the project settings from .env serve the fetch only.
     add_secrets(environment, {name: value for name, value in file_values.items() if present(value)})
     return environment
@@ -182,7 +207,7 @@ def recipe_environment(caller: dict[str, str], file_values: dict[str, str], chec
 def main() -> int:
     try:
         path = Path(os.environ.get("GRUMPYLAB_ENV_FILE", ".env"))
-        environment = recipe_environment(dict(os.environ), read_env(path), Path.cwd())
+        environment = recipe_environment(dict(os.environ), read_env(path), Path.cwd(), command=sys.argv[1:])
         os.execvpe(sys.argv[1], sys.argv[1:], environment)
     except (OSError, ValueError) as exc:
         print(f"Error loading operator environment: {exc}", file=sys.stderr)

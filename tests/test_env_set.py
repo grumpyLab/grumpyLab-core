@@ -58,6 +58,7 @@ class EnvSetFixture(unittest.TestCase):
         self.tokens = self.dir / "proxmox-tokens"
         self.tokens.mkdir()
         self.out, self.prompts, self.runs = [], [], []
+        self.answer, self.asked = "new\n", []
         self.runner_rc = 0
 
     def tearDown(self):
@@ -83,6 +84,7 @@ class EnvSetFixture(unittest.TestCase):
             code = env_set.main(["--env-file", str(self.env), "--catalog", str(self.catalog),
                                  "--backup-dir", str(self.dir / "backups"), *argv],
                                 out=self.out.append, prompt=self.prompt, runner=self.runner,
+                                ask=lambda question: self.asked.append(question) or self.answer,
                                 environ=environ if environ is not None else {})
         self.err = stderr.getvalue()
         printed = "\n".join(self.out) + self.err
@@ -518,6 +520,7 @@ class FakeSecretsManager:
 
     def __init__(self, projects):
         self.projects_, self.items, self.logins = projects, [], []
+        self.only_for_write = []  # projects that the read token can't see
 
     def add(self, key, value, project):
         self.items.append(SimpleNamespace(id=uuid4(), key=key, value=value, note="", project_ids=[project]))
@@ -540,7 +543,9 @@ class FakeSecretsManager:
         return SimpleNamespace(success=True, data=next(item for item in self.items if str(item.id) == identifier))
 
     def list(self, _organization):
-        return SimpleNamespace(success=True, data=SimpleNamespace(data=list(self.items)))
+        return SimpleNamespace(success=True, data=SimpleNamespace(data=[
+            item for item in self.items
+            if self.logins[-1:] == ["typed-write"] or item.project_ids[0] not in self.only_for_write]))
 
     def create(self, _organization, key, value, _note, projects):
         self.add(key, value, projects[0])
@@ -638,6 +643,336 @@ class TwoProjectTests(EnvSetFixture):
                 values = read_env(self.env)
                 self.assertEqual((values[self.KEY], values[self.PLAIN]), (SECRET, OTHER))
                 self.assertEqual(f"Warning: {self.KEY} is in the main project" in self.err, warned)
+
+
+class AnsibleKeyTests(EnvSetFixture):
+    """ansible-key makes the login key once, and never when one may exist. Real helpers, fake Bitwarden."""
+
+    PRIVATE, PUBLIC, TF = "ANSIBLE_PRIVATE_KEY_B64", "ANSIBLE_PUBLIC_KEY", "TF_VAR_ssh_public_key"
+    MAIN, AGENTS, UNNAMED = UUID(int=1), UUID(int=2), UUID(int=3)
+    runner = TwoProjectTests.runner
+
+    def setUp(self):
+        super().setUp()
+        self.catalog.write_text(f"keys: [{self.PRIVATE}, {self.PUBLIC}]\n")
+        self.env.write_text(f"BWS_PROJECT_ID={self.MAIN}\nBWS_ACCESS_TOKEN=stored-read\n")
+        self.bws = FakeSecretsManager([self.MAIN, self.AGENTS])
+        self.terminal, self.typed = True, []
+        sdk = SimpleNamespace(BitwardenClient=lambda _settings: self.bws, DeviceType=SimpleNamespace(SDK="SDK"),
+                              client_settings_from_dict=lambda values: values)
+        # Not mock.patch.dict: it would also drop every module that is first imported meanwhile, such as
+        # yaml, and the next test module in this process would get a second, broken copy.
+        real = sys.modules.get("bitwarden_sdk")
+        sys.modules["bitwarden_sdk"] = sdk
+        self.addCleanup(lambda: sys.modules.pop("bitwarden_sdk") if real is None
+                        else sys.modules.__setitem__("bitwarden_sdk", real))
+        self.keys = self.dir / "keys"
+        self.keys.mkdir(mode=0o700)
+        self.new = self.keys / "ansible-automation.key.new"
+        self.key, self.public = self.keys / "ansible-automation.key", self.keys / "ansible-automation.pub"
+
+    def other(self, name="other"):
+        """Another key pair, as (private in base64, public line)."""
+        path = self.dir / name
+        if not path.exists():
+            env_set.login_key.ssh_keygen("-q", "-t", "ed25519", "-N", "", "-C", "old", "-f", str(path))
+        return base64.b64encode(path.read_bytes()).decode(), path.with_name(path.name + ".pub").read_text().strip()
+
+    def make(self, *options, environ=None, key_dir=True):
+        self.out.clear()
+        before = self.env.read_text()
+        code = self.run_env_set(*options, "ansible-key", *(["--key-dir", str(self.keys)] if key_dir else []), environ=environ)
+        self.assertEqual(self.env.read_text(), before)  # .env never gets the key
+        self.shown = "\n".join(self.out) + self.err
+        self.assertNotIn("PRIVATE KEY", self.shown)
+        self.assertNotIn("--force", self.shown)
+        for path in (self.key, self.new, self.dir / "other"):
+            if path.exists():
+                self.assertNotIn(base64.b64encode(path.read_bytes()).decode()[:60], self.shown)
+        return code
+
+    def stored(self, name):
+        return [value for key, value, _ in self.bws.where() if key == name]
+
+    def nothing_made(self, code, text, **options):
+        before = self.bws.where()
+        self.assertEqual(self.make(**options), code, self.shown if hasattr(self, "shown") else "")
+        self.assertIn(text, self.shown)
+        self.assertFalse(self.key.exists())
+        self.assertFalse(self.new.exists())
+        self.assertEqual(self.bws.where(), before)
+        self.assertEqual(self.typed, [])
+
+    def test_it_makes_one_and_pushes_both_halves(self):
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), 0o600)
+        self.assertEqual(base64.b64decode(self.stored(self.PRIVATE)[0]), self.key.read_bytes())
+        self.assertEqual(self.stored(self.PUBLIC), [self.public.read_text().strip()])
+        self.assertEqual(sorted(path.name for path in self.keys.iterdir()), [self.key.name, self.public.name])
+        # A second run finds both halves and asks for no write token.
+        self.typed.clear()
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertIn("stored already (main)", self.shown)
+        self.assertEqual((self.typed, len(self.bws.items)), ([], 2))
+
+    def test_a_failed_push_is_made_up_for_by_the_next_run(self):
+        self.terminal = False
+        self.assertEqual(self.make(), 1)
+        self.assertIn("Not everything is stored. The key is in the key folder as ansible-automation.key.new, and nothing uses it", self.shown)
+        self.assertFalse(self.key.exists() or self.public.exists())  # Ansible can't pick up a key that isn't stored
+        made = self.new.read_bytes()
+        self.terminal = True
+        self.asked.clear()
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertEqual(self.asked, [])
+        self.assertFalse(self.new.exists())
+        self.assertEqual(self.key.read_bytes(), made)
+        self.assertEqual(base64.b64decode(self.stored(self.PRIVATE)[0]), made)
+
+    # A key that exists anywhere: nothing is made.
+    def test_a_public_half_in_secrets_manager(self):
+        self.bws.add(self.PUBLIC, self.other()[1], self.MAIN)
+        self.nothing_made(1, f"only a public half is left ({self.PUBLIC} in Secrets Manager (main))")
+
+    def test_a_public_half_in_the_callers_environment(self):
+        for name in (self.PUBLIC, self.TF):
+            with self.subTest(name=name):
+                self.nothing_made(1, f"only a public half is left ({name} in the environment)", environ={name: self.other()[1]})
+
+    def test_a_public_half_in_env_or_a_file(self):
+        self.public.write_text(self.other()[1])
+        self.nothing_made(1, "only a public half is left (ansible-automation.pub)")
+        self.public.unlink()
+        self.env.write_text(self.env.read_text() + f"{self.TF}='{self.other()[1]}'\n")
+        self.nothing_made(1, f"only a public half is left ({self.TF} in .env)")
+
+    def test_a_private_key_in_the_callers_environment(self):
+        self.nothing_made(0, f"There is a key already: {self.PRIVATE} in the environment", environ={self.PRIVATE: self.other()[0]})
+
+    def test_a_private_key_in_env(self):
+        self.env.write_text(self.env.read_text() + f"{self.PRIVATE}={self.other()[0]}\n")
+        self.nothing_made(0, f"There is a key already: {self.PRIVATE} in .env")
+
+    def test_a_private_key_in_secrets_manager(self):
+        self.bws.add(self.PRIVATE, self.other()[0], self.MAIN)
+        self.nothing_made(0, "in Secrets Manager (main)")
+        self.assertIn("make ansible-keys-prepare writes its files. Then run this again", self.shown)
+
+    def test_a_private_key_in_a_project_that_no_setting_names(self):
+        for project in (self.UNNAMED, self.AGENTS):
+            with self.subTest(project=project):
+                self.bws.items.clear()
+                self.bws.add(self.PRIVATE, self.other()[0], project)
+                self.nothing_made(1, "there is a key already, but make can't fetch it: ANSIBLE_PRIVATE_KEY_B64 in Secrets Manager (a project that")
+                self.assertIn("Name that project in .env, or move the key", self.shown)
+
+    def test_the_paths_in_env_count_when_the_script_is_started_directly(self):
+        elsewhere = self.dir / "elsewhere"
+        elsewhere.mkdir()
+        self.other("elsewhere/my.key")
+        (elsewhere / "my.key.pub").rename(elsewhere / "my.pub")
+        self.env.write_text(self.env.read_text() + f"ANSIBLE_PRIVATE_KEY_FILE={elsewhere}/my.key\n"
+                            f"ANSIBLE_PUBLIC_KEY_FILE={elsewhere}/my.pub\nGRUMPYLAB_KEY_DIR={self.keys}\n")
+        self.assertEqual(self.make(key_dir=False), 0, self.err)
+        self.assertIn("my.key: exists, kept", self.shown)
+        self.assertFalse(self.key.exists())
+        self.assertEqual(base64.b64decode(self.stored(self.PRIVATE)[0]), (elsewhere / "my.key").read_bytes())
+        # A named file that isn't there may be one that the toolbox doesn't see.
+        self.bws.items.clear()
+        self.typed.clear()
+        for name in ("my.key", "my.pub"):
+            (elsewhere / name).unlink()
+        self.nothing_made(1, "which isn't there. It may be a file that the toolbox doesn't see", key_dir=False)
+
+    def test_the_key_folder_in_env_counts(self):
+        self.env.write_text(self.env.read_text() + f"GRUMPYLAB_KEY_DIR={self.keys}\n")
+        self.assertEqual(self.make(key_dir=False), 0, self.err)
+        self.assertTrue(self.key.exists())
+
+    def test_nothing_is_made_or_pushed_when_secrets_manager_cannot_say(self):
+        with mock.patch.object(self.bws, "list", side_effect=Exception("a detail that must not show")):
+            self.nothing_made(1, "can't tell whether a key is stored already")
+            self.assertNotIn("a detail", self.shown)
+        self.env.write_text(f"BWS_PROJECT_ID={self.MAIN}\n")
+        self.nothing_made(1, "can't tell whether a key is stored already")
+
+    # Two keys that differ: nothing is pushed, and which one is right is a person's question.
+    def test_a_local_key_that_differs_from_a_stored_half(self):
+        self.assertEqual(self.make(), 0, self.err)
+        for name, value in ((self.PRIVATE, self.other()[0]), (self.PUBLIC, self.other()[1])):
+            with self.subTest(name=name):
+                self.bws.items.clear()
+                self.bws.add(name, value, self.MAIN)
+                self.typed.clear()
+                self.assertEqual(self.make(), 1)
+                self.assertIn(f"another one is in {name} in Secrets Manager (main)", self.shown)
+                self.assertEqual((self.typed, len(self.bws.items)), ([], 1))
+
+    def test_a_local_key_that_differs_from_env_or_its_public_file(self):
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertEqual(self.make(environ={self.PRIVATE: self.other()[0]}), 1)
+        self.assertIn("another one is in ANSIBLE_PRIVATE_KEY_B64 in the environment", self.shown)
+        self.public.write_text(self.other()[1])
+        self.assertEqual(self.make(), 1)
+        self.assertIn("another one is in ansible-automation.pub", self.shown)
+        self.public.write_bytes(b"\xff\xfe")
+        self.assertEqual(self.make(), 1)
+        self.assertIn("ansible-automation.pub: not a readable public key", self.shown)
+
+    def test_two_stored_keys_that_differ_without_a_local_file(self):
+        self.env.write_text(self.env.read_text() + f"BWS_PROJECT_ID_AGENTS={self.AGENTS}\n")
+        self.bws.add(self.PRIVATE, self.other()[0], self.MAIN)
+        self.bws.add(self.PRIVATE, self.other("third")[0], self.AGENTS)
+        self.nothing_made(1, "there are different keys")
+        self.assertIn("(main)", self.shown)
+        self.assertIn("(agents)", self.shown)
+        # A public half of another key counts as well.
+        self.bws.items.pop()
+        self.bws.add(self.PUBLIC, self.other("third")[1], self.MAIN)
+        self.nothing_made(1, f"there are different keys: {self.PRIVATE} in Secrets Manager (main), {self.PUBLIC} in Secrets")
+
+    # What only the write token can see.
+    def test_a_key_that_only_the_write_token_sees_stops_the_push_and_removes_the_new_key(self):
+        self.bws.only_for_write = [self.UNNAMED]
+        for name, value in ((self.PRIVATE, self.other()[0]), (self.PUBLIC, self.other()[1])):
+            with self.subTest(name=name):
+                self.bws.items.clear()
+                self.bws.add(name, value, self.UNNAMED)
+                self.assertEqual(self.make(), 1)
+                self.assertIn("another key is stored where only the write token sees it", self.shown)
+                self.assertIn("The key that this run made was removed again", self.shown)
+                self.assertEqual(list(self.keys.iterdir()), [])
+                self.assertEqual(len(self.bws.items), 1)
+
+    def test_a_key_in_use_is_not_removed_when_the_write_token_sees_another(self):
+        self.assertEqual(self.make(), 0, self.err)
+        used = self.key.read_bytes()
+        self.bws.items.clear()
+        self.bws.only_for_write = [self.UNNAMED]
+        self.bws.add(self.PRIVATE, self.other()[0], self.UNNAMED)
+        self.assertEqual(self.make(), 1)
+        self.assertEqual(self.key.read_bytes(), used)
+        self.assertEqual(len(self.bws.items), 1)
+
+    # A waiting key that this run did not make: it may be someone's, with its public half on hosts already.
+    def waiting(self):
+        self.new.write_bytes(base64.b64decode(self.other("waiting")[0]))
+        self.new.chmod(0o600)
+
+    def left_alone(self, *places):
+        kept, before = self.new.read_bytes(), self.bws.where()
+        self.assertEqual(self.make(), 1)
+        self.assertEqual(self.new.read_bytes(), kept)
+        self.assertFalse(self.key.exists())
+        self.assertEqual(self.bws.where(), before)
+        self.assertNotIn("removed", self.shown)
+        for place in ("ansible-automation.key.new", *places):
+            self.assertIn(place, self.shown)
+
+    def test_a_waiting_key_stays_when_another_is_stored(self):
+        self.waiting()
+        self.bws.add(self.PRIVATE, self.other()[0], self.MAIN)
+        self.left_alone(f"another one is in {self.PRIVATE} in Secrets Manager (main)")
+
+    def test_a_waiting_key_stays_when_only_the_write_token_sees_another(self):
+        self.waiting()
+        self.bws.only_for_write = [self.UNNAMED]
+        self.bws.add(self.PRIVATE, self.other()[0], self.UNNAMED)
+        self.left_alone("another key is stored where only the write token sees it", f"The other one is {self.new}")
+        self.assertIn(f"another key is stored: {self.PRIVATE} in a project that", self.shown)
+
+    def test_a_waiting_key_stays_when_the_public_file_differs(self):
+        self.waiting()
+        self.public.write_text(self.other()[1])
+        self.left_alone("another one is in ansible-automation.pub")
+        self.assertEqual(self.public.read_text(), self.other()[1])
+
+    def test_a_key_with_a_passphrase_is_named_and_nobody_is_asked(self):
+        path = self.dir / "locked"
+        env_set.login_key.ssh_keygen("-q", "-t", "ed25519", "-N", "a passphrase", "-f", str(path))
+        locked = base64.b64encode(path.read_bytes()).decode()
+        self.bws.add(self.PRIVATE, locked, self.MAIN)
+        self.nothing_made(1, f"{self.PRIVATE} in Secrets Manager (main): not a readable private key, or one with a passphrase")
+        self.bws.items.clear()
+        self.new.write_bytes(path.read_bytes())
+        self.assertEqual(self.make(), 1)
+        self.assertIn("ansible-automation.key.new: not a readable private key, or one with a passphrase", self.shown)
+
+    def test_ctrl_c_ends_without_a_traceback(self):
+        with mock.patch.object(env_set, "new_login_key", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.make(), 130)
+        self.assertIn("interrupted. Run the same command again", self.shown)
+
+    # The question.
+    def test_it_says_where_it_looked_and_makes_nothing_without_the_word(self):
+        for answer in ("\n", "yes\n", "New\n", "", None):
+            with self.subTest(answer=answer):
+                self.answer = answer
+                self.nothing_made(1, "run it in a terminal; nothing was made" if answer is None else "stopped; nothing was made")
+        said = [f"the key folder, {self.keys}", "the environment and .env", "named in .env: main",
+                "A key in a project that this token can't read would NOT show here.", "A new key opens no host that exists"]
+        for text in said:
+            self.assertIn(text, self.shown)
+        self.asked.clear()
+        self.answer = "new\n"
+        self.nothing_made_by_dry_run(said)
+
+    def nothing_made_by_dry_run(self, said):
+        self.assertEqual(self.make("--dry-run"), 0, self.err)
+        for text in said:
+            self.assertIn(text, self.shown)
+        self.assertEqual((self.asked, list(self.keys.iterdir()), self.bws.items), ([], [], []))
+
+    def test_a_key_folder_that_is_not_there(self):
+        self.keys.rmdir()
+        self.env.write_text(self.env.read_text() + f"GRUMPYLAB_KEY_DIR={self.keys}\n")
+        self.nothing_made(1, "isn't there, and it isn't the default. Correct GRUMPYLAB_KEY_DIR", key_dir=False)
+        self.assertFalse(self.keys.exists())
+        # The default folder of a new checkout doesn't exist yet either.
+        with mock.patch.object(env_set, "secrets_dir", lambda *_: self.keys):
+            self.assertEqual(self.make(key_dir=False), 0, self.err)
+        self.assertTrue(self.key.exists())
+        self.assertEqual(stat.S_IMODE(self.keys.stat().st_mode), 0o700)
+
+    def test_an_empty_stored_value_and_a_broken_link_have_their_own_messages(self):
+        for name in (self.PRIVATE, self.PUBLIC):
+            with self.subTest(name=name):
+                self.bws.items.clear()
+                self.bws.add(name, "", self.MAIN)
+                self.nothing_made(1, f"stored without a value: {name} (main)")
+        self.bws.items.clear()
+        self.key.symlink_to(self.dir / "gone")
+        self.nothing_made(1, "is a link to a file that isn't there")
+
+    def test_other_line_breaks_or_another_comment_are_the_same_key(self):
+        self.assertEqual(self.make(), 0, self.err)
+        text = self.key.read_text()
+        for stored in (text.rstrip("\n"), text.replace("\n", "\r\n")):
+            with self.subTest(stored=len(stored)):
+                self.bws.items.clear()
+                self.bws.add(self.PRIVATE, base64.b64encode(stored.encode()).decode(), self.MAIN)
+                self.bws.add(self.PUBLIC, env_set.login_key.public_body(self.public.read_text()) + " someone@else", self.MAIN)
+                self.assertEqual(self.make(), 0, self.err)
+                self.assertEqual(len(self.bws.items), 2)
+
+    def test_the_public_half_of_a_stored_key_is_added(self):
+        """An installation that has its key already: after ansible-keys-prepare the run only adds what is missing."""
+        self.assertEqual(self.make(), 0, self.err)
+        self.bws.items = [item for item in self.bws.items if item.key == self.PRIVATE]
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertEqual(self.stored(self.PUBLIC), [self.public.read_text().strip()])
+        self.assertEqual(len(self.stored(self.PRIVATE)), 1)
+
+    def test_a_dry_run_makes_nothing(self):
+        self.assertEqual(self.make("--dry-run"), 0, self.err)
+        self.assertIn("it would ask for the word new here", self.shown)
+        self.assertEqual(list(self.keys.iterdir()), [])
+        self.assertEqual(self.bws.items, [])
+
+    def test_without_a_catalog_entry_the_public_half_is_not_pushed(self):
+        self.catalog.write_text(f"keys: [{self.PRIVATE}]\n")
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertEqual(self.stored(self.PUBLIC), [])
 
 
 if __name__ == "__main__":

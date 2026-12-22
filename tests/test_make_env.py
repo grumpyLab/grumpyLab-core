@@ -1,10 +1,12 @@
 # check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 import base64
 import contextlib
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -325,9 +327,9 @@ class AutomationKeyTests(unittest.TestCase):
         (self.root / catalog).parent.mkdir(parents=True)
         shutil.copy(configuration.TEST_DATA / catalog, self.root / catalog)
 
-    def prepare(self, env_text):
+    def prepare(self, env_text, public="ANSIBLE_PUBLIC_KEY='ssh-ed25519 AAAA test'\n"):
         shutil.copyfile(ROOT / "Makefile.venv", self.root / "Makefile.venv")
-        (self.root / ".env").write_text(env_text + "ANSIBLE_PUBLIC_KEY='ssh-ed25519 AAAA test'\n")
+        (self.root / ".env").write_text(env_text + public)
         return subprocess.run(
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "ansible-keys-prepare"],
             cwd=self.root,
@@ -351,6 +353,49 @@ class AutomationKeyTests(unittest.TestCase):
         result = self.prepare("ANSIBLE_PRIVATE_KEY=leftover\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.key.read_text(), "existing\n")
+
+    def test_a_missing_public_half_is_derived(self):
+        made = self.root / "made"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "x", "-f", str(made)], check=True)
+        result = self.prepare(f"ANSIBLE_PRIVATE_KEY_B64={base64.b64encode(made.read_bytes()).decode()}\n", public="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        public = self.key.with_suffix(".pub")
+        self.assertEqual(public.read_text().split()[:2], made.with_suffix(".pub").read_text().split()[:2])
+        self.assertEqual(public.stat().st_mode & 0o777, 0o644)
+
+    def test_a_public_half_that_cannot_be_derived_leaves_no_file(self):
+        self.key.write_text("not a key\n")
+        result = self.prepare("", public="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("can't be derived", result.stderr)
+        self.assertFalse(self.key.with_suffix(".pub").exists())
+
+    def test_terraform_gets_the_public_half_without_a_step_by_hand(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "scripts"))
+        from operator_env import recipe_environment
+
+        def variable(file_values, caller=None, command=()):
+            return recipe_environment(caller or {}, {"GRUMPYLAB_KEY_DIR": str(self.key.parent), **file_values},
+                                      self.root, add_secrets=lambda *_: None, command=command).get("TF_VAR_ssh_public_key")
+
+        self.assertIsNone(variable({}))
+        self.key.with_suffix(".pub").write_text("ssh-ed25519 AAAA file\n")
+        self.assertEqual(variable({}), "ssh-ed25519 AAAA file")
+        # Every recipe line comes through here, make help's hundred too: only the command that needs it warns.
+        for bad in (b"\xff\xfe\x00", b"not a key"):
+            self.key.with_suffix(".pub").write_bytes(bad)
+            for command, warnings in ((["-c", "echo help"], 0), (["-c", "python3 scripts/private-tf plan"], 1)):
+                with contextlib.redirect_stderr(io.StringIO()) as warned:
+                    self.assertIsNone(variable({}, command=command))
+                self.assertEqual(warned.getvalue().count("is not a readable public key"), warnings)
+        self.assertEqual(variable({"ANSIBLE_PUBLIC_KEY": "ssh-ed25519 AAAA env"}), "ssh-ed25519 AAAA env")
+        self.assertEqual(variable({"TF_VAR_ssh_public_key": "ssh-ed25519 AAAA set"}), "ssh-ed25519 AAAA set")
+        self.assertEqual(variable({}, {"TF_VAR_ssh_public_key": "ssh-ed25519 AAAA caller"}), "ssh-ed25519 AAAA caller")
+
+    def test_the_private_key_is_never_open_to_others(self):
+        _, body = (ROOT / "Makefile").read_text().split("\nansible-keys-prepare:\n", 1)
+        self.assertLess(body.index("umask 077"), body.index("base64 --decode >"))
 
     def test_retired_raw_name_is_not_read(self):
         result = self.prepare("ANSIBLE_PRIVATE_KEY=leftover-value\n")

@@ -275,14 +275,35 @@ Moved to the [access specification](../docs/access-specification.md#ssh-key-hand
 - `GRUMPYLAB_KEY_DIR`
 - `ANSIBLE_PRIVATE_KEY_FILE`
 - `ANSIBLE_PRIVATE_KEY_B64` (if no file is pre-provisioned)
-- `ANSIBLE_PUBLIC_KEY`
+- `ANSIBLE_PUBLIC_KEY` (optional: otherwise derived from the private key)
 - `ANSIBLE_PUBLIC_KEY_FILE`
 - `TEMPLATE_SSHKEY`
-- `TF_VAR_ssh_public_key`
+- `TF_VAR_ssh_public_key` (optional: otherwise the public key above)
 
 ### Operator flow
 
-Supply the private key directly or resolve `ANSIBLE_PRIVATE_KEY_B64` with the
+At the first bootstrap, when no key exists anywhere, make one and store it:
+
+```bash
+scripts/toolbox make env-set ENV_SET_ARGS='--dry-run ansible-key'
+scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
+```
+
+It asks for the Bitwarden write token at a hidden prompt. It first looks for
+either half of a key in the key folder, the environment, `.env` and every
+project that the read token can see, and never replaces one. When it finds none,
+it says where it looked and asks for the word `new`. A key in a project that the
+read token can't see doesn't show there. Before anything is stored, the write
+token looks as well, and when it sees another key, the one just made is removed.
+Until it is stored, a new key waits as `ansible-automation.key.new`, which nothing
+uses. A file of that name that was there before is never removed.
+
+With a key that exists already, run `make ansible-keys-prepare` first, which
+writes its files, and then the command above: it only stores what isn't stored
+yet, such as the public half. When it finds two keys that differ, it stores
+nothing. Find out which one the hosts accept before changing either.
+
+After that, supply the private key directly or resolve `ANSIBLE_PRIVATE_KEY_B64` with the
 read-only helper, then run `make ansible-keys-prepare` and `make ansible-keys-check`.
 Run the selected Ansible or template workflow with those prepared key files.
 
