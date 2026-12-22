@@ -19,6 +19,22 @@ Names here are examples: the certificates `dir-a-ldap` and `dir-b-ldap` for the 
 - It runs only when you call it. Building, recreating or starting the toolbox issues nothing.
 - It refuses to run on an agent host.
 
+## The whole run, as one script (Tier 3)
+
+Once the token is stored ([step 1](#1-store-the-token-tier-3-once)) and each service runs on its server, start this on the workstation, in a terminal, from the core's main checkout:
+
+```bash
+scripts/certificates-run <configuration checkout>
+```
+
+- It brings both checkouts to GitHub's `main`, and checks the toolbox, the configuration, the pinned collection and the token. Then it does steps 2 and 3 below, one certificate after the other, and a final check. With directory servers in the configuration, it also checks that they hold the same changes.
+- Before each production request it shows what is due and asks for a typed word.
+- It stops at the first result that isn't the good one, and says what to do. Then start it again: what is served already is skipped, and a certificate that is already in the store is installed without a new request.
+- It leaves a checkout with local changes, or on another branch, alone.
+- The screen shows results only. The full output is in a private folder, which it names.
+
+It's also the renewal of [step 4](#4-renew-while-the-bootstrap-lasts-tier-3). The steps below are the same run by hand.
+
 ## 1. Store the token (Tier 3, once)
 
 The DNS challenge needs a scoped Cloudflare API token with *Zone: DNS: Edit* on the zone of each name, never the global API key. It's `CERT_GET_PUT_DNS_TOKEN`, separate from octoDNS's `CLOUDFLARE_TOKEN`.
@@ -64,6 +80,15 @@ scripts/toolbox make certificates-check
 ```
 
 Let's Encrypt allows 5 certificates for the same set of names every 7 days. A real run that requested and then failed to install has used one of them, so fix the cause before running it again.
+
+### If the DNS challenge fails
+
+certbot's text follows `certbot failed` in the output:
+
+- **An authentication or permission error:** the token is wrong, expired, or may not edit the zone. Replace it as in step 1, and revoke the old one.
+- **The TXT record is missing or wrong:** it wasn't visible to the CA yet. Raise `cert_get_put_dns_propagation_seconds` in the configuration's certificate settings, for example to 120.
+
+Wait before you try again, and go back to staging first.
 
 ## 4. Renew while the bootstrap lasts (Tier 3)
 

@@ -204,7 +204,7 @@ class PlayTests(unittest.TestCase):
     def install(self, name, days_left):
         (self.installed / f"{name}.pem").write_text(certificate(f"{name}.lab.example.net", days_left))
 
-    def run_play(self, *options, acme="production", only=None, find_collection=False):
+    def run_play(self, *options, acme="production", only=None, find_collection=False, plain=False):
         extra = {
             "certificates_acme": acme,
             "certificates_store": str(self.store),
@@ -219,14 +219,45 @@ class PlayTests(unittest.TestCase):
         if not find_collection:
             extra["certificates_bootstrap_collection_defaults"] = str(self.defaults)
         run = subprocess.run(
-            ["ansible-playbook", "-vvv", "-i", "inventory.yml", "-e", f"@{PLAYBOOKS / 'vars/certificates-bootstrap.yml'}",
+            ["ansible-playbook", *([] if plain else ["-vvv"]), "-i", "inventory.yml", "-e", f"@{PLAYBOOKS / 'vars/certificates-bootstrap.yml'}",
              "-e", json.dumps(extra), *options, str(PLAYBOOKS / "certificates-bootstrap.yml")],
             cwd=self.folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
             env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.config),
-                 "ANSIBLE_NOCOLOR": "1", "CERT_GET_PUT_DNS_TOKEN": TOKEN})
+                 "ANSIBLE_NOCOLOR": "1", "CERT_GET_PUT_DNS_TOKEN": TOKEN,
+                 **({"ANSIBLE_CALLBACK_RESULT_FORMAT": "yaml"} if plain else {})})
+        if plain:
+            self.assertNotIn(TOKEN, run.stdout + run.stderr)
+            return run.returncode, run.stdout + run.stderr
         shown = " ".join((run.stdout + run.stderr).split())
         self.assertNotIn(TOKEN, shown)
         return run.returncode, shown
+
+    def verdict(self, name, **options):
+        """What scripts/certificates-run reads in the real play's output, as make prints it."""
+        log = self.folder / "run.log"
+        log.write_text(self.run_play("--check", only=name, plain=True, **options)[1])
+        function = "staging_verdict" if options.get("acme") == "staging" else f"preview_verdict {name}"
+        return subprocess.run(["bash", "-c", f'source "$1"; {function} "$2"', "bash", str(ROOT / "scripts/certificates-run"), str(log)],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_the_operators_script_reads_the_real_output(self):
+        self.placeholder("dir-a-ldap", None)
+        self.assertEqual(self.verdict("dir-a-ldap"), "request")
+        self.assertEqual(self.verdict("web"), "converge")
+        self.install("dir-b-ldap", 60)
+        self.assertEqual(self.verdict("dir-b-ldap"), "nothing")
+        self.install("dir-b-ldap", 20)
+        self.assertEqual(self.verdict("dir-b-ldap"), "request")
+        self.assertEqual(self.verdict("dir-b-ldap", acme="staging"), "request")
+        # In the store already: get has nothing to request, and the server still needs it.
+        live = self.store / "production/live/dir-a-ldap"
+        live.mkdir(parents=True)
+        for folder in (self.store, self.store / "production"):
+            folder.chmod(0o700)  # the collection refuses a store that others can read
+        (live / "cert.pem").write_text(certificate("dir-a-ldap.lab.example.net", 89))
+        self.assertEqual(self.verdict("dir-a-ldap"), "install")
+        (self.installed / "web.pem").mkdir()
+        self.assertEqual(self.verdict("web"), "stop the preview reports a problem")
 
     def refused(self, text, **options):
         code, shown = self.run_play("--check", **options)
