@@ -650,7 +650,7 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 
 ### Execution environment
 
-- Agents **MUST** run Terraform, Ansible, OctoDNS, and secret tooling from the bootstrap toolbox image, either inside the container (Dev Containers) or from the host through `scripts/toolbox` / `make tb CMD='...'`.
+- Agents **MUST** run Terraform, Ansible, OctoDNS, and secret tooling from the bootstrap toolbox image, either inside the container (Dev Containers) or from the host through `scripts/toolbox` / `make tb CMD='...'`. DNS reads with `dig` run there too: the agent hosts don't have it.
 - `make check` is the core's validation gate, on its own test data: unit tests, Terraform format and validation without a backend, Ansible syntax-check, `ansible-lint`, `yamllint`, a gitleaks history scan, and the [publication check](data-specification.md#publication-check). CI runs the same target in the toolbox image ([`.github/workflows/validate.yml`](../.github/workflows/validate.yml)). `make config-check` validates a configuration ([above](#the-core-and-a-configuration)).
 - `make check-fast` is not a gate. It gives an agent a quick answer while it works ([validation gates](#validation-gates)).
 - The hosted Copilot coding agent ([`.github/workflows/copilot-setup-steps.yml`](../.github/workflows/copilot-setup-steps.yml)) cannot reach the private network and is limited to Tier 0.

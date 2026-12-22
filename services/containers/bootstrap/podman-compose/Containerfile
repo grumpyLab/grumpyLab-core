@@ -20,7 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     jq \
     rsync \
     bash-completion \
-  && rm -rf /var/lib/apt/lists/*
+    bind9-dnsutils \
+  && rm -rf /var/lib/apt/lists/* \
+  && dig -v
 
 RUN arch="$(dpkg --print-architecture)" \
     && case "$arch" in \

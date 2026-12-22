@@ -31,6 +31,7 @@ The container runs as `root`, so `HOME` is `/root`. Its working directory is `/w
 ```text
 /
 ├── usr/local/bin/                    IMAGE   pinned tools: terraform, argocd, gitleaks, bws; pip's ansible, ansible-lint, certbot
+├── usr/bin/                          IMAGE   Debian packages: git, make, ssh, curl, jq, rsync, dig
 ├── usr/local/lib/python3.13/         IMAGE   pip packages from requirements.txt
 ├── workspace/
 │   ├── grumpyLab/                    BIND    the core checkout, rw (worktrees under .claude/worktrees/)
@@ -47,7 +48,7 @@ The container runs as `root`, so `HOME` is `/root`. Its working directory is `/w
 
 | Path | Kind | Owner (where it is defined) | Purpose | After `make bootstrap-recreate` |
 |---|---|---|---|---|
-| `/usr/local/bin`, `/usr/local/lib/python3.13` | image | `Containerfile`, `requirements.txt` | Pinned tools and Python packages | rebuilt from the same pins |
+| `/usr/local/bin`, `/usr/local/lib/python3.13`, `/usr/bin` | image | `Containerfile`, `requirements.txt` | Pinned tools and Python packages; Debian packages | rebuilt: the same pins, and what Debian has that day |
 | `/workspace/grumpyLab` | bind, rw | `compose.yaml` (the core checkout) | The core, its worktrees, and the gitignored files that recipes write | host files, kept |
 | `/workspace/config` | bind, rw | `compose.yaml` (`GRUMPYLAB_CONFIG_HOST_DIR`) | The configuration | host files, kept |
 | `/root` | named volume | `compose.yaml` (`grumpylab-bootstrap-home`, which Podman names `podman-compose_grumpylab-bootstrap-home` after the compose folder) | The tools' own caches and state in their usual places | **kept**: `--force-recreate` keeps volumes |
