@@ -230,7 +230,7 @@ Every Linux host in the configuration's inventory (`metadata/inventory/private/h
 | `agent-ro` and `agent-rw`, with the repository's keys; `agent-ro` reads the system logs | `agent_accounts` | Agent VMs: `agent-ro` only | `tests/test_agent_accounts.py`; `scripts/agent-login-check` on the host |
 | Common packages, sshguard, the time zone, the `at` scheduler | `common_baseline` | — | A second run reports no changes |
 | Automatic updates | `common_baseline` | Proxmox nodes, which are patched in stages, and the sandbox host (`testbed01`), which the [weekly patch test](#patch-test) updates. | A second run reports no changes |
-| Extra local accounts: none today. Never one for emergencies ([rule](./access-specification.md#logins-on-hosts)) | `local_users` | — | `tests/test_baseline_family_maps.py` |
+| The [operators](./access-specification.md#operators) listed for the host: login by key, sudo with their own password. Other extra local accounts: none today, and never one for emergencies ([rule](./access-specification.md#logins-on-hosts)) | `local_users` | Agent VMs | `make config-check`; `tests/test_operators.py`; `test-operators.yml` on a sandbox guest |
 | Guest agent | `qemu_guest_agent` | Physical hosts | A second run reports no changes |
 | A boot menu that waits 3 seconds, so the boot line can be changed at the console ([runbook](./runbooks/vm-without-ssh.md#3-the-console-with-a-changed-boot-line)) | `common_baseline` | Physical hosts and containers | A second run reports no changes |
 

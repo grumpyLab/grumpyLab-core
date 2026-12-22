@@ -36,10 +36,24 @@ Rules for logins on hosts:
 
 - on ordinary hosts, people log in with their personal LDAP account, and an LDAP group gives admin rights. It becomes a requirement once an LDAP client role exists
 - the directory servers and the agent VMs **MUST NOT** use LDAP for logins: the directory servers serve it, and the agent VMs must work while it is down
-- a VM **MUST NOT** have an account for emergencies or any password that works, and `root` stays locked. Without SSH it is reached [from its Proxmox node](./runbooks/vm-without-ssh.md), or rebuilt. `make check` fails if a build would add such an account or the configuration holds a password hash; `root`'s lock comes with the cloud image and is unchecked
+- a VM **MUST NOT** have an account for emergencies or any password that works, and `root` stays locked. The one exception is an [operator's](#operators) own sudo password, which SSH never takes. Without SSH it is reached [from its Proxmox node](./runbooks/vm-without-ssh.md), or rebuilt. `make check` fails if a build would add such an account or the configuration holds a password hash; `root`'s lock comes with the cloud image and is unchecked
 - physical devices and the firewalls keep their built-in administrator, for emergencies. It **MUST** work while LDAP is down (unchecked)
 - in the web interfaces of Proxmox and the firewalls, people use their personal LDAP account with admin rights, once LDAP runs on the directory servers
-- where LDAP is not used or is down, work goes through the existing local accounts: Ansible's login (`deploy`) for Ansible, `agent-ro` and `agent-rw`, and `agent` on the agent VMs. Every playbook that converges a host **MUST** create `agent-ro`, and `agent-rw` except on the agent VMs, through the [`agent_accounts`](../orchestration/ansible/roles/agent_accounts/README.md) role; `make check` fails if one does not, or if a host is covered by none
+- where LDAP is not used or is down, work goes through the local accounts: the [operators'](#operators) own, Ansible's login (`deploy`) for Ansible, `agent-ro` and `agent-rw`, and `agent` on the agent VMs. Every playbook that converges a host **MUST** create `agent-ro`, and `agent-rw` except on the agent VMs, through the [`agent_accounts`](../orchestration/ansible/roles/agent_accounts/README.md) role; `make check` fails if one does not, or if a host is covered by none
+
+### Operators
+
+An operator is a person with their own local login on managed hosts. It doesn't depend on LDAP, so it also works on the directory servers and while LDAP is down. The configuration lists the operators in `metadata/config/private/operators.yaml`, and the [base](./technical-specification.md#base-configuration) installs them, so a new host has them from its first converge.
+
+- Each entry gives `name`, `uid`, `gid`, `shell`, `groups`, `public_keys`, `state` (`present` or `absent`) and `hosts` (inventory hosts or groups). `make config-check` refuses a wrong entry, and warns about each managed host where no person can log in.
+- An operator **MUST** log in with a public key. SSH **MUST NOT** take a password for them; the role sets that for each of them, whatever the host's own setting.
+- Admin rights come through the `sudo` group and the person's own password. The operator sets it with `make operator-password`, at a hidden prompt, on hosts that already have the account. It **MUST NOT** be stored anywhere else: no repository, `.env` or secrets manager holds it or its hash. It **SHOULD** be long, because root on the host can read the hash. **After a rebuild it has to be set again**; until then the key still logs in, without sudo.
+- An operator **MUST NOT** be in a group that gives root another way, such as `docker` or `lxd` (`make config-check` refuses the known ones).
+- There **MUST NOT** be an operator on an agent host.
+- **Removing one:** set `state: absent`, or take the entry or the host out of the list. The next converge removes the key, the groups and the password, and expires the account. The home and the account stay, so that files keep an owner. It doesn't end a session that is already open.
+- **An entry never takes over another account.** `make config-check` refuses Ansible's login, at any level of the inventory, and the agents'. The converge stops before it changes anything when the name is the login it uses, or exists on the host with another UID or GID, or comes from the directory there: a local account would hide the directory's entry.
+- Only `operators: []` says that there are none. With nothing after `operators:` the converge stops. It also stops when the file is missing and the host has operators.
+- `make operators-converge` applies only the operators' accounts to running hosts.
 
 ### Ansible's login and Rundeck
 
@@ -123,7 +137,7 @@ Local accounts that grumpyLab manages on hosts (agent accounts, and any other ac
 | Range | Owner | Use in grumpyLab |
 |---|---|---|
 | `0-999` | System accounts (distribution) | Never assigned |
-| `1000-59999` | Dynamic user accounts (`adduser`, cloud-init's login user takes `1000`) | Never assigned to managed accounts |
+| `1000-59999` | Dynamic user accounts (`adduser`, cloud-init's login user takes `1000`) | Never assigned to managed accounts, except an operator's existing ID (rule 1) |
 | `60000-64999` | Reserved by the Debian project (for example `ceph` `64045`) | Never assigned |
 | `61184-65519` | systemd `DynamicUser=` | Never assigned |
 | `65536-99999` | Directory (LDAP) accounts | **Managed accounts and their LDAP placeholders** |
@@ -131,7 +145,7 @@ Local accounts that grumpyLab manages on hosts (agent accounts, and any other ac
 
 Rules:
 
-1. A managed account's UID **MUST** be in `65536-99999` and match its LDAP placeholder entry; its primary GID **MUST** equal its UID.
+1. A managed account's UID **MUST** be in `65536-99999` and match its LDAP placeholder entry; its primary GID **MUST** equal its UID. An [operator](#operators) is the exception: they keep the UID and GID they already have, because their files on shared storage belong to those. `1000`, which cloud-init's login takes, and the reserved ranges are refused.
 2. Assignments: `agent-ro` `70002` and `agent-rw` `70004`, in the configuration's `metadata/config/shared/defaults/agent-access.yaml`, and `agent` on the agent VMs `70006`, as `agent_host_uid` in its `metadata/config/private/agent-hosts.yaml`. A UID that a removed account had stays reserved and **MUST NOT** be used again.
 3. Roles that create managed accounts **MUST** refuse to take over a UID or GID that belongs to another account or group. The roles check it on each run (`local_users`, `agent_access`).
 4. An installation's other LDAP users may still sit outside this block; moving them is disruptive and may wait.

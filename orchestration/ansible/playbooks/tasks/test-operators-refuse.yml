@@ -1,0 +1,40 @@
+---
+# One entry of test-operators.yml that the role must refuse, with no account, group, key or
+# sshd setting changed.
+- name: "Read the accounts before: {{ refusal.round }}"
+  ansible.builtin.shell: &state
+    cmd: set -o pipefail; cat /etc/passwd /etc/group /etc/shadow /etc/grumpylab/operators /etc/ssh/authorized_keys.d/* /etc/ssh/sshd_config.d/* | sha256sum
+    executable: /bin/bash
+  register: rehearsal_before
+  changed_when: false
+
+- name: "Apply it: {{ refusal.round }}"
+  block:
+    - name: "Apply the list: {{ refusal.round }}"
+      ansible.builtin.include_role:
+        name: local_users
+      vars:
+        managed_local_users: []
+        local_users_operators: "{{ refusal.list }}"
+
+    - name: Say that it was not refused
+      ansible.builtin.set_fact:
+        rehearsal_refused: false
+  rescue:
+    - name: Keep why it was refused
+      ansible.builtin.set_fact:
+        rehearsal_refused: true
+        rehearsal_why: "{{ ansible_failed_result.msg | default('') ~ (ansible_failed_result.results | default([]) | map(attribute='msg') | join(' ')) }}"
+
+- name: "Read the accounts after: {{ refusal.round }}"
+  ansible.builtin.shell: *state
+  register: rehearsal_after
+  changed_when: false
+
+- name: "Require the refusal, and that nothing changed: {{ refusal.round }}"
+  ansible.builtin.assert:
+    that:
+      - rehearsal_refused
+      - refusal.why in rehearsal_why
+      - rehearsal_before.stdout == rehearsal_after.stdout
+    fail_msg: "refused: {{ rehearsal_refused }}; {{ rehearsal_why | default('') }}"

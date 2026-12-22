@@ -315,6 +315,8 @@ help:
 	@echo "  make tf-apply-private"
 	@echo "  make ansible-ping-private"
 	@echo "  make base-converge BASE_LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3: the base of every host; managed_linux for all)"
+	@echo "  make operators-converge OPERATOR_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the operators' accounts)"
+	@echo "  make operator-password OPERATOR=NAME OPERATOR_HOSTS='infra01 infra02'   (Tier 3, the operator's: their sudo password, at a hidden prompt)"
 	@echo "  make vm-converge [VM_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3 on production VMs)"
 	@echo "  make ansible-check [VM_LIMIT=app01]   (VM and Podman baselines in check mode; Tier 1 live read, not in make check)"
 	@echo "  make proxmox-converge [PROXMOX_LIMIT=node01] [ANSIBLE_CHECK=1] | ansible-validate-proxmox [PROXMOX_LIMIT=...]"
@@ -696,6 +698,22 @@ agent-access-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
 		--tags agent_accounts --limit "$(subst $(subst ,, ),$(comma),$(strip $(AGENT_ACCESS_HOSTS)))" -e base_serial=1 $(ANSIBLE_CHECK_ARGS)
 
+# An operator's sudo password on hosts that already have the account, at a hidden prompt;
+# stored nowhere else, so it is set again after a rebuild. The operator's own; Tier 3.
+.PHONY: operator-password
+operator-password: ansible-keys-prepare
+	@[[ -n "$(OPERATOR)" && -n "$(OPERATOR_HOSTS)" ]] || { echo "Usage: make operator-password OPERATOR=NAME OPERATOR_HOSTS='infra01 infra02'" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/set-operator-password.yml \
+		-e "operator_hosts=$(subst $(subst ,, ),$(comma),$(strip $(OPERATOR_HOSTS)))" -e "operator_name=$(OPERATOR)"
+
+# Only the operators' accounts, on running hosts, as agent-access-converge does for the
+# agents: for a change of the list without a whole converge. Tier 3.
+.PHONY: operators-converge
+operators-converge: ansible-keys-prepare
+	@[[ -n "$(OPERATOR_HOSTS)" ]] || { echo "Usage: make operators-converge OPERATOR_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
+		--tags local_users --limit "$(subst $(subst ,, ),$(comma),$(strip $(OPERATOR_HOSTS)))" -e base_serial=1 $(ANSIBLE_CHECK_ARGS)
+
 # Time-limited agent-rw sudo (Tier 3, each run approved): over the operator's
 # own login on the Proxmox nodes and the jump host, so a lapsed grant never
 # blocks its own renewal, and through Ansible on VMs. HOURS counts only on the
@@ -1048,6 +1066,7 @@ dns-install: venv
 # silent on an example.
 config-check:
 	python3 scripts/config_check.py
+	python3 scripts/operators_config.py
 	python3 tests/configuration.py real-checks
 	@python3 scripts/agent-key-expiry
 

@@ -7,10 +7,13 @@
       {{ inventory_hostname }} is {{ ansible_facts.os_family }}.
     quiet: true
 
+- name: Remove operators who are absent or no longer in the list
+  ansible.builtin.import_tasks: operators-removed.yml
+
 - name: Look up the owners of managed UIDs
   ansible.builtin.command:
     argv: [getent, passwd, "{{ item.uid }}"]
-  loop: "{{ managed_local_users | selectattr('uid', 'defined') | list }}"
+  loop: "{{ local_users_accounts | selectattr('uid', 'defined') | list }}"
   loop_control:
     label: "{{ item.name }}"
   register: local_users_uid_owner
@@ -21,7 +24,7 @@
 - name: Look up the owners of managed GIDs
   ansible.builtin.command:
     argv: [getent, group, "{{ item.group_id }}"]
-  loop: "{{ managed_local_users | selectattr('group_id', 'defined') | list }}"
+  loop: "{{ local_users_accounts | selectattr('group_id', 'defined') | list }}"
   loop_control:
     label: "{{ item.name }}"
   register: local_users_gid_owner
@@ -49,7 +52,7 @@
     name: "{{ item.group }}"
     gid: "{{ item.group_id | default(omit) }}"
     state: present
-  loop: "{{ managed_local_users }}"
+  loop: "{{ local_users_accounts }}"
   loop_control:
     label: "{{ item.name }}"
 
@@ -63,8 +66,11 @@
     group: root
     mode: "0755"
   loop: >-
-    {{ managed_local_users | selectattr('home', 'defined')
-       | rejectattr('create_home', 'false') | map(attribute='home') | map('dirname') | unique | list }}
+    {{ ((_homes | selectattr('create_home', 'undefined') | list)
+        + (_homes | selectattr('create_home', 'defined') | rejectattr('create_home', 'false') | list))
+       | map(attribute='home') | map('dirname') | unique | list }}
+  vars:
+    _homes: "{{ local_users_accounts | selectattr('home', 'defined') | list }}"
 
 - name: Read the host's groups
   ansible.builtin.getent:
@@ -82,7 +88,7 @@
       {{ (_listed | reject('in', _names) | list)
          + (_listed | select('in', _names) | map('extract', _names) | select | list) }}
     _missing: "{{ _mapped | reject('in', ansible_facts.getent_group | default({})) | list }}"
-  loop: "{{ managed_local_users }}"
+  loop: "{{ local_users_accounts }}"
   loop_control:
     label: "{{ item.name }}"
   when:
@@ -94,14 +100,16 @@
     name: "{{ item.name }}"
     uid: "{{ item.uid | default(omit) }}"
     group: "{{ item.group | default(omit) }}"
-    groups: "{{ _groups | join(',') if _groups | length > 0 else omit }}"
-    append: true
+    # An operator has exactly the listed groups, so one that leaves the list goes.
+    groups: "{{ _groups | join(',') if _groups | length > 0 or _exact else omit }}"
+    append: "{{ not _exact }}"
     shell: "{{ item.shell | default('/bin/bash') }}"
     home: "{{ item.home | default(omit) }}"
     create_home: "{{ item.create_home | default(true) }}"
     password: "{{ item.password_hash | default(omit) }}"
     state: present
   vars:
+    _exact: "{{ item.public_keys is defined }}"
     _names: "{{ local_users_group_names[ansible_facts.os_family] }}"
     _listed: "{{ item.groups | default([]) }}"
     # Unmapped names as they are, plus mapped names with null (dropped) removed.
@@ -111,6 +119,9 @@
     _groups: >-
       {{ _mapped | select('in', ansible_facts.getent_group | default({})) | list
          if local_users_skip_missing_groups | bool else _mapped }}
-  loop: "{{ managed_local_users }}"
+  loop: "{{ local_users_accounts }}"
   loop_control:
     label: "{{ item.name }}"
+
+- name: Give the operators their keys
+  ansible.builtin.import_tasks: operators-keys.yml
