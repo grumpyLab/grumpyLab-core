@@ -34,6 +34,8 @@ Outside the chain: public DNS (Cloudflare) and Bitwarden Secrets Manager are Saa
 
 All bootstrap and day-2 operations run from the containerized operator toolbox at [`services/containers/bootstrap/podman-compose/`](../services/containers/bootstrap/podman-compose/README.md). It is workstation-agnostic: the only host dependency is Podman with a compose provider; everything else ships in the image.
 
+Every bootstrap command runs in the toolbox ([rule](./technical-specification.md#operator-toolbox-prerequisites)). It mounts the core at `/workspace/grumpyLab` and the configuration at `/workspace/config`. The installation's keys, the certificate store among them, are in the configuration's key folder, never the core's. Where each thing lives, with its host and toolbox paths, is in the [toolbox structure](./toolbox-structure.md#two-checkouts-two-mounts).
+
 Where it runs:
 
 1. **Bootstrap pod** on any operator workstation, from the first step of every path. Production changes run from the operator's workstation, and the workstation pod stays the break-glass entry point for recovery.
