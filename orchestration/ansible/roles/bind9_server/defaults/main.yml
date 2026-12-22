@@ -30,6 +30,10 @@ bind9_server_role: primary
 bind9_server_primaries: []
 # Secondary servers (on a primary): allowed to transfer and sent NOTIFY.
 bind9_server_secondaries: []
+# Secondary servers this play doesn't manage (on a primary or a secondary):
+# allowed to transfer and sent NOTIFY by every server, for example a server
+# being replaced that still serves a name-server address.
+bind9_server_outside_secondaries: []
 # A secondary waits this many 2-second tries for each zone's first transfer.
 bind9_server_transfer_retries: 30
 

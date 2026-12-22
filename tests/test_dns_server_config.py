@@ -224,6 +224,31 @@ class DnsServerConfigTests(unittest.TestCase):
         errors, _ = self.validate()
         self.assertTrue(any("must be a list" in e for e in errors))
 
+    def test_outside_secondaries(self):
+        self.place_vms()
+        self.data["outside_secondaries"] = [{"name": "old-ns3", "address": "192.168.4.13",
+                                             "reason": "hardware; a managed server replaces it"}]
+        errors, _ = self.validate()
+        self.assertEqual(errors, [])
+        self.vms["infra_vms"][0]["service_addresses"] = ["192.0.2.11"]
+        self.data["outside_secondaries"] = [
+            {"name": "Bad_Name", "address": "192.0.2.53", "reason": ""},
+            {"name": "dup", "address": "203.0.113.5", "reason": "x", "until": "later"},
+            {"name": "dup", "address": "192.0.2.11", "reason": "x"},
+            {"name": "ip", "address": "not-an-ip", "reason": "x"},
+            "old-ns3",
+        ]
+        errors, _ = self.validate()
+        joined = "\n".join(errors)
+        for text in ("[0].name: 'Bad_Name' must be a host name", "[0].reason: say why",
+                     "192.0.2.53 belongs to a VM", "[1]: unknown keys until",
+                     "203.0.113.5 must be inside RFC 1918", "[2].name: dup is listed twice",
+                     "192.0.2.11 belongs to a VM", "invalid IPv4 address 'not-an-ip'", "[4]: must be a mapping"):
+            self.assertIn(text, joined)
+        self.data["outside_secondaries"] = {"name": "old-ns3"}
+        errors, _ = self.validate()
+        self.assertIn("outside_secondaries: must be a list ([] or left out when none)", errors)
+
     def test_rejects_bad_reverse_zones(self):
         self.data["reverse_zones"] = {"from": "nope.example", "networks": ["192.0.2.0/25", "192.0.0.0/16"],
                                       "ptr_names": {"192.0.2.53": "infra01"}}

@@ -20,6 +20,14 @@ acl "grumpylab-secondaries" {
 {% endfor %}
 };
 
+acl "grumpylab-outside-secondaries" {
+{% for address in bind9_server_outside_secondaries %}
+    {{ address }};
+{% else %}
+    none;
+{% endfor %}
+};
+
 options {
     directory "{{ bind9_server_cache_dir }}";
 

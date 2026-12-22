@@ -355,6 +355,50 @@ def _outside_name_errors(data: dict, zones: dict[str, dict]) -> list[str]:
     return errors
 
 
+def _outside_secondary_errors(data: dict, vms: list) -> list[str]:
+    """outside_secondaries: DNS servers outside infra-vms.yaml (hardware, say) that
+    every DNS VM allows to transfer and sends NOTIFY to, until a managed server replaces them."""
+    raw = data.get("outside_secondaries", [])
+    if not isinstance(raw, list):
+        return ["outside_secondaries: must be a list ([] or left out when none)"]
+    owned = {str(vm.get("address")) for vm in vms if isinstance(vm, dict) and vm.get("address") is not None}
+    owned |= {str(value) for vm in vms if isinstance(vm, dict)
+              for value in (vm.get("service_addresses") or []) if isinstance(vm.get("service_addresses"), list)}
+    errors: list[str] = []
+    names: set[str] = set()
+    addresses: set[str] = set()
+    for index, entry in enumerate(raw):
+        where = f"outside_secondaries[{index}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{where}: must be a mapping with name, address and reason")
+            continue
+        unknown = sorted(set(entry) - {"name", "address", "reason"})
+        if unknown:
+            errors.append(f"{where}: unknown keys {', '.join(unknown)} (use name, address, reason)")
+        name = entry.get("name")
+        if not isinstance(name, str) or not HOST_NAME.fullmatch(name):
+            errors.append(f"{where}.name: {name!r} must be a host name")
+        elif name in names:
+            errors.append(f"{where}.name: {name} is listed twice")
+        else:
+            names.add(name)
+        if not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
+            errors.append(f"{where}.reason: say why it is outside {VMS} and what replaces it")
+        try:
+            address = ipaddress.IPv4Address(str(entry.get("address")))
+        except ValueError:
+            errors.append(f"{where}.address: invalid IPv4 address {entry.get('address')!r}")
+            continue
+        if not any(address in net for net in RFC1918):
+            errors.append(f"{where}.address: {address} must be inside RFC 1918 (transfers stay internal)")
+        if str(address) in owned:
+            errors.append(f"{where}.address: {address} belongs to a VM in {VMS}; list it there only")
+        if str(address) in addresses:
+            errors.append(f"{where}.address: {address} is listed twice")
+        addresses.add(str(address))
+    return errors
+
+
 def validate(root: Path) -> tuple[list[str], list[str]]:
     path = root / CONFIG
     if not path.exists():
@@ -399,6 +443,7 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
             errors.append(f"profiles.production.dnssec_policy: signing needs exactly one dns-primary VM in {VMS}, "
                           f"not {len(primaries)}")
     errors += _address_clashes(loaded, load_vms(root))
+    errors += _outside_secondary_errors(data, load_vms(root))
     return errors + vm_errors, pending + vm_pending
 
 
