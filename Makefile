@@ -266,6 +266,7 @@ ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_RE
 ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY OPNSENSE_API_SECRET
 # The certificates' DNS token, for every run but a preview, which requests nothing.
 certificates-bootstrap: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
+certificates-token-check: private export GRUMPYLAB_SECRETS = CERT_GET_PUT_DNS_TOKEN
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.
@@ -338,7 +339,9 @@ help:
 	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
 	@echo "  make certificates-bootstrap [CERTIFICATES_ACME=staging|production] [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]"
 	@echo "      (Tier 3: from the toolbox, request what the targets serve as due, install and check it)"
+	@echo "  scripts/certificates-run [<configuration checkout>]   (Tier 3, on the workstation: staging, then each certificate, step by step)"
 	@echo "  make certificates-store   (the toolbox's certificate store: names and dates, never a key)"
+	@echo "  make certificates-token-check   (the operator's: whether the certificates' DNS token can be read, never its value)"
 	@echo "  make recovery-bundles|recovery-bundles-check [BUNDLE_DIR=recovery-bundles]   (Git bundles of the configuration, the core and the collection, and their check)"
 	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
 	@echo "  make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]   (agent host checks)"
@@ -591,7 +594,7 @@ ansible-validate-ldap-client: ansible-keys-prepare
 
 # Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
-.PHONY: certificates-collection certificates-get certificates-put certificates-check certificates-bootstrap certificates-store
+.PHONY: certificates-collection certificates-get certificates-put certificates-check certificates-bootstrap certificates-store certificates-token-check
 certificates-collection:
 	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections
 
@@ -607,6 +610,11 @@ certificates-put: certificates-collection ansible-keys-prepare
 # (docs/technical-specification.md#bootstrap-from-the-toolbox). Tier 3 but a preview.
 certificates-bootstrap: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-bootstrap.yml $(CERTIFICATES_BOOTSTRAP_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Whether a recipe gets the certificates' DNS token, never its value (scripts/certificates-run).
+certificates-token-check:
+	@[[ -n "$$CERT_GET_PUT_DNS_TOKEN" ]] || { echo "CERT_GET_PUT_DNS_TOKEN has no value." >&2; exit 1; }
+	@echo "The DNS token can be read."
 
 # Reads only cert.pem files: names and dates, never a key.
 certificates-store:

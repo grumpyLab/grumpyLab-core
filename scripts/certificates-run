@@ -1,0 +1,456 @@
+#!/usr/bin/env bash
+# The operator's certificate run from the toolbox, start to finish
+# (docs/runbooks/issue-bootstrap-certificates.md, grumpyLab-core#299).
+#
+# Usage: scripts/certificates-run [<configuration checkout>]
+#
+# Run it on the workstation, from the core's main checkout. Without the argument
+# the configuration is GRUMPYLAB_CONFIG_DIR, or else the one the toolbox has mounted.
+#
+# In this order: bring both checkouts to GitHub's main, and check that the core has
+# the configuration's core.ref; check the toolbox, the configuration (config-check),
+# the pinned collection and the DNS token; staging;
+# then for each certificate of the list, one after the other: preview, a typed word,
+# the production run, and a check; at the end, a check of all of them, and with
+# directory servers in the configuration, that they hold the same changes.
+#
+# It stops at the first result that is not the good one. It can be started again at
+# any point: what a server already serves is skipped, and a certificate that is
+# already in the store is installed without a new request (cert_get_put decides both).
+# It never resets, stashes or switches a checkout.
+#
+# The screen shows results only; the full output is in a private folder. It never
+# sees a token or a key: only make's recipes in the toolbox get the token. Like
+# scripts/toolbox it needs only Podman here, and Git for the checkouts. Written for
+# bash 3.2, which macOS has.
+set -euo pipefail
+umask 077
+
+CORE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONTAINER="${GRUMPYLAB_TOOLBOX_CONTAINER:-grumpylab-bootstrap-toolbox}"
+RETRY_SECONDS="${CERTIFICATES_RUN_RETRY_SECONDS:-20}"
+LOG_DIR=""
+LOG=""
+STEP="start"
+LOCK=/tmp/grumpylab-certificates.lock # in the toolbox
+LOCK_SECONDS="${CERTIFICATES_RUN_LOCK_SECONDS:-1200}"
+BUSY=75
+AGAIN="Then start this script again; it goes on where it can."
+
+ok() { printf 'OK    %s\n' "$*"; }
+doing() { printf '...   %s\n' "$*"; }
+note() { printf '      %s\n' "$*"; }
+
+# The lines of the last log that say what went wrong, and no more than a screen of them.
+trouble_lines() {
+  [[ -n "$LOG" && -f "$LOG" ]] || return 0
+  results_of "$LOG" | grep -E -A6 'PROBLEM: |certbot failed|WARNING: |fatal: |\*\*\* |toolbox: |^Error' | cut -c1-240 | tail -20 || true
+}
+
+# Every stop says where, why and what to do.
+stop() {
+  printf '\nSTOPPED at: %s\n%s\n' "$STEP" "$1"
+  trouble_lines | sed 's/^/  | /'
+  [[ -z "${2:-}" ]] || printf 'What to do: %s\n' "$2"
+  [[ -z "$LOG" ]] || printf 'Full output: %s\n' "$LOG"
+  printf '%s\n' "$AGAIN"
+  exit 1
+}
+
+toolbox() { "$CORE/scripts/toolbox" "$@" </dev/null; }
+
+# bash answers Ctrl-C only once a command in the foreground has ended, but at once while it waits.
+# The command doesn't get the way to the screen (3, below): it may outlive this script.
+in_background() {
+  "$@" 3>&- &
+  wait $!
+}
+
+# logged <log name> <command...>: the output goes to the log only.
+logged() {
+  LOG="$LOG_DIR/$1.log"
+  shift
+  in_background "$@" >"$LOG" 2>&1
+}
+
+# --- Reading a result ---------------------------------------------------------
+
+# Something went wrong that the exit code may not show: a failed request whose old
+# certificate stays is only a warning to the collection. Ansible's own warnings are
+# written "[WARNING]:" and don't count.
+# Task titles don't count either: one is "Report that certbot failed", and Ansible
+# prints it on every request. No "grep -q" at the end of a pipe: it would end the
+# first command early, and with pipefail that reads as "nothing found".
+results_of() { grep -Ev '^(TASK|PLAY|RUNNING HANDLER) ' "$1" || true; }
+trouble_in() { results_of "$1" | grep -E 'PROBLEM: |certbot failed|WARNING: ' >/dev/null; }
+
+# staging_verdict <log>: request, nothing, or "stop <why>".
+staging_verdict() {
+  if trouble_in "$1"; then
+    echo "stop it reports a problem"
+  elif grep -q 'would be requested from the staging environment' "$1"; then
+    echo request
+  elif grep -q 'Nothing is due\.' "$1"; then
+    echo nothing
+  else
+    echo "stop it doesn't say what would be requested"
+  fi
+}
+
+# "<host>: <reasons>", one line for each target that a preview reports.
+reports_of() {
+  sed -nE "s/^.*[\"' ]$1(-[^ ]*)? on ([^ :]+): (.*)\$/\\2: \\3/p" "$2" | sed -E "s/[\"',]+\$//"
+}
+
+# preview_verdict <certificate> <log of a production preview for it alone>:
+#   request         due, and get would request it
+#   install         due, and it is already in the store
+#   nothing         the target serves it already
+#   converge        the target has no certificate, not even its service's temporary one
+#   stop <why>      anything else
+preview_verdict() {
+  local name="$1" log="$2" reports reason
+  if trouble_in "$log"; then
+    echo "stop the preview reports a problem"
+    return
+  fi
+  reports="$(reports_of "$name" "$log")"
+  if [[ -z "$reports" ]]; then
+    echo "stop the preview doesn't name $name"
+    return
+  fi
+  if grep -q 'there is no certificate yet' <<<"$reports"; then
+    echo converge
+    return
+  fi
+  reason='(the names changed|the key type changed|-?[0-9]+ days are left)'
+  if grep -Evq "^[^ :]+: (not due|$reason(, $reason)*)\$" <<<"$reports"; then
+    echo "stop the preview gives a reason this script doesn't know"
+  elif grep -Eq "Due: $name[\"']?\$" "$log"; then
+    if grep -q 'would be requested from the production environment' "$log"; then
+      echo request
+    elif grep -q 'Nothing is due\.' "$log"; then
+      echo install
+    else
+      echo "stop the preview doesn't say what it would request"
+    fi
+  elif grep -q 'Nothing is due\.' "$log"; then
+    echo nothing
+  else
+    echo "stop the preview doesn't say whether $name is due"
+  fi
+}
+
+# directory_verdict <log of ansible-validate-identity>: same, differ, or unread.
+directory_verdict() {
+  local part
+  part="$(sed -nE '/^TASK \[Assert the servers hold the same changes\]/,/^(TASK|PLAY) /p' "$1")"
+  if grep -q 'The servers differ' <<<"$part"; then
+    echo differ
+  elif grep -q '^ok: ' <<<"$part" && ! grep -q '^fatal: ' <<<"$part"; then
+    echo same
+  else
+    echo unread
+  fi
+}
+
+# --- Asking -------------------------------------------------------------------
+
+# Only a word typed after the question counts, not one typed (or pasted) ahead.
+# bash 3.2 has no "read -t 0" that takes waiting input, so wait a second for none.
+ask_word() {
+  local word="$1" answer=""
+  while IFS= read -r -t 1 _; do :; done
+  printf '\nType %s to go on, anything else stops: ' "$word"
+  IFS= read -r answer || true
+  [[ "$answer" == "$word" ]]
+}
+
+# --- Steps --------------------------------------------------------------------
+
+find_configuration() {
+  CONFIG="${1:-${GRUMPYLAB_CONFIG_DIR:-}}"
+  if [[ -z "$CONFIG" ]]; then
+    CONFIG="$(podman inspect --format \
+      '{{range .Mounts}}{{if eq .Destination "/workspace/config"}}{{.Source}}{{end}}{{end}}' \
+      "$CONTAINER" 2>/dev/null || true)"
+  fi
+  if [[ -z "$CONFIG" || ! -f "$CONFIG/core.ref" ]]; then
+    stop "No configuration found${CONFIG:+ in $CONFIG}." "start it as: scripts/certificates-run <configuration checkout>"
+  fi
+  CONFIG="$(cd -P "$CONFIG" && pwd)"
+}
+
+head_of() { git -C "$1" rev-parse HEAD; }
+branch_of() { git -C "$1" rev-parse --abbrev-ref HEAD; }
+
+# update <checkout> <what it is>: a clean main, brought forward to GitHub's. Anything else is left alone.
+update() {
+  local folder="$1" what="$2"
+  [[ ! -f "$folder/.git" ]] || stop "$folder is a worktree." "use the main checkout of the $what"
+  git -C "$folder" rev-parse HEAD >/dev/null 2>&1 || stop "$folder is not a Git checkout."
+  [[ -z "$(git -C "$folder" status --porcelain --untracked-files=no)" ]] ||
+    stop "The $what ($folder) has local changes. Nothing was touched." "look at: git -C '$folder' status"
+  [[ "$(branch_of "$folder")" == main ]] ||
+    stop "The $what is on $(branch_of "$folder"), not main. Nothing was touched." "git -C '$folder' switch main"
+  # Fetched now, so an old copy of origin/main can't pass for GitHub's.
+  git -C "$folder" fetch -q origin main:refs/remotes/origin/main || stop "The $what could not be fetched." "see Git's message above"
+  git -C "$folder" merge-base --is-ancestor HEAD origin/main ||
+    stop "The $what has commits that aren't on GitHub. Nothing was touched." "look at: git -C '$folder' log origin/main..main"
+  git -C "$folder" merge -q --ff-only origin/main || stop "The $what could not be updated." "see Git's message above"
+}
+
+# The core may be ahead of core.ref, never behind it. What it has more is shown, and
+# config-check, below, runs with this core.
+check_core_ref() {
+  local wanted ahead
+  wanted="$(cat "$CONFIG/core.ref")"
+  git -C "$CORE" merge-base --is-ancestor "$wanted" HEAD 2>/dev/null ||
+    stop "The core doesn't contain the configuration's core.ref (${wanted:0:7})." "tell the Coordinator"
+  ahead="$(git -C "$CORE" rev-list --count "$wanted..HEAD")"
+  ok "core: main, $(head_of "$CORE" | cut -c1-7), $ahead commit(s) after core.ref ${wanted:0:7}"
+  [[ "$ahead" == 0 ]] || git -C "$CORE" --no-pager log --no-color -n 10 --format='      + %h %s' "$wanted..HEAD" | cut -c1-120
+}
+
+# The toolbox as this run needs it: the current image, the pinned certbot, and this configuration mounted.
+toolbox_ready() {
+  local pin
+  pin="$(sed -n 's/^certbot==//p' "$CORE/services/containers/bootstrap/podman-compose/requirements.txt")"
+  logged "$1" toolbox sh -c 'certbot --version && cat /workspace/config/core.ref' &&
+    ! grep -q 'runs an older image' "$LOG" &&
+    grep -qx "certbot $pin" "$LOG" && grep -qx "$(cat "$CONFIG/core.ref")" "$LOG"
+}
+
+check_toolbox() {
+  if ! toolbox_ready toolbox; then
+    note "The toolbox isn't running, is older than this checkout, or has another configuration mounted."
+    note "Recreating it ends whatever else runs in it. The home volume and the store stay."
+    ask_word recreate || stop "The toolbox was not recreated."
+    doing "recreating the toolbox (minutes)"
+    logged toolbox-recreate env "GRUMPYLAB_CONFIG_HOST_DIR=$CONFIG" make -C "$CORE" bootstrap-recreate </dev/null ||
+      stop "The toolbox could not be recreated."
+    toolbox_ready toolbox-again || stop "The new toolbox still isn't right." "send these lines to the Coordinator"
+  fi
+  ok "toolbox: certbot is in it, and this configuration is mounted"
+}
+
+# One certificate step at a time in this toolbox, whoever started it. The lock is taken
+# inside the toolbox and ends with the step itself, so a step that goes on after Ctrl-C or
+# a closed window still holds it. certbot's own lock isn't enough: it would let the second
+# request through once the first is done.
+say_when_waiting() {
+  local code=0
+  toolbox flock -n -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
+  [[ "$code" != "$BUSY" ]] || doing "another certificate step is running in the toolbox; waiting for it (up to $((LOCK_SECONDS / 60)) minutes)"
+}
+
+stop_busy() {
+  stop "Another certificate step has been running in the toolbox for too long." \
+    "look for another run of this script; don't recreate the toolbox while it runs"
+}
+
+# Before the checkouts change under a running step. Every step takes the lock again.
+wait_for_running_step() {
+  local code=0
+  toolbox true >/dev/null 2>&1 || return 0 # no toolbox, so no step in it; check_toolbox comes later
+  say_when_waiting
+  in_background toolbox flock -w "$LOCK_SECONDS" -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
+  [[ "$code" != "$BUSY" ]] || stop_busy
+  [[ "$code" == 0 ]] || stop "The toolbox can't tell whether a certificate step is running (flock: $code)." "tell the Coordinator"
+}
+
+# Every run below installs the pinned collection again; this shows that it is the pin, and that it works.
+check_collection() {
+  local pin list=metadata/config/private/certificates-collection.yaml
+  pin="$(sed -nE 's/^ *version: *([0-9a-f]{40}) *$/\1/p' "$CONFIG/$list" 2>/dev/null || true)"
+  [[ -n "$pin" ]] || stop "The configuration doesn't pin the collection at a commit ($list)."
+  logged collection toolbox make certificates-collection || stop "The pinned collection could not be installed."
+  grep -q "install .*/workspace/config/$list" "$LOG" && grep -q 'was installed successfully' "$LOG" ||
+    stop "The installed collection isn't the configuration's pinned one." "send these lines to the Coordinator"
+  ok "collection: installed at its pin, ${pin:0:7}"
+}
+
+certificate_names() {
+  # The list as the playbook reads it, in its order.
+  toolbox python3 -c '
+import sys, yaml
+sys.path.insert(0, "scripts")
+from checkout_paths import path
+listed = yaml.safe_load(path("metadata/config/private/certificates.yaml").read_text())["cert_get_put_certificates"]
+print("\n".join(entry["name"] for entry in listed))' 2>"$LOG"
+}
+
+# bootstrap <log name> <settings...>
+bootstrap() {
+  local log="$1" code=0
+  shift
+  say_when_waiting
+  logged "$log" toolbox flock -o -w "$LOCK_SECONDS" -E "$BUSY" "$LOCK" make certificates-bootstrap "$@" || code=$?
+  [[ "$code" != "$BUSY" ]] || stop_busy
+  return "$code"
+}
+
+DNS_HELP="don't repeat it at once: 5 failed checks an hour block a name for that hour. See 'If the DNS challenge fails' in the runbook"
+
+staging() {
+  local verdict
+  STEP="staging, preview"
+  doing "staging: proves the token and the DNS challenge, installs nothing on any host"
+  bootstrap staging-preview CERTIFICATES_ACME=staging ANSIBLE_CHECK=1 || stop "The staging preview failed."
+  verdict="$(staging_verdict "$LOG")"
+  case "$verdict" in
+    nothing) ok "staging: fresh certificates are in the store already" ;;
+    request)
+      STEP="staging, real run"
+      doing "staging: requesting (a few minutes)"
+      bootstrap staging CERTIFICATES_ACME=staging || stop "The staging run failed." "$DNS_HELP"
+      ! trouble_in "$LOG" || stop "The staging run reports a problem." "$DNS_HELP"
+      # Certbot's own word isn't enough: ask again what is due.
+      STEP="staging, check"
+      bootstrap staging-check CERTIFICATES_ACME=staging ANSIBLE_CHECK=1 || stop "The staging check failed."
+      [[ "$(staging_verdict "$LOG")" == nothing ]] ||
+        stop "Staging still has something to request." "send these lines to the Coordinator"
+      ok "staging: works"
+      ;;
+    *) stop "Staging: ${verdict#stop }." "send these lines to the Coordinator" ;;
+  esac
+}
+
+production() {
+  local name="$1" verdict
+  STEP="$name, production preview"
+  doing "$name: production preview, changes nothing"
+  bootstrap "$name-preview" CERTIFICATES_ACME=production "CERTIFICATES_ONLY=$name" ANSIBLE_CHECK=1 ||
+    stop "The preview of $name failed. Nothing was requested."
+  verdict="$(preview_verdict "$name" "$LOG")"
+  case "$verdict" in
+    nothing)
+      ok "$name: already served, nothing to do"
+      return
+      ;;
+    converge)
+      stop "$name: its server has no certificate at all, so its service isn't installed yet. Nothing was requested." \
+        "converge that server first"
+      ;;
+    request | install) ;;
+    *) stop "$name: ${verdict#stop }. Nothing was requested." "send these lines to the Coordinator" ;;
+  esac
+  note "Due: $name, on $(reports_of "$name" "$LOG" | tr '\n' ';' | sed 's/;$//')"
+  if [[ "$verdict" == request ]]; then
+    STEP="$name, production request"
+    note "It will be REQUESTED (5 a week for these names), installed, and its service restarted."
+    ask_word request || stop "$name was not requested."
+  else
+    STEP="$name, install from the store"
+    note "It is in the store already: NO new request. It will be installed, and its service restarted."
+    ask_word install || stop "$name was not installed."
+  fi
+  doing "$name: running (a minute or two)"
+  bootstrap "$name" CERTIFICATES_ACME=production "CERTIFICATES_ONLY=$name" ||
+    stop "The run of $name failed." "if certbot failed, $DNS_HELP. If the install failed, the old files are back: fix the cause"
+  ! trouble_in "$LOG" || stop "The run of $name reports a problem."
+  # The same question as before: now the server must serve the certificate of the list.
+  STEP="$name, check"
+  bootstrap "$name-check" CERTIFICATES_ACME=production "CERTIFICATES_ONLY=$name" ANSIBLE_CHECK=1 ||
+    stop "The check of $name failed."
+  [[ "$(preview_verdict "$name" "$LOG")" == nothing ]] ||
+    stop "$name was installed, but its server doesn't serve it as expected." "send these lines to the Coordinator"
+  ok "$name: installed and served"
+}
+
+# The servers copy the directory from each other once they trust each other's certificate, within a minute or so.
+directory() {
+  local try verdict=unread passed=1
+  [[ -f "$CONFIG/metadata/config/private/ldap/directory.yaml" ]] || return 0
+  STEP="directory servers"
+  doing "directory servers: do they hold the same changes? (up to a few minutes)"
+  for try in 1 2 3 4 5 6; do
+    passed=1
+    logged "directory-$try" toolbox make ansible-validate-identity || passed=0
+    verdict="$(directory_verdict "$LOG")"
+    [[ "$verdict" == differ && "$try" != 6 ]] || break
+    sleep "$RETRY_SECONDS"
+  done
+  case "$verdict" in
+    same) ok "directory servers: both hold the same changes" ;;
+    differ) stop "The certificates are done, but the directory servers still differ." "wait a few minutes; if it stays, send these lines to the Coordinator" ;;
+    *) stop "The certificates are done, but the directory servers could not be compared." "send these lines to the Coordinator" ;;
+  esac
+  if [[ "$passed" != 1 ]] && grep -q 'No backup in the last 26 hours' "$LOG"; then
+    AGAIN="Starting this script again doesn't help before that. Afterwards this checks it: scripts/toolbox make ansible-validate-identity"
+    stop "The certificates are done and the directory is the same on both. Only a directory backup is missing." \
+      "on each server named above, as root: systemctl start grumpylab-ldap-backup. Or wait for its daily run, by default at 04:00 there"
+  fi
+  [[ "$passed" == 1 ]] ||
+    stop "The certificates are done and the directory is the same on both, but another identity check failed." \
+      "send these lines to the Coordinator"
+}
+
+main() {
+  local before names name count agent_root="${GRUMPYLAB_AGENT_SECRETS_ROOT:-/run/grumpylab-agent}"
+  # The playbook refuses an agent host too. This is earlier, before anything is touched.
+  if [[ -e "$agent_root/secrets" || -e "$agent_root/secrets-status.json" ]]; then
+    stop "This is an agent host. Certificates are issued from the operator's workstation only."
+  fi
+  [[ -t 0 && -t 1 ]] || stop "This needs a person at a terminal." "start it in a terminal, without a pipe"
+  [[ $# -le 1 ]] || stop "One argument at most." "scripts/certificates-run [<configuration checkout>]"
+  # To the screen, also while a step's output goes to its log.
+  exec 3>&1
+  trap 'printf "\nInterrupted at: %s\nA step that was running goes on inside the toolbox until it is finished; Ctrl-C does not stop it.\nYou can start this script again at any time: it waits for that step first, then goes on where it can.\n" "$STEP" >&3; exit 130' INT
+
+  STEP="wait for an earlier run"
+  wait_for_running_step
+  STEP="update the checkouts"
+  find_configuration "${1:-}"
+  export GRUMPYLAB_CONFIG_DIR="$CONFIG"
+  before="$(head_of "$CORE" 2>/dev/null || true)"
+  update "$CORE" core
+  if [[ "$(head_of "$CORE")" != "$before" ]]; then
+    ok "core: updated; starting its version of this script"
+    exec "$CORE/scripts/certificates-run" "$CONFIG"
+  fi
+  update "$CONFIG" configuration
+  ok "configuration: main, $(head_of "$CONFIG" | cut -c1-7)"
+  check_core_ref
+
+  LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/certificates-run.XXXXXX")"
+  note "Full output of each step: $LOG_DIR"
+  STEP="check the toolbox"
+  check_toolbox
+  STEP="check the configuration with this core"
+  logged config-check toolbox make config-check || stop "config-check fails with this core." "send these lines to the Coordinator"
+  ok "config-check: passes with this core"
+  STEP="check the collection"
+  check_collection
+  STEP="check the DNS token"
+  logged token toolbox make certificates-token-check ||
+    stop "The DNS token can't be read." "scripts/toolbox make secrets-check shows where each secret comes from"
+  ok "DNS token: can be read (never shown)"
+
+  STEP="read the certificate list"
+  LOG="$LOG_DIR/list.log"
+  names="$(certificate_names)" || stop "The certificate list can't be read."
+  [[ -n "$names" ]] || stop "The certificate list is empty."
+  # The names go into make's settings and into patterns.
+  ! grep -Evq '^[A-Za-z0-9][A-Za-z0-9_-]*$' <<<"$names" || stop "A certificate name has an unexpected character."
+  count="$(wc -l <<<"$names" | tr -d ' ')"
+  ok "list: $count certificate(s): $(tr '\n' ' ' <<<"$names")"
+
+  staging
+  for name in $names; do
+    production "$name"
+  done
+
+  STEP="final check"
+  logged final-check toolbox make certificates-check || stop "The final check failed."
+  ! trouble_in "$LOG" || stop "The final check reports a problem."
+  ok "final check: $count of $count installed and served"
+  directory
+  printf '\nDONE. Nothing renews these by itself on this path: start this script again within 14 days.\n'
+}
+
+# Read whole before it runs, since the update may replace this file. Sourced, it only defines (the tests).
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+  exit
+fi
