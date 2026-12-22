@@ -18,6 +18,7 @@ from checkout_paths import tree
 
 CONFIG = Path("metadata/config/private/dns-server.yaml")
 VMS = Path("hosts/infra/infra-vms.yaml")
+OCTODNS = Path("services/dns/config.yaml")
 DOMAIN_DEFAULTS = Path("metadata/config/shared/defaults/services.yaml")
 SEGMENTS = Path("metadata/networks/segments.yaml")
 INFRA_ROLES = ("dns-primary", "dns-secondary", "ldap")
@@ -142,12 +143,12 @@ def _profile(name: str, profile) -> tuple[list[str], list[str]]:
     if not isinstance(key, dict):
         errors.append(f"{where}.update_key: missing")
     elif key.get("generate"):
-        if name == "production":
-            errors.append(f"{where}.update_key: production keys come from the environment, not generate")
         if not KEY_NAME.fullmatch(str(key.get("name", ""))):
             errors.append(f"{where}.update_key.name: invalid key name")
         if not KEY_ALGORITHM.fullmatch(str(key.get("algorithm", ""))):
             errors.append(f"{where}.update_key.algorithm: use hmac-sha224/256/384/512")
+        if "secret" in key:
+            errors.append(f"{where}.update_key: the primary makes the key; never values here")
     else:
         for field in ("name_env", "secret_env", "algorithm_env"):
             if not ENV_NAME.fullmatch(str(key.get(field, ""))):
@@ -399,6 +400,18 @@ def _outside_secondary_errors(data: dict, vms: list) -> list[str]:
     return errors
 
 
+def _octodns_key_errors(root: Path, key) -> list[str]:
+    """octoDNS signs with the primary's key, so its provider must name the same one."""
+    path = root / OCTODNS
+    if not isinstance(key, dict) or not key.get("generate") or not path.exists():
+        return []
+    want = {"key_name": key.get("name"), "key_algorithm": key.get("algorithm"), "key_secret": "env/INTERNAL_DNS_KEY_SECRET"}
+    return [f"{OCTODNS} {name}.{field}: must be {value}, as {CONFIG} has it"
+            for name, provider in ((yaml.safe_load(path.read_text()) or {}).get("providers") or {}).items()
+            if isinstance(provider, dict) and provider.get("class") == "octodns_bind.Rfc2136Provider"
+            for field, value in want.items() if provider.get(field) != value]
+
+
 def validate(root: Path) -> tuple[list[str], list[str]]:
     path = root / CONFIG
     if not path.exists():
@@ -443,6 +456,7 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
             errors.append(f"profiles.production.dnssec_policy: signing needs exactly one dns-primary VM in {VMS}, "
                           f"not {len(primaries)}")
     errors += _address_clashes(loaded, load_vms(root))
+    errors += _octodns_key_errors(root, production.get("update_key") if isinstance(production, dict) else None)
     errors += _outside_secondary_errors(data, load_vms(root))
     return errors + vm_errors, pending + vm_pending
 

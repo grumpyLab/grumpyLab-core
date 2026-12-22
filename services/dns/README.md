@@ -17,7 +17,7 @@ The DNS of the public and private scopes is kept as octoDNS YAML. It is the sour
 
 - Public target: Cloudflare via `CLOUDFLARE_TOKEN`, a scoped API token (Zone Read, DNS Read, DNS Edit on the zone) sent as a Bearer token, with no account email; supplied directly or through Bitwarden Secrets Manager
 - A record's Cloudflare options, such as `proxied`, go under `octodns: cloudflare:`, the key octodns-cloudflare reads, not under the provider's name in `config.yaml`. Options under any other key are silently ignored; `make check` fails on them ([test](../../tests/test_dns_provider_options.py))
-- Private target: local YAML output by default, or the live primary by RFC2136 (`octodns_bind.Rfc2136Provider`, in the toolbox), whose key `INTERNAL_DNS_KEY_SECRET` is fetched from Secrets Manager when it is missing
+- Private target: local YAML output by default, or the live primary by RFC2136 (`octodns_bind.Rfc2136Provider`, in the toolbox), whose key `INTERNAL_DNS_KEY_SECRET` `scripts/octodns` reads from that primary for each run
 
 ## Commands
 

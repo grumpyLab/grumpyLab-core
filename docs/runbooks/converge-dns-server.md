@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-22  
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, and rolling back
 
@@ -13,7 +13,9 @@ How the servers work, what the converge refuses and what the validation checks: 
 1. Settle the `DECIDE` and `DISCOVER` values in `dns-server.yaml` and `hosts/infra/infra-vms.yaml`, including the VM names (`name_confirmed`). `make config-validate` lists what is still pending.
 2. Provision the VMs (Tier 3): the private root plans each VM in `hosts/infra/infra-vms.yaml` that is listed in `enabled_vms` in its `vms.tf`. Run `make tf-plan-private`, review, `make tf-apply-private`. Uncomment the `dns_servers` group in `metadata/inventory/private/hosts.yml`.
 3. Pin each SSH host key: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`. After a rebuild the VM has a new key: on the host (not in the toolbox), `make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's.
-4. Create the TSIG key: `make env-set ENV_SET_ARGS='tsig-key'` generates it, sets `INTERNAL_DNS_KEY_NAME`, `INTERNAL_DNS_KEY_SECRET` and `INTERNAL_DNS_KEY_ALGORITHM` in `.env`, and pushes the secret to Secrets Manager ([`secrets/README.md`](../../secrets/README.md#changing-env)). `INTERNAL_DNS_HOST` and `INTERNAL_DNS_PORT` are needed only for the cut-over (section 4). Run the playbooks in the toolbox, or export these on the host.
+4. **The update key.** Set `update_key` in `dns-server.yaml`, for example `{generate: true, name: grumpylab-update, algorithm: hmac-sha256}`. The primary makes the key at its first converge and keeps it; nothing goes into `.env` or Secrets Manager ([rules](../access-specification.md#the-dns-update-key)).
+
+   An installation that has the key in `.env` from before: give `update_key` the name and algorithm it uses now, and the converge keeps the primary's key as it is. If they differ from the key on the primary, it stops before it changes named's configuration.
 
 ## 2. Converge (Tier 3)
 
@@ -45,7 +47,7 @@ scripts/agent-login-check infra01.lab.example.net
 
 Before the cut-over: the RFC2136 provider package is installed, the reverse zones are seeded, and any other service the old servers provide has moved.
 
-1. In the configuration's `services/dns/config.yaml`, uncomment the `internal_rfc2136` provider and change the private zone's target (`lab.example.net.` in the example lab) from `private_yaml` to `internal_rfc2136`.
+1. In the configuration's `services/dns/config.yaml`, uncomment the `internal_rfc2136` provider, with `key_name` and `key_algorithm` as in `dns-server.yaml` and `key_secret: env/INTERNAL_DNS_KEY_SECRET`, which `scripts/octodns` fills from the primary. Then change the private zone's target (`lab.example.net.` in the example lab) from `private_yaml` to `internal_rfc2136`.
 2. `make dns-plan`: the server was seeded from the same YAML, so the plan should show **no changes**. Any change is drift between the seed and the source: resolve it before applying.
 3. `make dns-apply`, then `make ansible-validate-dns`.
 4. Point the derived service names (`ns<N>` and `ldap<NN>`; `scripts/dns_server_config.py --names`) at the new VMs in the zone, and move clients and NS delegation to them.
@@ -56,11 +58,17 @@ Edit the zone's file under `services/dns/zones/` (`lab.example.net.yaml` in the 
 
 ## 6. Rotate the RFC2136 key
 
-1. Generate and store a new secret: `make env-set ENV_SET_ARGS='tsig-key --replace'`, which updates `.env` and Secrets Manager. Refresh the toolbox environment.
-2. `make dns-server-converge`: the role rewrites the key file and reloads named. The old secret stops working at once.
-3. `make dns-plan` must succeed (the provider reads the zone with the key) and show no changes.
+In a terminal, with no `make dns-apply` running (Tier 3):
 
-For an overlap window, give the new key a new `INTERNAL_DNS_KEY_NAME` and run steps 2 and 3 back to back.
+```bash
+scripts/toolbox make dns-key-rotate ANSIBLE_CHECK=1   # reaches the primary, changes nothing
+scripts/toolbox make dns-key-rotate                   # asks you to type a word
+```
+
+On the primary, it makes a new key, reloads named, and checks that the new key works and the old one is refused. Good: `ROTATED: the new key works, the old one is refused`. If a step fails or it is interrupted, it puts the old key back.
+
+- **What notices it:** only an octoDNS run in those seconds; repeat it. Lookups and zone transfers don't use the key, and the next octoDNS run reads the new one.
+- **If the primary went down in the middle,** run it again: it first makes named take the key that is in the file.
 
 ## 7. Roll back
 

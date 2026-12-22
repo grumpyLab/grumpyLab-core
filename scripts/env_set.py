@@ -6,7 +6,6 @@
   env-set [--env-file PATH] [--dry-run] remove KEY...
   env-set [--env-file PATH] [--dry-run] fill KEY... | --all
   env-set [--env-file PATH] push KEY... [--force]
-  env-set [--env-file PATH] [--dry-run] tsig-key [--name NAME] [--replace]
   env-set [--env-file PATH] [--dry-run] agent-keys new | switch | back
   env-set [--env-file PATH] [--dry-run] ansible-key
   env-set [--env-file PATH] [--dry-run] read-token
@@ -31,11 +30,6 @@ push        Push named keys from .env to Secrets Manager, through
             entry names. A key the other project holds is refused. Every push
             asks for the write token at a hidden prompt; the stored
             BWS_ACCESS_TOKEN is never used for writing.
-tsig-key    Create the hmac-sha256 key for RFC2136 DNS updates: set
-            INTERNAL_DNS_KEY_NAME, _SECRET, and _ALGORITHM in .env, then push
-            the secret to Secrets Manager. A key already in .env is kept and
-            pushed, so a re-run after a failed push is safe; only --replace
-            generates another, and then overwrites the one in Secrets Manager.
 agent-keys  Renew the agents' SSH keys.
             `new` creates agent-ro.key.new and agent-rw.key.new beside the
             current keys and prints their public lines; nothing uses them yet.
@@ -79,7 +73,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shlex
 import shutil
 import subprocess
@@ -101,13 +94,6 @@ EXAMPLE = ROOT / ".env.example"
 BWS_KEYS = ("BWS_ACCESS_TOKEN", "BWS_PROJECT_ID", "BWS_PROJECT_ID_AGENTS")
 # The field the proxmox_access role writes the token secret to.
 TOKEN_FIELD = "secret"
-# The update key variables named in metadata/config/private/dns-server.yaml.
-# Only the secret is a Secrets Manager key; the other two are plain settings.
-TSIG_NAME, TSIG_SECRET, TSIG_ALGORITHM = (f"INTERNAL_DNS_KEY_{part}" for part in ("NAME", "SECRET", "ALGORITHM"))
-TSIG_DEFAULT_NAME = "grumpylab-update"
-TSIG_HMAC = "hmac-sha256"
-TSIG_BYTES = 32  # the SHA-256 output size, as tsig-keygen generates
-
 
 # The key pair for Ansible's login; the file names are operator_env.recipe_environment's defaults.
 ANSIBLE_PRIVATE, ANSIBLE_PUBLIC = login_key.PRIVATE, login_key.PUBLIC
@@ -461,46 +447,6 @@ def cmd_push(ctx: Context) -> int:
     return ctx.push(list(ctx.args.keys), force=ctx.args.force)
 
 
-def cmd_tsig_key(ctx: Context) -> int:
-    from dns_server_config import KEY_NAME
-
-    args, stored = ctx.args, ctx.env.values
-    if TSIG_SECRET not in catalog_keys(args.catalog):
-        raise EnvSetError(f"not a Secrets Manager catalog key: {TSIG_SECRET}")
-    if args.name is not None and not KEY_NAME.fullmatch(args.name):
-        raise EnvSetError("tsig-key: --name must be letters, digits, '.', '_' or '-'")
-    current = {key: stored.get(key, "") if present(stored.get(key, "")) else ""
-               for key in (TSIG_NAME, TSIG_SECRET, TSIG_ALGORITHM)}
-    generate = args.replace or not current[TSIG_SECRET]
-    if not args.replace:
-        if args.name and current[TSIG_NAME] not in ("", args.name):
-            raise EnvSetError(f"{TSIG_NAME} is already set to another name; use --replace to replace the key")
-        if generate and current[TSIG_ALGORITHM] not in ("", TSIG_HMAC):
-            raise EnvSetError(f"{TSIG_ALGORITHM} is not {TSIG_HMAC}; use --replace to change it")
-
-    ctx.out(f"{TSIG_NAME}: {ctx.env.set(TSIG_NAME, args.name or current[TSIG_NAME] or TSIG_DEFAULT_NAME)}")
-    if generate:
-        secret = base64.b64encode(secrets.token_bytes(TSIG_BYTES)).decode()
-        ctx.out(f"{TSIG_SECRET}: {ctx.env.set(TSIG_SECRET, secret)} (new {TSIG_HMAC} key)")
-    else:
-        ctx.out(f"{TSIG_SECRET}: present, kept")
-    algorithm = TSIG_HMAC if generate else current[TSIG_ALGORITHM] or TSIG_HMAC
-    ctx.out(f"{TSIG_ALGORITHM}: {ctx.env.set(TSIG_ALGORITHM, algorithm)}")
-    # Saved before the push: if the push fails, a re-run finds this key and pushes it.
-    ctx.save()
-    try:
-        code = ctx.push([TSIG_SECRET], force=args.replace)
-    except EnvSetError as exc:
-        ctx.out(f"Not pushed: {exc}")
-        code = 1
-    if code != 0:
-        retry = f"push {TSIG_SECRET} --force" if args.replace else "tsig-key"
-        ctx.out("The key is in .env, but the push did not succeed. To push that same key: "
-                f"make env-set ENV_SET_ARGS='{retry}'")
-        return 1
-    return 0
-
-
 def key_pair(path: Path) -> tuple[Path, Path]:
     return path, path.with_name(path.name + ".pub")
 
@@ -834,11 +780,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("keys", nargs="+", metavar="KEY")
     p.add_argument("--force", action="store_true", help="overwrite a different value in Secrets Manager")
 
-    p = sub.add_parser("tsig-key", help="create the DNS update key and push its secret")
-    p.add_argument("--name", help=f"key name (default: the one in .env, or {TSIG_DEFAULT_NAME})")
-    p.add_argument("--replace", action="store_true",
-                   help="replace an existing key, in .env and in Secrets Manager")
-
     p = sub.add_parser("agent-keys", help="renew the agents' SSH keys")
     p.add_argument("action", choices=("new", "switch", "back"))
     p.add_argument("--key-dir", type=Path, default=secrets_dir(ROOT))
@@ -857,7 +798,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 COMMANDS = {"from-token": cmd_from_token, "rename": cmd_rename, "remove": cmd_remove,
-            "fill": cmd_fill, "push": cmd_push, "tsig-key": cmd_tsig_key, "agent-keys": cmd_agent_keys,
+            "fill": cmd_fill, "push": cmd_push, "agent-keys": cmd_agent_keys,
             "ansible-key": cmd_ansible_key, "read-token": cmd_read_token}
 
 

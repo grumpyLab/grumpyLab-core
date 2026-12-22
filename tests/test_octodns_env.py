@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import os
 from pathlib import Path
@@ -113,22 +114,27 @@ class OctodnsEnvironmentTests(unittest.TestCase):
                 (root / name).chmod(0o700)
             environment = {"PATH": f"{root}:{os.environ.get('PATH', '/usr/bin:/bin')}", "TMPDIR": str(root),
                            "GRUMPYLAB_CONFIG_DIR": os.environ["GRUMPYLAB_CONFIG_DIR"], "GRUMPYLAB_TOOLBOX": "1",
-                           "GRUMPYLAB_ENV_FILE": str(root / ".env"), "GRUMPYLAB_AGENT_SECRETS": str(secrets)}
+                           "GRUMPYLAB_ENV_FILE": str(root / ".env"), "ANSIBLE_PRIVATE_KEY_FILE": str(root / "none"),
+                           "GRUMPYLAB_AGENT_SECRETS": str(secrets)}
             return subprocess.run(["/bin/bash", str(WRAPPER), action, str(root / "config.yaml")], cwd=root,
                                   env=environment, capture_output=True, text=True, check=False)
 
     USES_KEY = "providers:\n  live:\n    key_secret: env/INTERNAL_DNS_KEY_SECRET\n"
 
-    def test_the_internal_key_is_fetched_when_the_config_reads_it(self):
-        for action in ("plan", "validate"):
-            result = self.run_with_config(self.USES_KEY, ("CLOUDFLARE_TOKEN", "INTERNAL_DNS_KEY_SECRET"), action)
-            self.assertEqual(result.stdout, "key=stored-INTERNAL_DNS_KEY_SECRET token=stored-CLOUDFLARE_TOKEN\n", result.stderr)
+    def test_validating_reaches_no_server_and_gets_a_dummy_key(self):
+        result = self.run_with_config(self.USES_KEY, ("CLOUDFLARE_TOKEN",), "validate",
+                                      env_file="INTERNAL_DNS_KEY_SECRET=left-over\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        key = result.stdout.split()[0].removeprefix("key=")
+        self.assertEqual(base64.b64decode(key, validate=True), bytes(32))
 
-    def test_a_key_the_config_reads_and_nobody_holds_stops_the_run(self):
-        result = self.run_with_config(self.USES_KEY, ("CLOUDFLARE_TOKEN",))
+    def test_a_plan_with_the_key_asks_the_primary_and_stops_without_it(self):
+        # Neither the fetched set nor .env supplies it; octoDNS never starts. The rest is in test_dns_update_key.py.
+        result = self.run_with_config(self.USES_KEY, ("CLOUDFLARE_TOKEN", "INTERNAL_DNS_KEY_SECRET"),
+                                      env_file="INTERNAL_DNS_KEY_SECRET=left-over\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
-        self.assertIn("INTERNAL_DNS_KEY_SECRET", result.stderr)
+        self.assertIn("DNS update key: ", result.stderr)
 
     def test_another_installation_needs_no_internal_key(self):
         for config in ("providers: {}\n", "  # key_secret: env/INTERNAL_DNS_KEY_SECRET\n",
@@ -138,7 +144,7 @@ class OctodnsEnvironmentTests(unittest.TestCase):
 
     def test_a_missing_config_file_is_named(self):
         result = subprocess.run(["/bin/bash", str(WRAPPER), "plan", "/nonexistent/config.yaml"],
-                                capture_output=True, text=True, check=False)
+                                env={**os.environ, "CLOUDFLARE_TOKEN": "x"}, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("/nonexistent/config.yaml", result.stderr)
 

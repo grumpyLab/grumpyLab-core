@@ -28,9 +28,9 @@ profiles:
     recursion: true
     forwarders: []
     update_key:
-      name_env: INTERNAL_DNS_KEY_NAME
-      secret_env: INTERNAL_DNS_KEY_SECRET
-      algorithm_env: INTERNAL_DNS_KEY_ALGORITHM
+      generate: true
+      name: grumpylab-update
+      algorithm: hmac-sha256
     validate_clients: []
   sandbox:
     soa_rname: hostmaster.sandbox.invalid.

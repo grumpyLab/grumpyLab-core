@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-22
 
 > See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and [`services/dns/README.md`](../../../../services/dns/README.md) for the octoDNS workflow.
 
@@ -11,7 +11,7 @@ Converge a private authoritative BIND 9 server (TODO Phase 12) on a Debian-famil
 - installs `bind9`, `bind9-utils`, and `bind9-dnsutils`;
 - writes `named.conf.options`: an allow-query ACL from the query sources plus localhost, authoritative only unless recursion is on (then recursion and the cache are open to the same ACL only, with optional forwarders; the role refuses recursion for any query source outside RFC 1918, so it is never an open resolver), no version or host name disclosure;
 - writes `named.conf.local`. With `bind9_server_role: primary` (the default), each zone is `primary`: RFC2136 updates are allowed only with the TSIG update key, and transfers only to that key, localhost, `bind9_server_secondaries` and `bind9_server_outside_secondaries`, which are also sent NOTIFY. With `bind9_server_role: secondary`, each zone is `secondary`, transferred from `bind9_server_primaries` into named's cache directory; NOTIFY is accepted only from those primaries, there is no update key, transfers go only to localhost and `bind9_server_outside_secondaries`, which are also sent NOTIFY (both roles answer their queries, whatever the query sources), and the role waits for each zone's first transfer;
-- writes the update key from the controller (`no_log`), or generates a throwaway one on the host when `generate: true` (sandbox only);
+- with `generate: true`, makes the update key when the host has none and keeps the one it has; it stops when that one has another name or algorithm. `files/grumpylab-dns-key-rotate` replaces it. A key given as `secret` is written from the controller (`no_log`; old settings only);
 - seeds each zone file once from its octoDNS YAML (`force: false`, checked with `named-checkzone`), with a serial above what the secondaries, outside ones included, still serve; afterwards named owns the file and records change through octoDNS RFC2136 updates;
 - with `bind9_server_dnssec_policy` set on a primary, signs each zone inline with that built-in policy ([DNSSEC keys](#dnssec-keys));
 - runs `named-checkconf -z` before named reloads, then enables and starts `named`.

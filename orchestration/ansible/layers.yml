@@ -46,6 +46,7 @@ outside:
     configure-synology.yml: Appliance
     install-github-app-key.yml: The operator's key for one agent host
     install-agent-secrets-token.yml: The operator's Bitwarden token for one agent host
+    rotate-dns-key.yml: A new DNS update key on the primary
     set-operator-password.yml: An operator's sudo password, typed in
     orchestrate-package-maintenance.yml: Day-2 operations
     orchestrate-reboots.yml: Day-2 operations

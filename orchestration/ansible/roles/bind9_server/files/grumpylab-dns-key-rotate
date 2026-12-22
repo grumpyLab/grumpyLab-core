@@ -1,0 +1,62 @@
+#!/bin/bash
+# Replace the DNS update key on this primary: a new key, named reloads, the new key works, the
+# old one is refused. If any of that fails, the old key is put back. Prints no key.
+# rotate-dns-key.yml sends and runs it, as root:
+#   grumpylab-dns-key-rotate KEY_NAME ALGORITHM ZONE
+set -euo pipefail
+umask 027
+
+key=${GRUMPYLAB_DNS_KEY_FILE:-/etc/bind/keys/update.key}
+changed=
+
+die() { echo "DNS update key: $*" >&2; exit 1; }
+
+# What named says to a zone's SOA question signed with the key in file $1.
+answer() { dig +tcp +time=3 +tries=1 -k "$1" @127.0.0.1 "$zone" SOA 2>&1 || true; }
+accepted() { local said; said=$(answer "$1"); [[ $said == *"status: NOERROR"* && $said != *BADSIG* && $said != *BADKEY* ]]; }
+refused() { local said; said=$(answer "$1"); [[ $said == *"status: NOTAUTH"* ]]; }
+soon() { local try; for try in 1 2 3 4 5 6 7 8 9 10; do "$@" && return 0; sleep 1; done; return 1; }
+
+undo() {
+  local code=$?
+  trap '' HUP INT TERM
+  if [[ -n $changed ]]; then
+    if mv -f "$key.old" "$key" && rndc reload >/dev/null && soon accepted "$key"; then
+      echo "DNS update key: the old key is back and works" >&2
+    else
+      echo "DNS update key: putting the old key back failed too; look at $key and named's log" >&2
+    fi
+  fi
+  rm -f "$key.new"
+  exit "$code"
+}
+
+main() {
+  local name=$1 algorithm=$2
+  zone=$3
+  [[ -f $key ]] || die "there is no $key yet; the converge makes it"
+  exec 9<"$(dirname "$key")"
+  flock -n 9 || die "another rotation is running"
+  if ! accepted "$key"; then
+    # A rotation that was killed between its two steps leaves named on the key before.
+    rndc reload >/dev/null || die "named doesn't reload; nothing was changed"
+    soon accepted "$key" || die "named doesn't accept the key it has now; nothing was changed"
+  fi
+  trap undo EXIT
+  trap 'exit 1' HUP INT TERM
+  tsig-keygen -a "$algorithm" "$name" > "$key.new"
+  chown --reference="$key" "$key.new"
+  chmod --reference="$key" "$key.new"
+  cp -p "$key" "$key.old"
+  changed=yes
+  mv -f "$key.new" "$key"
+  rndc reload >/dev/null || die "named didn't reload"
+  soon accepted "$key" || die "named doesn't accept the new key"
+  refused "$key.old" || die "named still accepts the old key"
+  changed=
+  rm -f "$key.old"
+  echo "ROTATED: the new key works, the old one is refused"
+}
+
+[[ $# -eq 3 ]] || die "usage: $(basename "$0") KEY_NAME ALGORITHM ZONE"
+main "$@"

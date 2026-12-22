@@ -38,8 +38,8 @@ bind9_server_outside_secondaries: []
 bind9_server_transfer_retries: 30
 
 # TSIG key that may update the zones (RFC2136) and transfer them:
-#   {name, algorithm, secret}             from the controller's environment, or
-#   {name, algorithm, generate: true}     generated on the host (sandbox only).
+#   {name, algorithm, generate: true}     made on the host when it has none, or
+#   {name, algorithm, secret}             from the controller (old settings).
 # An empty mapping disables updates.
 bind9_server_update_key: {}
 
