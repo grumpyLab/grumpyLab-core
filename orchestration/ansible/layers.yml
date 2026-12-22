@@ -38,6 +38,7 @@ outside:
     certificates-get.yml: Runs the cert_get_put collection's jobs
     certificates-put.yml: Runs the cert_get_put collection's jobs
     certificates-check.yml: Runs the cert_get_put collection's jobs
+    certificates-bootstrap.yml: Runs the cert_get_put collection's jobs from the toolbox
     build-cloud-template.yml: Builds images
     build-pve-template.yml: Builds images
     configure-opnsense.yml: Appliance

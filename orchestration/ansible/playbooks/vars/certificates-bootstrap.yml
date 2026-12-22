@@ -1,0 +1,22 @@
+---
+# The cert_get_put settings of certificates-bootstrap.yml (grumpyLab-core#262),
+# passed as extra variables: the configuration's certificate settings come in with
+# include_vars, which would win over play variables. They make the toolbox itself
+# the get host (docs/technical-specification.md#bootstrap-from-the-toolbox).
+cert_get_put_environment: "{{ certificates_acme }}"
+cert_get_put_get_host: localhost
+cert_get_put_runner: local
+# The toolbox image has certbot with this plugin and no other.
+cert_get_put_dns_plugin: dns-cloudflare
+# The store, in the configuration's key folder: CERTIFICATES_STORE, which the target
+# always passes (docs/toolbox-structure.md#first-case-the-certificate-store).
+cert_get_put_state_dir: "{{ certificates_store }}"
+cert_get_put_get_become: false
+cert_get_put_timer_enabled: false
+# The token is a value for the run, never a file between runs. This is the
+# lookup, not the token: the value is read from the environment as the play runs.
+cert_get_put_dns_credentials_file: ""
+cert_get_put_dns_environment_file: ""
+cert_get_put_dns_environment: {}
+cert_get_put_dns_credentials:
+  dns_cloudflare_api_token: "{{ lookup('ansible.builtin.env', 'CERT_GET_PUT_DNS_TOKEN') }}"

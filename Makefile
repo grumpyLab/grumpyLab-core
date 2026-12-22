@@ -118,6 +118,15 @@ LDAP_CLIENT_LIMIT_ARGS = $(if $(LDAP_CLIENT_LIMIT),-e "ldap_client_limit=$(LDAP_
 # One certificate of the list by name (the collection's cert_get_put_only).
 CERTIFICATES_ONLY ?=
 CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$(CERTIFICATES_ONLY)"]}')
+# From the toolbox: the CA's environment, and the one certificate by name. Not
+# cert_get_put_only, which as an extra variable would win over the due selection.
+CERTIFICATES_ACME ?= staging
+# The store is in the configuration's key folder (docs/toolbox-structure.md#first-case-the-certificate-store).
+CERTIFICATES_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
+CERTIFICATES_STORE ?= $(CERTIFICATES_KEY_DIR)/certificates
+CERTIFICATES_BOOTSTRAP_ARGS = -e @$(ANSIBLE_PLAYBOOK_DIR)/vars/certificates-bootstrap.yml -e certificates_acme=$(CERTIFICATES_ACME) \
+	-e '{"certificates_store": "$(CERTIFICATES_STORE)", "certificates_key_dir": "$(CERTIFICATES_KEY_DIR)"}' \
+	$(if $(CERTIFICATES_ONLY),-e '{"certificates_only": ["$(CERTIFICATES_ONLY)"]}')
 # The configuration's own collection list, else the core's (which follows main).
 CERTIFICATES_REQUIREMENTS = $(firstword $(wildcard $(CONFIG_DIR)/metadata/config/private/certificates-collection.yaml) \
 	orchestration/ansible/requirements.yml)
@@ -255,6 +264,8 @@ ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_REA
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
 ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY OPNSENSE_API_SECRET
+# The certificates' DNS token, for every run but a preview, which requests nothing.
+certificates-bootstrap: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.
@@ -325,6 +336,9 @@ help:
 	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
 	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
+	@echo "  make certificates-bootstrap [CERTIFICATES_ACME=staging|production] [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]"
+	@echo "      (Tier 3: from the toolbox, request what the targets serve as due, install and check it)"
+	@echo "  make certificates-store   (the toolbox's certificate store: names and dates, never a key)"
 	@echo "  make recovery-bundles|recovery-bundles-check [BUNDLE_DIR=recovery-bundles]   (Git bundles of the configuration, the core and the collection, and their check)"
 	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
 	@echo "  make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]   (agent host checks)"
@@ -577,7 +591,7 @@ ansible-validate-ldap-client: ansible-keys-prepare
 
 # Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
-.PHONY: certificates-collection certificates-get certificates-put certificates-check
+.PHONY: certificates-collection certificates-get certificates-put certificates-check certificates-bootstrap certificates-store
 certificates-collection:
 	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections
 
@@ -588,6 +602,15 @@ certificates-get: certificates-collection ansible-keys-prepare
 # From the toolbox: install on the list's targets, one at a time, and check. Tier 3.
 certificates-put: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-put.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# From the toolbox: request what the targets serve as due, install and check it
+# (docs/technical-specification.md#bootstrap-from-the-toolbox). Tier 3 but a preview.
+certificates-bootstrap: certificates-collection ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-bootstrap.yml $(CERTIFICATES_BOOTSTRAP_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Reads only cert.pem files: names and dates, never a key.
+certificates-store:
+	@python3 scripts/certificates_store.py "$(CERTIFICATES_STORE)"
 
 # Read-only: every installed and served certificate of the list.
 certificates-check: certificates-collection ansible-keys-prepare
