@@ -27,7 +27,7 @@ def public_body(line: str) -> str:
     """A public key without its comment."""
     fields = line.split()
     if len(fields) < 2 or not fields[0].startswith(("ssh-", "ecdsa-", "sk-")):
-        raise ValueError("not a public key")
+        raise ValueError("not a readable public key")
     return " ".join(fields[:2])
 
 
@@ -37,7 +37,12 @@ def private_body(encoded: str) -> str:
         text = base64.b64decode(encoded).decode()
     except ValueError:
         raise ValueError("not a private key in base64") from None
-    return public_body(ssh_keygen("-y", "-f", "/dev/stdin", private="\n".join(text.split("\r\n")).strip() + "\n"))
+    try:
+        # -P with no passphrase: a key that has one is refused here, instead of ssh-keygen asking on the terminal.
+        line = ssh_keygen("-y", "-P", "", "-f", "/dev/stdin", private="\n".join(text.split("\r\n")).strip() + "\n")
+    except ValueError:
+        raise ValueError("not a readable private key, or one with a passphrase, which can't be used here") from None
+    return public_body(line)
 
 
 def body(name: str, value: str) -> str:

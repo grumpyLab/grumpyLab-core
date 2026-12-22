@@ -210,4 +210,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("\nInterrupted; look in Bitwarden for what was pushed before that", file=sys.stderr)
+        raise SystemExit(130) from None

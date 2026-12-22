@@ -840,7 +840,7 @@ class AnsibleKeyTests(EnvSetFixture):
                 self.bws.add(name, value, self.UNNAMED)
                 self.assertEqual(self.make(), 1)
                 self.assertIn("another key is stored where only the write token sees it", self.shown)
-                self.assertIn("The new key was removed again", self.shown)
+                self.assertIn("The key that this run made was removed again", self.shown)
                 self.assertEqual(list(self.keys.iterdir()), [])
                 self.assertEqual(len(self.bws.items), 1)
 
@@ -854,14 +854,54 @@ class AnsibleKeyTests(EnvSetFixture):
         self.assertEqual(self.key.read_bytes(), used)
         self.assertEqual(len(self.bws.items), 1)
 
-    def test_a_new_key_that_waits_is_removed_when_another_turns_up(self):
-        self.terminal = False
+    # A waiting key that this run did not make: it may be someone's, with its public half on hosts already.
+    def waiting(self):
+        self.new.write_bytes(base64.b64decode(self.other("waiting")[0]))
+        self.new.chmod(0o600)
+
+    def left_alone(self, *places):
+        kept, before = self.new.read_bytes(), self.bws.where()
         self.assertEqual(self.make(), 1)
-        self.assertTrue(self.new.exists())
+        self.assertEqual(self.new.read_bytes(), kept)
+        self.assertFalse(self.key.exists())
+        self.assertEqual(self.bws.where(), before)
+        self.assertNotIn("removed", self.shown)
+        for place in ("ansible-automation.key.new", *places):
+            self.assertIn(place, self.shown)
+
+    def test_a_waiting_key_stays_when_another_is_stored(self):
+        self.waiting()
         self.bws.add(self.PRIVATE, self.other()[0], self.MAIN)
+        self.left_alone(f"another one is in {self.PRIVATE} in Secrets Manager (main)")
+
+    def test_a_waiting_key_stays_when_only_the_write_token_sees_another(self):
+        self.waiting()
+        self.bws.only_for_write = [self.UNNAMED]
+        self.bws.add(self.PRIVATE, self.other()[0], self.UNNAMED)
+        self.left_alone("another key is stored where only the write token sees it", f"The other one is {self.new}")
+        self.assertIn(f"another key is stored: {self.PRIVATE} in a project that", self.shown)
+
+    def test_a_waiting_key_stays_when_the_public_file_differs(self):
+        self.waiting()
+        self.public.write_text(self.other()[1])
+        self.left_alone("another one is in ansible-automation.pub")
+        self.assertEqual(self.public.read_text(), self.other()[1])
+
+    def test_a_key_with_a_passphrase_is_named_and_nobody_is_asked(self):
+        path = self.dir / "locked"
+        env_set.login_key.ssh_keygen("-q", "-t", "ed25519", "-N", "a passphrase", "-f", str(path))
+        locked = base64.b64encode(path.read_bytes()).decode()
+        self.bws.add(self.PRIVATE, locked, self.MAIN)
+        self.nothing_made(1, f"{self.PRIVATE} in Secrets Manager (main): not a readable private key, or one with a passphrase")
+        self.bws.items.clear()
+        self.new.write_bytes(path.read_bytes())
         self.assertEqual(self.make(), 1)
-        self.assertIn("The new key was removed again", self.shown)
-        self.assertEqual(list(self.keys.iterdir()), [])
+        self.assertIn("ansible-automation.key.new: not a readable private key, or one with a passphrase", self.shown)
+
+    def test_ctrl_c_ends_without_a_traceback(self):
+        with mock.patch.object(env_set, "new_login_key", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.make(), 130)
+        self.assertIn("interrupted. Run the same command again", self.shown)
 
     # The question.
     def test_it_says_where_it_looked_and_makes_nothing_without_the_word(self):

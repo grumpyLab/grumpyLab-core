@@ -54,7 +54,8 @@ ansible-key Make the key pair for Ansible's login (ed25519) when none exists yet
             it makes and pushes nothing. When it finds none, it says where it
             looked and asks for the word new. A new key waits as *.key.new,
             which nothing uses, until it is stored; when the write token then
-            sees another key, the new one is removed. .env is not changed. A
+            sees another key, the one that this run made is removed. A *.key.new
+            that was there before is never removed. .env is not changed. A
             re-run after a failed push is safe.
 read-token  Store a new operations-read token as BWS_ACCESS_TOKEN. It is typed
             in at a hidden prompt and first used to fetch every catalog key
@@ -645,9 +646,8 @@ class LoginKey:
             return
         try:
             self.found.append((name, where, login_key.body(name, value)))
-        except ValueError:
-            kind = "private" if name == ANSIBLE_PRIVATE else "public"
-            raise EnvSetError(f"{where}: not a readable {kind} key; nothing was made or pushed") from None
+        except ValueError as exc:
+            raise EnvSetError(f"{where}: {exc}; nothing was made or pushed") from None
 
     def places(self, private: bool) -> list[str]:
         return [where for name, where, _ in self.found if (name == ANSIBLE_PRIVATE) == private]
@@ -703,28 +703,27 @@ def cmd_ansible_key(ctx: Context) -> int:
     catalog = catalog_keys(ctx.args.catalog)
     if ANSIBLE_PRIVATE not in catalog:
         raise EnvSetError(f"not a Secrets Manager catalog key: {ANSIBLE_PRIVATE}; nothing was made")
-    seen = LoginKey(ctx)
+    seen, made_now = LoginKey(ctx), False
     if seen.key.exists():
         local = seen.key
         ctx.out(f"{local.name}: exists, kept")
     else:
         local = seen.new
         if local.exists():
-            ctx.out(f"{local.name}: made by an earlier run, but not stored yet; going on with it")
+            ctx.out(f"{local.name}: there already, from an earlier run or put there by hand, and not in use; going on with it")
         elif not new_login_key(ctx, seen):
             return 0
+        else:
+            made_now = True
     is_new = local == seen.new
 
-    def drop_new(why: str) -> EnvSetError:
-        local.unlink(missing_ok=True)
-        return EnvSetError(f"{why} The new key was removed again; nothing used it")
-
     encoded = base64.b64encode(local.read_bytes()).decode()
-    line = login_key.private_body(encoded)
+    try:
+        line = login_key.private_body(encoded)
+    except ValueError as exc:
+        raise EnvSetError(f"{local.name}: {exc}; nothing was pushed") from None
     others = [where for _, where, body in seen.found if body != line]
     if others:
-        if is_new and not ctx.args.dry_run:
-            raise drop_new(f"there is another key: {', '.join(others)}.")
         raise EnvSetError(f"{local.name} is not the only key: another one is in {', '.join(others)}. {TWO_KEYS}")
     public_line = f"{line} ansible@grumpylab"
     if seen.public.exists():
@@ -750,9 +749,11 @@ def cmd_ansible_key(ctx: Context) -> int:
             code = 1
     if code == OTHER_KEY:
         why = "another key is stored where only the write token sees it (named above)."
-        if is_new:
-            raise drop_new(why)
-        raise EnvSetError(f"{why} {TWO_KEYS}")
+        if made_now:
+            # Only a key that this very run made: any other may be in use, or its public half on hosts already.
+            local.unlink(missing_ok=True)
+            raise EnvSetError(f"{why} The key that this run made was removed again; nothing used it")
+        raise EnvSetError(f"{why} The other one is {local}. {TWO_KEYS}")
     if code != 0:
         ctx.out(f"Not everything is stored. The key is in the key folder as {local.name}"
                 + (", and nothing uses it yet" if is_new else "") + ". Run the same command again.")
@@ -872,3 +873,6 @@ def main(argv: list[str], out: Callable[[str], None] = print, prompt: Callable[[
         # read_env and our own errors name keys and line numbers, never values.
         print(f"env-set: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("\nenv-set: interrupted. Run the same command again; it goes on where it can.", file=sys.stderr)
+        return 130
