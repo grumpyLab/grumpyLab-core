@@ -129,6 +129,22 @@ sys.exit(subprocess.run([toolbox, *words] if toolbox else words, stdin=subproces
 '''
 
 
+# Podman as the script asks it. $LAB/podman-state is the container's state, or "missing" or "no answer".
+PODMAN = r'''#!/usr/bin/env bash
+trap '' INT HUP
+state="$(cat "$LAB/podman-state" 2>/dev/null || echo running)"
+[[ "$state" != "no answer" ]] || { echo "Cannot connect to Podman" >&2; exit 125; }
+case "$1" in
+  container) [[ "$2" == exists && "$state" != missing ]] ;;
+  inspect) echo "$state" ;;
+  exec)
+    [[ ! -e "$LAB/unreachable" ]] || exit 125
+    [[ "$3" != flock ]] || exec python3 "$LAB/flock" "${@:4}" ;;
+  *) echo "unexpected: podman $*" >&2; exit 9 ;;
+esac
+'''
+
+
 def git(folder, *arguments):
     return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.net", "-C", str(folder), *arguments],
                           check=True, capture_output=True, text=True).stdout.strip()
@@ -141,6 +157,9 @@ class CertificatesRunTests(unittest.TestCase):
         self.lab = self.folder / "lab"
         (self.lab / "served").mkdir(parents=True)
         (self.lab / "flock").write_text(FLOCK)
+        (self.folder / "bin").mkdir()
+        (self.folder / "bin/podman").write_text(PODMAN)
+        (self.folder / "bin/podman").chmod(0o755)
         for name in ("dir-a-ldap", "dir-b-ldap"):
             (self.lab / "served" / name).write_text("temporary\n")
         core = self.origin("core", {
@@ -177,7 +196,7 @@ class CertificatesRunTests(unittest.TestCase):
 
     def run_script(self, *answers, typed_ahead="", env=(), interrupt_at=None, before_answer=None):
         """Runs it at a terminal and answers each question in turn: (exit code, what it showed)."""
-        environment = {**os.environ, "LAB": str(self.lab), "TMPDIR": str(self.folder), "TERM": "dumb", "CERTIFICATES_RUN_RETRY_SECONDS": "0",
+        environment = {**os.environ, "PATH": f"{self.folder / 'bin'}:{os.environ['PATH']}", "LAB": str(self.lab), "TMPDIR": str(self.folder), "TERM": "dumb", "CERTIFICATES_RUN_RETRY_SECONDS": "0",
                        "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.folder / "no-agent"), **dict(env)}
         environment.pop("GRUMPYLAB_CONFIG_DIR", None)
         pid, terminal = pty.fork()
@@ -451,6 +470,35 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertIn("Another certificate step has been running in the toolbox for too long.", shown)
         self.assertEqual(git(self.core, "rev-parse", "HEAD"), old)
         self.assertEqual(self.requests(), [])
+
+    def test_an_unknown_toolbox_stops_before_anything_changes(self):
+        old = git(self.core, "rev-parse", "HEAD")
+        self.commit(self.folder / "origin/core", {"note": "x\n"})
+        cases = {"no answer": "Podman doesn't answer", "paused": 'the toolbox container is "paused"',
+                 "stopping": 'the toolbox container is "stopping"'}
+        for state, text in cases.items():
+            with self.subTest(state=state):
+                (self.lab / "podman-state").write_text(state)
+                code, shown = self.run_script()
+                self.assertEqual(code, 1)
+                self.assertIn(f"Can't tell whether a certificate step is running: {text}", shown)
+                self.assertEqual((self.calls(), git(self.core, "rev-parse", "HEAD")), ([], old))
+        (self.lab / "podman-state").write_text("running")
+        (self.lab / "unreachable").touch()
+        code, shown = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertIn("The toolbox is running but can't be reached", shown)
+        self.assertEqual((self.calls(), git(self.core, "rev-parse", "HEAD")), ([], old))
+
+    def test_without_a_running_toolbox_it_goes_on_to_the_toolbox_check(self):
+        for state in ("missing", "exited", "created"):
+            with self.subTest(state=state):
+                (self.lab / "podman-state").write_text(state)
+                (self.lab / "old-image").touch()
+                code, shown = self.run_script("no")  # the question whether to recreate it
+                self.assertEqual(code, 1)
+                self.assertIn("The toolbox was not recreated.", shown)
+                self.assertIn("OK    configuration: main", shown)
 
     def test_the_log_is_private(self):
         _, shown = self.run_script("no")
