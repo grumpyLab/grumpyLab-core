@@ -279,7 +279,7 @@ class ToolboxConfigurationMountTests(unittest.TestCase):
                 result, calls = self.run_toolbox(self.core, config=third, config_source=config_source)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("outside the toolbox mounts", result.stderr)
-                self.assertIn("GRUMPYLAB_CONFIG_HOST_DIR=", result.stderr)
+                self.assertIn("scripts/toolbox-up recreate", result.stderr)
                 self.assertIn("make bootstrap-recreate", result.stderr)
                 self.assertEqual(calls, [])
 

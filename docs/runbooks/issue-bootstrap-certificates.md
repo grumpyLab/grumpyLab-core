@@ -14,7 +14,7 @@ Names here are examples: the certificates `dir-a-ldap` and `dir-b-ldap` for the 
 - It requests only what a target serves as due: missing, a service's own temporary certificate, or fewer than `renew_before_days` (45) left. A run with nothing due changes nothing.
 - A line with `PROBLEM` stops the run before anything is requested: an installed certificate can't be read, or it is valid for less time than its renewal window. Fix that first, or name another certificate with `CERTIFICATES_ONLY`.
 - The keys, the certificates and the ACME account key stay in the store, in the configuration's key folder: on the host `<configuration checkout>/secrets/runtime/certificates`, in the toolbox `/workspace/config/secrets/runtime/certificates` ([one folder, two paths](../toolbox-structure.md#two-checkouts-two-mounts)). They're never in a repository or the secrets manager, and a recreate of the toolbox keeps them.
-- The toolbox must have the configuration mounted. If it doesn't, recreate it on the host: `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-recreate`.
+- The toolbox must have the configuration mounted. If it doesn't, recreate it on the host, with `GRUMPYLAB_CONFIG_DIR` set: `make bootstrap-recreate`.
 - To see what the store holds, names and dates only, in the toolbox: `GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox make certificates-store`.
 - It runs only when you call it. Building, recreating or starting the toolbox issues nothing.
 - It refuses to run on an agent host.

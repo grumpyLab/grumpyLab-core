@@ -76,7 +76,7 @@ Each setting has one default, and this table is where it is documented. Other do
 
 | Setting | Default | Moves | Read by |
 |---|---|---|---|
-| `GRUMPYLAB_CONFIG_HOST_DIR` | the core checkout | The host folder behind `/workspace/config`, set when the toolbox is created | `compose.yaml` |
+| `GRUMPYLAB_CONFIG_HOST_DIR` | the main checkout of `GRUMPYLAB_CONFIG_DIR`; the core checkout without one | The host folder behind `/workspace/config`, set when the toolbox is created. Leave it unset: `scripts/toolbox-up` finds the folder, and stops when this names one that doesn't hold the configuration | `scripts/toolbox-up`, `compose.yaml` |
 | `GRUMPYLAB_CONFIG_DIR` | the core checkout | The configuration that a command uses: a host path under one of the two binds | `scripts/toolbox`, `scripts/checkout_paths.py` |
 | `GRUMPYLAB_AGENT_SECRETS_ROOT` | `/run/grumpylab-agent` | The agent host's folder of fetched secrets, mounted at the same path | `compose.yaml`, `scripts/toolbox` |
 | `GRUMPYLAB_AGENT_SECRETS` | `/run/grumpylab-agent/secrets` | The fetched set itself | `scripts/agent_secrets.py` |
@@ -90,17 +90,17 @@ Each setting has one default, and this table is where it is documented. Other do
 
 A command with `scripts/toolbox` in it runs **in the toolbox**. Every other one runs directly **on the host**, and is marked so: Podman and the targets that build or create the toolbox are only there. The `make bootstrap-…` targets run from the core's checkout. Except where marked **changes**, the commands only read.
 
-**With a configuration beside the core, always create or recreate the toolbox with `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout>`**, as an absolute path. Without it, the core is mounted at `/workspace/config` in place of the configuration, and nothing says so until a later command refuses.
+**The configuration's mount follows `GRUMPYLAB_CONFIG_DIR`,** an absolute path, which has to be set when the toolbox is created or recreated. The `make bootstrap-…` targets and `scripts/toolbox-up`, which they call, mount its main checkout, name it in their output, and check afterwards that the container has it. They stop when it can't be mounted. With no configuration set they mount the core there and say so. On a workstation without `make`: `scripts/toolbox-up`, or `scripts/toolbox-up recreate`.
 
 | Area | Look | Repair or clean up |
 |---|---|---|
-| The image | `scripts/toolbox sh -c 'terraform version; ansible --version; certbot --version'` | On the host: `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-recreate` (**changes**: rebuilds from the pins). `scripts/toolbox` warns when the running image is older |
-| The binds | On the host: `podman inspect --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{println}}{{end}}' grumpylab-bootstrap-toolbox`. `/workspace/config` must come from `<configuration checkout>` | On the host: `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-recreate` (**changes**) |
+| The image | `scripts/toolbox sh -c 'terraform version; ansible --version; certbot --version'` | On the host: `make bootstrap-recreate` (**changes**: rebuilds from the pins). `scripts/toolbox` warns when the running image is older |
+| The binds | On the host: `podman inspect --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{println}}{{end}}' grumpylab-bootstrap-toolbox`. `/workspace/config` must come from `<configuration checkout>` | On the host: `make bootstrap-recreate` (**changes**) |
 | Gitignored files in the checkouts | On the host: `git -C <checkout> status --ignored --short` | On the host, by hand (**changes**). The key folder holds keys: delete only what you can fetch again |
-| The home volume | `scripts/toolbox ls -la /root`. On the host: `podman volume ls` | All on the host, in this order (**changes**: clears every tool's cache and state): 1. `podman compose down`, in `<core checkout>/services/containers/bootstrap/podman-compose`, since a volume that a container uses, even a stopped one, can't be removed; 2. `podman volume rm podman-compose_grumpylab-bootstrap-home`; 3. `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-compose-up` |
+| The home volume | `scripts/toolbox ls -la /root`. On the host: `podman volume ls` | All on the host, in this order (**changes**: clears every tool's cache and state): 1. `podman compose down`, in `<core checkout>/services/containers/bootstrap/podman-compose`, since a volume that a container uses, even a stopped one, can't be removed; 2. `podman volume rm podman-compose_grumpylab-bootstrap-home`; 3. `make bootstrap-compose-up` |
 | The certificate store (the operator only; agents never open it) | On the host: `ls -la <configuration checkout>/secrets/runtime/certificates`. In the toolbox: `GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox make certificates-store` | On the host: delete an environment's folder (**changes**); the next run requests what is due ([first case](#first-case-the-certificate-store)) |
 | Agent host's set | `scripts/toolbox python3 scripts/agent_secrets.py status` (names and dates, never a value) | The agent host's own service; see its runbook |
-| The container layer | `scripts/toolbox ls -la /var/lib /opt` | On the host: `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-recreate` (**changes**) |
+| The container layer | `scripts/toolbox ls -la /var/lib /opt` | On the host: `make bootstrap-recreate` (**changes**) |
 
 ## First case: the certificate store
 
@@ -119,7 +119,7 @@ A command with `scripts/toolbox` in it runs **in the toolbox**. Every other one 
 
 Also considered, and not taken: the home volume at `/root/grumpylab/certificates` (keys at rest under `/root`, where `ansible-keys-prepare` refuses key folders); the container layer at `/opt/grumpylab/certificates` (lost after every recreate, inside the CA's limit of 5 per week); and a volume of its own (one more thing to know).
 
-This needs a toolbox created with `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout>`, the configuration's main checkout. Its default is the core: a toolbox created without it has the core at `/workspace/config`, and refuses the configuration as outside its mounts. Recreate it on the host: `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-recreate`. The operator's commands, each with where it runs:
+This needs a toolbox that has the configuration at `/workspace/config`. One that was made without it refuses the configuration as outside its mounts. Recreate it on the host, with `GRUMPYLAB_CONFIG_DIR` set: `make bootstrap-recreate`. The operator's commands, each with where it runs:
 
 ```bash
 # On the host
@@ -158,5 +158,4 @@ These existing things break the rules above. Nothing moves in the change that ad
 - **Settings documented in several places:** `.env.example`, Makefile comments and the specifications each describe some of the settings above. They are to link here instead of repeating the defaults.
 - **An orphaned home volume:** an older podman-compose named the volume `podmancompose_grumpylab-bootstrap-home`, without the hyphen. Where it is still there, no container uses it. Remove it after checking that it holds nothing wanted (on the host: `podman volume inspect`, then `podman volume rm`).
 - **Bootstrap steps outside the toolbox:** the [rule](./technical-specification.md#operator-toolbox-prerequisites) has open exceptions: the host `.venv`, Git and `gh` with the operator's GitHub login (pull requests, bundles, `host-key-repin`, `github-check`), the sandbox host's command "not in the toolbox", the secrets manager helpers run with `.venv/bin/python`, and keys that a step reads on the host, outside the toolbox, such as the initial key for Ansible's login. Each, with its file and line, is in [core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288). The audit moves nothing here.
-- **The configuration's mount:** `make bootstrap-recreate` without `GRUMPYLAB_CONFIG_HOST_DIR` mounts the core at `/workspace/config` (compose's default), even when make has found the configuration in the same run. It is to pass that path, or refuse, never mount the core silently ([core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288)).
 - **Links:** the access specification names the toolbox's store, without a path, in its secrets table. It is to link here once its current writer is done. The specifications table in `AGENTS.md` is to list this document.

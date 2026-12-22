@@ -46,12 +46,15 @@ unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR REPO TITLE 
 # that reaches a live system until it is listed here.
 OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox tf-check \
 	test ansible-syntax ansible-lint yaml-lint secret-scan identity-check check check-fast test-changed bootstrap-order config-validate \
-	config-check dns-install venv show-venv clean-venv certificates-collection
+	config-check dns-install venv show-venv clean-venv certificates-collection \
+	bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up \
+	bootstrap-quickstart bootstrap-recreate
 # Goals that need no installation's configuration: in a core alone they use its
 # test data, so `make help` works on a fresh clone. Every other goal stops there.
 NO_CONFIG_TARGETS := help venv show-venv clean-venv tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox \
 	tf-check test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check check \
-	check-fast test-changed
+	check-fast test-changed bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up \
+	bootstrap-quickstart bootstrap-recreate
 # make check, the validation gate, has its own lookup: the checkout's own
 # configuration, or the core's test data. It ignores GRUMPYLAB_CONFIG_DIR, so a
 # real configuration can't reach the log of a public core's CI. Its parts, run
@@ -168,20 +171,10 @@ BASE_LIMIT ?=
 comma := ,
 AGENT_ACCESS_CONNECT_USER ?= root
 AGENT_SUDO_HOURS ?= 8
-BOOTSTRAP_COMPOSE_DIR := services/containers/bootstrap/podman-compose
-BOOTSTRAP_COMPOSE_FILE := $(BOOTSTRAP_COMPOSE_DIR)/compose.yaml
-# container_name in that file; scripts/toolbox uses the same name.
-TOOLBOX_CONTAINER := grumpylab-bootstrap-toolbox
-# The toolbox's minimum on macOS: what an agent VM guarantees
-# (hosts/agents/agent-vms.yaml).
-PODMAN_MACHINE_CPUS := 4
-PODMAN_MACHINE_MEMORY_MIB := 4096
 # A configuration beside the core keeps its .env in its own main checkout, as
 # its keys (checkout_paths.py env-file); otherwise this checkout's, as before.
 CONFIG_ENV_FILE := $(shell python3 "$(WORKDIR)/scripts/checkout_paths.py" env-file "$(WORKDIR)" 2>/dev/null)
 ROOT_ENV_FILE := $(or $(CONFIG_ENV_FILE),$(WORKDIR)/.env)
-ROOT_ENV_EXAMPLE := $(WORKDIR)/.env.example
-LEGACY_BOOTSTRAP_ENV_FILE := $(BOOTSTRAP_COMPOSE_DIR)/.env
 
 ANSIBLE_PRIVATE_KEY_ARG = --private-key "$${ANSIBLE_PRIVATE_KEY_FILE}"
 # A git worktree under .claude/worktrees has no .env (it is gitignored), so
@@ -376,7 +369,7 @@ help:
 	@echo "  make bootstrap-env-init"
 	@echo "  make bootstrap-compose-up"
 	@echo "  make bootstrap-quickstart"
-	@echo "  make bootstrap-recreate    (rebuild image and recreate toolbox container)"
+	@echo "  make bootstrap-recreate    (rebuild image and recreate toolbox container; without make: scripts/toolbox-up recreate)"
 	@echo "  make bootstrap-order"
 	@echo "  make tb CMD='make check'   (run a command in the running toolbox)"
 	@echo "  make bws-push"
@@ -833,64 +826,24 @@ sandbox-host-converge:
 		$(if $(SANDBOX_NEW_TOKEN),-e proxmox_access_stored_secrets=false) \
 		-e agent_sudo_hours=$(AGENT_SUDO_HOURS) $(ANSIBLE_CHECK_ARGS)
 
-# On macOS `podman compose` fails while the Podman machine is stopped (podman
-# 6.2.1), also with a provider installed. Preflight then leaves this check to
-# bootstrap-machine-up, which makes it once the machine runs.
-COMPOSE_PROVIDER_CHECK = podman compose version >/dev/null 2>&1 || \
-	{ echo "Podman compose provider is unavailable. Install podman-compose or Docker Compose plugin." >&2; exit 1; }
+# The toolbox itself. scripts/toolbox-up does the work, in plain sh, so that a workstation
+# without make or python3 can run it too; it mounts the configuration that make found.
+TOOLBOX_UP = TOOLBOX_ENV_FILE="$(ROOT_ENV_FILE)" scripts/toolbox-up
 
 bootstrap-preflight:
-	@command -v podman >/dev/null 2>&1 || { echo "Podman is not installed or not in PATH." >&2; exit 1; }
-	@if [[ "$$(uname -s)" == Darwin ]]; then \
-		memory="$$(podman machine inspect --format '{{.Resources.Memory}}' 2>/dev/null)" || \
-			{ echo "Podman machine is not initialized. Run: podman machine init --cpus $(PODMAN_MACHINE_CPUS) --memory $(PODMAN_MACHINE_MEMORY_MIB)" >&2; exit 1; }; \
-		if (( memory < $(PODMAN_MACHINE_MEMORY_MIB) )); then \
-			echo "Warning: the Podman machine has $$memory MiB of memory; the toolbox needs $(PODMAN_MACHINE_MEMORY_MIB) MiB." >&2; \
-			echo "To resize it (this stops every container on it): podman machine stop && podman machine set --cpus $(PODMAN_MACHINE_CPUS) --memory $(PODMAN_MACHINE_MEMORY_MIB) && podman machine start" >&2; \
-		fi; \
-	fi
-	@if [[ "$$(uname -s)" == Darwin && "$$(podman machine inspect --format '{{.State}}' 2>/dev/null)" != running ]]; then \
-		echo "The Podman machine is not running; make bootstrap-machine-up starts it and then checks the compose provider."; \
-	else \
-		$(COMPOSE_PROVIDER_CHECK); \
-	fi
-	@[[ -f "$(ROOT_ENV_EXAMPLE)" ]] || { echo "Missing required env template: $(ROOT_ENV_EXAMPLE)" >&2; exit 1; }
-	@[[ -f "$(BOOTSTRAP_COMPOSE_FILE)" ]] || { echo "Missing compose file: $(BOOTSTRAP_COMPOSE_FILE)" >&2; exit 1; }
-	@if [[ -f "$(LEGACY_BOOTSTRAP_ENV_FILE)" ]]; then \
-		echo "Notice: legacy toolbox-local .env is ignored. Use $(ROOT_ENV_FILE) as the canonical env file."; \
-	fi
-	@echo "Bootstrap preflight passed."
+	@$(TOOLBOX_UP) preflight
 
-bootstrap-machine-up: bootstrap-preflight
-	@if [[ "$$(uname -s)" == Darwin ]]; then podman machine start >/dev/null 2>&1 || true; fi
-	@podman info >/dev/null 2>&1 || { echo "Podman is not ready. Check 'podman info' (on macOS, 'podman machine list' too) and retry." >&2; exit 1; }
-	@$(COMPOSE_PROVIDER_CHECK)
-	@echo "Podman is ready."
+bootstrap-machine-up:
+	@$(TOOLBOX_UP) ready
 
-bootstrap-env-init: bootstrap-preflight
-	@if [[ -f "$(ROOT_ENV_FILE)" ]]; then \
-		echo "Skipping env init: $(ROOT_ENV_FILE) already exists."; \
-	else \
-		(umask 077; cp "$(ROOT_ENV_EXAMPLE)" "$(ROOT_ENV_FILE)"); \
-		echo "Created $(ROOT_ENV_FILE) from $(ROOT_ENV_EXAMPLE)."; \
-	fi
-	@echo "See secrets/README.md for Secrets Manager setup and retrieval."
+bootstrap-env-init:
+	@$(TOOLBOX_UP) env-init
 
-# Build and start as two steps: podman-compose's `up --build` exits 0 when the
-# build fails. A failed build stops here, and so does a container that is not running.
-bootstrap-compose-up: bootstrap-machine-up bootstrap-env-init
-	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose build
-	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose up -d
-	@[[ "$$(podman inspect --format '{{.State.Running}}' $(TOOLBOX_CONTAINER) 2>/dev/null)" == true ]] || \
-		{ echo "The toolbox container $(TOOLBOX_CONTAINER) is not running; see the output above." >&2; exit 1; }
-	@echo "Toolbox started. Verify with: cd $(BOOTSTRAP_COMPOSE_DIR) && podman compose ps"
+bootstrap-compose-up bootstrap-quickstart:
+	@$(TOOLBOX_UP)
 
-bootstrap-quickstart: bootstrap-compose-up
-	@echo "Bootstrap quick start complete."
-
-bootstrap-recreate: bootstrap-machine-up bootstrap-env-init
-	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose build && podman compose up -d --force-recreate
-	@echo "Toolbox rebuilt and recreated."
+bootstrap-recreate:
+	@$(TOOLBOX_UP) recreate
 
 tb:
 	@[[ -n "$(CMD)" ]] || { echo "Usage: make tb CMD='<command>'" >&2; exit 1; }

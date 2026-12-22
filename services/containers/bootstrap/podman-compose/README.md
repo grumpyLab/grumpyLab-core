@@ -45,12 +45,7 @@ From the repo root:
 make bootstrap-quickstart
 ```
 
-This executes:
-
-1. `make bootstrap-preflight`
-2. `make bootstrap-machine-up`
-3. `make bootstrap-env-init`
-4. `make bootstrap-compose-up`
+Without `make`, the same is `scripts/toolbox-up`: every `make bootstrap-…` target calls it. It is plain `sh` and needs only Podman with a compose provider. In order, it finds the configuration, checks Podman, starts the Podman machine on macOS, makes `.env` from `.env.example` if there is none, builds the image, starts the container, and checks that the right configuration is mounted.
 
 Prepare and check Ansible keys separately when needed, after supplying the required key material.
 
@@ -80,7 +75,7 @@ make tb CMD='make tf-check'       # same, through Make
 
 From a git worktree under `.claude/worktrees/<name>` (already inside the repo mount), `scripts/toolbox` runs in that worktree, so `make check` validates its branch. A worktree's `.git` file names its gitdir by host path, so the wrapper links that host path's `.git` to the mounted `.git` inside the container; git and the gitleaks history scan then work there. The link lives in the container and is recreated on the next run after `make bootstrap-recreate`.
 
-**A configuration beside the core.** The toolbox has a second mount, `/workspace/config`, for the configuration tree ([the core and a configuration](../../../../docs/technical-specification.md#the-core-and-a-configuration)). It is set when the toolbox is created: `GRUMPYLAB_CONFIG_HOST_DIR=<the configuration's main checkout> make bootstrap-recreate`. Without it, the second mount is the core checkout again, and nothing changes. `scripts/toolbox` translates `GRUMPYLAB_CONFIG_DIR`, a host path, into the container: a path under either mount (the main checkout or one of its worktrees) is passed on as its container path, and any other folder is refused with what to do. Unset, the configuration is the checkout, as before.
+**A configuration beside the core.** The toolbox has a second mount, `/workspace/config`, for the configuration tree ([the core and a configuration](../../../../docs/technical-specification.md#the-core-and-a-configuration)). It is set when the toolbox is created, from `GRUMPYLAB_CONFIG_DIR`: its main checkout. Without one, the second mount is the core checkout again, and the output says so. `scripts/toolbox` translates `GRUMPYLAB_CONFIG_DIR`, a host path, into the container: a path under either mount (the main checkout or one of its worktrees) is passed on as its container path, and any other folder is refused with what to do. Unset, the configuration is the checkout, as before.
 
 Make recipes inside the toolbox load the root `.env`. The wrapper forwards only `BWS_ACCESS_TOKEN`, `BWS_PROJECT_ID`, `BWS_PROJECT_ID_AGENTS`, and `ANSIBLE_LIMIT` from the caller's environment, by name, so values never appear in process arguments.
 

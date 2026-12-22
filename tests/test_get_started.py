@@ -52,7 +52,7 @@ class GetStartedTests(unittest.TestCase):
             self.assertTrue((self.tmp / "grumpyLab" / name / ".git").is_dir())
         self.assertIn(f'export GRUMPYLAB_CONFIG_DIR="{(self.tmp / "grumpyLab/grumpyLab-config-public").resolve()}"',
                       result.stdout)
-        self.assertIn("make bootstrap-quickstart", result.stdout)
+        self.assertIn("scripts/toolbox-up", result.stdout)
         self.assertIn("make config-check", result.stdout)
         # The private configuration that isn't there is skipped without a word of error.
         self.assertFalse((self.tmp / "grumpyLab/grumpyLab-config-private").exists())

@@ -1,0 +1,157 @@
+#!/bin/sh
+# Build and start the bootstrap toolbox, or build and recreate it, on a workstation that has
+# only Podman with a compose provider and a POSIX shell: no make, bash or python3
+# (docs/technical-specification.md#operator-toolbox-prerequisites).
+#
+#   GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox-up            start it
+#   GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox-up recreate   after a change
+#
+# The configuration's main checkout is mounted at /workspace/config. Without one, the core is
+# mounted there too, and this says so. GRUMPYLAB_CONFIG_HOST_DIR may still name the folder to
+# mount; it must then hold the configuration. preflight, ready and env-init are the single
+# steps, for make.
+set -eu
+
+COMPOSE_DIR=services/containers/bootstrap/podman-compose
+CONTAINER=grumpylab-bootstrap-toolbox
+CPUS=4
+MEMORY_MIB=4096
+
+die() { printf 'toolbox-up: %s\n' "$*" >&2; exit 1; }
+physical() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd); }
+
+CORE=$(physical "$(dirname -- "$0")/..") || die "can't find the core"
+cd -- "$CORE"
+
+# A git worktree's main checkout, read from its .git file; otherwise the folder itself.
+main_checkout() {
+  gitdir=''
+  [ ! -f "$1/.git" ] || gitdir=$(sed -n 's/^gitdir: //p' "$1/.git")
+  case $gitdir in
+    /*/.git/worktrees/*) physical "${gitdir%/.git/worktrees/*}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+within() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
+
+# Sets MOUNT, the host folder for /workspace/config, CONFIG, what it is mounted for, and
+# HOME_OF_ENV, the folder of the operator's settings file.
+find_configuration() {
+  MOUNT=$CORE CONFIG='' HOME_OF_ENV=$CORE
+  if [ -n "${GRUMPYLAB_CONFIG_DIR+set}" ]; then
+    case $GRUMPYLAB_CONFIG_DIR in
+      /*) ;;
+      *) die "GRUMPYLAB_CONFIG_DIR must be an absolute path: '$GRUMPYLAB_CONFIG_DIR'" ;;
+    esac
+    CONFIG=$(physical "$GRUMPYLAB_CONFIG_DIR") || die "GRUMPYLAB_CONFIG_DIR is not a folder: $GRUMPYLAB_CONFIG_DIR"
+    if within "$CONFIG" "$CORE"; then
+      CONFIG=''   # the core's own mount has it
+    else
+      MOUNT=$(main_checkout "$CONFIG") || die "the main checkout of $CONFIG is missing"
+      HOME_OF_ENV=$MOUNT
+    fi
+  fi
+  [ -n "${GRUMPYLAB_CONFIG_HOST_DIR:-}" ] || return 0
+  case $GRUMPYLAB_CONFIG_HOST_DIR in
+    /*) ;;
+    *) die "GRUMPYLAB_CONFIG_HOST_DIR must be an absolute path: $GRUMPYLAB_CONFIG_HOST_DIR" ;;
+  esac
+  named=$(physical "$GRUMPYLAB_CONFIG_HOST_DIR") || die "GRUMPYLAB_CONFIG_HOST_DIR is not a folder: $GRUMPYLAB_CONFIG_HOST_DIR"
+  [ -z "$CONFIG" ] || within "$CONFIG" "$named" ||
+    die "GRUMPYLAB_CONFIG_HOST_DIR names $named, but the configuration is $CONFIG. Unset the first, or make them agree"
+  MOUNT=$named
+  [ -n "$CONFIG" ] || HOME_OF_ENV=$named
+}
+
+check_configuration() {
+  find_configuration
+  case $MOUNT in *:*) die "a folder with a colon in its name can't be mounted: $MOUNT" ;; esac
+  [ "$MOUNT" = "$CORE" ] || [ -f "$MOUNT/grumpylab-config.yaml" ] || [ -d "$MOUNT/metadata/config/private" ] ||
+    die "$MOUNT is not a configuration: it has no grumpylab-config.yaml"
+}
+
+compose_provider() {
+  problem=$(podman compose version 2>&1 >/dev/null) ||
+    die "Podman compose provider is unavailable. Install podman-compose or Docker Compose plugin. Podman says: ${problem:-nothing}"
+}
+
+preflight() {
+  command -v podman >/dev/null 2>&1 || die "Podman is not installed or not in PATH."
+  running=true
+  if [ "$(uname -s)" = Darwin ]; then
+    memory=$(podman machine inspect --format '{{.Resources.Memory}}' 2>/dev/null) ||
+      die "Podman machine is not initialized. Run: podman machine init --cpus $CPUS --memory $MEMORY_MIB"
+    if [ "$memory" -lt "$MEMORY_MIB" ]; then
+      echo "Warning: the Podman machine has $memory MiB of memory; the toolbox needs $MEMORY_MIB MiB." >&2
+      echo "To resize it (this stops every container on it): podman machine stop && podman machine set --cpus $CPUS --memory $MEMORY_MIB && podman machine start" >&2
+    fi
+    [ "$(podman machine inspect --format '{{.State}}' 2>/dev/null)" = running ] || running=false
+  fi
+  if [ "$running" = true ]; then
+    compose_provider
+  else
+    echo "The Podman machine is not running; scripts/toolbox-up starts it and then checks the compose provider."
+  fi
+  [ -f .env.example ] || die "Missing required env template: $CORE/.env.example"
+  [ -f "$COMPOSE_DIR/compose.yaml" ] || die "Missing compose file: $CORE/$COMPOSE_DIR/compose.yaml"
+  if [ -f "$COMPOSE_DIR/.env" ]; then
+    echo "Notice: legacy toolbox-local .env is ignored."
+  fi
+  echo "Bootstrap preflight passed."
+}
+
+ready() {
+  if [ "$(uname -s)" = Darwin ]; then podman machine start >/dev/null 2>&1 || true; fi
+  podman info >/dev/null 2>&1 ||
+    die "Podman is not ready. Check 'podman info' (on macOS, 'podman machine list' too) and retry."
+  compose_provider
+  echo "Podman is ready."
+}
+
+# The operator's settings file, beside the configuration; without one, beside the core.
+env_init() {
+  env_file=${TOOLBOX_ENV_FILE:-$HOME_OF_ENV/.env}
+  if [ -f "$env_file" ]; then
+    echo "Skipping env init: $env_file already exists."
+  else
+    (umask 077; cp .env.example "$env_file")
+    echo "Created $env_file from $CORE/.env.example."
+  fi
+  echo "See secrets/README.md for Secrets Manager setup and retrieval."
+}
+
+# Build and start are two steps: podman-compose's `up --build` exits 0 when the build fails.
+start() {
+  case $CORE in
+    */.claude/worktrees/*) die "$CORE is a git worktree; run this from the core's main checkout, which the toolbox mounts" ;;
+  esac
+  if [ "$MOUNT" = "$CORE" ]; then
+    echo "No configuration beside the core: /workspace/config is the core, $CORE."
+    echo "With one, run this again with GRUMPYLAB_CONFIG_DIR=<its checkout> and recreate."
+  else
+    echo "Configuration: $MOUNT, at /workspace/config."
+  fi
+  export GRUMPYLAB_CONFIG_HOST_DIR="$MOUNT"
+  (cd "$COMPOSE_DIR" && podman compose build) || die "the image was not built; nothing was started"
+  (cd "$COMPOSE_DIR" && podman compose up -d "$@") || die "the toolbox did not start; see the output above"
+  [ "$(podman inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] ||
+    die "the toolbox container $CONTAINER is not running; see the output above"
+  # Compose may have kept a container that was made for another folder.
+  mounted=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace/config"}}{{.Source}}{{end}}{{end}}' "$CONTAINER" 2>/dev/null) || mounted=''
+  [ "$(physical "${mounted:-/nonexistent}")" = "$MOUNT" ] ||
+    die "the toolbox has ${mounted:-nothing} at /workspace/config, not $MOUNT; run: scripts/toolbox-up recreate"
+}
+
+[ $# -le 1 ] || die "one step at a time: scripts/toolbox-up [recreate|preflight|ready|env-init]"
+case ${1:-start} in
+  start) check_configuration; preflight; ready; env_init; start
+    echo "Bootstrap quick start complete. Run commands with scripts/toolbox <command>." ;;
+  recreate) check_configuration; preflight; ready; env_init; start --force-recreate
+    echo "Toolbox rebuilt and recreated." ;;
+  preflight) preflight ;;
+  ready) preflight; ready ;;
+  env-init) check_configuration; env_init ;;
+  -h | --help) sed -n '2,/^set /p' "$0" | sed -n 's/^# \{0,1\}//p' ;;
+  *) die "unknown step $1: scripts/toolbox-up [recreate|preflight|ready|env-init]" ;;
+esac
