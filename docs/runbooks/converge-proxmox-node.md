@@ -49,4 +49,5 @@ Then check that agents can log in with `scripts/agent-login-check node01.lab.exa
 ## 5. Afterwards
 
 - **Record the result per node,** and any metadata the validation proved wrong (bridges, addresses, version), in the node's ticket.
+- **After a node was reinstalled,** it has a new SSH host key and a new API CA. Once the host key is pinned, `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01` pins the CA again, with `ANSIBLE_CHECK=1` first: it shows the old and the new fingerprint. Commit the file under `metadata/config/private/proxmox/ca/` in a pull request. Until it is merged, tools in other checkouts refuse the node's API.
 - **If a run fails half-way,** run it again. A failure in the validation changes nothing on the node. Correct the metadata or the node, then validate again.

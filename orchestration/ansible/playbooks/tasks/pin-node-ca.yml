@@ -1,0 +1,101 @@
+---
+# Pin a Proxmox node's API CA in the configuration, on the first run and again after a
+# rebuild, when the node has made a new one (core#253).
+#
+# The CA is read over this play's SSH connection, whose host key is checked strictly,
+# never from the API it vouches for. The new pin is a change in the configuration's
+# checkout: it counts once it is reviewed and merged.
+#
+# Needs: node_ca_pin (absolute path on the controller). Tests set node_ca_dir.
+- name: Look for a certificate that the operator gave the API
+  ansible.builtin.stat:
+    path: "{{ node_ca_dir | default('/etc/pve') }}/local/pveproxy-ssl.pem"
+  register: node_ca_own_certificate
+
+- name: Leave the pin alone when the API doesn't use the node's own CA
+  when: node_ca_own_certificate.stat.exists
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}'s API has a certificate of its own (pveproxy-ssl.pem), which the node's CA
+      didn't sign. {{ node_ca_pin }} was not changed: check that it holds the CA of that certificate.
+
+- name: Pin the node's CA
+  when: not node_ca_own_certificate.stat.exists
+  block:
+    - name: Check that the node's CA signed the API's certificate
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - verify
+          - -CAfile
+          - "{{ node_ca_dir | default('/etc/pve') }}/pve-root-ca.pem"
+          - "{{ node_ca_dir | default('/etc/pve') }}/local/pve-ssl.pem"
+      changed_when: false
+      check_mode: false
+
+    - name: Read the node's CA
+      ansible.builtin.slurp:
+        src: "{{ node_ca_dir | default('/etc/pve') }}/pve-root-ca.pem"
+      register: node_ca_read
+
+    - name: Require one certificate and nothing else
+      ansible.builtin.assert:
+        that: >-
+          node_ca_read.content | b64decode | trim is
+          match('^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----$')
+        fail_msg: "{{ inventory_hostname }}: pve-root-ca.pem is not one certificate; nothing was pinned."
+        quiet: true
+
+    - name: Read the pin
+      ansible.builtin.stat:
+        path: "{{ node_ca_pin }}"
+      register: node_ca_pinned
+      delegate_to: localhost
+      become: false
+
+    - name: Read the fingerprints of the pin and of the node's CA
+      ansible.builtin.command:
+        argv: [openssl, x509, -noout, -sha256, -fingerprint]
+        stdin: "{{ item }}"
+      loop:
+        - "{{ lookup('ansible.builtin.file', node_ca_pin) if node_ca_pinned.stat.exists else '' }}"
+        - "{{ node_ca_read.content | b64decode }}"
+      loop_control:
+        label: certificate
+      register: node_ca_fingerprints
+      changed_when: false
+      check_mode: false
+      # No pin yet, or one that isn't a certificate: it is replaced.
+      failed_when: false
+
+    - name: Make the folder for the pins, for an installation's first node
+      ansible.builtin.file:
+        path: "{{ node_ca_pin | dirname }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+      when: not node_ca_pinned.stat.exists
+
+    - name: Write the pin
+      ansible.builtin.copy:
+        dest: "{{ node_ca_pin }}"
+        content: "{{ node_ca_read.content | b64decode | trim }}\n"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      # The fingerprints differ, not the text: a pin written by hand may have other line ends.
+      when: node_ca_fingerprints.results[0].stdout != node_ca_fingerprints.results[1].stdout
+      register: node_ca_written
+
+    - name: Say what changed and what is left to do
+      when: node_ca_written is changed
+      ansible.builtin.debug:
+        msg:
+          - "{{ inventory_hostname }}: the node's CA is not the pinned one."
+          - "Pinned: {{ node_ca_fingerprints.results[0].stdout | default('nothing', true) }}"
+          - "Node:   {{ node_ca_fingerprints.results[1].stdout }}"
+          - >-
+            {{ 'A run without check mode would write' if ansible_check_mode else 'Wrote' }} {{ node_ca_pin }}.
+            Expected after a rebuild or on the first run; otherwise find out why before you go on.
+            Commit it in a pull request: until it is merged, other checkouts refuse the node's API.
