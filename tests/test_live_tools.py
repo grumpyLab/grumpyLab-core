@@ -75,6 +75,7 @@ WITHOUT = {
     "settings_files.py": READS_FILES,
     "synology-ansible-login": ON_THE_HOST,
     "toolbox": "starts a command in the toolbox, which refuses for itself",
+    "toolbox-up": "makes the toolbox on this machine, and a core alone needs it too",
     "validate-config.py": READS_FILES,
     "whole_tree.py": "starts a check for the toolbox, and the check refuses for itself",
 }

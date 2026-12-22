@@ -151,7 +151,7 @@ if [[ -n "${GRUMPYLAB_CONFIG_DIR:-}" ]]; then
   elif [[ -n "$mount_source" && ( "$config_host" == "$mount_source" || "$config_host/" == "$mount_source/"* ) ]]; then
     config_in_container="$MOUNT_DEST${config_host#"$mount_source"}"
   else
-    die "the configuration $config_host is outside the toolbox mounts (${mount_source:-?} and ${config_source:-none}). Use a configuration under one of them, or recreate the toolbox with it as the second mount: GRUMPYLAB_CONFIG_HOST_DIR=<the configuration's main checkout> make bootstrap-recreate"
+    die "the configuration $config_host is outside the toolbox mounts (${mount_source:-?} and ${config_source:-none}). Use a configuration under one of them, or recreate the toolbox with it as the second mount, with GRUMPYLAB_CONFIG_DIR set as now: make bootstrap-recreate, or scripts/toolbox-up recreate"
   fi
 fi
 

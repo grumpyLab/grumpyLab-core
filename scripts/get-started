@@ -105,7 +105,7 @@ cat <<EOF
 Next:
   $line
   cd "$DIR/grumpyLab-core"
-  GRUMPYLAB_CONFIG_HOST_DIR="\$GRUMPYLAB_CONFIG_DIR" make bootstrap-quickstart   # the toolbox, with the configuration mounted (needs Podman)
+  scripts/toolbox-up   # the toolbox, with the configuration mounted (needs Podman)
   scripts/toolbox make config-check
 EOF
 exit "$problems"

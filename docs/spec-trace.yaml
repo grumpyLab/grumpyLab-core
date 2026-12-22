@@ -491,8 +491,8 @@ docs/technical-specification.md:
     unchecked: >-
       That an old place gets no new file of the same service: the checks know the folders, not each file.
   operator-toolbox-prerequisites:
-    files: [scripts/toolbox, scripts/whole_tree.py, services/containers/bootstrap/podman-compose, Makefile]
-    checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py, tests/test_whole_tree.py]
+    files: [scripts/toolbox, scripts/toolbox-up, scripts/whole_tree.py, services/containers/bootstrap/podman-compose, Makefile]
+    checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py, tests/test_toolbox_up.py, tests/test_whole_tree.py]
     unchecked: >-
       That every bootstrap command runs in the toolbox and needs nothing outside it, and that checkouts on
       Windows lie in WSL's own file system.
