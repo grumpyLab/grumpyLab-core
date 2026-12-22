@@ -112,6 +112,10 @@ class WiringTests(unittest.TestCase):
 
 def certificate(name, days_left):
     """A self-signed certificate for one name, with this many days left."""
+    return certificate_and_key(name, days_left)[0]
+
+
+def certificate_and_key(name, days_left):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -125,7 +129,8 @@ def certificate(name, days_left):
              .not_valid_after(now + dt.timedelta(days=days_left))
              .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
              .sign(key, hashes.SHA256()))
-    return built.public_bytes(serialization.Encoding.PEM).decode()
+    return (built.public_bytes(serialization.Encoding.PEM).decode(),
+            key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode())
 
 
 class StoreListingTests(unittest.TestCase):
@@ -204,7 +209,7 @@ class PlayTests(unittest.TestCase):
     def install(self, name, days_left):
         (self.installed / f"{name}.pem").write_text(certificate(f"{name}.lab.example.net", days_left))
 
-    def run_play(self, *options, acme="production", only=None, find_collection=False, plain=False):
+    def run_play(self, *options, acme="production", only=None, find_collection=False, plain=False, settings=()):
         extra = {
             "certificates_acme": acme,
             "certificates_store": str(self.store),
@@ -213,6 +218,7 @@ class PlayTests(unittest.TestCase):
             "certificates_bootstrap_mountinfo": str(self.mounts),
             # The collection on main before its local runner still asks for an image.
             "cert_get_put_image": "docker.io/certbot/dns-cloudflare@sha256:" + "0" * 64,
+            **dict(settings),
         }
         if only:
             extra["certificates_only"] = [only]
@@ -258,6 +264,88 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(self.verdict("dir-a-ldap"), "install")
         (self.installed / "web.pem").mkdir()
         self.assertEqual(self.verdict("web"), "stop the preview reports a problem")
+
+    # Leaves in the store what certbot leaves there. It can fail as certbot does, and then
+    # shows its credentials, which the collection must take out.
+    FAKE_CERTBOT = """#!{python}
+import pathlib, sys
+sys.path[:0] = [{tests!r}, {filters!r}]
+from test_certificates_bootstrap import certificate_and_key
+option = lambda name: [word.split("=", 1)[1] for word in sys.argv if word.startswith("--" + name + "=")]
+store, name = pathlib.Path(option("config-dir")[0]), option("cert-name")[0]
+with open({requests!r}, "a") as log:
+    log.write(store.name + " " + name + "\\n")
+credentials = pathlib.Path(option("dns-cloudflare-credentials")[0]).read_text()
+if pathlib.Path({fails!r}).exists():
+    sys.exit("Incorrect TXT record; " + credentials)
+live = store / "live" / name
+live.mkdir(parents=True)
+pem, key = certificate_and_key(option("domain")[0], 90)
+for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey", key)):
+    (live / (file + ".pem")).write_text(text)
+(live / "privkey.pem").chmod(0o600)
+(store / "renewal").mkdir(exist_ok=True)
+(store / "renewal" / (name + ".conf")).write_text("archive_dir = " + str(store / "archive" / name) + "\\n")
+"""
+
+    def real_run(self, **options):
+        """The play as the operator runs it, not in check mode: (exit code, output, the script's "trouble")."""
+        certbot = self.folder / "certbot"
+        certbot.write_text(self.FAKE_CERTBOT.format(
+            python=sys.executable, tests=str(ROOT / "tests"), filters=str(PLAYBOOKS / "filter_plugins"),
+            requests=str(self.folder / "requests"), fails=str(self.folder / "certbot-fails")))
+        certbot.chmod(0o755)
+        code, shown = self.run_play(plain=True, settings={
+            "cert_get_put_certbot_command": str(certbot), "cert_get_put_backup_dir": str(self.folder / "backup")}.items(), **options)
+        log = self.folder / "run.log"
+        log.write_text(shown)
+        trouble = subprocess.run(["bash", "-c", 'source "$1"; if trouble_in "$2"; then echo yes; else echo no; fi', "bash",
+                                  str(ROOT / "scripts/certificates-run"), str(log)], check=True, capture_output=True, text=True).stdout.strip()
+        return code, shown, trouble
+
+    def requests(self):
+        path = self.folder / "requests"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_a_real_run_requests_and_installs(self):
+        """Staging, then production with the install: check mode shows neither the request nor put."""
+        self.placeholder("dir-a-ldap", None)
+        self.install("dir-b-ldap", 60)
+        temporary = (self.installed / "dir-a-ldap.pem").read_text()
+        code, shown, trouble = self.real_run(acme="staging")
+        self.assertEqual((code, trouble), (0, "no"), shown[-3000:])
+        self.assertIn("Report that certbot failed", shown)  # the title that is there on every request
+        self.assertEqual(self.requests(), ["staging dir-a-ldap", "staging dir-b-ldap", "staging web"])
+        self.assertEqual((self.installed / "dir-a-ldap.pem").read_text(), temporary)
+
+        code, shown, trouble = self.real_run(only="dir-a-ldap")
+        self.assertEqual((code, trouble), (0, "no"), shown[-3000:])
+        self.assertEqual(self.requests()[3:], ["production dir-a-ldap"])
+        stored = (self.store / "production/live/dir-a-ldap/fullchain.pem").read_text()
+        self.assertEqual((self.installed / "dir-a-ldap.pem").read_text().strip(), stored.strip())
+        self.assertEqual(self.verdict("dir-a-ldap"), "nothing")
+        self.assertEqual(list(self.store.glob("credentials.*")), [])
+
+        # Lost on the server, still in the store: installed again without a request.
+        self.placeholder("dir-a-ldap", None)
+        self.assertEqual(self.verdict("dir-a-ldap"), "install")
+        code, shown, trouble = self.real_run(only="dir-a-ldap")
+        self.assertEqual((code, trouble), (0, "no"), shown[-3000:])
+        self.assertEqual(len(self.requests()), 4)
+        self.assertEqual((self.installed / "dir-a-ldap.pem").read_text().strip(), stored.strip())
+
+    def test_a_failing_certbot_is_trouble_and_shows_no_token(self):
+        (self.folder / "certbot-fails").touch()
+        self.placeholder("dir-a-ldap", None)
+        before = (self.installed / "dir-a-ldap.pem").read_text()
+        for acme in ("staging", "production"):
+            with self.subTest(acme=acme):
+                code, shown, trouble = self.real_run(acme=acme, only="dir-a-ldap")  # looks for the token itself
+                self.assertNotEqual(code, 0)
+                self.assertEqual(trouble, "yes")
+                self.assertIn("Incorrect TXT record", shown)
+                self.assertEqual((self.installed / "dir-a-ldap.pem").read_text(), before)
+                self.assertEqual(list(self.store.glob("credentials.*")), [])
 
     def refused(self, text, **options):
         code, shown = self.run_play("--check", **options)

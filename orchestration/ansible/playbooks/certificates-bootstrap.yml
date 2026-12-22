@@ -236,6 +236,10 @@
       ansible.builtin.add_host:
         name: localhost
         groups: certificates_bootstrap_get
+        # Adding localhost makes it an ordinary host, which Ansible reaches over SSH. put
+        # reads the store there with delegate_to, after the request has been made.
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
       changed_when: false
       when: certificates_acme == 'staging' or certificates_due | length > 0
 

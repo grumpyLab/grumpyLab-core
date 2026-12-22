@@ -25,14 +25,21 @@ REQUIREMENTS = "services/containers/bootstrap/podman-compose/requirements.txt"
 # $LAB holds: store/<acme>/<name>, served/<name> (ours, temporary or none), requests, calls,
 # and switches that make one thing go wrong.
 TOOLBOX = r'''#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$LAB/calls"
+# The look for a step left behind is there on every run, and before everything.
+[[ "$3" == *cmdline* ]] || printf '%s\n' "$*" >> "$LAB/calls"
 [[ ! -t 0 ]] || { echo "the toolbox got the terminal" >&2; exit 9; }
 recap() { echo "localhost : ok=9 changed=$1 unreachable=0 failed=$2 skipped=0"; }
 case "$1 $2" in
   "sh -c")
     [[ -e "$LAB/old-image" ]] && { echo "toolbox: warning: x runs an older image than y; run: make bootstrap-recreate" >&2; }
     echo "certbot 5.12.1"; cat "$GRUMPYLAB_CONFIG_DIR/core.ref"; exit ;;
-  "python3 -c") printf 'dir-a-ldap\ndir-b-ldap\n'; exit ;;
+  "python3 -c")
+    if [[ "$3" == *cmdline* ]]; then
+      left="$(cat "$LAB/left-behind" 2>/dev/null || echo 0)"
+      (( left > 0 )) || exit 1
+      echo $((left - 1)) > "$LAB/left-behind"; exit 0
+    fi
+    printf 'dir-a-ldap\ndir-b-ldap\n'; exit ;;
   "make certificates-token-check")
     [[ -e "$LAB/no-token" ]] && { echo "Error loading operator environment: missing: CERT_GET_PUT_DNS_TOKEN" >&2; exit 2; }
     echo "The DNS token can be read."; exit ;;
@@ -75,10 +82,12 @@ fi
 wanted=""
 for name in $names; do [[ -e "$LAB/store/$CERTIFICATES_ACME/$name" ]] || wanted="$wanted $name"; done
 [[ -n "$wanted" ]] || echo "    msg: Nothing is due."
+echo "TASK [grumpylab.cert_get_put.get : Report that certbot failed] ****"; echo "skipping: [localhost]"
 if [[ -n $ANSIBLE_CHECK ]]; then
   [[ -z "$wanted" ]] || echo "    msg: These certificates would be requested from the $CERTIFICATES_ACME environment."
   recap 1 0; exit
 fi
+[[ ! -e "$LAB/slow" ]] || sleep 30
 for name in $wanted; do
   echo "$CERTIFICATES_ACME $name" >> "$LAB/requests"
   [[ ! -e "$LAB/dns-fails" ]] || { echo "    msg: '$name: certbot failed. Incorrect TXT record'"; recap 0 1; exit 2; }
@@ -138,7 +147,7 @@ class CertificatesRunTests(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.folder / "origin" / name), str(target)], check=True, capture_output=True)
         return target
 
-    def run_script(self, *answers, typed_ahead="", env=()):
+    def run_script(self, *answers, typed_ahead="", env=(), interrupt_at=None):
         """Runs it at a terminal and answers each question in turn: (exit code, what it showed)."""
         environment = {**os.environ, "LAB": str(self.lab), "TMPDIR": str(self.folder), "TERM": "dumb", "CERTIFICATES_RUN_RETRY_SECONDS": "0",
                        "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.folder / "no-agent"), **dict(env)}
@@ -160,6 +169,10 @@ class CertificatesRunTests(unittest.TestCase):
             if not data:
                 break
             shown += data.decode(errors="replace").replace("\r\n", "\n")
+            if interrupt_at and interrupt_at in shown:
+                interrupt_at = None
+                time.sleep(1)
+                os.write(terminal, b"\x03")
             if len(re.findall(r"Type \w+ to go on", shown)) > answered and shown.endswith("stops: "):
                 answered += 1
                 os.write(terminal, ((answers.pop(0) if answers else "no") + "\n").encode())
@@ -360,8 +373,35 @@ class CertificatesRunTests(unittest.TestCase):
         code, shown = self.run_script("request", "request")
         self.assertEqual(code, 1)
         self.assertIn("both hold the same changes", shown)
-        self.assertIn("another identity check failed", shown)
         self.assertIn("No backup in the last 26 hours", shown)
+        self.assertIn("systemctl start grumpylab-ldap-backup", shown)
+        self.assertIn("Starting this script again doesn't help before that.", shown)
+        self.assertNotIn("Then start this script again", shown)
+
+    def test_an_interrupted_run_says_to_wait(self):
+        (self.lab / "slow").touch()
+        code, shown = self.run_script(interrupt_at="staging: requesting")
+        self.assertEqual(code, 130, shown[-3000:])
+        self.assertIn("Interrupted at: staging, real run", shown)
+        self.assertIn("Ctrl-C does not stop it", shown)
+        self.assertIn("it waits for that step first", shown)
+
+    def test_a_step_left_behind_is_waited_for_before_anything_is_requested(self):
+        old = git(self.core, "rev-parse", "HEAD")
+        self.commit(self.folder / "origin/core", {"note": "x\n"})
+        (self.lab / "left-behind").write_text("999\n")
+        self.run_script()
+        self.assertEqual(git(self.core, "rev-parse", "HEAD"), old)  # not updated under a running step
+        (self.lab / "left-behind").write_text("3\n")
+        code, shown = self.run_script("no")
+        self.assertEqual(shown.count("waiting for it to finish"), 1, shown[-3000:])
+        self.assertEqual((self.lab / "left-behind").read_text(), "0\n")
+        (self.lab / "left-behind").write_text("999\n")
+        before = self.requests()
+        code, shown = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertIn("The earlier step is still running.", shown)
+        self.assertEqual(self.requests(), before)
 
     def test_the_log_is_private(self):
         _, shown = self.run_script("no")
@@ -394,6 +434,24 @@ class ScriptTests(unittest.TestCase):
         # What it runs has the folder in double quotes; what it tells the operator to run, in single ones.
         self.assertNotRegex(text, r'git -C "\$\w+" (reset|stash|checkout|clean|switch|restore)\b')
         self.assertNotRegex(text, r"set -[a-z]*x|\bprintenv\b")
+
+    def test_it_finds_a_real_step_left_behind_and_not_itself(self):
+        # A name of its own: other tests run the real playbook at the same time.
+        name = f"/certificates-bootstrap-{os.getpid()}.yml"
+
+        def found():
+            code = f'source "$1"; toolbox() {{ "$@"; }}; if step_left_behind {name}; then echo yes; else echo no; fi'
+            return subprocess.run(["bash", "-c", code, "bash", str(SCRIPT)], capture_output=True, text=True, check=True).stdout.strip()
+
+        self.assertIn('"${1:-/certificates-bootstrap.yml}"', SCRIPT.read_text())
+        self.assertEqual(found(), "no")
+        step = subprocess.Popen(["python3", "-c", "import time; time.sleep(60)", f"playbooks{name}"])
+        try:
+            time.sleep(0.5)
+            self.assertEqual(found(), "yes")
+        finally:
+            step.kill()
+            step.wait()
 
     def test_it_keeps_to_what_macos_has(self):
         """bash 3.2 and BSD tools: not run there, so at least nothing known to be missing."""

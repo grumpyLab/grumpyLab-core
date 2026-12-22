@@ -32,6 +32,7 @@ RETRY_SECONDS="${CERTIFICATES_RUN_RETRY_SECONDS:-20}"
 LOG_DIR=""
 LOG=""
 STEP="start"
+AGAIN="Then start this script again; it goes on where it can."
 
 ok() { printf 'OK    %s\n' "$*"; }
 doing() { printf '...   %s\n' "$*"; }
@@ -40,7 +41,7 @@ note() { printf '      %s\n' "$*"; }
 # The lines of the last log that say what went wrong, and no more than a screen of them.
 trouble_lines() {
   [[ -n "$LOG" && -f "$LOG" ]] || return 0
-  grep -E -A6 'PROBLEM: |certbot failed|WARNING: |fatal: |\*\*\* |toolbox: |^Error' "$LOG" | cut -c1-240 | tail -20 || true
+  results_of "$LOG" | grep -E -A6 'PROBLEM: |certbot failed|WARNING: |fatal: |\*\*\* |toolbox: |^Error' | cut -c1-240 | tail -20 || true
 }
 
 # Every stop says where, why and what to do.
@@ -49,7 +50,7 @@ stop() {
   trouble_lines | sed 's/^/  | /'
   [[ -z "${2:-}" ]] || printf 'What to do: %s\n' "$2"
   [[ -z "$LOG" ]] || printf 'Full output: %s\n' "$LOG"
-  printf 'Then start this script again; it goes on where it can.\n'
+  printf '%s\n' "$AGAIN"
   exit 1
 }
 
@@ -67,7 +68,11 @@ logged() {
 # Something went wrong that the exit code may not show: a failed request whose old
 # certificate stays is only a warning to the collection. Ansible's own warnings are
 # written "[WARNING]:" and don't count.
-trouble_in() { grep -Eq 'PROBLEM: |certbot failed|WARNING: ' "$1"; }
+# Task titles don't count either: one is "Report that certbot failed", and Ansible
+# prints it on every request. No "grep -q" at the end of a pipe: it would end the
+# first command early, and with pipefail that reads as "nothing found".
+results_of() { grep -Ev '^(TASK|PLAY|RUNNING HANDLER) ' "$1" || true; }
+trouble_in() { results_of "$1" | grep -E 'PROBLEM: |certbot failed|WARNING: ' >/dev/null; }
 
 # staging_verdict <log>: request, nothing, or "stop <why>".
 staging_verdict() {
@@ -219,6 +224,30 @@ check_toolbox() {
   ok "toolbox: certbot is in it, and this configuration is mounted"
 }
 
+# A step that an interrupted run left behind in the toolbox. Two at once could both request.
+step_left_behind() {
+  toolbox python3 -c '
+import os, pathlib, sys
+for entry in pathlib.Path("/proc").glob("[0-9]*"):
+    try:
+        words = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
+    except OSError:
+        continue
+    if int(entry.name) != os.getpid() and any(word.endswith(sys.argv[1]) for word in words):
+        sys.exit(0)
+sys.exit(1)' "${1:-/certificates-bootstrap.yml}" >/dev/null 2>&1
+}
+
+wait_for_step_left_behind() {
+  local try=0
+  while step_left_behind; do
+    [[ "$try" != 0 ]] || doing "a step of an earlier run is still running in the toolbox; waiting for it to finish"
+    try=$((try + 1))
+    [[ "$try" -le 60 ]] || stop "The earlier step is still running." "send this to the Coordinator; don't recreate the toolbox"
+    sleep "$RETRY_SECONDS"
+  done
+}
+
 # Every run below installs the pinned collection again; this shows that it is the pin, and that it works.
 check_collection() {
   local pin list=metadata/config/private/certificates-collection.yaml
@@ -333,6 +362,11 @@ directory() {
     differ) stop "The certificates are done, but the directory servers still differ." "wait a few minutes; if it stays, send these lines to the Coordinator" ;;
     *) stop "The certificates are done, but the directory servers could not be compared." "send these lines to the Coordinator" ;;
   esac
+  if [[ "$passed" != 1 ]] && grep -q 'No backup in the last 26 hours' "$LOG"; then
+    AGAIN="Starting this script again doesn't help before that. Afterwards this checks it: scripts/toolbox make ansible-validate-identity"
+    stop "The certificates are done and the directory is the same on both. Only a directory backup is missing." \
+      "on each server named above, as root: systemctl start grumpylab-ldap-backup. Or wait for its daily run, by default at 04:00 there"
+  fi
   [[ "$passed" == 1 ]] ||
     stop "The certificates are done and the directory is the same on both, but another identity check failed." \
       "send these lines to the Coordinator"
@@ -346,8 +380,13 @@ main() {
   fi
   [[ -t 0 && -t 1 ]] || stop "This needs a person at a terminal." "start it in a terminal, without a pipe"
   [[ $# -le 1 ]] || stop "One argument at most." "scripts/certificates-run [<configuration checkout>]"
-  trap 'printf "\nInterrupted at: %s\nStart this script again; it goes on where it can.\n" "$STEP"; exit 130' INT
+  # To the screen, also while a step's output goes to its log.
+  exec 3>&1
+  trap 'printf "\nInterrupted at: %s\nA step that was running goes on inside the toolbox until it is finished; Ctrl-C does not stop it.\nYou can start this script again at any time: it waits for that step first, then goes on where it can.\n" "$STEP" >&3; exit 130' INT
 
+  # Before the checkouts change under it. Without a running toolbox there is no such step.
+  STEP="wait for an earlier run"
+  wait_for_step_left_behind
   STEP="update the checkouts"
   find_configuration "${1:-}"
   export GRUMPYLAB_CONFIG_DIR="$CONFIG"
