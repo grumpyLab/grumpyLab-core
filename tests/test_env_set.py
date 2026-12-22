@@ -640,5 +640,106 @@ class TwoProjectTests(EnvSetFixture):
                 self.assertEqual(f"Warning: {self.KEY} is in the main project" in self.err, warned)
 
 
+class AnsibleKeyTests(EnvSetFixture):
+    """ansible-key makes the login key once, and never when one may exist."""
+
+    PRIVATE, PUBLIC = "ANSIBLE_PRIVATE_KEY_B64", "ANSIBLE_PUBLIC_KEY"
+
+    def setUp(self):
+        super().setUp()
+        self.catalog.write_text(CATALOG + f"  - {self.PRIVATE}\n  - {self.PUBLIC}\n")
+        self.keys = self.dir / "keys"
+        self.key, self.public = self.keys / "ansible-automation.key", self.keys / "ansible-automation.pub"
+        self.stored, self.before = [], self.env.read_text()
+        patch = mock.patch.object(env_set, "stored_in", self.stored_in)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def stored_in(self, key, settings):
+        self.assertEqual(key, self.PRIVATE)
+        if isinstance(self.stored, Exception):
+            raise self.stored
+        return self.stored
+
+    def make(self, *options):
+        self.out.clear()
+        code = self.run_env_set(*options, "ansible-key", "--key-dir", str(self.keys))
+        self.assertEqual(self.env.read_text(), self.before)  # .env never gets the key
+        if self.key.exists():
+            shown = "\n".join(self.out) + self.err
+            self.assertNotIn("PRIVATE KEY", shown)
+            self.assertNotIn(base64.b64encode(self.key.read_bytes()).decode()[:40], shown)
+        return code
+
+    def test_it_makes_one_and_pushes_both_halves(self):
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), 0o600)
+        self.assertEqual(self.public.read_text().split()[0], "ssh-ed25519")
+        script, args, child = self.runs[0]
+        self.assertEqual(script, "push-secrets-manager.py")
+        self.assertNotIn("--force", args)
+        self.assertNotIn(child[self.PRIVATE], args)
+        self.assertEqual(base64.b64decode(child[self.PRIVATE]), self.key.read_bytes())
+        self.assertEqual(child[self.PUBLIC], self.public.read_text().strip())
+        self.assertEqual(sorted(path.name for path in self.keys.iterdir()), [self.key.name, self.public.name])
+
+    def test_a_second_run_keeps_the_key_and_pushes_it_again(self):
+        self.runner_rc = 1
+        self.assertEqual(self.make(), 1)
+        self.assertIn("not stored", "\n".join(self.out))
+        made = self.key.read_bytes()
+        self.runner_rc, self.stored = 0, RuntimeError("not asked when the file is there")
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertEqual(self.key.read_bytes(), made)
+        self.assertEqual(base64.b64decode(self.runs[-1][2][self.PRIVATE]), made)
+
+    def nothing_made(self, code, text):
+        self.assertEqual(self.make(), code)
+        self.assertIn(text, "\n".join(self.out) + self.err)
+        self.assertFalse(self.key.exists())
+        self.assertEqual(self.runs, [])
+
+    def test_a_key_in_secrets_manager_is_only_named(self):
+        self.stored = ["main"]
+        self.nothing_made(0, "there is a key in Secrets Manager (main); nothing made")
+
+    def test_a_key_in_env_is_only_named(self):
+        self.before += f"{self.PRIVATE}=abc\n"
+        self.env.write_text(self.before)
+        self.nothing_made(0, "there is a key in .env; nothing made")
+
+    def test_nothing_is_made_when_secrets_manager_cannot_say(self):
+        self.stored = RuntimeError("Secrets Manager listing failed")
+        self.nothing_made(1, "can't tell whether a key is stored already")
+
+    def test_nothing_is_made_when_a_public_half_is_left(self):
+        self.keys.mkdir()
+        self.public.write_text("ssh-ed25519 AAAA old\n")
+        self.nothing_made(1, "only a public half is left (ansible-automation.pub)")
+        self.public.unlink()
+        self.before += "TF_VAR_ssh_public_key='ssh-ed25519 AAAA old'\n"
+        self.env.write_text(self.before)
+        self.nothing_made(1, "only a public half is left (TF_VAR_ssh_public_key)")
+
+    def test_halves_that_do_not_fit_are_not_pushed(self):
+        self.assertEqual(self.make(), 0, self.err)
+        self.public.write_text("ssh-ed25519 AAAA other\n")
+        self.runs.clear()
+        self.assertEqual(self.make(), 1)
+        self.assertIn("doesn't fit", self.err)
+        self.assertEqual(self.runs, [])
+
+    def test_a_dry_run_makes_nothing(self):
+        self.assertEqual(self.make("--dry-run"), 0, self.err)
+        self.assertIn("would be made and pushed", "\n".join(self.out))
+        self.assertFalse(self.keys.exists())
+        self.assertEqual(self.runs, [])
+
+    def test_without_a_catalog_entry_the_public_half_is_not_pushed(self):
+        self.catalog.write_text(CATALOG + f"  - {self.PRIVATE}\n")
+        self.assertEqual(self.make(), 0, self.err)
+        self.assertNotIn(self.PUBLIC, self.runs[0][1])
+
+
 if __name__ == "__main__":
     unittest.main()

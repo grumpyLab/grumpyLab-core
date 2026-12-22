@@ -275,14 +275,24 @@ Moved to the [access specification](../docs/access-specification.md#ssh-key-hand
 - `GRUMPYLAB_KEY_DIR`
 - `ANSIBLE_PRIVATE_KEY_FILE`
 - `ANSIBLE_PRIVATE_KEY_B64` (if no file is pre-provisioned)
-- `ANSIBLE_PUBLIC_KEY`
+- `ANSIBLE_PUBLIC_KEY` (optional: otherwise derived from the private key)
 - `ANSIBLE_PUBLIC_KEY_FILE`
 - `TEMPLATE_SSHKEY`
-- `TF_VAR_ssh_public_key`
+- `TF_VAR_ssh_public_key` (optional: otherwise the public key above)
 
 ### Operator flow
 
-Supply the private key directly or resolve `ANSIBLE_PRIVATE_KEY_B64` with the
+At the first bootstrap, when no key exists anywhere, make one and store it:
+
+```bash
+scripts/toolbox make env-set ENV_SET_ARGS='--dry-run ansible-key'
+scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
+```
+
+It asks for the Bitwarden write token at a hidden prompt. It never replaces a
+key: with one in the key folder, it only stores what isn't stored yet.
+
+After that, supply the private key directly or resolve `ANSIBLE_PRIVATE_KEY_B64` with the
 read-only helper, then run `make ansible-keys-prepare` and `make ansible-keys-check`.
 Run the selected Ansible or template workflow with those prepared key files.
 

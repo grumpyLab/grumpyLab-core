@@ -174,6 +174,14 @@ def recipe_environment(caller: dict[str, str], file_values: dict[str, str], chec
             environment[name] = default
     if not present(environment.get("TEMPLATE_SSHKEY", "")):
         environment["TEMPLATE_SSHKEY"] = environment["ANSIBLE_PUBLIC_KEY_FILE"]
+    # The public half that cloud-init puts on every VM: no step by hand. A value that is set wins.
+    if not present(environment.get("TF_VAR_ssh_public_key", "")):
+        public = environment.get("ANSIBLE_PUBLIC_KEY", "")
+        public_file = Path(environment["ANSIBLE_PUBLIC_KEY_FILE"])
+        if not present(public) and public_file.is_file():
+            public = public_file.read_text().strip()
+        if present(public):
+            environment["TF_VAR_ssh_public_key"] = public
     # The token and the project settings from .env serve the fetch only.
     add_secrets(environment, {name: value for name, value in file_values.items() if present(value)})
     return environment
