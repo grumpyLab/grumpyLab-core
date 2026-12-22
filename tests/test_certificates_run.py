@@ -7,6 +7,7 @@ tests/test_certificates_bootstrap.py reads the real playbook's output with the s
 functions, so that the stand-in's words can't drift from the real ones unnoticed.
 """
 
+import fcntl
 import os
 from pathlib import Path
 import pty
@@ -14,7 +15,9 @@ import re
 import select
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -25,8 +28,11 @@ REQUIREMENTS = "services/containers/bootstrap/podman-compose/requirements.txt"
 # $LAB holds: store/<acme>/<name>, served/<name> (ours, temporary or none), requests, calls,
 # and switches that make one thing go wrong.
 TOOLBOX = r'''#!/usr/bin/env bash
-# The look for a step left behind is there on every run, and before everything.
-[[ "$3" == *cmdline* ]] || printf '%s\n' "$*" >> "$LAB/calls"
+# As in the real toolbox, a step goes on after Ctrl-C and after the window is closed.
+trap '' INT HUP
+if [[ "$1" == flock ]]; then exec python3 "$LAB/flock" "${@:2}" "$0"; fi
+[[ "$1" != true ]] || exit 0
+printf '%s\n' "$*" >> "$LAB/calls"
 [[ ! -t 0 ]] || { echo "the toolbox got the terminal" >&2; exit 9; }
 recap() { echo "localhost : ok=9 changed=$1 unreachable=0 failed=$2 skipped=0"; }
 case "$1 $2" in
@@ -34,11 +40,6 @@ case "$1 $2" in
     [[ -e "$LAB/old-image" ]] && { echo "toolbox: warning: x runs an older image than y; run: make bootstrap-recreate" >&2; }
     echo "certbot 5.12.1"; cat "$GRUMPYLAB_CONFIG_DIR/core.ref"; exit ;;
   "python3 -c")
-    if [[ "$3" == *cmdline* ]]; then
-      left="$(cat "$LAB/left-behind" 2>/dev/null || echo 0)"
-      (( left > 0 )) || exit 1
-      echo $((left - 1)) > "$LAB/left-behind"; exit 0
-    fi
     printf 'dir-a-ldap\ndir-b-ldap\n'; exit ;;
   "make certificates-token-check")
     [[ -e "$LAB/no-token" ]] && { echo "Error loading operator environment: missing: CERT_GET_PUT_DNS_TOKEN" >&2; exit 2; }
@@ -87,7 +88,7 @@ if [[ -n $ANSIBLE_CHECK ]]; then
   [[ -z "$wanted" ]] || echo "    msg: These certificates would be requested from the $CERTIFICATES_ACME environment."
   recap 1 0; exit
 fi
-[[ ! -e "$LAB/slow" ]] || sleep 30
+[[ ! -e "$LAB/slow" ]] || sleep "$(cat "$LAB/slow")"
 for name in $wanted; do
   echo "$CERTIFICATES_ACME $name" >> "$LAB/requests"
   [[ ! -e "$LAB/dns-fails" ]] || { echo "    msg: '$name: certbot failed. Incorrect TXT record'"; recap 0 1; exit 2; }
@@ -102,6 +103,32 @@ recap 2 0
 '''
 
 
+# flock as the script uses it, on one file for all: macOS has none, and the tests run there too.
+FLOCK = '''import fcntl, os, pathlib, subprocess, sys, time
+words = sys.argv[1:]
+wait, busy = 1e9, 1
+while words[0].startswith("-"):
+    option = words.pop(0)
+    if option == "-n": wait = 0
+    elif option == "-w": wait = float(words.pop(0))
+    elif option == "-E": busy = int(words.pop(0))
+    elif option != "-o": sys.exit("flock stand-in: " + option)
+words.pop(0)
+toolbox = words.pop() if words[-1].endswith("scripts/toolbox") else None
+lock = open(pathlib.Path(__file__).with_name("lock"), "w")
+end = time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        if time.monotonic() >= end: sys.exit(busy)
+        time.sleep(0.05)
+if words == ["true"]: sys.exit(0)
+sys.exit(subprocess.run([toolbox, *words] if toolbox else words, stdin=subprocess.DEVNULL).returncode)
+'''
+
+
 def git(folder, *arguments):
     return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.net", "-C", str(folder), *arguments],
                           check=True, capture_output=True, text=True).stdout.strip()
@@ -113,6 +140,7 @@ class CertificatesRunTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.folder)
         self.lab = self.folder / "lab"
         (self.lab / "served").mkdir(parents=True)
+        (self.lab / "flock").write_text(FLOCK)
         for name in ("dir-a-ldap", "dir-b-ldap"):
             (self.lab / "served" / name).write_text("temporary\n")
         core = self.origin("core", {
@@ -147,7 +175,7 @@ class CertificatesRunTests(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.folder / "origin" / name), str(target)], check=True, capture_output=True)
         return target
 
-    def run_script(self, *answers, typed_ahead="", env=(), interrupt_at=None):
+    def run_script(self, *answers, typed_ahead="", env=(), interrupt_at=None, before_answer=None):
         """Runs it at a terminal and answers each question in turn: (exit code, what it showed)."""
         environment = {**os.environ, "LAB": str(self.lab), "TMPDIR": str(self.folder), "TERM": "dumb", "CERTIFICATES_RUN_RETRY_SECONDS": "0",
                        "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.folder / "no-agent"), **dict(env)}
@@ -175,6 +203,8 @@ class CertificatesRunTests(unittest.TestCase):
                 os.write(terminal, b"\x03")
             if len(re.findall(r"Type \w+ to go on", shown)) > answered and shown.endswith("stops: "):
                 answered += 1
+                if before_answer and answered == 1:
+                    before_answer.wait()
                 os.write(terminal, ((answers.pop(0) if answers else "no") + "\n").encode())
         else:
             os.kill(pid, 9)
@@ -378,30 +408,49 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertIn("Starting this script again doesn't help before that.", shown)
         self.assertNotIn("Then start this script again", shown)
 
-    def test_an_interrupted_run_says_to_wait(self):
-        (self.lab / "slow").touch()
+    def test_ctrl_c_answers_at_once_and_the_next_run_waits_for_the_step(self):
+        (self.lab / "slow").write_text("8\n")
+        started = time.monotonic()
         code, shown = self.run_script(interrupt_at="staging: requesting")
         self.assertEqual(code, 130, shown[-3000:])
         self.assertIn("Interrupted at: staging, real run", shown)
         self.assertIn("Ctrl-C does not stop it", shown)
-        self.assertIn("it waits for that step first", shown)
+        self.assertEqual(self.requests(), [])  # the step hasn't got that far yet
+        self.assertLess(time.monotonic() - started, 8)
+        code, shown = self.run_script("no")
+        self.assertIn("another certificate step is running in the toolbox; waiting for it", shown)
+        self.assertEqual(self.requests(), self.ALL[:2])
 
-    def test_a_step_left_behind_is_waited_for_before_anything_is_requested(self):
+    def test_two_runs_at_once_request_each_certificate_once(self):
+        (self.lab / "slow").write_text("1\n")
+        both_asked = threading.Barrier(2, timeout=80)
+        results = []
+
+        def run(delay):
+            time.sleep(delay)
+            results.append(self.run_script("request", "no", before_answer=both_asked))
+
+        runs = [threading.Thread(target=run, args=(delay,)) for delay in (0, 2)]
+        for one in runs:
+            one.start()
+        for one in runs:
+            one.join()
+        self.assertEqual(len(results), 2)
+        self.assertEqual(sorted(self.requests()), sorted(self.ALL[:3]), results)
+        for code, shown in results:
+            self.assertIn("OK    dir-a-ldap: installed and served", shown)
+            self.assertIn("dir-b-ldap was not requested.", shown)
+
+    def test_a_step_that_never_ends_stops_the_next_run_before_it_changes_anything(self):
         old = git(self.core, "rev-parse", "HEAD")
         self.commit(self.folder / "origin/core", {"note": "x\n"})
-        (self.lab / "left-behind").write_text("999\n")
-        self.run_script()
-        self.assertEqual(git(self.core, "rev-parse", "HEAD"), old)  # not updated under a running step
-        (self.lab / "left-behind").write_text("3\n")
-        code, shown = self.run_script("no")
-        self.assertEqual(shown.count("waiting for it to finish"), 1, shown[-3000:])
-        self.assertEqual((self.lab / "left-behind").read_text(), "0\n")
-        (self.lab / "left-behind").write_text("999\n")
-        before = self.requests()
-        code, shown = self.run_script()
+        with open(self.lab / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            code, shown = self.run_script(env={"CERTIFICATES_RUN_LOCK_SECONDS": "1"}.items())
         self.assertEqual(code, 1)
-        self.assertIn("The earlier step is still running.", shown)
-        self.assertEqual(self.requests(), before)
+        self.assertIn("Another certificate step has been running in the toolbox for too long.", shown)
+        self.assertEqual(git(self.core, "rev-parse", "HEAD"), old)
+        self.assertEqual(self.requests(), [])
 
     def test_the_log_is_private(self):
         _, shown = self.run_script("no")
@@ -434,24 +483,6 @@ class ScriptTests(unittest.TestCase):
         # What it runs has the folder in double quotes; what it tells the operator to run, in single ones.
         self.assertNotRegex(text, r'git -C "\$\w+" (reset|stash|checkout|clean|switch|restore)\b')
         self.assertNotRegex(text, r"set -[a-z]*x|\bprintenv\b")
-
-    def test_it_finds_a_real_step_left_behind_and_not_itself(self):
-        # A name of its own: other tests run the real playbook at the same time.
-        name = f"/certificates-bootstrap-{os.getpid()}.yml"
-
-        def found():
-            code = f'source "$1"; toolbox() {{ "$@"; }}; if step_left_behind {name}; then echo yes; else echo no; fi'
-            return subprocess.run(["bash", "-c", code, "bash", str(SCRIPT)], capture_output=True, text=True, check=True).stdout.strip()
-
-        self.assertIn('"${1:-/certificates-bootstrap.yml}"', SCRIPT.read_text())
-        self.assertEqual(found(), "no")
-        step = subprocess.Popen(["python3", "-c", "import time; time.sleep(60)", f"playbooks{name}"])
-        try:
-            time.sleep(0.5)
-            self.assertEqual(found(), "yes")
-        finally:
-            step.kill()
-            step.wait()
 
     def test_it_keeps_to_what_macos_has(self):
         """bash 3.2 and BSD tools: not run there, so at least nothing known to be missing."""

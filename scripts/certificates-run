@@ -32,6 +32,9 @@ RETRY_SECONDS="${CERTIFICATES_RUN_RETRY_SECONDS:-20}"
 LOG_DIR=""
 LOG=""
 STEP="start"
+LOCK=/tmp/grumpylab-certificates.lock # in the toolbox
+LOCK_SECONDS="${CERTIFICATES_RUN_LOCK_SECONDS:-1200}"
+BUSY=75
 AGAIN="Then start this script again; it goes on where it can."
 
 ok() { printf 'OK    %s\n' "$*"; }
@@ -56,11 +59,18 @@ stop() {
 
 toolbox() { "$CORE/scripts/toolbox" "$@" </dev/null; }
 
+# bash answers Ctrl-C only once a command in the foreground has ended, but at once while it waits.
+# The command doesn't get the way to the screen (3, below): it may outlive this script.
+in_background() {
+  "$@" 3>&- &
+  wait $!
+}
+
 # logged <log name> <command...>: the output goes to the log only.
 logged() {
   LOG="$LOG_DIR/$1.log"
   shift
-  "$@" >"$LOG" 2>&1
+  in_background "$@" >"$LOG" 2>&1
 }
 
 # --- Reading a result ---------------------------------------------------------
@@ -224,28 +234,29 @@ check_toolbox() {
   ok "toolbox: certbot is in it, and this configuration is mounted"
 }
 
-# A step that an interrupted run left behind in the toolbox. Two at once could both request.
-step_left_behind() {
-  toolbox python3 -c '
-import os, pathlib, sys
-for entry in pathlib.Path("/proc").glob("[0-9]*"):
-    try:
-        words = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
-    except OSError:
-        continue
-    if int(entry.name) != os.getpid() and any(word.endswith(sys.argv[1]) for word in words):
-        sys.exit(0)
-sys.exit(1)' "${1:-/certificates-bootstrap.yml}" >/dev/null 2>&1
+# One certificate step at a time in this toolbox, whoever started it. The lock is taken
+# inside the toolbox and ends with the step itself, so a step that goes on after Ctrl-C or
+# a closed window still holds it. certbot's own lock isn't enough: it would let the second
+# request through once the first is done.
+say_when_waiting() {
+  local code=0
+  toolbox flock -n -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
+  [[ "$code" != "$BUSY" ]] || doing "another certificate step is running in the toolbox; waiting for it (up to $((LOCK_SECONDS / 60)) minutes)"
 }
 
-wait_for_step_left_behind() {
-  local try=0
-  while step_left_behind; do
-    [[ "$try" != 0 ]] || doing "a step of an earlier run is still running in the toolbox; waiting for it to finish"
-    try=$((try + 1))
-    [[ "$try" -le 60 ]] || stop "The earlier step is still running." "send this to the Coordinator; don't recreate the toolbox"
-    sleep "$RETRY_SECONDS"
-  done
+stop_busy() {
+  stop "Another certificate step has been running in the toolbox for too long." \
+    "look for another run of this script; don't recreate the toolbox while it runs"
+}
+
+# Before the checkouts change under a running step. Every step takes the lock again.
+wait_for_running_step() {
+  local code=0
+  toolbox true >/dev/null 2>&1 || return 0 # no toolbox, so no step in it; check_toolbox comes later
+  say_when_waiting
+  in_background toolbox flock -w "$LOCK_SECONDS" -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
+  [[ "$code" != "$BUSY" ]] || stop_busy
+  [[ "$code" == 0 ]] || stop "The toolbox can't tell whether a certificate step is running (flock: $code)." "tell the Coordinator"
 }
 
 # Every run below installs the pinned collection again; this shows that it is the pin, and that it works.
@@ -271,9 +282,12 @@ print("\n".join(entry["name"] for entry in listed))' 2>"$LOG"
 
 # bootstrap <log name> <settings...>
 bootstrap() {
-  local log="$1"
+  local log="$1" code=0
   shift
-  logged "$log" toolbox make certificates-bootstrap "$@"
+  say_when_waiting
+  logged "$log" toolbox flock -o -w "$LOCK_SECONDS" -E "$BUSY" "$LOCK" make certificates-bootstrap "$@" || code=$?
+  [[ "$code" != "$BUSY" ]] || stop_busy
+  return "$code"
 }
 
 DNS_HELP="don't repeat it at once: 5 failed checks an hour block a name for that hour. See 'If the DNS challenge fails' in the runbook"
@@ -384,9 +398,8 @@ main() {
   exec 3>&1
   trap 'printf "\nInterrupted at: %s\nA step that was running goes on inside the toolbox until it is finished; Ctrl-C does not stop it.\nYou can start this script again at any time: it waits for that step first, then goes on where it can.\n" "$STEP" >&3; exit 130' INT
 
-  # Before the checkouts change under it. Without a running toolbox there is no such step.
   STEP="wait for an earlier run"
-  wait_for_step_left_behind
+  wait_for_running_step
   STEP="update the checkouts"
   find_configuration "${1:-}"
   export GRUMPYLAB_CONFIG_DIR="$CONFIG"
