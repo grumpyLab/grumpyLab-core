@@ -238,9 +238,13 @@ check_toolbox() {
 # inside the toolbox and ends with the step itself, so a step that goes on after Ctrl-C or
 # a closed window still holds it. certbot's own lock isn't enough: it would let the second
 # request through once the first is done.
+# The looks at the lock go to the container itself: scripts/toolbox also refuses a wrong
+# mount, which says nothing about a running step, and which check_toolbox puts right.
+in_container() { podman exec "$CONTAINER" "$@" </dev/null; }
+
 say_when_waiting() {
   local code=0
-  toolbox flock -n -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
+  in_container flock -n -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
   [[ "$code" != "$BUSY" ]] || doing "another certificate step is running in the toolbox; waiting for it (up to $((LOCK_SECONDS / 60)) minutes)"
 }
 
@@ -249,12 +253,43 @@ stop_busy() {
     "look for another run of this script; don't recreate the toolbox while it runs"
 }
 
+# running; none, when the container isn't there or is stopped, so that no step can be in it;
+# or "unknown <why>". Only Podman's own answer counts, never a command that failed.
+toolbox_state() {
+  local code=0 status
+  podman container exists "$CONTAINER" >/dev/null 2>&1 || code=$?
+  case "$code" in
+    0) ;;
+    1)
+      echo none
+      return
+      ;;
+    *)
+      echo "unknown Podman doesn't answer (podman container exists: $code)"
+      return
+      ;;
+  esac
+  status="$(podman inspect --format '{{.State.Status}}' "$CONTAINER" 2>/dev/null)" || status=""
+  case "$status" in
+    running) echo running ;;
+    created | configured | initialized | exited | stopped) echo none ;;
+    *) echo "unknown the toolbox container is \"${status:-not readable}\"" ;;
+  esac
+}
+
 # Before the checkouts change under a running step. Every step takes the lock again.
 wait_for_running_step() {
-  local code=0
-  toolbox true >/dev/null 2>&1 || return 0 # no toolbox, so no step in it; check_toolbox comes later
+  local code=0 state
+  state="$(toolbox_state)"
+  case "$state" in
+    none) return ;; # check_toolbox comes later
+    running) ;;
+    *) stop "Can't tell whether a certificate step is running: ${state#unknown }." "see podman info and podman ps -a; on a Mac, podman machine start" ;;
+  esac
+  in_container true >/dev/null 2>&1 ||
+    stop "The toolbox is running but can't be reached, so a certificate step may be running in it." "see podman logs $CONTAINER and podman ps -a"
   say_when_waiting
-  in_background toolbox flock -w "$LOCK_SECONDS" -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
+  in_background in_container flock -w "$LOCK_SECONDS" -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
   [[ "$code" != "$BUSY" ]] || stop_busy
   [[ "$code" == 0 ]] || stop "The toolbox can't tell whether a certificate step is running (flock: $code)." "tell the Coordinator"
 }
