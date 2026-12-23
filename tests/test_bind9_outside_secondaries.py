@@ -25,6 +25,7 @@ def render(template: str, **overrides) -> str:
         "bind9_server_primaries": [],
         "bind9_server_secondaries": ["192.0.2.32"],
         "bind9_server_outside_secondaries": [OUTSIDE],
+        "bind9_server_outside_notify_source": "",
         "bind9_server_zone_dir": "/var/lib/bind",
         "bind9_server_cache_dir": "/var/cache/bind",
         "bind9_server_dnssec_policy": "none",
@@ -82,6 +83,17 @@ class OutsideSecondaryTests(unittest.TestCase):
         self.assertEqual(text.count(f"also-notify {{ {OUTSIDE}; }};"), 2)
         self.assertNotIn("192.0.2.32", text)
 
+    def test_a_primary_notifies_them_from_its_service_address(self):
+        own = "192.0.2.53"
+        text = render("named.conf.local.j2", bind9_server_outside_notify_source=own)
+        # Per server: the installation's own secondaries expect the host's own address.
+        self.assertEqual(re.findall(r"(?m)^server .*$", text), [f"server {OUTSIDE} {{ notify-source {own}; }};"])
+        self.assertLess(text.index("server "), text.index("zone "))
+        for without in ({}, {"bind9_server_outside_notify_source": own, "bind9_server_outside_secondaries": []},
+                        {"bind9_server_outside_notify_source": own, "bind9_server_role": "secondary", "bind9_server_primaries": ["192.0.2.31"]}):
+            self.assertNotIn("notify-source", render("named.conf.local.j2", **without))
+        self.assertEqual(yaml.safe_load((ROLE / "defaults/main.yml").read_text())["bind9_server_outside_notify_source"], "")
+
     def test_the_seed_reads_their_serials(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         read = next(t for t in tasks if t["name"] == "Read each secondary's serial for a zone to seed")
@@ -90,12 +102,15 @@ class OutsideSecondaryTests(unittest.TestCase):
     def test_the_playbooks_pass_them_to_the_role_and_firewall(self):
         settings = (PLAYBOOKS / "tasks/dns-server-settings.yml").read_text()
         self.assertIn("dns_server_outside_secondaries: \"{{ outside_secondaries | default([], true)", settings)
-        self.assertIn("dns_server_outside_secondaries: []", settings)  # the sandbox has none
+        self.assertIn("(dns_server_outside_secondary_list | default(''))", settings)  # the sandbox: none unless named
         converge = yaml.safe_load((PLAYBOOKS / "converge-dns-server.yml").read_text())
         rules = next(t for t in converge[1]["pre_tasks"] if t["name"] == "Allow DNS from each query source and peer")
         self.assertIn("dns_server_outside_secondaries", rules["loop"])
         role = next(r for r in converge[-1]["roles"] if r["role"] == "bind9_server")
         self.assertEqual(role["bind9_server_outside_secondaries"], "{{ dns_server_outside_secondaries }}")
+        self.assertEqual(role["bind9_server_outside_notify_source"], "{{ dns_server_service_addresses | first | default('') }}")
+        names = [r["role"] for r in converge[-1]["roles"]]
+        self.assertLess(names.index("service_addresses"), names.index("bind9_server"))  # named needs the address
 
 
 if __name__ == "__main__":

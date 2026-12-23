@@ -164,6 +164,8 @@
       bind9_server_primaries: "{{ dns_server_primaries }}"
       bind9_server_secondaries: "{{ dns_server_secondaries }}"
       bind9_server_outside_secondaries: "{{ dns_server_outside_secondaries }}"
+      # They copy from the primary's service address, which the role above has added by now.
+      bind9_server_outside_notify_source: "{{ dns_server_service_addresses | first | default('') }}"
       bind9_server_update_key: "{{ dns_server_update_key }}"
       # Primaries sign; secondaries serve the signed zone they transfer.
       bind9_server_dnssec_policy: "{{ dns_server_dnssec_policy if dns_server_my_role == 'primary' else 'none' }}"

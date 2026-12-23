@@ -2,6 +2,11 @@
 {% if bind9_server_update_key | length > 0 %}
 include "{{ bind9_server_key_dir }}/update.key";
 {% endif %}
+{% if bind9_server_role == 'primary' and bind9_server_outside_notify_source %}
+{%   for address in bind9_server_outside_secondaries %}
+server {{ address }} { notify-source {{ bind9_server_outside_notify_source }}; };
+{%   endfor %}
+{% endif %}
 {% for zone in bind9_server_zones %}
 
 zone "{{ zone.name }}" {

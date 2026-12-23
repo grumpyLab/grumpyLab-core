@@ -20,6 +20,7 @@ def render(**overrides) -> str:
         "bind9_server_primaries": [],
         "bind9_server_secondaries": ["192.0.2.32"],
         "bind9_server_outside_secondaries": [],
+        "bind9_server_outside_notify_source": "",
         "bind9_server_zone_dir": "/var/lib/bind",
         "bind9_server_cache_dir": "/var/cache/bind",
         "bind9_server_dnssec_policy": "none",
