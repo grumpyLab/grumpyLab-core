@@ -8,8 +8,9 @@ The LDAP clients run on the agent jump host (agent-access.yaml), reached with
 scripts/agent-ssh as agent-ro: the toolbox has no LDAP client, and agents reach
 private services only through the jump host. Bind passwords go to ldapsearch and
 ldapmodify on stdin (`-y /dev/stdin`), never in a command line, and are never
-printed. StartTLS is required (`-ZZ`) unless the URI is ldaps://; certificate
-verification can be skipped only with --no-verify-tls (operator decision).
+printed. StartTLS is required (`-ZZ`) unless the URI is ldaps://. The server's
+certificate must be valid for the name in LDAP_URI and come from one of the jump host's
+CAs, or no password is sent; only --no-verify-tls skips that (operator decision).
 """
 
 from __future__ import annotations
@@ -33,6 +34,11 @@ SOURCES = (
 )
 NAME = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 IDENTITIES = {"reader": "LDAP_READER", "bind": "LDAP_BIND", "admin": "LDAP_ADMIN"}
+# The system's CAs on the jump host, as the directory's servers and clients use them
+# (roles openldap_server and ldap_client). No CA is pinned: a public CA changes its
+# intermediate certificates without notice. An installation with a CA of its own adds
+# that to the system's CAs, for the clients too.
+CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
 
 
 class LdapError(Exception):
@@ -171,10 +177,12 @@ class Ldap:
         tls = [] if uri.startswith("ldaps://") else ["-ZZ"]
         # The password is the first stdin line, read through a file descriptor so
         # ldapmodify can still read its LDIF from stdin.
-        # Without verification the session is still encrypted, but not authenticated:
-        # an operator's choice, only while the directory's certificate can't be verified.
-        reqcert = "" if self.verify_tls else "export LDAPTLS_REQCERT=allow; "
-        script = (reqcert + "IFS= read -r pw; exec 3< <(printf %s \"$pw\"); unset pw; exec "
+        # Said here, not left to the jump host's ldap.conf, which may ask for less. Without
+        # verification the session is still encrypted, but not authenticated: an operator's
+        # choice, only while the directory's certificate can't be verified.
+        check = (f"export LDAPTLS_REQCERT=demand LDAPTLS_CACERT={shlex.quote(CA_FILE)}; " if self.verify_tls
+                 else "export LDAPTLS_REQCERT=allow; ")
+        script = (check + "IFS= read -r pw; exec 3< <(printf %s \"$pw\"); unset pw; exec "
                   + shlex.join([tool, "-x", *tls, "-H", uri, "-D", dn, "-y", "/dev/fd/3", *args]))
         argv = [str(ROOT / "scripts/agent-ssh"), self.jump, "bash -c " + shlex.quote(script)]
         result = self.run(argv, password.replace("\n", "") + "\n" + stdin_extra)
