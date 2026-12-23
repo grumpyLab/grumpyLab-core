@@ -37,7 +37,7 @@ from work_comments import COMMENT_FIELDS, account_of, clean, comments_of, judge,
 
 SETTINGS = "metadata/config/private/work-tracking.yaml"
 
-# The two rules for the effective level, both decided on 2026-12-13.
+# The two rules for the effective level.
 # A blocker counts as much as the most important ticket waiting for it, and takes
 # its earliest deadline too. False switches both off.
 RAISE_BLOCKERS = True

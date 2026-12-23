@@ -75,8 +75,8 @@ class ValidateProxmoxTests(unittest.TestCase):
 
     def test_version_check(self):
         that = self.tasks["Check the Proxmox VE major version"]["ansible.builtin.assert"]["that"]
-        variables = {"proxmox_validate_pveversion": {"stdout": "pve-manager/9.1.4/5ac30304265fbd8e (running kernel: 6.17.2-1-pve)"},
-                     "proxmox_validate_node": {"proxmox_version": "9.3.1"}}
+        variables = {"proxmox_validate_pveversion": {"stdout": "pve-manager/9.0.4/0123456789abcdef (running kernel: 6.1.0-1-pve)"},
+                     "proxmox_validate_node": {"proxmox_version": "9.0.1"}}
         self.assertTrue(render(variables, "{{ " + that + " }}"))
         variables["proxmox_validate_node"] = {"proxmox_version": "8.4"}
         self.assertFalse(render(variables, "{{ " + that + " }}"))

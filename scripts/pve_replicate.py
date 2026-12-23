@@ -15,8 +15,8 @@ full test suite, which runs only on the source:
 4. promote it, retiring the target's previous `current`.
 
 The dump is deleted from the transfer storage whether or not the restore
-worked. Live behaviour is UNVERIFIED until the first replication; unit tests
-use a fake API.
+worked. The unit tests use a fake API, so a change here
+needs a run on a real target too.
 """
 
 from __future__ import annotations

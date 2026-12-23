@@ -5,8 +5,7 @@ from metadata/config/private/agent-sandbox.yaml. The nested host's ACL is the
 real boundary; these checks keep agents inside the intended envelope and make
 reaping reliable.
 
-Live behaviour is UNVERIFIED until the sandbox host exists; unit tests
-exercise it against a fake API.
+The unit tests use a fake API, so a change here needs a guest in the agent sandbox too.
 """
 
 from __future__ import annotations

@@ -91,30 +91,30 @@ class VersionTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
-    TESTED = {"pve-manager:all": "9.3.2", "zfs:amd64": "2.4.1-pve1", "libc6:amd64": "2.41-12",
+    TESTED = {"pve-manager:all": "9.0.2", "zfs:amd64": "2.4.1-pve1", "libc6:amd64": "2.41-12",
               "same:amd64": "1.0", "old:amd64": "1.0"}
-    INSTALLED = {"pve-manager:all": "9.3.1", "zfs:amd64": "2.4.0-pve1", "libc6:amd64": "2.41-11",
+    INSTALLED = {"pve-manager:all": "9.0.1", "zfs:amd64": "2.4.0-pve1", "libc6:amd64": "2.41-11",
                  "same:amd64": "1.0", "old:amd64": "2.0", "local-only:amd64": "3"}
     # madison: pve-manager offers the tested and a newer one; libc6 only a newer one.
-    MADISON = ["pve-manager | 9.3.3 | http://pve trixie/pve-no-subscription amd64 Packages",
-               "pve-manager | 9.3.2 | http://pve trixie/pve-no-subscription amd64 Packages",
+    MADISON = ["pve-manager | 9.0.3 | http://pve trixie/pve-no-subscription amd64 Packages",
+               "pve-manager | 9.0.2 | http://pve trixie/pve-no-subscription amd64 Packages",
                "zfs | 2.4.1-pve1 | http://pve trixie/pve-no-subscription amd64 Packages",
                "libc6 | 2.41-13 | http://deb.debian.org/debian trixie/main amd64 Packages",
-               "pve-manager | 9.3.2 | http://pve trixie/pve-no-subscription amd64 Sources"]
+               "pve-manager | 9.0.2 | http://pve trixie/pve-no-subscription amd64 Sources"]
 
     def test_only_tested_versions_and_never_newer(self):
         plan = patch_sets.plan(self.TESTED, self.INSTALLED, patch_sets.parse_madison(self.MADISON))
-        self.assertEqual(plan["install"], {"pve-manager:all": "9.3.2", "zfs:amd64": "2.4.1-pve1"})
+        self.assertEqual(plan["install"], {"pve-manager:all": "9.0.2", "zfs:amd64": "2.4.1-pve1"})
         self.assertEqual(plan["current"], ["same:amd64"])
         self.assertEqual(plan["waiting"], ["libc6:amd64"])
         self.assertEqual(plan["newer_on_node"], ["old:amd64"])
         self.assertEqual(plan["not_in_set"], ["local-only:amd64"])
         self.assertEqual(patch_sets.install_arguments(plan["install"]),
-                         ["pve-manager:all=9.3.2", "zfs:amd64=2.4.1-pve1"])
+                         ["pve-manager:all=9.0.2", "zfs:amd64=2.4.1-pve1"])
 
     def test_madison_by_name_and_only_binary_indexes(self):
         self.assertEqual(patch_sets.parse_madison(self.MADISON),
-                         {"pve-manager": ["9.3.3", "9.3.2"], "zfs": ["2.4.1-pve1"], "libc6": ["2.41-13"]})
+                         {"pve-manager": ["9.0.3", "9.0.2"], "zfs": ["2.4.1-pve1"], "libc6": ["2.41-13"]})
 
     def test_anything_else_the_install_changed_is_reported(self):
         before = {"a:amd64": "1", "b:amd64": "1", "gone:amd64": "1"}
@@ -125,8 +125,8 @@ class PlanTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
-    INSTALLED = ["ii  pve-manager:all 9.3.1", "ii  zfs:amd64 2.4.1-pve1"]
-    MADISON = ["pve-manager | 9.3.2 | http://pve trixie/pve-no-subscription amd64 Packages"]
+    INSTALLED = ["ii  pve-manager:all 9.0.1", "ii  zfs:amd64 2.4.1-pve1"]
+    MADISON = ["pve-manager | 9.0.2 | http://pve trixie/pve-no-subscription amd64 Packages"]
 
     def run_apply(self, *argv, records=None, read_ok=True, after=None, apply_rc=0, answer=True):
         calls, output, self.asked = [], [], []
@@ -134,7 +134,7 @@ class CommandTests(unittest.TestCase):
             root = Path(tmp)
             (root / "grumpylab-config.yaml").write_text("example: false\n")
             write_records(root, *(records if records is not None else
-                                  [record(12, packages={"pve-manager:all": "9.3.2", "zfs:amd64": "2.4.1-pve1"})]))
+                                  [record(12, packages={"pve-manager:all": "9.0.2", "zfs:amd64": "2.4.1-pve1"})]))
 
             def runner(command):
                 calls.append(command)
@@ -147,7 +147,7 @@ class CommandTests(unittest.TestCase):
                     return 0 if read_ok else 2
                 Path(variables["proxmox_patch_out"]).write_text(json.dumps(
                     {"node": "node03", "installed": after if after is not None else
-                     ["ii  pve-manager:all 9.3.2", "ii  zfs:amd64 2.4.1-pve1"]}))
+                     ["ii  pve-manager:all 9.0.2", "ii  zfs:amd64 2.4.1-pve1"]}))
                 return apply_rc
 
             def ask(node):
@@ -166,7 +166,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("StrictHostKeyChecking=yes", command[command.index("--ssh-common-args") + 1])
         self.assertEqual(variables["proxmox_patch_names"], ["pve-manager", "zfs"])
         self.assertFalse(variables["proxmox_patch_sandbox"])
-        self.assertIn("pve-manager:all = 9.3.2", output)
+        self.assertIn("pve-manager:all = 9.0.2", output)
         self.assertIn("nothing was installed", output)
 
     def test_apply_installs_exactly_the_tested_versions(self):
@@ -174,7 +174,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
         (_, _), (command, variables) = calls
         self.assertIn("apply-proxmox-patches.yml", command[3])
-        self.assertEqual(variables["proxmox_patch_install"], ["pve-manager:all=9.3.2"])
+        self.assertEqual(variables["proxmox_patch_install"], ["pve-manager:all=9.0.2"])
         self.assertIn("Next: reboot node03", output)
         self.assertEqual(self.asked, ["node03"])
 
@@ -192,9 +192,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((code, len(calls), self.asked), (0, 2, []))
 
     def test_a_node_that_differs_afterwards_fails(self):
-        code, _, output = self.run_apply("node03", after=["ii  pve-manager:all 9.3.3", "ii  zfs:amd64 2.4.1-pve1"])
+        code, _, output = self.run_apply("node03", after=["ii  pve-manager:all 9.0.3", "ii  zfs:amd64 2.4.1-pve1"])
         self.assertEqual(code, 1)
-        self.assertIn("not as tested: pve-manager:all: 9.3.1 -> 9.3.3, the set has 9.3.2", output)
+        self.assertIn("not as tested: pve-manager:all: 9.0.1 -> 9.0.3, the set has 9.0.2", output)
         self.assertIn("don't go on to the next node", output)
 
     def test_a_failed_install_fails_even_if_the_versions_match(self):

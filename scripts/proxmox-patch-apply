@@ -12,8 +12,8 @@ newer one:
   - a package the set lacks is reported, not updated;
   - a package already newer on the node is reported, never downgraded;
   - a version the node's package sources no longer offer waits for the next set
-    (Debian keeps only the newest version of each package; no mirror or snapshot
-    source is chosen yet).
+    (Debian keeps only the newest version of each package, and this uses no mirror
+    or snapshot source).
 
 Installing on a real node is Tier 3: it asks for the node's name at the terminal
 (/dev/tty), so it runs only with a person there. --check and --sandbox don't ask.

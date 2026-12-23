@@ -22,7 +22,7 @@ Each ticket **MUST** have one Priority in the Project. The first level that fits
 
 The Project's views show a ticket's own level. `make work-next` shows its effective level, after the two rules below.
 
-## Two rules (decided 2026-12-13)
+## Two rules
 
 1. **A blocker counts as much as what waits for it.** It takes the highest level and the earliest deadline among the open tickets waiting for it, directly or through others.
 2. **Due within 7 days moves up to level 2**, as does anything overdue. Through rule 1 this passes down to the blockers.

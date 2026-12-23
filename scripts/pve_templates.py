@@ -4,8 +4,7 @@ All decisions come from configuration (proxmox_config.Target and the image
 catalog); this module never hardcodes VMIDs, storage, networks, or images.
 Templates are found by tags (cloud_images.template_tags), never by VMID.
 
-Live behaviour is UNVERIFIED until the first supervised build; unit tests
-exercise it against a fake API.
+The unit tests use a fake API, so a change here needs a build in the agent sandbox too.
 """
 
 from __future__ import annotations

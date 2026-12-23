@@ -60,7 +60,7 @@ An agent **MUST NOT** start Build ⇄ Test until:
 
 ## Work backlog
 
-Since 2026-12-13, each work stream **MUST** keep its open work in [tickets](#tickets). Together they are its backlog, and its rules apply to them:
+Each work stream **MUST** keep its open work in [tickets](#tickets). Together they are its backlog, and its rules apply to them:
 
 - it is ordered by dependency: review, decisions, discovery, approval-gated steps, follow-ups. A ticket that waits for another **MUST** be marked as blocked by it;
 - `DECIDE` items **MUST** give options, evidence, and a recommendation;
@@ -69,7 +69,7 @@ Since 2026-12-13, each work stream **MUST** keep its open work in [tickets](#tic
 
 ### Tickets
 
-**Tickets are in force since 2026-12-13.** They hold the open work. They are GitHub issues, shown together in one private GitHub Project. An installation's earlier tracker and backlog files, if it has them, are frozen and stay as history.
+**Tickets hold the open work.** They are GitHub issues, shown together in one private GitHub Project. An installation's earlier tracker and backlog files, if it has them, are frozen and stay as history.
 
 - A backlog is frozen once each of its open items has a ticket and links to it; a table at the end of the file that names each item's ticket is enough. Until then it stays the work stream's backlog.
 - A frozen backlog **MUST** say so in its status line, with the date. It is kept, not deleted, and **MUST NOT** get new items or results.
@@ -142,7 +142,7 @@ The agent **MUST NOT** then run the edited file to do what was refused. In doubt
 
 ## Identity
 
-**Agent work carries a generic agent identity, never a person's name and never that of an AI company, model or product. The operator's name stands only on the operator's own work.** In force since 2026-12-13, for new work.
+**Agent work carries a generic agent identity, never a person's name and never that of an AI company, model or product. The operator's name stands only on the operator's own work.**
 
 | Identity | Who | Branches |
 |---|---|---|
