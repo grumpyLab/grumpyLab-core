@@ -197,7 +197,7 @@ An index of existing rules; the linked text is the rule. These standing approval
 | Changing an agent guardrail | The operator only | [AI-PDLC gates](./ai-pdlc-specification.md#in-the-loop) |
 | Changing how a secret is sourced or injected | The operator, in a decision record | [Secrets Manager integration](#secrets-manager-integration) |
 | Adding a key to the agents project (`grumpyLab-agents`) | The operator, in a decision record | [Secrets Manager integration](#secrets-manager-integration) |
-| Creating a Bitwarden machine account | The operator | [Bootstrap push](../secrets/README.md#bootstrap-push) |
+| Creating a Bitwarden machine account | The operator | [Secrets Manager integration](#secrets-manager-integration) |
 
 ### Access tiers
 
@@ -396,13 +396,13 @@ Operator guidance:
 - use protected runtime inputs for machine-account tokens
 - remove synthetic test artifacts immediately after validating controls
 
-The controls in place are described in [`secrets/README.md`](../secrets/README.md#automated-leak-prevention-controls).
+The controls in place: one policy, [`.gitleaks.toml`](../.gitleaks.toml), for the hook before each commit ([`.pre-commit-config.yaml`](../.pre-commit-config.yaml)) and for CI ([`secret-scan.yml`](../.github/workflows/secret-scan.yml)). It finds API tokens and credentials, private keys and files that usually hold one, kubeconfig, Terraform state and variables, and a committed `.env`.
 
 ### Secrets Manager integration
 
 For unattended automation, the intended secret source is Bitwarden Secrets Manager with a scoped machine account and a `BWS_ACCESS_TOKEN`. The machine-account token **MAY** be stored in the repo root `.env` (mode `0600`, gitignored) as an accepted risk that the operator records; a value injected at runtime takes precedence. The token **MUST NOT** be committed to Git, passed in command arguments, or logged. The target model has separate read-only and read-write identities that limit blast radius, and autonomous rotation.
 
-Secrets Manager push and retrieval helpers use a project ID and a key catalog. The Podman secrets role retrieves keys on the Ansible controller; see its [role documentation](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md). The toolbox includes `bws` and the SDK for those paths. See [`../secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager) for usage.
+Secrets Manager push and retrieval helpers use a project ID and a key catalog. The Podman secrets role retrieves keys on the Ansible controller; see its [role documentation](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md). The toolbox includes `bws` and the SDK for those paths. How the tools find a secret is in the [technical specification](./technical-specification.md#secrets-manager-integration), and the operator's steps are in [Store and change secrets](./runbooks/manage-secrets.md).
 
 Secret sourcing:
 
@@ -412,11 +412,14 @@ Secret sourcing:
 Changes to the root `.env`:
 
 - Changes the operator applies to `.env` **MUST** be delivered as a script, never as instructions to edit the file by hand. The script **MUST** back up `.env` first (mode `0600`), print variable names only (never values), prompt with hidden input for tokens, and be safe to re-run.
-- Recurring operations (copying values from a file, renaming variables, filling missing values from Secrets Manager) **SHOULD** use a reviewed repository tool rather than a one-off script. That tool is `scripts/env-set` (`make env-set`; usage in [`secrets/README.md`](../secrets/README.md#changing-env)).
+- Recurring operations (copying values from a file, renaming variables, filling missing values from Secrets Manager) **SHOULD** use a reviewed repository tool rather than a one-off script. That tool is `scripts/env-set` (`make env-set`; [its cases](./runbooks/manage-secrets.md#4-change-env)).
 
 Keys and accounts:
 
 - Each sensitive value **MUST** be one Secrets Manager secret. The key is the **exact, case-sensitive environment variable name** consumed by the relevant workflow.
+- **Two machine accounts:** one that can read and write, `grumpylab-bootstrap`, for the operator's workstation, and one that can only read the agents project, `grumpylab-agents-read`, for the agent hosts. Another one **MUST** have the operator's approval.
+- **The write token** is typed at a hidden prompt on each push. `BWS_ACCESS_TOKEN` is the read token, and a push **MUST NOT** use it. Where the stored read token belongs to an account that can write, the installation **MUST** record that risk, its conditions and the ticket that ends it in its private records.
+- Rotation, revocation and offline recovery of the tokens **MUST** be defined and tried.
 - Keys **MUST NOT** be duplicated, each machine account **MUST** be restricted to the projects it needs, and secret keys that could alter shell or program behavior (for example `PATH` or `LD_PRELOAD`) **MUST NOT** be created.
 
 While the stored token can write, a leak of `.env` exposes the whole project, survives rotation of individual secrets until the token is revoked, and allows secrets to be changed. So `.env` **MUST** be kept at mode `0600`, the token **MUST** have an expiry, and it **MUST** be revoked immediately if `.env` may have been exposed.
@@ -425,7 +428,7 @@ While the stored token can write, a leak of `.env` exposes the whole project, su
 
 `metadata/config/shared/secrets-manager-catalog.yaml` lists exact, case-sensitive Secrets Manager keys corresponding to consumer environment variables. The push and retrieval helpers use this catalog.
 
-Secret values and machine access tokens **MUST** be kept out of metadata and Git. See [`../secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager) for lookup behavior and operator guidance.
+Secret values and machine access tokens **MUST** be kept out of metadata and Git. How a key is looked up is in the [technical specification](./technical-specification.md#two-projects).
 
 ### Per-node variable names
 
@@ -453,7 +456,7 @@ The TSIG key that signs changes to the internal zones. It is quick to make again
 
 ### Classes of secret
 
-Names only; the exact key names are in the configuration's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`). Unless a row says otherwise, a secret's source is Bitwarden Secrets Manager; it is also in the root `.env` on the operator's workstation, from which a Make recipe in the toolbox takes only what its target declares (the toolbox container stores none of it; for make outside the toolbox see [not covered](../secrets/README.md#runtime-retrieval)); and only the operator may read it. Agents get values only injected at runtime, and may not read `.env` or key files ([rule](#agent-access-requirements)).
+Names only; the exact key names are in the configuration's catalog (`metadata/config/shared/secrets-manager-catalog.yaml`). Unless a row says otherwise, a secret's source is Bitwarden Secrets Manager; it is also in the root `.env` on the operator's workstation, from which a Make recipe in the toolbox takes only what its target declares (the toolbox container stores none of it; for make outside the toolbox see [not covered](./technical-specification.md#runtime-retrieval)); and only the operator may read it. Agents get values only injected at runtime, and may not read `.env` or key files ([rule](#agent-access-requirements)).
 
 | Class | Names | Differences and extra copies | How it is replaced |
 |---|---|---|---|

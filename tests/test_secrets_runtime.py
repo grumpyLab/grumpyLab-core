@@ -1,4 +1,4 @@
-"""Secrets fetched at runtime (secrets/README.md#runtime-retrieval): no Bitwarden, invented values."""
+"""Secrets fetched at runtime (docs/technical-specification.md#runtime-retrieval): no Bitwarden, invented values."""
 
 import importlib.util
 from importlib.machinery import SourceFileLoader

@@ -36,7 +36,7 @@ The specifications are normative, and agents **MUST** follow them. They take pre
 - Metadata **MUST** follow the [data specification](docs/data-specification.md). "Public" has two meanings there: the `public`, `private` and `hybrid` [designation](docs/data-specification.md#environment-and-designation-model) says who can reach a service, and [publication](docs/data-specification.md#publication) says who may read a file. When in doubt, private.
 - Established directory names, service designations, host names, FQDNs, network names and other operational identifiers **MUST** be kept unless the operator has approved a migration.
 - Guidance **SHOULD** be concise, and **SHOULD** link to its canonical home instead of repeating normative detail.
-- Secret values and credentials **MUST NOT** be committed ([secrets/README.md](secrets/README.md), [secrets in the access specification](docs/access-specification.md#secrets-manager-integration)).
+- Secret values and credentials **MUST NOT** be committed ([secrets in the access specification](docs/access-specification.md#secrets)).
 - Every change **MUST** be validated as documented. Applying infrastructure plans, changing live DNS and deploying workloads are operational work, not validation, and **MUST NOT** be done without the operator's explicit authorization.
 - Unrelated changes in a worktree **MUST** be preserved, and edits **SHOULD** stay within the task.
 

@@ -33,7 +33,7 @@ The workspace Python virtual environment is managed through the vendored `Makefi
 - `make dns-force`
 - `make dns-migrate`
 
-Direct script usage is supported only through the single `./scripts/octodns` entrypoint. If a repo `.env` file is present, its literal assignments are loaded automatically; nonempty inherited DNS credentials take precedence. Make recipes use the same loader. See [`secrets/README.md`](../../secrets/README.md#bitwarden-secrets-manager) for setup.
+Direct script usage is supported only through the single `./scripts/octodns` entrypoint. If a repo `.env` file is present, its literal assignments are loaded automatically; nonempty inherited DNS credentials take precedence. Make recipes use the same loader. See [Store and change secrets](../../docs/runbooks/manage-secrets.md) for setup.
 
 Supported commands:
 

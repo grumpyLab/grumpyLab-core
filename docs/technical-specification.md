@@ -68,6 +68,7 @@ The repositories, the tickets and the agents' identities live in one GitHub orga
 
 - **Repositories:** the core and the example configuration are public, an installation's configuration is private ([repositories](./architecture-specification.md#repositories)). The organization's `.github` repository holds its public profile, and `.github-private` the start page for its members ([naming](../metadata/naming/standards.md#repository-names)). Each repository's default branch is `main`. Auto-merge **MUST** stay off: only the operator merges ([pull requests](./ai-pdlc-specification.md#pull-requests)).
 - **Protection of `main`:** on a public repository, a ruleset on the default branch **MUST** refuse updates other than through a pull request merged by the maintainer, deletion and force pushes, and no App may bypass it. GitHub offers no ruleset or branch protection for a private repository on the Free plan, so there only the agent guard stands in the way; an installation records that as an accepted risk.
+- **Checks on a public repository:** secret scanning with push protection, the dependency graph and Dependabot alerts **SHOULD** be on, where the plan has them. Its ruleset **SHOULD** also require the secret scan's check and a review before a merge, and pull requests **SHOULD** have a dependency review. Maintainers and owners **SHOULD** see the code scanning alerts.
 - **Labels:** besides GitHub's own, `hold` (a pull request that waits, [holding](./ai-pdlc-specification.md#holding)) on every repository with pull requests, `decision` for a ticket that waits for the operator's choice, and `weakness` for an open weakness, which exists only in the private repository ([where a ticket lives](./ai-pdlc-specification.md#where-a-ticket-lives)).
 - **The Project:** one private organization Project holds the tickets of every repository. Its fields are the ones [work priority](./work-priority.md#the-projects-fields) reads (Status, Who, Priority, Deadline, Holder, Blocked), named in the configuration's `work-tracking.yaml`. It has a view of the next ready tickets and one of what waits for the operator, and GitHub's built-in workflows add new items and close finished ones. The options of a single-select field **MUST NOT** be changed through the API, which can empty the field on every ticket: that stays a step by hand.
 - **Apps:** one per agent, the coordinator included, with the rights the [access specification](./access-specification.md#github-apps) names; none has administration or workflow rights.
@@ -179,7 +180,62 @@ Moved to the [access specification](./access-specification.md#leakage-prevention
 
 ### Secrets Manager integration
 
-The rules for Secrets Manager, secret sourcing and changes to the root `.env` are in the [access specification](./access-specification.md#secrets-manager-integration); usage is in [`../secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager).
+The rules for Secrets Manager, secret sourcing and changes to the root `.env` are in the [access specification](./access-specification.md#secrets-manager-integration). The operator's steps are in [Store and change secrets](./runbooks/manage-secrets.md). This section says how the tools find a secret.
+
+<a id="two-projects"></a>
+#### Two projects
+
+The catalog (`metadata/config/shared/secrets-manager-catalog.yaml`) says which Bitwarden project each key belongs to. A plain name belongs to the **main** project, `grumpyLab-main`; `{name: KEY, project: agents}` belongs to the **agents** project, `grumpyLab-agents`. The catalog uses the labels `main` and `agents`, not the projects' names. The list of agents keys is decided in the installation's decision records, and a test keeps the catalog equal to it.
+
+| Setting | Project | When it is empty |
+|---|---|---|
+| `BWS_PROJECT_ID` | main | Error |
+| `BWS_PROJECT_ID_AGENTS` | agents | Only the main project is used |
+
+The two IDs must differ. The token must be able to read every project that is set; otherwise the tools stop and name the setting.
+
+| Where the key is | Retrieval | Push |
+|---|---|---|
+| Its own project | Used | Left alone when equal, updated only with `--force` ([steps](./runbooks/manage-secrets.md#2-push-what-env-holds)) |
+| The other project | Used, with a warning | Refused, also with `--force`: move it in Bitwarden first |
+| Both projects, or twice in one | Error | Error |
+| Neither | Error | Created in its own project |
+
+**While `BWS_PROJECT_ID_AGENTS` is empty,** agents keys are read from the main project without a warning. A push updates an agents key that is already in main, and refuses to create a new one.
+
+**Limit:** Bitwarden shows a token only what it can read. A copy in a project that is not set here goes unnoticed.
+
+#### Which source counts
+
+- **The first source that has a value wins:** the environment, `.env`, on an agent host the fetched set, then Secrets Manager. An empty value or a known placeholder doesn't count as one.
+- **`.env` is data.** Make and `scripts/octodns` read its assignments as literal values, one line each: nothing in it is run, and a dollar sign isn't expanded. Values with spaces or special characters are quoted as for a shell.
+- **Another file:** `GRUMPYLAB_ENV_FILE` names it.
+- **In a worktree** under `.claude/worktrees/`, which has no `.env` of its own, Make recipes read the main checkout's; a worktree's own still wins. The agent key paths (`AGENT_RO_SSH_PRIVATE_KEY_FILE`, `AGENT_RW_SSH_PRIVATE_KEY_FILE`) and the default `GRUMPYLAB_KEY_DIR` (the Ansible key) always use the main checkout's `secrets/runtime`, even when the worktree has a folder of that name, and `make ansible-keys-prepare` writes missing key files there. The code is [`scripts/checkout_paths.py`](../scripts/checkout_paths.py). `scripts/octodns` called directly, outside Make, reads `./.env` only.
+
+#### Runtime retrieval
+
+Make targets and the Proxmox tools fetch a secret when they need it, so `.env` can hold settings and the read token only. **A value in the environment or in `.env` always wins**; only a catalog key that is in neither is fetched, with `BWS_ACCESS_TOKEN`, from the project the [catalog](#two-projects) names. Values stay in memory: nothing is written to `.env` or to disk. Without a token (or, on an agent host, a set that holds the key), or for a key that is not in the catalog, the command stops and names the key.
+
+- **Proxmox tokens** (`*_TOKEN_SECRET_*`): `proxmox_config.token_secret()` fetches the one token a tool asks for. This covers `pve-read`, the template and sandbox targets, `pve-host-key`, `scripts/private-tf` and `scripts/sandbox-host-tf`. Their targets declare the tokens' names as prefixes (`TEMPLATE_BUILDER_TOKEN_SECRET_*`), which pass what the file holds and are never fetched, and `BWS_ACCESS_TOKEN`, so the tool can fetch the rest. A prefix is a whole family's name up to `_SECRET` or `_SECRET_`, so it can't take in another family's names.
+- **Everything else:** each target names what it needs in the `Makefile` (`target: private export GRUMPYLAB_SECRETS = KEY ...`), and [`scripts/operator_env.py`](../scripts/operator_env.py), which every recipe line runs through, fetches the missing ones first. `KEY@FILEVAR` means only when the file in `FILEVAR` is missing: `ansible-keys-prepare` fetches `ANSIBLE_PRIVATE_KEY_B64` only to write a key file that isn't there.
+- **A recipe gets nothing else from the file**: only what its target declares, and the settings that `SETTINGS` in `scripts/operator_env.py` lists (addresses, names, paths, public keys). The read token, too, serves the fetch and is passed on only to a target that declares it. The caller's own environment is passed as it is, and the toolbox container has no value from the file. A caller can't widen what a target gets: the `Makefile` clears `GRUMPYLAB_SECRETS` and `GRUMPYLAB_ENV_ALL` from the environment and the command line, and only the targets' own declarations set them. A target that stops with a value "not set" that the file holds needs that name declared, or, if it is no secret, added to `SETTINGS`.
+- **Each recipe line fetches on its own,** and there is no cache, so a fetched value never outlives the command. A target with several lines logs in to Bitwarden once per line, and only while `.env` lacks the value.
+- **On an agent host** the agents project's secrets are already in memory: the `agent_host` role's fetch writes them to `/run/grumpylab-agent/secrets`. A key that neither the environment nor `.env` holds comes from that set before Secrets Manager, so the order is: environment, `.env`, the fetched set, Secrets Manager. The agent SSH tools (`scripts/agent-ssh`, the sandbox tools) take `agent-ro.key` and `agent-rw.key` from the set when the checkout's `secrets/runtime` has neither. The toolbox mounts the set's folder read-only, so each daily replacement shows without a recreate. A set whose token has expired, or that lacks a key a command needs, stops it with the key's name and `python3 scripts/agent_secrets.py status`, which shows the set's state and never a value. The operator's machine has no set, and nothing changes there. The code is [`scripts/agent_secrets.py`](../scripts/agent_secrets.py).
+- **Not covered:** make 3.81, macOS's own, has no `private`, so outside the toolbox no target can declare, and every recipe gets the whole file, as before. That is the one use of `GRUMPYLAB_ENV_ALL`, which only the `Makefile` sets, and only there.
+- **`scripts/octodns`** declares its own secret, whoever calls it: `CLOUDFLARE_TOKEN`, fetched when missing, as for the `dns-*` targets. The [DNS update key](./access-specification.md#the-dns-update-key) isn't one of them: it is read from the DNS primary.
+
+The code is [`scripts/secrets_runtime.py`](../scripts/secrets_runtime.py). A new target that needs a secret **MUST** declare it in the `Makefile`; a test checks every declared name against the catalog.
+
+**A command that isn't a target** gets its secrets from `scripts/secrets-manager-env.py --only KEY -- COMMAND`. It looks up exact names in the configured projects, stops on a key that is missing, empty or there twice, and runs the command with the values in its environment. The command inherits the token too, so a command that isn't trusted **MUST NOT** be run this way. Without `--only` every catalog key has to exist, so agent keys, which only agent workflows use, are fetched with `--only`. `bws run` has none of these checks.
+
+#### Checking what `.env` still holds
+
+`make secrets-check`, the operator's, in a terminal. For every key a target declares, it prints the first source that holds it, in the order above (environment, `.env`, the fetched set, Secrets Manager), and the targets that declare it. It then lists the names in `.env` that are neither settings nor the read token.
+- It never prints a value, a length or a hash.
+- It asks Secrets Manager only which keys exist, from the list of secrets, which holds no values.
+- The proof holds when it ends with "every declared secret resolves without .env": then no key comes from `.env`, none is missing, and no other name is left in the file.
+- Without a terminal, as when an agent runs it, it refuses and reads nothing, because it reads `.env`.
+- The code is [`scripts/secrets_check.py`](../scripts/secrets_check.py).
 
 ---
 
@@ -770,7 +826,7 @@ Operator environment bias:
 
 - The repository root `.env` is the canonical local operator environment file.
 - Toolbox-local `.env` files are not supported for bootstrap workflows.
-- The toolbox container is created without `.env`: the compose file passes no `env_file`, and neither it nor `.devcontainer/devcontainer.json` reads a `.env` name, so no value from `.env` is stored in the container's configuration. Inside the toolbox, a Make recipe reads from the root `.env` only the settings and secrets its target declares ([`scripts/operator_env.py`](../scripts/operator_env.py)); outside it, macOS's make 3.81 gives every recipe the whole file ([not covered](../secrets/README.md#runtime-retrieval)).
+- The toolbox container is created without `.env`: the compose file passes no `env_file`, and neither it nor `.devcontainer/devcontainer.json` reads a `.env` name, so no value from `.env` is stored in the container's configuration. Inside the toolbox, a Make recipe reads from the root `.env` only the settings and secrets its target declares ([`scripts/operator_env.py`](../scripts/operator_env.py)); outside it, macOS's make 3.81 gives every recipe the whole file ([not covered](#runtime-retrieval)).
 
 Use [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#macos-prerequisites-and-preflight) for the canonical preflight commands (macOS today; other workstations are a backlog item) and [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#troubleshooting-macos-podman-compose) for troubleshooting and remediation.
 

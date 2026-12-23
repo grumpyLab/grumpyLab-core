@@ -42,7 +42,7 @@ Most `get` failures are the DNS challenge: certbot can't write the `_acme-challe
 
    `"status": "active"` means it is valid. `expired` or `disabled`, or an error, means it must be replaced at Cloudflare. A token owned by an account, not a user, is checked at `/client/v4/accounts/ACCOUNT_ID/tokens/verify` instead.
 2. **May it edit the zone?** The token needs *Zone: DNS: Edit* on the zone of each name in the certificate. A token limited to other zones passes step 1 and still fails the challenge. Cloudflare's dashboard shows its permissions.
-3. **Is it the token the job uses?** The `get` job reads it from its credentials file on the get host, not from `.env`. After replacing a token, update both: the value in Bitwarden (`CLOUDFLARE_TOKEN`, [secrets](../../secrets/README.md#lookup-mapping)) and the get host's file.
+3. **Is it the token the job uses?** The `get` job reads it from its credentials file on the get host, not from `.env`. After replacing a token, update both: the value in Bitwarden (`CLOUDFLARE_TOKEN`, [secrets](../access-specification.md#classes-of-secret)) and the get host's file.
 4. **Did the record appear?** If the token is fine and the challenge still fails, the record may be written but not seen. `scripts/toolbox dig +short TXT _acme-challenge.dir-a.lab.example.net @1.1.1.1` during a run shows whether the public resolvers see it.
 
 ## 3. Renew again (Tier 3)

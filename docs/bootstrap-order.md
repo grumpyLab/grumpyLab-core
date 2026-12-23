@@ -54,7 +54,7 @@ scripts/toolbox make check
 scripts/toolbox make config-check
 ```
 
-The root `.env` is the only operator environment file. Host preparation (Podman machine on macOS, compose provider, troubleshooting) is in the [toolbox README](../services/containers/bootstrap/podman-compose/README.md); Secrets Manager setup is in [`secrets/README.md`](../secrets/README.md#bitwarden-secrets-manager).
+The root `.env` is the only operator environment file. Host preparation (Podman machine on macOS, compose provider, troubleshooting) is in the [toolbox README](../services/containers/bootstrap/podman-compose/README.md); Secrets Manager setup is in [Store and change secrets](./runbooks/manage-secrets.md#1-set-up-bitwarden).
 
 <a id="path-1-build-from-scratch"></a>
 ## Build from scratch
@@ -69,7 +69,7 @@ Before anything is cloned or pushed.
 
 | Step | Do | Needs | Tier | Check |
 |---|---|---|---|---|
-| 1 | **Secrets manager:** the account, the installation's project and its machine account ([setup](../secrets/README.md#bitwarden-secrets-manager), [specification](./access-specification.md#secrets-manager-integration)); an [offline copy](#recovery-copies) of what reaches it | – | Operator | Step 3: the toolbox reads a secret with the machine account's token |
+| 1 | **Secrets manager:** the account, the installation's project and its machine account ([setup](./runbooks/manage-secrets.md#1-set-up-bitwarden), [specification](./access-specification.md#secrets-manager-integration)); an [offline copy](#recovery-copies) of what reaches it | – | Operator | Step 3: the toolbox reads a secret with the machine account's token |
 | 2 | **GitHub organization:** its repositories and who sees them, the Project with its fields and views, the labels, and the protection of `main` ([grumpyLab-core#122](https://github.com/grumpyLab/grumpyLab-core/issues/122)). Optional: someone who uses only the core needs a clone, not an organization | – | Operator | Each repository opens with the right visibility; a direct push to `main` is refused; the Project shows its views |
 | 3 | **Workstation and toolbox:** the two clones, `.env` from the secrets manager, the bootstrap pod ([operator toolbox](#operator-toolbox)). Then Ansible's login key: `make env-set ENV_SET_ARGS=ansible-key` in the toolbox makes and stores it when none exists, and `make ansible-keys-prepare` writes its files ([rule](./access-specification.md#ansibles-login-and-rundeck)) | 1; 2 when the clones come from the organization | Operator | `scripts/toolbox make check`, `make config-check` and `make ansible-keys-check` pass |
 | 4 | **The coordinator's GitHub App:** the App with the permissions in `agent-hosts.yaml` and neither workflows nor administration; its key with mode `0600` in the workstation's key folder, under the name `key_file` there ([reissuable secrets](./access-specification.md#reissuable-secrets)); [`scripts/coordinator_github.py`](../scripts/coordinator_github.py) in the coordinator's sessions | 2, 3 | Operator for the App (organization admin); 3 for the key and helper | `make coordinator-github-check` passes; a test pull request shows the App as its author, not the operator |

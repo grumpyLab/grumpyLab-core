@@ -44,7 +44,7 @@
     agent_host_session_title_src: "{{ agent_host_repo }}/scripts/session-title"
     agent_host_pending_prompt_src: "{{ agent_host_repo }}/scripts/pending-prompt"
     agent_host_workspace_settings_src: "{{ agent_host_repo }}/.claude/settings.json"
-    # The agents project (secrets/README.md#two-projects); while it is not set, the fetch is left out.
+    # The agents project (docs/technical-specification.md#two-projects); while it is not set, the fetch is left out.
     agent_host_secrets_project_id: "{{ lookup('ansible.builtin.env', 'BWS_PROJECT_ID_AGENTS') }}"
     agent_host_secrets_keys: >-
       {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/shared/secrets-manager-catalog.yaml'))

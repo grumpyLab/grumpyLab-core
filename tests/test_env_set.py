@@ -159,7 +159,7 @@ class EnvSetTests(EnvSetFixture):
         self.assertIn("node01-agent-ro.json: deleted", self.out)
 
     def test_documented_agent_ro_command_matches_the_role_and_config(self):
-        # secrets/README.md and the decision D hand-off use this exact command.
+        # docs/runbooks/manage-secrets.md and the decision D hand-off use this exact command.
         args = env_set.parse_args("from-token --identity agent-ro node01 node02 node03 "
                                   "--push --delete-files".split())
         self.assertTrue(args.push and args.delete_files)
