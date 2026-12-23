@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-21  
+**Last updated:** 2026-12-23  
 **Status:** Active runbook  
 **Scope:** Converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
@@ -55,6 +55,8 @@ Run the commands on the servers as root (Tier 3).
 
 1. On `infra02`: `systemctl stop slapd`
 2. On `infra01`: choose a commit from `git -C /var/backups/ldap log`, then `grumpylab-ldap-load --backup <commit> --replace`
+   - The log shows only the time and the number of entries of each backup, so choose by the time: the last one before the mistake.
+   - Logins and lookups fail while it loads, because no server answers: a second or so for a small directory.
 3. On `infra02`: `grumpylab-ldap-load --empty --replace`. It starts slapd and copies `infra01`.
 4. `make ansible-validate-identity`
 
