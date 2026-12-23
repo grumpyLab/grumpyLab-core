@@ -78,7 +78,7 @@ CONFIG = {
             node: kestrel01
             mac: 02:5E:00:11:22:33
         """,
-    "virtual-machines/definitions/observed.yaml": """\
+    "docs/records/observed.yaml": """\
         guests:
           - name: tern04
             nodes: [plover02]
@@ -187,6 +187,11 @@ class ValueTests(LabTests):
         shutil.rmtree(self.config / "metadata/networks")
         with self.assertRaisesRegex(pc.CheckError, "metadata/networks/segments.yaml"):
             self.values()
+
+    def test_recorded_readings_are_read_where_there_are_any(self):
+        self.assertIn("tern04", self.values().words)
+        shutil.rmtree(self.config / "docs/records")
+        self.assertNotIn("tern04", self.values().words)
 
 
 class ScanTests(LabTests):

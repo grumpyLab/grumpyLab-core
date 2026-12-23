@@ -3,7 +3,7 @@ locals {
   cloud_init_user = yamldecode(file("${local.repo}/metadata/config/shared/defaults/hosts.yaml")).host_defaults.ansible_user
   domain          = yamldecode(file("${local.repo}/metadata/config/shared/defaults/services.yaml"))
   agent_vms       = { for vm in yamldecode(file("${local.repo}/hosts/agents/agent-vms.yaml")).agent_vms : vm.name => vm }
-  size_classes    = yamldecode(file("${local.core}/virtual-machines/size-classes.yaml")).size_classes
+  size_classes    = yamldecode(file("${local.core}/metadata/virtual-machines/size-classes.yaml")).size_classes
   vm_nodes        = toset(["node01", "node02", "node03"])
 }
 

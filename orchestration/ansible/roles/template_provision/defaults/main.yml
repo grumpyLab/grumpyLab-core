@@ -1,6 +1,6 @@
 ---
 # Inputs come from the image catalog's `provision` block
-# (virtual-machines/templates/cloud-images.yaml), passed by scripts/pve-template.
+# (metadata/virtual-machines/images/cloud-images.yaml), passed by scripts/pve-template.
 template_provision_package_manager: apt
 template_provision_packages: []
 template_provision_services: []

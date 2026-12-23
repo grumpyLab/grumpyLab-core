@@ -88,7 +88,7 @@ pve_access_targets:
     snippets:
     - storage: nfs-nas01-vms
       name: grumpylab-template-vendor.yaml
-      src: virtual-machines/templates/snippets/template-vendor.yaml
+      src: metadata/virtual-machines/images/snippets/template-vendor.yaml
     identities:
       template-builder:
         user: template-builder@pve
@@ -308,7 +308,7 @@ pve_access_targets:
     snippets:
     - storage: local
       name: grumpylab-template-vendor.yaml
-      src: virtual-machines/templates/snippets/template-vendor.yaml
+      src: metadata/virtual-machines/images/snippets/template-vendor.yaml
     identities:
       agent:
         user: agent@pve

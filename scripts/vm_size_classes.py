@@ -2,7 +2,7 @@
 (docs/technical-specification.md#vm-size-classes).
 
 `validate(root)`, for a checkout or a checkout_paths.Tree, returns errors for
-virtual-machines/size-classes.yaml and for every VM in VM_FILES. `resolve(vm, classes)` gives a VM's sizes: its class with
+metadata/virtual-machines/size-classes.yaml and for every VM in VM_FILES. `resolve(vm, classes)` gives a VM's sizes: its class with
 its overrides applied, as local.vm_sizes does in the private Terraform root.
 
 Each VM's sizes must also fit its node: no more vCPUs than the node has CPU
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-CLASSES = Path("virtual-machines/size-classes.yaml")
+CLASSES = Path("metadata/virtual-machines/size-classes.yaml")
 # Host data whose VMs the private Terraform root sizes by class: file -> list key.
 VM_FILES = {
     Path("hosts/agents/agent-vms.yaml"): "agent_vms",

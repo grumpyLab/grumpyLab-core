@@ -67,10 +67,11 @@ SOURCES = (
     "metadata/networks/segments.yaml",
     "metadata/config/**/*.yaml",
     "hosts/**/*.yaml",
-    "virtual-machines/definitions/*.yaml",
     "metadata/config/private/ssh/known_hosts",
     "metadata/config/private/proxmox/ca/*.pem",
 )
+# Read where a configuration has them: recorded readings, such as a list of guests with their MAC addresses.
+OPTIONAL_SOURCES = ("docs/records/*.yaml",)
 
 # Generic words that are also names in a lab. They are left to the reader: searched,
 # they would flag every file of the core. Only generic words belong here, never a
@@ -252,9 +253,9 @@ def generic_address(address) -> bool:
 def source_files(config: Path) -> tuple[list[Path], list[str]]:
     files: list[Path] = []
     errors: list[str] = []
-    for pattern in SOURCES:
+    for pattern in SOURCES + OPTIONAL_SOURCES:
         found = sorted(p for p in config.glob(pattern) if p.is_file())
-        if not found:
+        if not found and pattern in SOURCES:
             errors.append(f"lab-value source missing: {config / pattern} (run the scan from the private configuration)")
         files.extend(p for p in found if p not in files)
     return files, errors

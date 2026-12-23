@@ -11,7 +11,7 @@ This runbook defines the execution path for private Podman workloads on VM hosts
 ## Preconditions
 
 1. Podman host exists in `metadata/inventory/private/hosts.yml` under `podman_hosts`.
-2. Host and VM metadata are present in `hosts/podman/hosts.yaml` and `virtual-machines/definitions/private-platform.yaml`.
+2. The VM is described in `hosts/podman/hosts.yaml`.
 3. Quadlet artifact exists under `services/containers/podman/quadlets/`.
 4. Service metadata exists in `metadata/config/shared/services.yaml`.
 5. Private overrides exist in `metadata/config/private/podman/services.yaml`.

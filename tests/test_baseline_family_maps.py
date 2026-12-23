@@ -129,7 +129,7 @@ class NoEmergencyAccountTests(unittest.TestCase):
 
     def test_no_password_hash_is_in_the_configuration(self):
         crypt = re.compile(r"\$(y|gy|7|6|5|2[aby]|1)\$[^ ]{20}")
-        found = [str(path.relative_to(ROOT)) for folder in ("metadata", "hosts", "orchestration", "virtual-machines")
+        found = [str(path.relative_to(ROOT)) for folder in ("metadata", "hosts", "orchestration")
                  for path in (ROOT / folder).rglob("*")
                  if path.is_file() and crypt.search(path.read_text(errors="ignore"))]
         self.assertEqual(found, [])  # names only, never the value

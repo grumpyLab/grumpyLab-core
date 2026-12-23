@@ -12,7 +12,7 @@ Turn a Debian 13 VM into a host for Claude Code sessions that run around the clo
 |---|---|
 | `checks` | Refuse a host with LDAP or NFS client packages, LDAP in `nsswitch.conf`, or an NFS mount: sessions must keep working while both are down. Read-only; validation runs it too. |
 | `account` | The account (UID 70006), with no password, no supplementary group and no sudo. The run fails if sudo grants it anything. Subordinate IDs for rootless Podman, and linger, so that its processes survive a logout and start at boot. |
-| `swap` | `/swapfile`, sized by the VM's [size class](../../../../virtual-machines/size-classes.yaml). |
+| `swap` | `/swapfile`, sized by the VM's [size class](../../../../metadata/virtual-machines/size-classes.yaml). |
 | `ssh` | Keys only, no root login, `AllowUsers`, no agent forwarding. The account's `authorized_keys` is root-owned, outside its home. |
 | `guardrails` | Root-owned `/usr/local/lib/grumpylab/agent-guard`, `/usr/local/lib/grumpylab/session-title`, `/usr/local/lib/grumpylab/pending-prompt` and `/etc/claude-code/managed-settings.json`. |
 | `gh` | gh from its own release, pinned by `agent_host_gh_version` and the release's checksums in `agent_host_gh_sha256`, not Debian's package: before 2.73.0 `gh pr edit` fails on the pull request's classic project cards. `credentials-check` asserts the pinned version. |

@@ -22,13 +22,12 @@ Every file **MUST** be in the folder for its concern. A top-level folder that is
 | `docs/` | both | Documents, by their [kind](./data-specification.md#document-kinds). Specifications are in the core only. |
 | `hosts/` | configuration | The machines that exist or are planned, physical and virtual, and what they are |
 | `iac/` | both | Infrastructure as code: Terraform modules in the core, the environments that use them in the configuration |
-| `metadata/` | both | Facts and shared settings that tools read: configuration, inventory, networks, naming |
+| `metadata/` | both | Facts and shared settings that tools read: configuration, inventory, networks, naming, and the sizes and images of VMs |
 | `orchestration/` | core | Ansible roles and playbooks, Argo CD and Rundeck. Playbooks that test or validate a host are here too, beside the roles they use. |
 | `scripts/` | core | Commands and the modules they import. No tests. |
 | `secrets/` | both | The README is the core's, and all that is in Git. The key folder is the configuration's, never the core's: `<configuration checkout>/secrets/runtime`, where tools write and read key files. It is ignored by Git and **MUST NOT** be committed. |
 | `services/` | both | What runs: DNS, container definitions, Kubernetes manifests |
 | `tests/` | both | All automated tests that need no host, whatever they test, and the core's invented configuration (`tests/config`) |
-| `virtual-machines/` | both | On its way out: it moves into `metadata/virtual-machines/` and `hosts/`. New files **MUST NOT** go here. |
 | `.claude/`, `.github/` | both | What those tools read, at the place where they look for it: settings, hooks and workflows |
 | `.devcontainer/` | core | The settings that open the core in the bootstrap toolbox |
 
@@ -90,7 +89,7 @@ In `grumpyLab`, this is primarily represented by:
 
 - What configures a node **MUST** be configuration management (roles).
 - What coordinates several systems or ordered steps **MUST** be orchestration.
-- A machine, physical or virtual, **MUST** be described under `hosts/`, in one place only. Until #321 is done, `virtual-machines/definitions/` still describes planned VMs a second time. Other facts and shared settings **MUST** go under `metadata/`.
+- A machine, physical or virtual, **MUST** be described under `hosts/`, in one place only. Other facts and shared settings **MUST** go under `metadata/`.
 - What declares a workload or service endpoint **MUST** go under `services/`.
 - A command, and a module that only commands import, **MUST** go under `scripts/`; a unit test **MUST** go under `tests/`, never beside what it tests.
 - Hypervisor metadata **MUST** be named for what it describes: standalone names for independent nodes, and `*cluster*.yaml` only for clustered hypervisors.

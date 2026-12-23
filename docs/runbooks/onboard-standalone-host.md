@@ -12,7 +12,7 @@ Names here are examples: the new VM is `app01.lab.example.net` at `192.0.2.40`, 
 
 - **The name**, under the [naming standards](../../metadata/naming/standards.md).
 - **The node**, and what else runs there.
-- **The size class:** [`size-classes.yaml`](../../virtual-machines/size-classes.yaml).
+- **The size class:** [`size-classes.yaml`](../../metadata/virtual-machines/size-classes.yaml).
 - **The segment and address.**
 - **The roles.**
 

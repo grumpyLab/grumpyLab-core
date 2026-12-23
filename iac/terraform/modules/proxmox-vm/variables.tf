@@ -14,7 +14,7 @@ variable "node_name" {
 }
 
 variable "template_image" {
-  description = "Catalog image id (virtual-machines/templates/cloud-images.yaml); its `current` template on node_name is cloned"
+  description = "Catalog image id (metadata/virtual-machines/images/cloud-images.yaml); its `current` template on node_name is cloned"
   type        = string
   default     = null
 
