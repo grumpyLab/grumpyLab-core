@@ -149,9 +149,8 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `metadata/inventory/private/hosts.yml` | Minimal execution inventory for private automation |
 | `metadata/inventory/public/` | Public inventory scaffolding and execution inputs |
 | `hosts/` | Machines, physical and virtual: richer metadata and descriptive manifests |
-| `virtual-machines/` | On its way out, and takes no new files ([structure](./repo-structure.md#top-level-folders)). Until it moves, it holds the next two and an older list of planned VMs |
-| `virtual-machines/size-classes.yaml` | VM size classes: vCPU, RAM range, root disk, swap (no placement) |
-| `virtual-machines/templates/cloud-images.yaml` | Cloud image catalog: sources, signatures, guest settings, provisioning (no placement) |
+| `metadata/virtual-machines/size-classes.yaml` | VM size classes: vCPU, RAM range, root disk, swap (no placement) |
+| `metadata/virtual-machines/images/cloud-images.yaml` | Cloud image catalog: sources, signatures, guest settings, provisioning (no placement) |
 | `metadata/config/private/proxmox-templates.yaml` | Template placement: targets, storage, pools, VMID blocks, build networks |
 | `metadata/config/private/proxmox-access.yaml` | Proxmox pools, custom roles, identities, ACLs, and token secret names |
 | `metadata/config/private/agent-sandbox.yaml` | Agent sandbox host, firewall, NAT network, guest limits |
@@ -159,6 +158,7 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `metadata/config/private/commit-identity.yaml` | Agent identities, and the names that branches and commits **MUST NOT** hold ([identity](ai-pdlc-specification.md#identity)) |
 | `metadata/networks/segments.yaml` | Segment CIDRs, firewall gateways, VM resolvers and search domain, Proxmox bridges |
 | `metadata/publication/` | In a configuration: the accepted findings of the [publication check](#publication-check) |
+| `docs/records/` | In a configuration: dated readings kept as data, such as a list of guests. Nothing builds on them, but the publication check looks for their names and addresses |
 
 Execution inventory **SHOULD** remain minimal. Richer intent **SHOULD** go in `hosts/` and shared metadata files.
 
@@ -195,7 +195,7 @@ A VM sized by class (rules: [VM size classes](./technical-specification.md#vm-si
 
 | Property | Purpose |
 |---|---|
-| `size_class` | Required. A class in `virtual-machines/size-classes.yaml` |
+| `size_class` | Required. A class in `metadata/virtual-machines/size-classes.yaml` |
 | `size_overrides` | Optional. Maps a class field (`cores`, `memory_mb`, `memory_min_mb`, `disk_size`, `swap_mb`) to its `value` and the `reason` for departing from the class |
 
 ```yaml

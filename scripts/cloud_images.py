@@ -27,7 +27,7 @@ LIFECYCLE = ("candidate", "tested", "current", "retired", "failed")
 TAG_UNSAFE = re.compile(r"[^a-z0-9_.+-]+")
 NAME_UNSAFE = re.compile(r"[^a-z0-9.-]+")
 MAX_FETCH = 8 * 1024 * 1024
-KEYS_DIR = Path(__file__).resolve().parents[1] / "virtual-machines" / "templates" / "keys"
+KEYS_DIR = Path(__file__).resolve().parents[1] / "metadata" / "virtual-machines" / "images" / "keys"
 
 Fetch = Callable[[str], bytes]
 

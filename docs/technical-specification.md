@@ -27,7 +27,7 @@ The repository keeps implementation concerns separated so contributors can place
 | `services/containers/` | Podman-based services and bootstrap operator tooling |
 | `services/kubernetes/` | Kubernetes workloads and overlays |
 | `services/dns/` | OctoDNS configuration, rendered outputs, and zone definitions |
-| `hosts/`, `virtual-machines/`, `metadata/` | Descriptive system intent and execution inputs |
+| `hosts/`, `metadata/` | Descriptive system intent and execution inputs |
 
 Where each concern lives is in the [repository structure](./repo-structure.md) specification.
 
@@ -50,7 +50,7 @@ The core holds the code and the rules; a configuration holds one installation's 
 - **A root** is one Terraform working directory in the configuration, under `iac/terraform/environments/<name>` (for example `private` and `agent-sandbox`). It holds the providers, the installation's values, read from the configuration's files, its `.terraform.lock.hcl` and its state. A root **MUST NOT** be in the core, and its state **MUST NOT** leave the configuration.
 - **`core_dir`.** Each root **MUST** declare the variable `core_dir` with `const = true`, and **MUST** reach the core only through it:
   - its modules: `source = "${var.core_dir}/iac/terraform/modules/proxmox-vm"`;
-  - the core files it reads, such as `virtual-machines/size-classes.yaml` (`local.core`).
+  - the core files it reads, such as `metadata/virtual-machines/size-classes.yaml` (`local.core`).
 
   Terraform accepts only literals and `const` variables in a `source`, from version 1.17.2, the toolbox's.
 - **Relative, never absolute.** `core_dir` is the core checkout relative to the root, for example `../../../../../grumpyLab`. An absolute path would make Terraform copy the module into `.terraform/modules`, and a plan would use a stale copy.
@@ -500,7 +500,7 @@ VMIDs are readable at a glance and paired with tags: the VMID tells an operator 
 | `6000-6999` | Agent sandbox guests, only inside the nested sandbox host ([Agent sandbox](#agent-sandbox)) | Allocated lowest free; reaped when their expiry tag passes |
 | `7000-7999` | Restore and drill copies | Allocated lowest free; tagged `src-<vmid>` and with an expiry tag; removed after use |
 | `8NIG` | Template test clones | Mirrors the template under test (`9101` is tested as `8101`); destroyed after the test |
-| `9NIG` | Cloud image templates ([Cloud template lifecycle](#cloud-template-lifecycle)) | `N` = node digit (`1`-`3` for `node01`-`03`, `0` inside the sandbox host); `I` = the image's `vmid_slot` in [`cloud-images.yaml`](../virtual-machines/templates/cloud-images.yaml); `G` = generation slot `0`-`9`, reused round-robin |
+| `9NIG` | Cloud image templates ([Cloud template lifecycle](#cloud-template-lifecycle)) | `N` = node digit (`1`-`3` for `node01`-`03`, `0` inside the sandbox host); `I` = the image's `vmid_slot` in [`cloud-images.yaml`](../metadata/virtual-machines/images/cloud-images.yaml); `G` = generation slot `0`-`9`, reused round-robin |
 
 Policy guardrails:
 
@@ -513,7 +513,7 @@ Account UIDs and GIDs follow the same idea, a reserved block per purpose: see [A
 
 #### VM size classes
 
-VMs are sized by class, not one by one. The classes and their figures (vCPU, maximum and minimum RAM, root disk, guest swap) are in [`size-classes.yaml`](../virtual-machines/size-classes.yaml), their only home; the host data fields are in the [data specification](./data-specification.md#vm-size-fields).
+VMs are sized by class, not one by one. The classes and their figures (vCPU, maximum and minimum RAM, root disk, guest swap) are in [`size-classes.yaml`](../metadata/virtual-machines/size-classes.yaml), their only home; the host data fields are in the [data specification](./data-specification.md#vm-size-fields).
 
 1. Every VM of the private Terraform root **MUST** name a class in its host data. The agent sandbox host, its guests, and template build and test VMs are sized by their own configuration.
 2. A VM **MAY** depart from its class only through an override in its host data that records the reason; `make config-validate` rejects one without it.
@@ -551,9 +551,9 @@ Commands and procedures written for the operator (runbooks, backlogs, scripts, a
 
 ### Cloud template lifecycle
 
-Templates are built from the image catalog [`cloud-images.yaml`](../virtual-machines/templates/cloud-images.yaml) onto the targets in the configuration's `metadata/config/private/proxmox-templates.yaml` by [`scripts/pve-template`](../scripts/pve-template). The catalog holds no placement; placement holds no image details; neither is repeated in code.
+Templates are built from the image catalog [`cloud-images.yaml`](../metadata/virtual-machines/images/cloud-images.yaml) onto the targets in the configuration's `metadata/config/private/proxmox-templates.yaml` by [`scripts/pve-template`](../scripts/pve-template). The catalog holds no placement; placement holds no image details; neither is repeated in code.
 
-- **Supply chain.** The vendor checksum file **MUST** be verified against a pinned signing key when the catalog declares a signature; an unsigned source **MUST** state `unsigned_reason`. Proxmox downloads the image itself and **MUST** check it against the trusted digest. Vendor keys are reviewed changes in [`keys/`](../virtual-machines/templates/keys/README.md).
+- **Supply chain.** The vendor checksum file **MUST** be verified against a pinned signing key when the catalog declares a signature; an unsigned source **MUST** state `unsigned_reason`. Proxmox downloads the image itself and **MUST** check it against the trusted digest. Vendor keys are reviewed changes in [`keys/`](../metadata/virtual-machines/images/keys/README.md).
 - **Name.** `tmpl-<image-id>-<YYYYMMDD build date>-<first 8 hex of digest>`.
 - **Tags.** `template`, `img-<image-id>`, `rel-<release>`, `ver-<upstream version>`, `built-<YYYYMMDD>`, `sha-<first 12 hex of digest>`, `base-<base template VMID>` on derived images, `from-<node>-<vmid>` on replicated templates (the node and VMID they were copied from, for example `from-node01-9101`; distinct from `src-<vmid>`, which is reserved for `7xxx` restore copies), `login-<name>` for the login baked in (below), and exactly one lifecycle tag. The description records source URL, checksum URL, full digest, signature status or signer, and test results.
 - **Login.** Each building target names a `login_user` in `proxmox-templates.yaml`; a replicated target carries its source's. The build writes it to `/etc/cloud/cloud.cfg.d/90-grumpylab-login.cfg` as cloud-init's `system_info.default_user` (locked password, sudo without password), so every clone's cloud-init creates that login with the clone's SSH keys. Clones therefore **MUST NOT** get `ciuser`: Proxmox renders it as the `user:` string that cloud-init 22.2+ reports as deprecated. The `system_info` key belongs in the image's configuration; in user-data or vendor-data it is deprecated too (cloud-init 24.2). The login **MUST** differ from the image's own default user, which the build logs in as (with `ciuser`, also on a base that already has the login) and then removes. On a hypervisor target it is Ansible's login (`ansible_user` in `defaults/hosts.yaml`); on the sandbox target it is the guests' login (`agent-sandbox.yaml` `inner.guest.user`). `Config.validate` and `tests/test_ansible_login.py` check both.

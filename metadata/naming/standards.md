@@ -11,7 +11,7 @@
 
 - Directory names **SHOULD** be spelled out where that makes navigation easier.
 - The metadata directory **MUST** be `metadata/`, not a shortened form like `meta/`.
-- The directory for VM sizes and images **MUST** be `metadata/virtual-machines/`, not an abbreviation. Until they move there (#321), they are in `virtual-machines/`, which **MUST NOT** take new files ([structure](../../docs/repo-structure.md#top-level-folders)).
+- The directory for VM sizes and images **MUST** be `metadata/virtual-machines/`, not an abbreviation.
 - File names **SHOULD** be descriptive and match the system they document.
 
 ## Repository names

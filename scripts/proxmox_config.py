@@ -1,7 +1,7 @@
 """Load and validate the Proxmox template, access, and sandbox configuration.
 
 Sources (all repository files; secrets come only from the environment):
-  virtual-machines/templates/cloud-images.yaml      image catalog
+  metadata/virtual-machines/images/cloud-images.yaml   image catalog
   metadata/config/private/proxmox-templates.yaml    template placement targets
   metadata/config/private/proxmox-access.yaml       pools, roles, identities
   metadata/config/private/agent-sandbox.yaml        nested sandbox host
@@ -31,7 +31,7 @@ from checkout_paths import agent_keys_dir, require_live, secrets_dir, tree  # no
 ROOT = Path(__file__).resolve().parents[1]
 
 PATHS = {
-    "catalog": "virtual-machines/templates/cloud-images.yaml",
+    "catalog": "metadata/virtual-machines/images/cloud-images.yaml",
     "placement": "metadata/config/private/proxmox-templates.yaml",
     "access": "metadata/config/private/proxmox-access.yaml",
     "sandbox": "metadata/config/private/agent-sandbox.yaml",

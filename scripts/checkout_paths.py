@@ -65,7 +65,6 @@ CONFIG_PATHS = (
     "metadata/networks",
     "services/dns/config.yaml",
     "services/dns/zones",
-    "virtual-machines/definitions",
 )
 CORE_EXCEPTIONS = ("metadata/config/shared/templates",)
 EXAMPLE_LINE = re.compile(r"^example:\s*(\S+?)\s*(#.*)?$")

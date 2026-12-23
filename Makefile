@@ -28,7 +28,7 @@ PIP ?= $(VENV)/pip
 endif
 DNS_CONFIG = $(CONFIG_DIR)/services/dns/config.yaml
 # Cloud templates and the agent sandbox: everything else comes from
-# virtual-machines/templates/cloud-images.yaml and metadata/config/private/
+# metadata/virtual-machines/images/cloud-images.yaml and metadata/config/private/
 # (proxmox-templates.yaml, proxmox-access.yaml, agent-sandbox.yaml).
 TEMPLATE_TARGET ?=
 TEMPLATE_IMAGE ?=

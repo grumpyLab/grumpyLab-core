@@ -307,11 +307,11 @@ class ConfigLookupTests(unittest.TestCase):
     def test_each_path_has_one_side(self):
         for path in ("hosts/infra/infra-vms.yaml", "metadata/config/private/agent-access.yaml",
                      "metadata/inventory/private/hosts.yml", "metadata/networks/segments.yaml",
-                     "services/dns/config.yaml", "services/dns/zones/x.yaml", "virtual-machines/definitions/a.yaml",
+                     "services/dns/config.yaml", "services/dns/zones/x.yaml",
                      "iac/terraform/environments/private/main.tf", MARKER):
             self.assertEqual(side(path), "config", path)
         for path in ("scripts/checkout_paths.py", "metadata/config/shared/templates/a.j2",
-                     "virtual-machines/size-classes.yaml", "virtual-machines/templates/cloud-images.yaml",
+                     "metadata/virtual-machines/size-classes.yaml", "metadata/virtual-machines/images/cloud-images.yaml",
                      "services/dns/README.md", "iac/terraform/modules/vm/main.tf", "hostsfile", "Makefile"):
             self.assertEqual(side(path), "core", path)
         for path in ("/etc/hosts", "../hosts", "hosts/../scripts", "metadata", "services/dns", "iac/terraform"):

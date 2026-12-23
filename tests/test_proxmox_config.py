@@ -150,7 +150,7 @@ class InvalidConfigTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         for relative in list(PATHS.values()) + ["orchestration/ansible/playbooks/build-pve-template.yml"]:
-            source = (ROOT if relative.startswith(("virtual-machines/", "orchestration/")) else CONFIG) / relative
+            source = (ROOT if relative.startswith(("metadata/virtual-machines/", "orchestration/")) else CONFIG) / relative
             if source.exists():
                 (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(source, self.root / relative)

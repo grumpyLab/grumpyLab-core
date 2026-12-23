@@ -45,4 +45,3 @@ metadata/inventory/private/hosts.yml	required
 metadata/networks/segments.yaml	required
 services/dns/config.yaml	optional
 services/dns/zones/*.yaml	required
-virtual-machines/definitions/*.yaml	optional

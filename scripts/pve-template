@@ -23,7 +23,7 @@
 
 Targets, images, storage, VMID blocks, and networks come from
 metadata/config/private/proxmox-templates.yaml and
-virtual-machines/templates/cloud-images.yaml. The target's token secret is
+metadata/virtual-machines/images/cloud-images.yaml. The target's token secret is
 read from the environment variable named in proxmox-access.yaml.
 """
 

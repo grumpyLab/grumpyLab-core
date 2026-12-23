@@ -212,7 +212,7 @@ class SignatureTests(unittest.TestCase):
 class PinnedKeyTests(unittest.TestCase):
     def test_catalog_keyrings_hold_their_listed_fingerprints(self):
         config = Config(ROOT)
-        keys_dir = ROOT / "virtual-machines/templates/keys"
+        keys_dir = ROOT / "metadata/virtual-machines/images/keys"
         checked = 0
         with tempfile.TemporaryDirectory() as home:
             env = {"GNUPGHOME": home, "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}

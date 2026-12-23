@@ -13,8 +13,8 @@ This runbook covers the private VM workflow from template creation through host 
 
 | What | Where |
 |---|---|
-| Images: sources, signatures, guest settings, provisioning, defaults | [`virtual-machines/templates/cloud-images.yaml`](../virtual-machines/templates/cloud-images.yaml) |
-| Vendor signing keys | [`virtual-machines/templates/keys/`](../virtual-machines/templates/keys/README.md) |
+| Images: sources, signatures, guest settings, provisioning, defaults | [`metadata/virtual-machines/images/cloud-images.yaml`](../metadata/virtual-machines/images/cloud-images.yaml) |
+| Vendor signing keys | [`metadata/virtual-machines/images/keys/`](../metadata/virtual-machines/images/keys/README.md) |
 | Targets: node, storage, pool, VMID blocks, build network, images per target | The configuration's `metadata/config/private/proxmox-templates.yaml` |
 | API identities, roles, ACLs, token secret names | The configuration's `metadata/config/private/proxmox-access.yaml` |
 | API URLs and pinned CA certificates | The configuration's `hosts/hypervisors/proxmox-standalone-nodes.yaml` and `metadata/config/private/proxmox/ca/` |

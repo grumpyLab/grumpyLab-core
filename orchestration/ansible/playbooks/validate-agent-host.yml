@@ -13,7 +13,7 @@
   gather_facts: true
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'virtual-machines/size-classes.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/virtual-machines/size-classes.yaml') }}"
   vars:
     agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
