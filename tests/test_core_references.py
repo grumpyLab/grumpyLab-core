@@ -56,13 +56,12 @@ class CoreReferenceTests(unittest.TestCase):
             "scripts/tool.py": "# A test's invented docs/new.md, my-docs/x-backlog.md, and MY_TODO.md.\n",
         }), [])
 
-    def test_a_core_without_the_sides_list_finds_the_tracker(self):
+    def test_without_sides_the_tracker_is_found(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tool.py").write_text(f"# see {TRACKER} and docs/gone.md\n")
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "add", "tool.py"], check=True)
-            self.assertFalse((root / publication_check.SIDES).exists())
             self.assertEqual(publication_check.core_reference_errors(root), [f"tool.py:1: {TRACKER} (private)"])
 
     def test_this_repository_passes(self):

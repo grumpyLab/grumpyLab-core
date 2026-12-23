@@ -79,7 +79,7 @@ targets:
     image_cache_storage: local
     snippets_storage: local
     template_storage: local
-    # The sandbox guests' login (agent-sandbox.yaml inner.guest.user).
+    # Same as inner.guest.user in agent-sandbox.yaml, or validation refuses it.
     login_user: agent
     vmid_block:
       start: 9000

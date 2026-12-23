@@ -46,7 +46,7 @@ The toolbox has no VM of its own.
 Start from two clones ([step 3](#path-1-build-from-scratch)): the core, and the installation's private configuration at the commit it names in `core.ref` ([the core and a configuration](./technical-specification.md#the-core-and-a-configuration)). Then, from the core's root:
 
 ```bash
-git -C <configuration> show HEAD:core.ref    # check out the core at this commit
+git -C <core> checkout "$(cat <configuration>/core.ref)"
 export GRUMPYLAB_CONFIG_DIR=<absolute path of the configuration>
 (umask 077; cp .env.example .env)   # first time only; fill from an approved secret source
 make bootstrap-quickstart

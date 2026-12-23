@@ -1,7 +1,7 @@
 ---
 # Collections that make certificates-collection installs into
 # orchestration/ansible/collections (not in Git). The certificates collection
-# follows main (operator, 2026-12-18, grumpyLab-config-private#104). A
+# follows main. A
 # configuration that wants it pinned puts its own list in
 # metadata/config/private/certificates-collection.yaml, which then wins.
 collections:

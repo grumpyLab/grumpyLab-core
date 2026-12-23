@@ -58,7 +58,7 @@ class CoreLinkTests(unittest.TestCase):
             "docs/spec.md": "```\n[memo](decisions/memo.md)\n```\n",
         }), [])
 
-    def test_a_core_without_the_sides_list_takes_every_tracked_file_as_core(self):
+    def test_without_sides_every_tracked_file_is_core(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "docs").mkdir()
@@ -67,7 +67,6 @@ class CoreLinkTests(unittest.TestCase):
             (root / "docs/draft.md").write_text("# Draft\n")
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "add", "docs/spec.md", "docs/other.md"], check=True)
-            self.assertFalse((root / publication_check.SIDES).exists())
             self.assertEqual(publication_check.core_link_errors(root), [
                 "docs/spec.md:1: missing.md (not a tracked file)",
                 "docs/spec.md:1: draft.md (not a tracked file)",

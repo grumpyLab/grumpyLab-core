@@ -429,14 +429,14 @@ class CheckConfigTests(unittest.TestCase):
     def test_only_a_core_alone_skips_the_configurations_checks(self):
         result = self.make(self.core, "publication-check", "example-names-check")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("publication-check: skipped in a core without a configuration of its own", result.stdout)
+        # It gets the test data, an example: tests/test_publication_check.py shows that it then scans nothing.
+        self.assertIn(f'publication_check.py check --config-dir "{self.core / "tests/config"}"', result.stdout)
         self.assertIn("example-names.yaml skipped in a core without a configuration of its own", result.stdout)
         if not configuration.OWN:
             return  # this checkout is a core alone too: the copy above shows it
         result = self.make(ROOT, "publication-check", "example-names-check")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("skipped", result.stdout)
-        self.assertIn("publication_check.py check", result.stdout)
         self.assertIn("example_names.py check metadata/config/private/example-names.yaml", result.stdout)
 
 

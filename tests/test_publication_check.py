@@ -1,4 +1,4 @@
-"""The publication check, on an invented lab: sides, lab-value scan and baseline."""
+"""The publication check, on an invented lab: which files it reads, the lab-value scan, and what it says."""
 
 import contextlib
 import io
@@ -93,7 +93,7 @@ PUBLIC = {
     "docs/guide.md": "Log in to kestrel01 as finchops.\nThe network is 10.0.0.0/8.\n",
     "src/tool.py": "HOST = 'osprey03.lab.example.net'\n",
 }
-PRIVATE = {"notes/kestrel01.md": "kestrel01 10.77.3.21 finchops\n"}
+MARKER = pc.checkout_paths.MARKER
 
 
 class LabTests(unittest.TestCase):
@@ -102,14 +102,9 @@ class LabTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        files = {**CONFIG, **PUBLIC, **PRIVATE}
+        files = {**CONFIG, **PUBLIC, MARKER: "example: false\n"}
         for name, text in files.items():
             self.write(name, textwrap.dedent(text))
-        sides = {name: "private" for name in (*CONFIG, *PRIVATE)}
-        sides.update({name: "core" for name in PUBLIC})
-        sides.update({str(pc.SIDES): "private", str(pc.BASELINE): "private"})
-        self.write_sides(sides)
-        self.write(pc.BASELINE, "")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.git_add()
 
@@ -117,9 +112,6 @@ class LabTests(unittest.TestCase):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-
-    def write_sides(self, sides):
-        self.write(pc.SIDES, "# sides\n" + "".join(f"{n}\t{s}\n" for n, s in sorted(sides.items())))
 
     def git_add(self):
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
@@ -135,10 +127,6 @@ class LabTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = pc.main([*args, "--root", str(self.root)])
         return code, out.getvalue(), err.getvalue()
-
-    def make_baseline(self):
-        code, _, err = self.run_main("baseline")
-        self.assertEqual(code, 0, err)
 
 
 class ValueTests(LabTests):
@@ -263,91 +251,103 @@ class ScanTests(LabTests):
         for secret in (HASH, KEY_BODY[-32:], "invented.salt", PEM_BODY.splitlines()[1]):
             self.assertNotIn(secret, out + err)
 
-    def test_private_files_are_not_scanned(self):
-        self.make_baseline()
-        baseline = (self.root / pc.BASELINE).read_text()
-        self.assertNotIn("notes/kestrel01.md", baseline)
-        self.assertIn("docs/guide.md\t2\n", baseline)
-        self.assertIn("src/tool.py\t1\n", baseline)
-        self.assertNotIn("README.md", baseline)
+    def test_the_configurations_own_paths_are_not_scanned(self):
+        self.assertEqual(pc.public_files(self.root), sorted(PUBLIC))
+
+    def test_slapd_is_the_services_name(self):
+        self.write("hosts/infra/more.yaml", "vms: [{name: slapd}]\n")
+        self.assertEqual(self.plant("systemctl restart slapd\n"), set())
 
 
-class SideTests(LabTests):
-    def errors(self):
-        return pc.side_errors(self.root)
-
-    def test_every_tracked_file_has_a_side(self):
-        self.assertEqual(self.errors(), [])
-
-    def test_a_new_file_without_a_side_fails_with_what_to_do(self):
-        self.write("scripts/new_tool.py", "print('hi')\n")
-        self.git_add()
-        errors = self.errors()
-        self.assertEqual(len(errors), 1)
-        self.assertIn("scripts/new_tool.py: no side", errors[0])
-        self.assertIn("In doubt, private", errors[0])
-        code, _, err = self.run_main("check")
-        self.assertEqual(code, 1)
-        self.assertIn("scripts/new_tool.py<TAB>SIDE", err)
-
-    def test_a_side_without_a_file_fails(self):
-        subprocess.run(["git", "-C", str(self.root), "rm", "-q", "--cached", "src/tool.py"], check=True)
-        self.assertEqual(len(self.errors()), 1)
-        self.assertIn("src/tool.py: listed", self.errors()[0])
-
-    def test_malformed_lists_fail(self):
-        path = self.root / pc.SIDES
-        lines = path.read_text().splitlines()
-        body = [line for line in lines if not line.startswith("#")]
-        cases = {
-            "unknown side": [body[0].split("\t")[0] + "\tpublic", *body[1:]],
-            "listed twice": [body[0], *body],
-            "out of order": [*body[1:], body[0]],
-            "expected 'path<TAB>side'": [body[0].replace("\t", " "), *body[1:]],
-        }
-        for message, rows in cases.items():
-            path.write_text("\n".join(rows) + "\n")
-            self.assertTrue(any(message in e for e in self.errors()), message)
-
-
-class BaselineTests(LabTests):
+class CheckTests(LabTests):
     def setUp(self):
         super().setUp()
-        self.make_baseline()
+        for name in PUBLIC:
+            self.write(name, "Nothing of the lab.\n")
 
-    def test_check_passes_at_the_baseline(self):
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), "-c", "commit.gpgsign=false", "-c", "user.name=Bot",
+                        "-c", "user.email=bot@example.com", *args], check=True, capture_output=True)
+
+    def test_a_clean_core_passes(self):
         code, out, err = self.run_main("check")
         self.assertEqual(code, 0, err)
-        self.assertIn("Publication check passed", out)
+        self.assertIn("passed: 3 files", out)
 
-    def test_a_rise_fails(self):
-        self.write("docs/guide.md", self.root.joinpath("docs/guide.md").read_text() + "also plover02\n")
-        code, _, err = self.run_main("check")
+    def test_a_planted_name_fails_with_its_place_and_kind_but_not_its_value(self):
+        self.write("docs/guide.md", "Fine.\nLog in to kestrel01.\n")
+        code, out, err = self.run_main("check")
         self.assertEqual(code, 1)
-        self.assertIn("docs/guide.md: 3 lab-value findings, baseline 2", err)
+        self.assertIn("docs/guide.md:2: host", err)
+        self.assertNotIn("kestrel01", out + err)
 
-    def test_a_clean_file_with_a_finding_fails(self):
-        self.write("README.md", "see 10.77.3.21\n")
-        code, _, err = self.run_main("check")
-        self.assertEqual(code, 1)
-        self.assertIn("README.md: 1 lab-value findings, baseline 0", err)
-
-    def test_a_fall_fails_until_the_baseline_is_lowered(self):
-        self.write("docs/guide.md", "Log in to the node.\n")
-        code, _, err = self.run_main("check")
-        self.assertEqual(code, 1)
-        self.assertIn("lower it in this change", err)
-        self.make_baseline()
-        self.assertNotIn("docs/guide.md", (self.root / pc.BASELINE).read_text())
+    def test_a_new_file_that_git_does_not_know_yet_is_read_an_ignored_one_is_not(self):
+        self.write(".gitignore", "drafts/\n")
+        self.write("drafts/a.md", "kestrel01\n")
         self.assertEqual(self.run_main("check")[0], 0)
-
-    def test_the_baseline_command_refuses_a_rise(self):
-        before = (self.root / pc.BASELINE).read_text()
-        self.write("src/tool.py", "HOST = 'osprey03'  # on kestrel01\n")
-        code, _, err = self.run_main("baseline")
+        self.write("docs/new.md", "10.77.3.99\n")
+        code, _, err = self.run_main("check")
         self.assertEqual(code, 1)
-        self.assertIn("a number would rise", err)
-        self.assertEqual((self.root / pc.BASELINE).read_text(), before)
+        self.assertIn("docs/new.md:1: address", err)
+
+    def test_a_text_to_post_is_read_alone_also_when_git_ignores_it(self):
+        self.write("docs/guide.md", "kestrel01\n")
+        self.write(".gitignore", "drafts/\n")
+        self.write("drafts/pr.md", "ok\nplover02\n")
+        code, _, err = self.run_main("check", "drafts/pr.md")
+        self.assertEqual(code, 1)
+        self.assertIn("drafts/pr.md:2: host", err)
+        self.assertNotIn("docs/guide.md", err)
+        self.write("drafts/pr.md", "ok\n")
+        self.assertEqual(self.run_main("check", "drafts/pr.md")[0], 0)
+        code, _, err = self.run_main("check", "drafts/other.md")
+        self.assertEqual(code, 1)
+        self.assertIn("not a file: drafts/other.md", err)
+
+    def test_the_branchs_own_messages_and_name_are_read(self):
+        self.git("commit", "-q", "-m", "Before the branch, on kestrel01")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-b", "fix-plover02")
+        self.git("commit", "-q", "--allow-empty", "-m", "Clean title", "-m", "for osprey03")
+        code, _, err = self.run_main("check")
+        self.assertEqual(code, 1)
+        self.assertIn("branch name:1: host", err)
+        self.assertRegex(err, r"commit [0-9a-f]{12} message:3: host")
+        self.assertEqual(err.count("message:"), 1)
+
+    def test_an_example_scans_nothing_and_says_so(self):
+        self.write("docs/guide.md", "kestrel01\n")
+        self.write(MARKER, "example: true\n")
+        code, out, _ = self.run_main("check")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing was scanned", out)
+        # A text to post was meant to be checked: saying yes here would be wrong.
+        code, _, err = self.run_main("check", "docs/guide.md")
+        self.assertEqual(code, 1)
+        self.assertIn("nothing was scanned", err)
+
+    def test_the_configuration_may_be_another_folder_and_keeps_what_was_accepted(self):
+        core = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, core)
+        subprocess.run(["git", "init", "-q", str(core)], check=True)
+        (core / "guide.md").write_text("kestrel01\n")
+
+        def check(*options):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = pc.main(["check", *options, "--root", str(core), "--config-dir", str(self.root)])
+            return code, err.getvalue()
+
+        self.assertEqual(check()[0], 1)
+        self.assertEqual(check("--accept")[0], 0)
+        self.assertNotIn("kestrel01", (self.root / pc.ACCEPTED).read_text())
+        self.assertFalse((core / pc.ACCEPTED).exists())
+        self.assertEqual(check()[0], 0)
+        (core / "guide.md").write_text("kestrel01\nplover02\n")
+        code, err = check()
+        self.assertEqual(code, 1)
+        self.assertIn("guide.md:2: host", err)
+        self.assertNotIn("guide.md:1:", err)
 
 
 # The operator of the invented lab, planted at run time like the secrets above.
@@ -360,9 +360,6 @@ class PlacesTests(LabTests):
     def setUp(self):
         super().setUp()
         self.write(pc.IDENTITY, "operator_identity:\n" + "".join(f"  - {v}\n" for v in OPERATOR))
-        self.write_sides({**{n: s for n, s in (line.split("\t") for line in
-                             (self.root / pc.SIDES).read_text().splitlines()[1:])},
-                          str(pc.IDENTITY): "private"})
         self.git_add()
 
     def commit(self, message, author=("Example Bot", "bot@example.com")):

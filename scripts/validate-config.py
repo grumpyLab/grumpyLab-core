@@ -7,13 +7,12 @@ import sys
 
 import yaml
 from secrets_manager_catalog import catalog_keys
-from checkout_paths import Tree, own_configuration, tree
+from checkout_paths import Tree, tree
 from proxmox_config import Config, ConfigError
 import agent_access_config
 import dns_server_config
 import identity_server_config
 import operators_config
-import publication_check
 import vm_size_classes
 
 VALID_EXPOSURE = {"private", "public", "hybrid", "both"}
@@ -158,10 +157,6 @@ def main() -> int:
     errors.extend(ldap_errors)
     for item in ldap_pending:
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
-    # Every file needs a side before it can be published; the scan itself is make publication-check.
-    # The sides belong to a checkout with a configuration of its own; a core alone has no sides.tsv.
-    if own_configuration(root.core):
-        errors.extend(publication_check.side_errors(root.core))
     for item in pending_agent_hosts(root):
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
 

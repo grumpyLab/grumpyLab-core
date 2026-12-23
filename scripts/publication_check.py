@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
-"""Publication check: every tracked file has a side, and no lab value enters a public one.
+"""Publication check: no value of an installation is in the public core.
 
 The rules are in docs/data-specification.md#publication.
 
-  publication_check.py check           sides, then the scan against the baseline (make publication-check)
-  publication_check.py list [PATH...]  every finding of the public files, or of PATH (make publication-list)
-  publication_check.py baseline        rewrite the baseline after a clean-up (make publication-baseline)
+  publication_check.py check [PATH...]   every file of the core, and the branch's own commit messages;
+                                         or only PATH, such as the text of a pull request
+                                         (make publication-check, and part of make config-check)
+  publication_check.py list [PATH...]    the same files, with the values found (make publication-list)
   publication_check.py history [--repo PATH] [--range REV]   commit data and ref names of a checkout
   publication_check.py github --repo OWNER/NAME              its tickets, pull requests and comments (gh)
 
-Sides (SIDES, one line per tracked file): `core`, `config-public` and `split` files
-are public-side and scanned; `private` files are not. A tracked file without a line,
-or a line without a tracked file, fails the check.
+Every file of the core is public: tracked, or new and not ignored. Only the paths that
+belong to a configuration (checkout_paths.py) are left out, for a checkout that holds one.
 
-The lab values are built at run time from the private configuration under
+The installation's values are built at run time from its configuration under
 --config-dir (default: this checkout), from the files in SOURCES, and never stored.
-The scan reads the contents and the names of public-side files. BASELINE holds
-today's number of findings per file: the check fails when a number differs, so a
-number can only fall, and the change that cleans a file lowers it.
+The scan reads the contents and the names of the files. An example configuration has
+nothing to hide, so with one the check says that it scanned nothing.
+
+check names the place and the kind of a finding, never the value, so that its output can
+go into a log or a private ticket. list shows the values: its output stays on the machine.
 
 history and github read what a public repository shows besides its files:
 authors and committers, messages, branch and tag names, and on GitHub the
 titles, texts, comments and logins of tickets and pull requests. Besides the
 lab values they look for the operator's own names and addresses, from the
 `operator_identity` list in IDENTITY, so that neither this script nor its
-tests hold them. A finding that has been reviewed goes into ACCEPTED with
---accept (its place, kind and a hash of the value) and is not reported again.
+tests hold them. A finding that has been reviewed goes into ACCEPTED in the
+configuration with --accept (its place, kind and a hash of the value) and is not
+reported again.
 
 Secret values (keys, password hashes) are never printed. Standard library and PyYAML.
 """
@@ -46,16 +49,12 @@ from typing import Callable, Iterable, Iterator
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import checkout_paths  # noqa: E402
 import dns_server_config  # noqa: E402  (the service names the core derives)
 
 ROOT = Path(__file__).resolve().parents[1]
-SIDES = Path("metadata/publication/sides.tsv")
-BASELINE = Path("metadata/publication/scan-baseline.tsv")
-ACCEPTED = Path("metadata/publication/accepted.tsv")
+ACCEPTED = Path("metadata/publication/accepted.tsv")  # in the configuration
 IDENTITY = Path("metadata/config/private/publication.yaml")  # operator_identity: [name, address, login, ...]
-PUBLIC_SIDES = ("core", "config-public", "split")
-ALL_SIDES = (*PUBLIC_SIDES, "private")
-HELP = "docs/data-specification.md#publication"
 
 # Where the lab values come from, relative to the configuration directory. Every
 # entry must match at least one file: a scan without its list proves nothing.
@@ -81,7 +80,7 @@ COMMON_WORDS = frozenset("""
     production foundation storage backup backups monitor monitoring
     root admin administrator agent debian ubuntu rocky fedora nobody daemon sudo adm
     users user operator automation ansible terraform cloud-user platform
-    whoami openssh postgresql ingress argocd hostmaster apt-cache
+    whoami openssh postgresql ingress argocd hostmaster apt-cache slapd
 """.split())
 # The core's own account model: role names that the
 # specifications document, not facts of one lab.
@@ -129,60 +128,22 @@ class CheckError(Exception):
     pass
 
 
-# --- sides ------------------------------------------------------------------
+# --- files ------------------------------------------------------------------
 
 
-def tracked_files(root: Path) -> list[str]:
+def tracked_files(root: Path, *options: str) -> list[str]:
     out = subprocess.run(
-        ["git", "-c", f"safe.directory={root}", "-C", str(root), "ls-files", "-z"],
+        ["git", "-c", f"safe.directory={root}", "-C", str(root), "ls-files", "-z", *options],
         check=True, capture_output=True,
     ).stdout
     return sorted(p for p in out.decode("utf-8", "surrogateescape").split("\0") if p)
 
 
-def read_sides(path: Path) -> tuple[dict[str, str], list[str]]:
-    """The sides list as {path: side}, and every malformed line as an error."""
-    sides: dict[str, str] = {}
-    errors: list[str] = []
-    previous = ""
-    for number, line in enumerate(path.read_text().splitlines(), 1):
-        if not line.strip() or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        where = f"{path.name}:{number}"
-        if len(parts) != 2 or not parts[0]:
-            errors.append(f"{where}: expected 'path<TAB>side', got {line!r}")
-            continue
-        name, side = parts
-        if side not in ALL_SIDES:
-            errors.append(f"{where}: {name}: unknown side {side!r}; use one of {', '.join(ALL_SIDES)}")
-        if name in sides:
-            errors.append(f"{where}: {name} is listed twice")
-        elif name < previous:
-            errors.append(f"{where}: {name} is out of order; keep the list sorted by path")
-        sides[name] = side
-        previous = max(previous, name)
-    return sides, errors
-
-
-def side_errors(root: Path, sides_path: Path | None = None) -> list[str]:
-    """Every problem with the sides list: format, files without a side, sides without a file."""
-    sides_path = sides_path or root / SIDES
-    if not sides_path.is_file():
-        return [f"{SIDES}: missing; every tracked file needs a side ({HELP})"]
-    sides, errors = read_sides(sides_path)
-    tracked = tracked_files(root)
-    tracked_set = set(tracked)
-    for name in tracked:
-        if name not in sides:
-            errors.append(
-                f"{name}: no side. Add a line '{name}<TAB>SIDE' to {SIDES}, with SIDE one of "
-                f"{', '.join(ALL_SIDES)}. In doubt, private ({HELP})."
-            )
-    for name in sides:
-        if name not in tracked_set:
-            errors.append(f"{name}: listed in {SIDES} but not tracked. Remove its line, or rename it with the file.")
-    return errors
+def public_files(root: Path) -> list[str]:
+    """The core's files: tracked ones, and new ones that Git doesn't ignore."""
+    names = tracked_files(root, "--cached", "--others", "--exclude-standard")
+    return sorted({name for name in names if checkout_paths.side(name) == "core"
+                   and ((root / name).exists() or (root / name).is_symlink())})
 
 
 # --- lab values -------------------------------------------------------------
@@ -410,10 +371,13 @@ class Finding:
     kind: str
     value: str
 
+    @property
+    def where(self) -> str:
+        return f"{self.path}:{self.line}" if self.line else f"{self.path} (file name)"
+
     def __str__(self) -> str:
         shown = "(not shown)" if self.kind in REDACTED else self.value
-        where = f"{self.path}:{self.line}" if self.line else f"{self.path} (file name)"
-        return f"{where}: {self.kind} {shown}"
+        return f"{self.where}: {self.kind} {shown}"
 
 
 def scan_text(path: str, line_no: int, text: str, values: LabValues) -> Iterator[Finding]:
@@ -482,7 +446,8 @@ def _lines(place: str, text: str) -> Iterator[tuple[str, int, str]]:
 def commit_data(repo: Path, revisions: list[str]) -> Iterator[tuple[str, int, str]]:
     """Authors, committers and messages of the commits, then every branch and tag name."""
     def git(*args: str) -> str:
-        run = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        run = subprocess.run(["git", "-c", f"safe.directory={repo}", "-C", str(repo), *args],
+                             capture_output=True, text=True)
         if run.returncode != 0:
             raise CheckError(f"git {args[0]} in {repo}: {run.stderr.strip() or run.returncode}")
         return run.stdout
@@ -539,65 +504,6 @@ def scan(root: Path, names: Iterable[str], values: LabValues) -> list[Finding]:
     return findings
 
 
-def count(findings: Iterable[Finding]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for finding in findings:
-        counts[finding.path] = counts.get(finding.path, 0) + 1
-    return counts
-
-
-# --- baseline -----------------------------------------------------------------
-
-
-def read_baseline(path: Path) -> tuple[dict[str, int], list[str]]:
-    counts: dict[str, int] = {}
-    errors: list[str] = []
-    if not path.is_file():
-        return counts, [f"{BASELINE}: missing; add an empty file to Git, then run make publication-baseline"]
-    for number, line in enumerate(path.read_text().splitlines(), 1):
-        if not line.strip() or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) != 2 or not parts[1].isdigit() or int(parts[1]) < 1:
-            errors.append(f"{path.name}:{number}: expected 'path<TAB>count' with a count above 0, got {line!r}")
-            continue
-        counts[parts[0]] = int(parts[1])
-    return counts, errors
-
-
-BASELINE_HEADER = f"""\
-# Lab-value findings per public-side file, counts only ({HELP}).
-# The check fails when a number differs. Lower a number in the change that cleans the
-# file (make publication-baseline). A higher number is an exception the operator accepts.
-"""
-
-
-def write_baseline(path: Path, counts: dict[str, int]) -> None:
-    lines = [f"{name}\t{n}" for name, n in sorted(counts.items()) if n]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(BASELINE_HEADER + "".join(f"{line}\n" for line in lines))
-
-
-def compare(current: dict[str, int], baseline: dict[str, int]) -> tuple[list[str], list[str]]:
-    """(rises, falls): files above their baseline, and files below it."""
-    rises, falls = [], []
-    for name in sorted(set(current) | set(baseline)):
-        now, before = current.get(name, 0), baseline.get(name, 0)
-        if now > before:
-            rises.append(f"{name}: {now} lab-value findings, baseline {before}")
-        elif now < before:
-            falls.append(f"{name}: {now} lab-value findings, baseline {before}")
-    return rises, falls
-
-
-# --- commands -----------------------------------------------------------------
-
-
-def public_files(root: Path) -> list[str]:
-    sides, _ = read_sides(root / SIDES)
-    return [name for name, side in sides.items() if side in PUBLIC_SIDES and (root / name).exists()]
-
-
 # --- the test data against the real configuration ------------------------------------
 
 # tests/config is invented (grumpyLab-core#10). Names and addresses are caught by the
@@ -652,57 +558,55 @@ def test_data_errors(root: Path, config: Path) -> list[str]:
     return errors
 
 
-def cmd_check(root: Path, config: Path) -> int:
-    errors = side_errors(root)
-    if errors:
-        report("Publication check: sides", errors)
-        return 1
-    errors = test_data_errors(root, config)
-    if errors:
-        report("Publication check: the test data shares values with the real configuration", errors + [
+def branch_texts(root: Path) -> Iterator[tuple[str, int, str]]:
+    """The branch's name and the messages of its own commits; nothing without an origin/main.
+
+    Their authors are left out: the identity check looks at those.
+    """
+    def git(*args: str) -> str:
+        run = subprocess.run(["git", "-c", f"safe.directory={root}", "-C", str(root), *args],
+                             capture_output=True, text=True)
+        return run.stdout.strip() if run.returncode == 0 else ""
+
+    if not git("rev-parse", "--verify", "--quiet", "origin/main"):
+        return
+    yield "branch name", 1, git("branch", "--show-current")
+    for sha in git("rev-list", "origin/main..HEAD").split():
+        yield from _lines(f"commit {sha[:12]} message", git("log", "-1", "--format=%B", sha))
+
+
+def cmd_check(root: Path, config: Path, paths: list[str], accept: bool) -> int:
+    if checkout_paths.example(config):
+        if paths:
+            raise CheckError("nothing was scanned: the configuration is an example. "
+                             f"Name the installation's in {checkout_paths.CONFIG_VARIABLE}")
+        print("publication-check: nothing was scanned, the configuration is an example. "
+              f"Run make publication-check with {checkout_paths.CONFIG_VARIABLE} before a push.")
+        return 0
+    shared = [] if paths else test_data_errors(root, config)
+    if shared:
+        report("Publication check: the test data shares values with the real configuration", shared + [
             "Write the test data's values by hand (tests/config). A generic value both may hold goes into"
             " SHARED_ACCEPTED in scripts/publication_check.py, with its reason.",
         ])
-        return 1
+    missing = [name for name in paths if not (root / name).is_file()]
+    if missing:
+        raise CheckError(f"not a file: {', '.join(missing)}")
     values = build_values(config)
-    current = count(scan(root, public_files(root), values))
-    baseline, errors = read_baseline(root / BASELINE)
-    if errors:
-        report("Publication check: baseline", errors)
-        return 1
-    rises, falls = compare(current, baseline)
-    if rises:
-        report("Publication check: new lab values in public-side files", rises + [
-            "See them with: make publication-list PUBLICATION_ARGS='<path>'. Replace them with"
-            " invented values or move them to a private file. In doubt, private.",
+    names = paths or public_files(root)
+    findings = scan(root, names, values)
+    if not paths:
+        findings += [f for place, number, text in branch_texts(root) for f in scan_text(place, number, text, values)]
+    new = unaccepted(config, findings, accept)
+    if new:
+        report("Publication check: an installation's values in what is public", [
+            *(f"{f.where}: {f.kind}" for f in new),
+            "See the values with make publication-list PUBLICATION_ARGS='<path>', on your machine only. Replace"
+            " them with the example lab's (docs/example-lab.yaml), or move them to the configuration.",
         ])
-    if falls:
-        report("Publication check: the baseline is out of date", falls + [
-            "Good: lower it in this change with make publication-baseline.",
-        ])
-    if rises or falls:
+    if new or shared:
         return 1
-    errors = core_link_errors(root)
-    if errors:
-        report("Publication check: core files link to files the public core won't have", errors + [
-            "Name a configuration file as a path without a link, or link the data specification's layout"
-            " list; drop a link to a private record and keep the reason in a few words.",
-        ])
-        return 1
-    errors = core_reference_errors(root)
-    if errors:
-        report("Publication check: core files name files the public core won't have", errors + [
-            "Say what to do or name a setting, and keep a comment's reason in a few words without the"
-            " private file; a configuration's own paths (metadata/config, hosts, ...) stay allowed.",
-        ])
-        return 1
-    sides, _ = read_sides(root / SIDES)
-    per_side = {side: sum(1 for s in sides.values() if s == side) for side in ALL_SIDES}
-    print(
-        "Publication check passed: "
-        + ", ".join(f"{n} {side}" for side, n in per_side.items())
-        + f"; {sum(current.values())} known lab-value findings in {len(current)} public-side files."
-    )
+    print(f"Publication check passed: {len(names)} files, no new findings ({len(findings) - len(new)} accepted).")
     return 0
 
 
@@ -712,26 +616,6 @@ def cmd_list(root: Path, config: Path, paths: list[str]) -> int:
     for finding in sorted(scan(root, names, values), key=lambda f: (f.path, f.line, f.kind)):
         print(finding)
     print("values: " + ", ".join(f"{n} {kind}" for kind, n in sorted(values.counts().items())), file=sys.stderr)
-    return 0
-
-
-def cmd_baseline(root: Path, config: Path) -> int:
-    errors = side_errors(root)
-    if errors:
-        report("Publication check: sides", errors)
-        return 1
-    current = count(scan(root, public_files(root), build_values(config)))
-    baseline, _ = read_baseline(root / BASELINE)
-    if baseline:
-        rises, _ = compare(current, baseline)
-        if rises:
-            report("Not written: a number would rise", rises + [
-                "Remove the new findings. An exception the operator accepts is a hand edit of "
-                f"{BASELINE}, seen in the pull request.",
-            ])
-            return 1
-    write_baseline(root / BASELINE, current)
-    print(f"Wrote {BASELINE}: {sum(current.values())} findings in {len(current)} files.")
     return 0
 
 
@@ -751,22 +635,29 @@ def read_accepted(path: Path) -> set[str]:
 
 
 ACCEPTED_HEADER = """\
-# Findings of publication_check.py history and github that were reviewed and accepted:
+# Findings of the core's publication_check.py that were reviewed and accepted:
 # place, kind, and the first 16 hex digits of the SHA-256 of the value in lower case.
 # Written with --accept; each line is seen in the pull request that adds it.
 """
 
 
-def cmd_places(root: Path, config: Path, texts: Iterable[tuple[str, int, str]], accept: bool) -> int:
+def unaccepted(config: Path, findings: list[Finding], accept: bool) -> list[Finding]:
+    """The findings that the configuration's list doesn't accept; with accept, it takes them all."""
+    accepted = read_accepted(config / ACCEPTED)
+    new = [f for f in findings if accepted_key(f) not in accepted]
+    if not accept:
+        return new
+    path = config / ACCEPTED
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(ACCEPTED_HEADER + "".join(f"{key}\n" for key in sorted(accepted | {accepted_key(f) for f in new})))
+    print(f"Accepted {len(new)} findings in the configuration's {ACCEPTED}.")
+    return []
+
+
+def cmd_places(config: Path, texts: Iterable[tuple[str, int, str]], accept: bool) -> int:
     values = build_values(config)
     findings = [f for place, number, text in texts for f in scan_text(place, number, text, values)]
-    accepted = read_accepted(root / ACCEPTED)
-    new = [f for f in findings if accepted_key(f) not in accepted]
-    if accept:
-        keys = sorted(accepted | {accepted_key(f) for f in new})
-        (root / ACCEPTED).write_text(ACCEPTED_HEADER + "".join(f"{key}\n" for key in keys))
-        print(f"Accepted {len(new)} findings in {ACCEPTED}.")
-        return 0
+    new = unaccepted(config, findings, accept)
     for finding in new:
         print(finding)
     if new:
@@ -788,30 +679,28 @@ def report(title: str, lines: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=("check", "list", "baseline", "history", "github"))
-    parser.add_argument("paths", nargs="*", help="list only: files to scan, whatever their side")
+    parser.add_argument("command", choices=("check", "list", "history", "github"))
+    parser.add_argument("paths", nargs="*", help="check, list: only these files")
     parser.add_argument("--root", type=Path, default=ROOT, help="the checkout (default: this one)")
     parser.add_argument("--config-dir", type=Path, help="the private configuration (default: --root)")
     parser.add_argument("--repo", help="history: the checkout to read (default: --root); github: OWNER/NAME")
     parser.add_argument("--range", action="append", default=[], metavar="REV",
                         help="history: revisions for git log (default: --all)")
-    parser.add_argument("--accept", action="store_true", help="history, github: accept every finding")
+    parser.add_argument("--accept", action="store_true", help="check, history, github: accept every finding")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     config = (args.config_dir or root).resolve()
     try:
         if args.command == "history":
             repo = Path(args.repo).resolve() if args.repo else root
-            return cmd_places(root, config, commit_data(repo, args.range), args.accept)
+            return cmd_places(config, commit_data(repo, args.range), args.accept)
         if args.command == "github":
             if not args.repo or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
                 raise CheckError("github needs --repo OWNER/NAME")
-            return cmd_places(root, config, github_items(args.repo), args.accept)
+            return cmd_places(config, github_items(args.repo), args.accept)
         if args.command == "check":
-            return cmd_check(root, config)
-        if args.command == "list":
-            return cmd_list(root, config, args.paths)
-        return cmd_baseline(root, config)
+            return cmd_check(root, config, args.paths, args.accept)
+        return cmd_list(root, config, args.paths)
     except CheckError as exc:
         print(f"Publication check: {exc}", file=sys.stderr)
         return 1
@@ -819,8 +708,8 @@ def main(argv: list[str] | None = None) -> int:
 
 # Links from the core's Markdown (core#9). A relative link in a file of side core
 # must lead to a file the public core will have: side core. The root README.md is
-# the one exception: the core gets its own. A core alone has no sides list (it is
-# private); there every tracked file is core, so dead links are still found.
+# the one exception. Without `sides`, every tracked file is core, so dead links are
+# still found.
 MARKDOWN_LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 LINK_EXCEPTIONS = frozenset({"README.md"})
 
@@ -830,10 +719,7 @@ def core_link_errors(root: Path, sides: dict[str, str] | None = None) -> list[st
     import posixpath
 
     if sides is None:
-        if (root / SIDES).is_file():
-            sides, _ = read_sides(root / SIDES)
-        else:
-            sides = {name: "core" for name in tracked_files(root)}
+        sides = {name: "core" for name in tracked_files(root)}
     in_core = {name for name, side in sides.items() if side == "core"}
     errors = []
     for name in sorted(n for n, side in sides.items() if side == "core" and n.endswith(".md")):
@@ -868,10 +754,7 @@ DOCS_NAME = re.compile(r"(?<![\w./-])(?:\.\./|\./)*(docs/[\w./-]*\w)")
 def core_reference_errors(root: Path, sides: dict[str, str] | None = None) -> list[str]:
     """`file:line: name (side)` for each mention in a core file of the tracker or a non-core file under docs/."""
     if sides is None:
-        if (root / SIDES).is_file():
-            sides, _ = read_sides(root / SIDES)
-        else:
-            sides = {name: "core" for name in tracked_files(root)}
+        sides = {name: "core" for name in tracked_files(root)}
     tracker = re.compile(rf"(?<![\w-]){re.escape(TRACKER)}")
     errors = []
     for name in sorted(n for n, side in sides.items() if side == "core"):

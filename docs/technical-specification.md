@@ -40,7 +40,7 @@ The core holds the code and the rules; a configuration holds one installation's 
 - **Terraform roots and modules.** The roots, their lock files and their state are in the configuration and **MUST NOT** move; the modules are in the core, and the roots find them through `TF_VAR_core_dir` ([below](#terraform-roots-and-modules)).
 - **The core commit.** A configuration names the core commit it uses in `core.ref`; the core names no configuration. Targets that change a live system **MUST** refuse a core at another commit.
 - **Examples refuse live systems.** `grumpylab-config.yaml` marks a configuration `example: true` or `false`. Every target that reaches a live system **MUST** refuse `example: true`.
-- **Two checks.** `make check` **MUST** validate the core with its own small test data in `tests/config` and ignore `GRUMPYLAB_CONFIG_DIR`, so that no installation's data reaches a public log. `make config-check` validates a configuration: its layout against `configuration-layout.tsv`, its facts, and the tests that check an installation's own values. A configuration's CI checks out the core at `core.ref` and runs `make config-check`.
+- **Two checks.** `make check` **MUST** validate the core with its own small test data in `tests/config` and ignore `GRUMPYLAB_CONFIG_DIR`, so that no installation's data reaches a public log. `make config-check` validates a configuration: its layout against `configuration-layout.tsv`, that none of its values are in the core it runs on, its facts, and the tests that check an installation's own values. A configuration's CI checks out the core at `core.ref` and runs `make config-check`.
 - **Tests are core code; their values come from the configuration they are given.** A test **MUST NOT** hold an installation's value in its own text: it reads the value from the configuration (`tests/configuration.py`). `tests/config` holds invented data for every file a test reads. A test that checks an installation's own values is marked `real_configuration`: `make config-check` runs exactly those on the configuration it checks and fails if one skips, and they skip only where the configuration given is test data or an example. A value an installation expects that no configuration file states yet gets a file of its own, optional in `configuration-layout.tsv`, never a private test.
 - **Order of changes.** A change that needs both sides goes to the core first, then to the configurations.
 
@@ -653,7 +653,7 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 ### Execution environment
 
 - Agents **MUST** run Terraform, Ansible, OctoDNS, and secret tooling from the bootstrap toolbox image, either inside the container (Dev Containers) or from the host through `scripts/toolbox` / `make tb CMD='...'`. DNS reads with `dig` run there too: the agent hosts don't have it.
-- `make check` is the core's validation gate, on its own test data: unit tests, Terraform format and validation without a backend, Ansible syntax-check, `ansible-lint`, `yamllint`, a gitleaks history scan, and the [publication check](data-specification.md#publication-check). CI runs the same target in the toolbox image ([`.github/workflows/validate.yml`](../.github/workflows/validate.yml)). `make config-check` validates a configuration ([above](#the-core-and-a-configuration)).
+- `make check` is the core's validation gate, on its own test data: unit tests, Terraform format and validation without a backend, Ansible syntax-check, `ansible-lint`, `yamllint`, and a gitleaks history scan. With its test data it can't look for an installation's values: the [publication check](data-specification.md#publication-check) runs on its own for that. CI runs the same target in the toolbox image ([`.github/workflows/validate.yml`](../.github/workflows/validate.yml)). `make config-check` validates a configuration ([above](#the-core-and-a-configuration)).
 - `make check-fast` is not a gate. It gives an agent a quick answer while it works ([validation gates](#validation-gates)).
 - The hosted Copilot coding agent ([`.github/workflows/copilot-setup-steps.yml`](../.github/workflows/copilot-setup-steps.yml)) cannot reach the private network and is limited to Tier 0.
 
@@ -671,7 +671,7 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 | `test` | every module in `tests/`, four in parallel (`scripts/run-tests.py`) | 250 s |
 | `ansible-lint` | playbooks and roles | 58 s |
 | `ansible-syntax` | every playbook in one Ansible start | 7 s |
-| `publication-check` | every file's side, and lab values in published files | 7 s |
+| `publication-check` | nothing with the test data, and it says so; an installation's values in the core when run [with its configuration](./data-specification.md#publication-check) | 7 s with one |
 | `yaml-lint` | every YAML file | 3 s |
 | `tf-check` | Terraform format, and validation without a backend | 3 s |
 | `secret-scan` | gitleaks over the whole history | 2 s |
