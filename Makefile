@@ -911,12 +911,15 @@ bootstrap-env-init: bootstrap-preflight
 	@echo "See secrets/README.md for Secrets Manager setup and retrieval."
 
 # Build and start as two steps: podman-compose's `up --build` exits 0 when the
-# build fails. A failed build stops here, and so does a container that is not running.
+# build fails. A failed build stops here, and so does a container that is not running:
+# `up` exits 0 for that one too.
+toolbox_runs = [[ "$$(podman inspect --format '{{.State.Running}}' $(TOOLBOX_CONTAINER) 2>/dev/null)" == true ]] || \
+	{ echo "The toolbox container $(TOOLBOX_CONTAINER) is not running; see the output above." >&2; exit 1; }
+
 bootstrap-compose-up: bootstrap-machine-up bootstrap-env-init
 	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose build
 	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose up -d
-	@[[ "$$(podman inspect --format '{{.State.Running}}' $(TOOLBOX_CONTAINER) 2>/dev/null)" == true ]] || \
-		{ echo "The toolbox container $(TOOLBOX_CONTAINER) is not running; see the output above." >&2; exit 1; }
+	@$(toolbox_runs)
 	@echo "Toolbox started. Verify with: cd $(BOOTSTRAP_COMPOSE_DIR) && podman compose ps"
 
 bootstrap-quickstart: bootstrap-compose-up
@@ -924,6 +927,7 @@ bootstrap-quickstart: bootstrap-compose-up
 
 bootstrap-recreate: bootstrap-machine-up bootstrap-env-init
 	@cd "$(BOOTSTRAP_COMPOSE_DIR)" && podman compose build && podman compose up -d --force-recreate
+	@$(toolbox_runs)
 	@echo "Toolbox rebuilt and recreated."
 
 tb:
