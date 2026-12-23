@@ -135,16 +135,54 @@ class ChangeTests(unittest.TestCase):
         HOOK.change(prompts, event("PostToolUseFailure", **bash("make x")), 1001)
         self.assertEqual(prompts["sessions"], {})
 
-    def test_the_end_of_a_turn_takes_off_a_refused_prompt(self):
-        for end in ("Stop", "UserPromptSubmit", "SessionEnd"):
-            with self.subTest(end=end):
-                prompts = {}
-                HOOK.change(prompts, event("PermissionRequest", **bash("make x")), 1000)
-                HOOK.change(prompts, event("PermissionRequest", tool_name="Write",
-                                           tool_input={"file_path": "/a"}, agent_id="sub1"), 1000)
-                self.assertEqual(len(prompts["sessions"][SESSION]), 2)
-                self.assertTrue(HOOK.change(prompts, event(end), 1001))
+    def waiting(self, *agents):
+        """Prompts for the same command, one of each agent ("" is the main one)."""
+        prompts = {}
+        for agent in agents:
+            HOOK.change(prompts, event("PermissionRequest", **bash("make x"), **({"agent_id": agent} if agent else {})), 1000)
+        self.assertEqual(len(prompts["sessions"][SESSION]), len(agents))
+        return prompts
+
+    def left(self, prompts):
+        return [entry["id"].split("-")[0] for entry in prompts["sessions"].get(SESSION, [])]
+
+    def test_a_refused_call_is_taken_off(self):
+        """The orders of events that the real program gave (grumpyLab-core#318)."""
+        for how, name, fields in (
+            ("automatically: the agent works on", "PostToolBatch", {"tool_calls": [bash("make x")]}),
+            ("by a person, No or Esc", "Interrupt", {"source": "user", "reason": "permission_denied"}),
+            ("the turn ends", "Stop", {}),
+            ("a new message", "UserPromptSubmit", {}),
+            ("the session ends", "SessionEnd", {}),
+        ):
+            with self.subTest(how=how):
+                prompts = self.waiting("")
+                self.assertTrue(HOOK.change(prompts, event(name, **fields), 1001))
                 self.assertEqual(prompts["sessions"], {})
+
+    def test_an_open_prompt_stays_while_another_agent_works(self):
+        """A background subagent waits on its prompt; the main agent goes on and ends its turn."""
+        subagent = HOOK.owner("sub1")
+        running = {"background_tasks": [{"id": "sub1", "type": "subagent", "status": "running"}]}
+        for name, fields in (("PostToolBatch", {}), ("PostToolUse", bash("make x")), ("Interrupt", {}), ("Stop", running),
+                             ("Stop", {}), ("UserPromptSubmit", {})):
+            with self.subTest(event=name, fields=fields):
+                prompts = self.waiting("", "sub1")
+                HOOK.change(prompts, event(name, **fields), 1001)
+                self.assertEqual(self.left(prompts), [subagent])
+        prompts = self.waiting("", "sub1", "sub2")
+        HOOK.change(prompts, event("PostToolBatch", agent_id="sub1"), 1001)
+        self.assertEqual(self.left(prompts), ["main", HOOK.owner("sub2")])
+
+    def test_a_stopped_subagents_prompt_goes_when_nothing_runs_any_more(self):
+        for name, fields in (("Stop", {"background_tasks": []}), ("SessionEnd", {})):
+            with self.subTest(event=name):
+                prompts = self.waiting("", "sub1")
+                HOOK.change(prompts, event(name, **fields), 1001)
+                self.assertEqual(prompts["sessions"], {})
+
+    def test_the_agents_id_is_not_written(self):
+        self.assertNotIn("sub1", json.dumps(self.waiting("sub1")))
 
     def test_sessions_are_kept_apart(self):
         prompts = {}

@@ -20,7 +20,8 @@ ROLE = ROOT / "orchestration/ansible/roles/agent_host"
 CONFIG = configuration.path("metadata/config/private/agent-hosts.yaml")
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample operator"
 # Where scripts/pending-prompt runs, besides UserPromptSubmit (grumpyLab-core#184).
-PROMPT_EVENTS = {"PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"}
+PROMPT_EVENTS = {"PermissionRequest", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Interrupt", "Stop",
+                 "SessionEnd"}
 
 
 
@@ -154,9 +155,11 @@ class PlaybookTests(unittest.TestCase):
                 self.assertEqual(len(hooks["PreToolUse"]), 1)
                 self.assertEqual(len(hooks["PreToolUse"][0]["hooks"]), 1)
                 self.assertIn("agent-guard", hooks["PreToolUse"][0]["hooks"][0]["command"])
-                # No onFailure: a hook that fails must not stop a prompt.
-                hook = {"type": "command", "command": f"/usr/bin/python3 -I {directory}/session-title", "timeout": 5}
-                prompt = {"type": "command", "command": f"/usr/bin/python3 -I {directory}/pending-prompt", "timeout": 5}
+                self.assertNotIn("||", hooks["PreToolUse"][0]["hooks"][0]["command"])  # a missing guard refuses
+                # No onFailure, and "|| true": python3 ends with 2 when the script is missing,
+                # which would block each message, and stop the agent after each batch of calls.
+                hook = {"type": "command", "command": f"/usr/bin/python3 -I {directory}/session-title || true", "timeout": 5}
+                prompt = {**hook, "command": f"/usr/bin/python3 -I {directory}/pending-prompt || true"}
                 self.assertEqual(hooks["SessionStart"], [{"matcher": "startup|resume|fork", "hooks": [hook]}])
                 self.assertEqual(hooks["UserPromptSubmit"], [{"hooks": [hook, prompt] if with_prompt else [hook]}])
                 for event in PROMPT_EVENTS & events:
