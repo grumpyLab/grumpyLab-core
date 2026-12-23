@@ -51,7 +51,7 @@ def playbook(name: str, node: str | None, variables: Path, known_hosts: Path) ->
     """An ansible-playbook command against one node, with its host key checked strictly."""
     command = ["ansible-playbook", "-i", INVENTORY, f"{PLAYBOOKS}/{name}", "-e", f"@{variables}"]
     if node:
-        command += ["--limit", node,
+        command += ["--limit", node, "-e", f"@{PLAYBOOKS}/vars/own-connections.yml",
                     "--ssh-common-args", f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={known_hosts} "
                                          "-o GlobalKnownHostsFile=/dev/null"]
         key = os.environ.get("ANSIBLE_PRIVATE_KEY_FILE", "")
@@ -62,7 +62,10 @@ def playbook(name: str, node: str | None, variables: Path, known_hosts: Path) ->
 
 def run(command: list[str]) -> int:
     print("+ " + " ".join(command), flush=True)
-    return subprocess.run(command, cwd=ROOT, stdin=subprocess.DEVNULL, check=False).returncode
+    # ansible.cfg turns the check off, and Ansible then puts its own StrictHostKeyChecking=no
+    # ahead of the options above, where ssh takes the first one.
+    env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True"}
+    return subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, check=False).returncode
 
 
 def confirm(node: str) -> bool:

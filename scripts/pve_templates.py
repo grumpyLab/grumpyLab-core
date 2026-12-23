@@ -30,6 +30,7 @@ from pve_guest import read_host_key
 BUILDER_VERSION = "1"
 VENDOR_SNIPPET = "grumpylab-template-vendor.yaml"
 PROVISION_PLAYBOOK = ROOT / "orchestration/ansible/playbooks/build-cloud-template.yml"
+OWN_CONNECTIONS = ROOT / "orchestration/ansible/playbooks/vars/own-connections.yml"
 TEST_PLAYBOOK = ROOT / "orchestration/ansible/playbooks/test-cloud-template.yml"
 # Read through the guest agent when a build or test fails, before the VM is
 # destroyed: (path, trailing lines to show, regex a line must match or None).
@@ -221,7 +222,8 @@ class AnsibleProvisioner:
         env.setdefault("ANSIBLE_CONFIG", str(ROOT / "orchestration/ansible/ansible.cfg"))
         env["ANSIBLE_HOST_KEY_CHECKING"] = "True"
         for playbook in playbooks:
-            self.runner(["ansible-playbook", "-i", str(inventory), "-e", f"@{vars_file}", str(playbook)],
+            self.runner(["ansible-playbook", "-i", str(inventory), "-e", f"@{vars_file}", "-e", f"@{OWN_CONNECTIONS}",
+                         str(playbook)],
                         check=True, env=env)
 
 

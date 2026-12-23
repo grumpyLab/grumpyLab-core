@@ -260,6 +260,12 @@ Ansible configures a host in layers. They are not the platform layers L0-L9 of t
 
 A difference between hosts **MUST** be a setting or a condition, never a copied role list (the tests find a base role outside the base playbook; other copies are unchecked). Checks that can refuse a host come before the first role that changes it (unchecked: the order in each playbook).
 
+<a id="ssh-host-keys-in-ansible-runs"></a>
+#### SSH host keys in Ansible runs
+
+- `ansible.cfg` doesn't check host keys, because new lab guests have none pinned. A run that logs in to a real host **MUST** check them strictly against the pinned file: through the Makefile's `PINNED_PLAYBOOK`, or in the connection that its playbook or script sets.
+- Such a run **MUST NOT** share an SSH connection with another run. A host's key is checked only when a connection is opened, and Ansible keeps one open for a minute for every run of the same login. So the run keeps its connections in a private folder of its own ([`vars/own-connections.yml`](../orchestration/ansible/playbooks/vars/own-connections.yml)), or uses `-o ControlPath=none`, which opens one for every task. `tests/test_makefile_host_keys.py` looks for both rules.
+
 #### Base configuration
 
 Every Linux host in the configuration's inventory (`metadata/inventory/private/hosts.yml`) **MUST** have the base: it belongs to the group `managed_linux`, and [`converge-base.yml`](../orchestration/ansible/playbooks/converge-base.yml) applies the base to it, alone (`make base-converge`) or as part of every platform and service converge. Anything added to it needs the operator's approval.

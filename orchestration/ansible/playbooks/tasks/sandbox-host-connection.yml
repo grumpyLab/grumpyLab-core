@@ -37,6 +37,7 @@
         ansible_user: "{{ sandbox_login }}"
         ansible_ssh_private_key_file: "{{ agent_access_rw_key_file }}"
         ansible_host_key_checking: true
+        ansible_control_path_dir: "{{ lookup('grumpylab_run_folder') }}"  # vars/own-connections.yml
         ansible_ssh_common_args: >-
           -o IdentitiesOnly=yes
           -o StrictHostKeyChecking=yes
