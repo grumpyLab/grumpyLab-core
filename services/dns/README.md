@@ -19,6 +19,24 @@ The DNS of the public and private scopes is kept as octoDNS YAML. It is the sour
 - A record's Cloudflare options, such as `proxied`, go under `octodns: cloudflare:`, the key octodns-cloudflare reads, not under the provider's name in `config.yaml`. Options under any other key are silently ignored; `make check` fails on them ([test](../../tests/test_dns_provider_options.py))
 - Private target: local YAML output by default, or the live primary by RFC2136 (`octodns_bind.Rfc2136Provider`, in the toolbox), whose key `INTERNAL_DNS_KEY_SECRET` `scripts/octodns` reads from that primary for each run
 
+## Protect a zone from deletions
+
+A provider's zone can hold records that octoDNS doesn't manage, such as an address kept up by a dynamic-DNS updater. A record left out of the zone file, or renamed, shows up in a plan as a Delete, and an apply removes it. The core's `NoDeletes` processor ([`processors/grumpylab_octodns.py`](processors/grumpylab_octodns.py)) fails any plan that has a Delete and names each record. `scripts/octodns` puts the folder on `PYTHONPATH`. A configuration turns it on per zone in `services/dns/config.yaml`:
+
+```yaml
+processors:
+  no-deletes:
+    class: grumpylab_octodns.NoDeletes
+zones:
+  example.net.:
+    sources: [zones]
+    targets: [cloudflare]
+    processors: [no-deletes]
+```
+
+- A record that another tool keeps goes in the zone file marked `octodns: ignored: true`. It is never left out: octoDNS skips an ignored record in both directions, so it is neither changed nor deleted.
+- To remove a record on purpose, take the processor off the zone in the same change, and put it back in the next one.
+
 ## Commands
 
 The workspace Python virtual environment is managed through the vendored `Makefile.venv` include.
