@@ -172,13 +172,18 @@
       register: agent_host_title_answer
       changed_when: false
 
-    - name: Assert that the title starts with the host's name
+    # The agent's name where the role writes a Git identity (tasks/credentials.yml),
+    # otherwise the prompt's words.
+    - name: Assert that the title is the host's name and the agent's, or the prompt's words
       ansible.builtin.assert:
         that:
-          - (_answers[0] | from_json).hookSpecificOutput.sessionTitle == ansible_facts.hostname ~ ' · Draft the tickets'
+          - (_answers[0] | from_json).hookSpecificOutput.sessionTitle == ansible_facts.hostname ~ ' · ' ~ _name
           - _answers[1] == ''
-        fail_msg: "{{ _answers }}"
+        fail_msg: "{{ _answers }}; expected the name {{ _name }}"
       vars:
+        _name: >-
+          {{ agent_host_git_identities[inventory_hostname].name if agent_host_github_org | default('') | length > 0
+             else 'Draft the tickets' }}
         _answers: "{{ agent_host_title_answer.results | map(attribute='stdout') | list }}"
 
     # It decides nothing: on any input it says nothing and exits 0. The event is
