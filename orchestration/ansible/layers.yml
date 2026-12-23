@@ -53,6 +53,7 @@ outside:
     patch-sandbox-host.yml: Day-2 operations
     read-proxmox-packages.yml: Day-2 operations
     apply-proxmox-patches.yml: Day-2 operations
+    set-proxmox-backup-jobs.yml: Day-2 operations
     agent-rw-sudo.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox

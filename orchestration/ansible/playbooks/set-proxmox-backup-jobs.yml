@@ -1,0 +1,73 @@
+---
+# Gives each Proxmox node the backup jobs that the configuration lists for it
+# (metadata/config/private/proxmox/backup-jobs.yaml; docs/technical-specification.md#backup-jobs).
+#   make proxmox-backup-jobs PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1   (reads the node, shows what would change)
+#   make proxmox-backup-jobs PROXMOX_LIMIT=node01                   (Tier 3)
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME set-proxmox-backup-jobs.yml -e proxmox_backup_jobs_file=PATH'
+# It creates and changes jobs, and never removes one. scripts/pve-backup-jobs decides
+# what changes, and refuses before anything is changed.
+- name: Reach the Proxmox nodes as the agent's read-write account
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+  tasks:
+    - name: Connect through the jump host
+      ansible.builtin.import_tasks: tasks/proxmox-agent-rw-connection.yml
+
+- name: Stop unless each node has that connection
+  ansible.builtin.import_playbook: validate-proxmox-connection.yml
+
+- name: Set the backup jobs
+  hosts: proxmox
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Take another job file only on a sandbox guest
+      ansible.builtin.assert:
+        that: proxmox_backup_jobs_file is not defined or sandbox_guest | default(false) | bool
+        fail_msg: proxmox_backup_jobs_file is for sandbox guests; a real node's jobs come from the configuration
+        quiet: true
+
+    - name: Compare the jobs with the configuration
+      ansible.builtin.include_tasks: tasks/proxmox-backup-jobs-plan.yml
+
+    - name: Stop before any change if a VM would lose its backup or doesn't exist
+      ansible.builtin.assert:
+        that: proxmox_backup_jobs_plan.refuse | length == 0
+        fail_msg: "{{ proxmox_backup_jobs_plan.refuse }}"
+        quiet: true
+
+    - name: Show what differs
+      ansible.builtin.debug:
+        msg: "{{ item.why }}"
+      loop: "{{ proxmox_backup_jobs_plan.commands }}"
+      loop_control:
+        label: "{{ item.argv[2] }}"
+
+    - name: Name the jobs that only the node has
+      ansible.builtin.debug:
+        msg: "Left alone, not in the configuration: {{ proxmox_backup_jobs_plan.left | join(', ') }}"
+      when: proxmox_backup_jobs_plan.left | length > 0
+
+    - name: Create or change the jobs
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop: "{{ proxmox_backup_jobs_plan.commands }}"
+      loop_control:
+        label: "{{ item.argv[1] }} {{ item.argv[2] }}"
+      changed_when: true
+
+    - name: Read the jobs again
+      when: not ansible_check_mode
+      ansible.builtin.include_tasks: tasks/proxmox-backup-jobs-plan.yml
+
+    - name: Stop unless the node now has the configured jobs
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that: proxmox_backup_jobs_plan.commands | length == 0
+        fail_msg: "The node still differs: {{ proxmox_backup_jobs_plan.commands | map(attribute='why') | list }}"
+        quiet: true

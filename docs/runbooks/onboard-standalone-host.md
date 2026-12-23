@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-23  
 **Status:** Active runbook (each step is the tested workflow it links; this page puts them in order)  
 **Scope:** A new permanent VM on one of the standalone Proxmox VE nodes, from its first line of data to a converged, named and backed-up host
 
@@ -68,7 +68,7 @@ Check that `app01.lab.example.net` resolves to `192.0.2.40` from a client.
 
 ## 7. Back it up (Tier 3)
 
-Add the VM to its node's backup job: [Phase 5](../vm-template-workflow.md#phase-5-add-the-vm-to-its-nodes-backup-job). The job's VMID list is replaced as a whole, so name every VM that stays.
+Add the VM to its node's backup job: [Phase 5](../vm-template-workflow.md#phase-5-add-the-vm-to-its-nodes-backup-job). `make proxmox-backup-jobs` then sets the node's jobs from the configuration.
 
 ## Afterwards
 

@@ -554,8 +554,12 @@ See [`docs/vm-template-workflow.md`](./vm-template-workflow.md) for the operator
 For all permanent VMs, not only new ones:
 
 1. Every permanent VM **MUST** be in a Proxmox backup job on the node it runs on, also when it can be rebuilt from the repository.
-2. Building, moving or removing a permanent VM **MUST** include its backup job ([steps](./vm-template-workflow.md#phase-5-add-the-vm-to-its-nodes-backup-job)). The nodes are standalone and the jobs list VMs by number, so nothing adds a new VM or moves an entry by itself.
+2. Building, moving or removing a permanent VM **MUST** include its backup job ([steps](./vm-template-workflow.md#phase-5-add-the-vm-to-its-nodes-backup-job)). The nodes are standalone and the jobs list VMs by number, so a new or moved VM is in no job until the configuration lists it and the node's jobs are set.
 3. Sandbox guests, the sandbox host, templates, test VMs, and the stopped copy that a move leaves behind are excluded.
+
+4. The jobs **MUST** be changed in the configuration's `metadata/config/private/proxmox/backup-jobs.yaml` and set from there, not by hand on a node (the check below finds a job that differs).
+
+**Setting them:** `make proxmox-backup-jobs PROXMOX_LIMIT=<node>` gives one node the jobs that the configuration lists for it (Tier 3, with an [elevated-access grant](./access-specification.md#elevated-access) there; `ANSIBLE_CHECK=1` first, which only reads). It creates and changes jobs and never removes one: a job that only the node has is named and left alone. It changes nothing when a job names a VM that the node doesn't have, or when a permanent VM that is backed up today would be in no job afterwards. After a change it reads the jobs again and fails if they still differ. In the sandbox (Tier 2) it runs on a nested Proxmox VE guest with a job file of its own, `-e proxmox_backup_jobs_file=<path in the repository>`, whose node is the guest's name.
 
 **Check:** `scripts/pve-backup-check`, as the Tier 1 identity, compares each node's jobs with the configuration's `metadata/config/private/proxmox/backup-jobs.yaml`, and reports a VM whose newest finished backup is too old, a permanent VM in no job, and a job that differs. A VM that is not permanent is listed there with its node and the reason. Nothing runs it on a schedule yet.
 

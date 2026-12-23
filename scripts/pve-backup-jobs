@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Compare a node's backup jobs with the configuration and print what would change them (see scripts/pve_backup_jobs.py)."""
+
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pve_backup_jobs import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
