@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Granting, renewing, revoking and listing `agent-rw`'s sudo on hosts that already have the account
 
-The rules, and what a grant reaches: [access specification, elevated access](../access-specification.md#elevated-access). A grant is Tier 3, ends by itself after at most 72 hours, and names its hosts and hours: there is no "all" and no default. The [sandbox host](../access-specification.md#standing-sudo) and the agent VMs are not covered.
+The rules, and what a grant reaches: [access specification, elevated access](../access-specification.md#elevated-access). A grant is Tier 3, ends by itself after at most 72 hours, and names its hosts and hours: there is no "all" and no default. The [sandbox host](../access-specification.md#standing-sudo) is not covered. A VM in a group whose `agent_access_withheld` entry names `agent-rw` is refused; the agent VMs are in one.
 
 ## Before you start
 
@@ -21,7 +21,7 @@ The rules, and what a grant reaches: [access specification, elevated access](../
    make agent-access-sudo-grant AGENT_SUDO_HOSTS='node01 bastion01 app01' HOURS=72 DRY_RUN=1
    ```
 
-2. **Grant it:** the same without `DRY_RUN=1`. A host that holds the LDAP directory is named first, because root there reaches every account in the directory. Type `directory` to go on.
+2. **Grant it:** the same without `DRY_RUN=1`. A host that holds the LDAP directory is named first, because root there reaches every account in the directory. Type `directory` to go on. Without a terminal, nothing is granted on such a host.
 3. **Record when it ends,** where your installation tracks its open work.
 
 A renewal is the same command. It starts a new period from now and removes the old grant first, so `agent-rw` has no sudo for a moment.

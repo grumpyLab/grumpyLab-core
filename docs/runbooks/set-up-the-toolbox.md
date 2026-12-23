@@ -73,7 +73,7 @@ make bootstrap-preflight
 
    Without the variable, the core is mounted in place of a configuration.
 
-2. Fill in the root `.env`, by hand or from Secrets Manager ([Store and change secrets](./manage-secrets.md)). It is the only `.env` that is read.
+2. Fill in the two project IDs in the root `.env`, and nothing else by hand: no token and no secret ([Store and change secrets, step 1](./manage-secrets.md#1-set-up-bitwarden), which also says how the read token gets there). It is the only `.env` that is read.
 3. Before the first Ansible run: `scripts/toolbox make ansible-keys-prepare`, then `scripts/toolbox make ansible-keys-check`.
 4. Check that it works: `scripts/toolbox make check`.
 
