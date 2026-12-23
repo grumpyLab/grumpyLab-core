@@ -54,8 +54,9 @@ ansible-key Make the key pair for Ansible's login (ed25519) when none exists yet
 read-token  Store a new operations-read token as BWS_ACCESS_TOKEN. It is typed
             in at a hidden prompt and first used to fetch every catalog key
             (names only are printed); only if that works is .env backed up and
-            the token stored. Then revoke the old token in Bitwarden and run
-            make bootstrap-recreate, because the toolbox keeps a copy of .env.
+            the token stored. Then revoke the old token in Bitwarden. The toolbox
+            keeps no copy: each command reads the file. A shell in which the old
+            token was exported still uses that one.
 
 Rules (docs/access-specification.md#secrets-manager-integration): .env is
 backed up (mode 0600) before every write and written atomically at 0600;
@@ -737,8 +738,8 @@ def cmd_read_token(ctx: Context) -> int:
         return 1
     ctx.out(f"BWS_ACCESS_TOKEN: {ctx.env.set('BWS_ACCESS_TOKEN', token)}")
     ctx.save()
-    ctx.out("Next: revoke the old token in Bitwarden, then run make bootstrap-recreate "
-            "(the toolbox keeps a copy of .env).")
+    ctx.out("Next: revoke the old token in Bitwarden. Every command uses the new one from now on, except in a shell "
+            "where BWS_ACCESS_TOKEN is exported: unset it there.")
     return 0
 
 

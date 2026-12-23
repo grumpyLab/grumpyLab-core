@@ -317,6 +317,8 @@ class EnvSetTests(EnvSetFixture):
         self.assertEqual(read_env(backup)["BWS_ACCESS_TOKEN"], "old-read-token")
         self.assertIn("BWS_ACCESS_TOKEN: replaced (the value differed)", self.out)
         self.assertIn("revoke the old token", self.out[-1])
+        # The toolbox keeps no copy (scripts/operator_env.py reads the file for each recipe line).
+        self.assertNotIn("recreate", self.out[-1])
         self.assertNotIn("old-read-token", "\n".join(self.out) + self.err)
 
     def test_read_token_that_cannot_fetch_changes_nothing(self):

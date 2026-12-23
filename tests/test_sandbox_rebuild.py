@@ -141,7 +141,7 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(order, sorted(order))
 
     def test_the_new_hosts_api_is_asked_only_with_the_new_token(self):
-        # These ask the new host's API; the toolbox may still hold the old host's token.
+        # These ask the new host's API, so the token has to be stored before.
         asks = ("--boundary", "template-refresh", "sandbox-up", "sandbox-exec", "sandbox-down")
         found = set()
         for step in REBUILD.steps()[NAMES.index("apply"):]:
@@ -150,8 +150,10 @@ class RebuildTests(unittest.TestCase):
                     if name in REBUILD.shown(command):
                         found.add(name)
                         self.assertGreater(NAMES.index(step.name), NAMES.index("token"), command)
-                        self.assertEqual(command[:len(REBUILD.FRESH)], REBUILD.FRESH)
         self.assertEqual(found, set(asks))
+        # Nor does the toolbox pass an old one on from the caller's shell.
+        forwarded = re.search(r"(?m)^FORWARD_VARS=\((.*)\)$", (ROOT / "scripts/toolbox").read_text()).group(1).split()
+        self.assertNotIn("SANDBOX_TOKEN_SECRET", forwarded)
 
     def test_after_the_token_it_goes_on_with_the_boundary(self):
         code, text = self.run_main("--from", "firewall")

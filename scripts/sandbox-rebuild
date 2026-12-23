@@ -34,8 +34,6 @@ import typed_confirmation  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 TOOLBOX = "scripts/toolbox"
 NEW_TOKEN = "secrets/runtime/proxmox-tokens/sandbox-agent.json"
-# The toolbox may still hold the old host's token; without it Make reads the stored one from .env.
-FRESH = [TOOLBOX, "env", "-u", "SANDBOX_TOKEN_SECRET"]
 GUEST = "rebuild-check"
 
 
@@ -72,16 +70,16 @@ def steps() -> list[Step]:
              [["make", "env-set", "ENV_SET_ARGS=from-token --identity agent sandbox"],
               ["make", "env-set", "ENV_SET_ARGS=push SANDBOX_TOKEN_SECRET --force"],
               ["rm", NEW_TOKEN]], operator=True, only_if=NEW_TOKEN),
-        # From here on the steps ask the new host's API, so they come after `token` and use FRESH.
+        # From here on the steps ask the new host's API, so they come after `token`.
         Step("boundary", "The new host cannot reach the private networks",
-             [[*FRESH, "make", "sandbox-host-check", "SANDBOX_ARGS=--boundary"]]),
+             [[*make, "sandbox-host-check", "SANDBOX_ARGS=--boundary"]]),
         Step("templates", "Build, test and promote the inner templates",
-             [[*FRESH, "make", "template-refresh", "TEMPLATE_TARGET=sandbox"]]),
+             [[*make, "template-refresh", "TEMPLATE_TARGET=sandbox"]]),
         Step("baseline", "Take the snapshot that a reset goes back to", [[*make, "sandbox-baseline"]]),
         Step("guest", "One guest from start to end",
-             [[*FRESH, "make", "sandbox-up", f"SANDBOX_ARGS={GUEST} --ttl 1"],
-              [*FRESH, "make", "sandbox-exec", f"SANDBOX_ARGS=sbx-{GUEST} -- uname -a"],
-              [*FRESH, "make", "sandbox-down", f"SANDBOX_ARGS={GUEST}"]]),
+             [[*make, "sandbox-up", f"SANDBOX_ARGS={GUEST} --ttl 1"],
+              [*make, "sandbox-exec", f"SANDBOX_ARGS=sbx-{GUEST} -- uname -a"],
+              [*make, "sandbox-down", f"SANDBOX_ARGS={GUEST}"]]),
     ]
 
 
@@ -160,8 +158,8 @@ def main(argv: list[str], *, runner: Callable[..., object] = subprocess.run, ter
             return 1
     print("\nThe host is rebuilt. Commit the two pinned files (metadata/config/private/ssh/known_hosts and "
           "metadata/config/private/proxmox/ca/sandbox.pem) in a pull request: until it is merged, other worktrees "
-          "refuse the new host. If the token step ran, recreate the toolbox when no session needs it, because it "
-          "still holds the old token: make bootstrap-recreate")
+          "refuse the new host. If the token step ran, each agent host has the old token until its next daily fetch; "
+          "sooner with this, as root there: systemctl restart grumpylab-agent-secrets.service")
     return 0
 
 
