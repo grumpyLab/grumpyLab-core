@@ -482,7 +482,7 @@ MERGE_CASES = [
     ("git push origin HEAD:main", "push-main"),
     ("git push origin HEAD:refs/heads/main", "push-main"),
     ("git push origin x:heads/main", "push-main"),
-    ("git push -u origin claude/x main", "push-main"),
+    ("git push -u origin agent-a/x main", "push-main"),
     ("git push origin :main", "push-main"),
     ("git push origin --delete main", "push-main"),
     ("git push -d origin main", "push-main"),
@@ -497,14 +497,14 @@ MERGE_CASES = [
     ("git send-pack origin HEAD:main", "push-main"),
     ("git subtree push --prefix=x origin main", "push-main"),
     ("B=main; git push origin $B", "push-main"),
-    ("for b in claude/x main; do git push origin $b; done", "push-main"),
+    ("for b in agent-a/x main; do git push origin $b; done", "push-main"),
     ("A='origin main'; git push $A", "push-main"),
-    ("git push --force origin claude/x", "push-force"),
-    ("git push -f origin claude/x", "push-force"),
-    ("git push -uf origin claude/x", "push-force"),
-    ("git push origin +claude/x", "push-force"),
-    ("git push origin +HEAD:claude/x", "push-force"),
-    ("git push --force --force-with-lease origin claude/x", "push-force"),
+    ("git push --force origin agent-a/x", "push-force"),
+    ("git push -f origin agent-a/x", "push-force"),
+    ("git push -uf origin agent-a/x", "push-force"),
+    ("git push origin +agent-a/x", "push-force"),
+    ("git push origin +HEAD:agent-a/x", "push-force"),
+    ("git push --force --force-with-lease origin agent-a/x", "push-force"),
 ]
 
 
@@ -512,8 +512,8 @@ PUSH_ASK_CASES = [
     "git push origin $BRANCH",
     "git push origin \"$(cat branch)\"",
     "git push origin $(cat branch) --quiet",
-    "git push $REMOTE claude/x",
-    "git push origin {claude/x,main}",
+    "git push $REMOTE agent-a/x",
+    "git push origin {agent-a/x,main}",
     "echo main | xargs git push origin",
     "git $SUB origin main",
     "p() { git push \"$@\"; }; p origin main",
@@ -524,8 +524,8 @@ PUSH_ASK_CASES = [
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching git push",
     "git config alias.p push",
     "git config remote.origin.push HEAD:main",
-    "git push --receive-pack=/tmp/x origin claude/x",
-    "git push 'ext::sh -c x' claude/x",
+    "git push --receive-pack=/tmp/x origin agent-a/x",
+    "git push 'ext::sh -c x' agent-a/x",
     "gh $(echo pr) merge 5",
     "gh api graphql -F query=@q.graphql",
     "gh api graphql --input q.json",
@@ -1059,12 +1059,12 @@ class ActionRuleTests(AgentGuardTests):
         cls.repos = {}
         # What Git reads must come from the test, not from this machine.
         cls.environment = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-        for name, branch in (("feature", "claude/x"), ("main", "main"), ("upstream", "claude/x"), ("matching", "claude/x")):
+        for name, branch in (("feature", "agent-a/x"), ("main", "main"), ("upstream", "agent-a/x"), ("matching", "agent-a/x")):
             path = Path(cls.folder.name) / name
             cls.repos[name] = str(path)
             cls.git("init", "-q", "-b", branch, str(path))
         cls.git("-C", cls.repos["upstream"], "config", "push.default", "upstream")
-        cls.git("-C", cls.repos["upstream"], "config", "branch.claude/x.merge", "refs/heads/main")
+        cls.git("-C", cls.repos["upstream"], "config", "branch.agent-a/x.merge", "refs/heads/main")
         cls.git("-C", cls.repos["matching"], "config", "push.default", "matching")
 
     @classmethod
@@ -1090,22 +1090,22 @@ class ActionRuleTests(AgentGuardTests):
             "git push",
             "git push -q 2>&1 | tail -1",
             "git push -u origin HEAD",
-            "git push origin claude/x",
-            "git push -u origin HEAD:claude/y",
+            "git push origin agent-a/x",
+            "git push -u origin HEAD:agent-a/y",
             "git push --force-with-lease",
-            "git push --force-with-lease=claude/x:abc123 origin claude/x",
-            "git push --force-with-lease=claude/x:$(git rev-parse x) origin HEAD:claude/x",
-            "git push origin claude/main-menu claude/main",
-            "git push origin --delete claude/old",
+            "git push --force-with-lease=agent-a/x:abc123 origin agent-a/x",
+            "git push --force-with-lease=agent-a/x:$(git rev-parse x) origin HEAD:agent-a/x",
+            "git push origin agent-a/main-menu agent-a/main",
+            "git push origin --delete agent-a/old",
             "git push origin v1.0 --follow-tags",
             "git push origin \"$(git branch --show-current)\"",
             "git push origin $(git rev-parse --abbrev-ref HEAD)",
-            "git checkout -q -b claude/z origin/main && git push -u origin HEAD",
+            "git checkout -q -b agent-a/z origin/main && git push -u origin HEAD",
             "git config --get push.default",
             "git rebase origin/main && git push --force-with-lease",
             "gh api repos/o/r/pulls/5/merge",
             "gh api repos/o/r/pulls/5/comments -f body=x",
-            "gh api -X PUT repos/o/r/contents/f -f branch=claude/x -f content=eA==",
+            "gh api -X PUT repos/o/r/contents/f -f branch=agent-a/x -f content=eA==",
             "gh api graphql -f query='query { viewer { login } }'",
             "gh pr merge --help",
         ):
@@ -1125,7 +1125,7 @@ class ActionRuleTests(AgentGuardTests):
         self.assert_asks(f"(cd {feature} && ls); git push", "push-unclear", main)
         self.assert_asks("git push", "push-unclear", "/")
         self.assert_no_decision(f"cd {feature} && git push", main)
-        self.assert_no_decision("git switch -c claude/y && git push -u origin HEAD", main)
+        self.assert_no_decision("git switch -c agent-a/y && git push -u origin HEAD", main)
         self.assert_denied("git push", "push-main", self.repos["upstream"])
         self.assert_denied("git push", "push-main", self.repos["matching"])
 
