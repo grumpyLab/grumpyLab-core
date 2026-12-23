@@ -27,6 +27,9 @@
         argv:
           - openssl
           - verify
+          # Only this CA: without these, one in the node's own store would do as well.
+          - -no-CApath
+          - -no-CAstore
           - -CAfile
           - "{{ node_ca_dir | default('/etc/pve') }}/pve-root-ca.pem"
           - "{{ node_ca_dir | default('/etc/pve') }}/local/pve-ssl.pem"
@@ -53,10 +56,13 @@
       delegate_to: localhost
       become: false
 
+    # On the controller: the operator decides by these, so the node must not make them up.
     - name: Read the fingerprints of the pin and of the node's CA
       ansible.builtin.command:
         argv: [openssl, x509, -noout, -sha256, -fingerprint]
         stdin: "{{ item }}"
+      delegate_to: localhost
+      become: false
       loop:
         - "{{ lookup('ansible.builtin.file', node_ca_pin) if node_ca_pinned.stat.exists else '' }}"
         - "{{ node_ca_read.content | b64decode }}"
@@ -65,8 +71,16 @@
       register: node_ca_fingerprints
       changed_when: false
       check_mode: false
-      # No pin yet, or one that isn't a certificate: it is replaced.
+      # No pin yet, or one that isn't a certificate: it is replaced. Only the first
+      # certificate counts here; a pin with more than one is replaced below.
       failed_when: false
+
+    # Without it, two empty answers would look like an unchanged pin.
+    - name: Require the fingerprint of the node's CA
+      ansible.builtin.assert:
+        that: node_ca_fingerprints.results[1].stdout is search('Fingerprint=')
+        fail_msg: "The controller's openssl can't read the CA of {{ inventory_hostname }}; nothing was pinned."
+        quiet: true
 
     - name: Make the folder for the pins, for an installation's first node
       ansible.builtin.file:
@@ -85,7 +99,10 @@
       delegate_to: localhost
       become: false
       # The fingerprints differ, not the text: a pin written by hand may have other line ends.
-      when: node_ca_fingerprints.results[0].stdout != node_ca_fingerprints.results[1].stdout
+      # Every certificate in the file is trusted, so a second one is never left there.
+      when: >-
+        node_ca_fingerprints.results[0].stdout != node_ca_fingerprints.results[1].stdout
+        or node_ca_fingerprints.results[0].item | regex_findall('BEGIN [A-Z ]*CERTIFICATE') | length != 1
       register: node_ca_written
 
     - name: Say what changed and what is left to do
@@ -93,7 +110,7 @@
       ansible.builtin.debug:
         msg:
           - "{{ inventory_hostname }}: the node's CA is not the pinned one."
-          - "Pinned: {{ node_ca_fingerprints.results[0].stdout | default('nothing', true) }}"
+          - "Pinned: {{ node_ca_fingerprints.results[0].stdout | default('nothing', true) }}{{ ' and more certificates in the same file' if node_ca_fingerprints.results[0].item | regex_findall('BEGIN [A-Z ]*CERTIFICATE') | length > 1 else '' }}"
           - "Node:   {{ node_ca_fingerprints.results[1].stdout }}"
           - >-
             {{ 'A run without check mode would write' if ansible_check_mode else 'Wrote' }} {{ node_ca_pin }}.
