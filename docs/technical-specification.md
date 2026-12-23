@@ -226,7 +226,7 @@ Make targets and the Proxmox tools fetch a secret when they need it, so `.env` c
 
 The code is [`scripts/secrets_runtime.py`](../scripts/secrets_runtime.py). A new target that needs a secret **MUST** declare it in the `Makefile`; a test checks every declared name against the catalog.
 
-**A command that isn't a target** gets its secrets from `scripts/secrets-manager-env.py --only KEY -- COMMAND`. It looks up exact names in the configured projects, stops on a key that is missing, empty or there twice, and runs the command with the values in its environment. The command inherits the token too, so only a trusted one **MUST** be run this way. Without `--only` every catalog key has to exist, so agent keys, which only agent workflows use, are fetched with `--only`. `bws run` has none of these checks.
+**A command that isn't a target** gets its secrets from `scripts/secrets-manager-env.py --only KEY -- COMMAND`. It looks up exact names in the configured projects, stops on a key that is missing, empty or there twice, and runs the command with the values in its environment. The command inherits the token too, so a command that isn't trusted **MUST NOT** be run this way. Without `--only` every catalog key has to exist, so agent keys, which only agent workflows use, are fetched with `--only`. `bws run` has none of these checks.
 
 #### Checking what `.env` still holds
 

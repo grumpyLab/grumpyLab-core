@@ -1,9 +1,9 @@
 # Store and Change Secrets
 
-**Kind:** runbook
-**Audience:** Operator
-**Last updated:** 2026-12-23
-**Status:** Active runbook
+**Kind:** runbook  
+**Audience:** Operator  
+**Last updated:** 2026-12-23  
+**Status:** Active runbook  
 **Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making the Ansible key
 
 The rules are in the [access specification](../access-specification.md#secrets-manager-integration), and how the tools find a secret is in the [technical specification](../technical-specification.md#secrets-manager-integration). The commands run in the toolbox, from the host with `scripts/toolbox` in front. Those that ask for a token need a terminal.
@@ -19,10 +19,24 @@ The rules are in the [access specification](../access-specification.md#secrets-m
    | `grumpylab-bootstrap` | Your workstation | Read and write both projects |
    | `grumpylab-agents-read` | The agent hosts | Read `grumpyLab-agents` only |
 
-4. When you first fill in `.env` from its example, add the projects' IDs as `BWS_PROJECT_ID` and `BWS_PROJECT_ID_AGENTS`, and a read token as `BWS_ACCESS_TOKEN`. Give the token an expiry date.
-5. Store the secrets: [step 2](#2-push-what-env-holds) or [step 3](#3-store-one-secret-without-env).
+4. When you first make `.env` from its example, fill in the two projects' IDs by hand, `BWS_PROJECT_ID` and `BWS_PROJECT_ID_AGENTS`. They are no secrets. **Type no token and no secret into the file.**
+5. Store the secrets, each with [step 3](#3-store-one-secret-without-env), and the Ansible key with [step 5](#5-make-the-ansible-key). A push needs only the write token, which it asks for.
+6. Store the read token, with an expiry date set in Bitwarden, once every key of the catalog is stored:
 
-**A new read token later:** `scripts/toolbox make env-set ENV_SET_ARGS=read-token` asks for it at a hidden prompt. It stores the token only when that can fetch every key of the catalog, so it can't do the first setup.
+   ```bash
+   scripts/toolbox make env-set ENV_SET_ARGS=read-token
+   ```
+
+   It asks for the token at a hidden prompt, and stores it only when it can fetch every key. A new token later goes in the same way.
+
+<a id="a-read-token-for-this-shell"></a>
+**Until step 6 works,** a command that reads from Bitwarden takes the read token from your shell. **Paste this line alone,** press Enter, then paste the token and press Enter again. Nothing is shown:
+
+```bash
+read -rs BWS_ACCESS_TOKEN && export BWS_ACCESS_TOKEN
+```
+
+`scripts/toolbox` passes it on. Afterwards: `unset BWS_ACCESS_TOKEN`. With other lines pasted behind it, the shell would take the next line as the token, and show the real one when you type it.
 
 ## 2. Push what `.env` holds
 
@@ -50,7 +64,7 @@ For example `CERT_GET_PUT_DNS_TOKEN`:
 scripts/toolbox make bws-push BWS_PROMPT=CERT_GET_PUT_DNS_TOKEN
 ```
 
-It asks for the value at a hidden prompt, then for the write token. It creates the key in its project or updates it, and prints only the name and the outcome. It refuses an empty value, one with spaces or line breaks and, for the certificates' DNS token, a global API key (37 hex digits).
+It asks for the value at a hidden prompt, then for the write token. It creates the key in its project. **A different value that is stored already is replaced without a question.** It prints only the name and the outcome. It refuses an empty value, one with spaces or line breaks and, for the certificates' DNS token, a global API key (37 hex digits).
 
 ## 4. Change `.env`
 
@@ -74,7 +88,7 @@ Token files are deleted only after a successful push. For a change that the tool
 
 ## 5. Make the Ansible key
 
-At the first bootstrap, when there is no key anywhere:
+At the first bootstrap, when there is no key anywhere. It needs a read token, from `.env` or [from your shell](#a-read-token-for-this-shell):
 
 ```bash
 scripts/toolbox make env-set ENV_SET_ARGS='--dry-run ansible-key'
@@ -102,18 +116,13 @@ The rules for the key files are in the [access specification](../access-specific
 
 ## 6. Run one command with a secret
 
-Make targets fetch what they need by themselves. For a command of your own, with shell tracing off:
+Make targets and `scripts/octodns` fetch what they need by themselves. For another command:
 
 ```bash
-set +x
-read -rs BWS_ACCESS_TOKEN
-export BWS_ACCESS_TOKEN
-.venv/bin/python scripts/secrets-manager-env.py --only CLOUDFLARE_TOKEN -- \
-  .venv/bin/octodns-sync --config-file services/dns/config.yaml
-unset BWS_ACCESS_TOKEN
+scripts/toolbox python3 scripts/secrets-manager-env.py --only KEY -- COMMAND
 ```
 
-Run only a command you trust: it gets the token too. To put missing values into `.env` instead, use `make env-set` ([step 4](#4-change-env)).
+It takes the read token from `.env`, or [from your shell](#a-read-token-for-this-shell). Run only a command you trust: it gets the token too. To put missing values into `.env` instead, use `make env-set` ([step 4](#4-change-env)).
 
 ## 7. Check what is stored
 
@@ -133,4 +142,4 @@ Both print names only and change nothing.
 | A push refuses a new agents key | `BWS_PROJECT_ID_AGENTS` is empty. Set it first |
 | `ansible-key` finds two keys that differ, and stores nothing | Find out which one the hosts accept before you change either |
 | A command says that a value which `.env` holds is not set | Its target doesn't declare the name ([how](../technical-specification.md#runtime-retrieval)). That is a change of the `Makefile` |
-| `.env` may have been seen by someone | Revoke the token in Bitwarden at once, then store a new one (`read-token`, [step 1](#1-set-up-bitwarden)) |
+| `.env` may have been seen by someone | 1. Revoke the token in Bitwarden at once. 2. Replace every secret that it could read, and every one in `.env`: whoever had the token may have copied them ([how each is replaced](../access-specification.md#classes-of-secret)). 3. Store a new token ([step 1](#1-set-up-bitwarden)) |

@@ -1,7 +1,7 @@
 # Secrets
 
-**Kind:** README
-**Audience:** Operators, agents and contributors
+**Kind:** README  
+**Audience:** Operators, agents and contributors  
 **Last updated:** 2026-12-23
 
 The local place for key files, `secrets/runtime/`. Git ignores all of this folder except this page, and no secret is ever committed.
