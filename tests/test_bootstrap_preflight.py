@@ -29,6 +29,7 @@ case "$*" in
   "machine start")
     [[ -z "$FAKE_START_FAILS" ]] || exit 125
     : > "$FAKE_MACHINE_STOPPED" ;;
+  "inspect --format"*) echo true ;;
   info) [[ ! -s "$FAKE_MACHINE_STOPPED" ]] || exit 125 ;;
   "compose version") [[ ! -s "$FAKE_MACHINE_STOPPED" && -z "$FAKE_NO_PROVIDER" ]] || exit 125 ;;
 esac
@@ -116,7 +117,8 @@ class BootstrapPreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [line for line in self.log.read_text().splitlines() if not line.startswith("machine inspect")]
         self.assertEqual(calls, ["machine start", "info", "compose version",
-                                 "compose build", "compose up -d --force-recreate"])
+                                 "compose build", "compose up -d --force-recreate",
+                                 "inspect --format {{.State.Running}} grumpylab-bootstrap-toolbox"])
 
     def test_missing_provider_is_named_once_the_machine_runs(self):
         self.stopped.write_text("yes")
@@ -151,9 +153,10 @@ exit 0
 
 
 class QuickstartTests(unittest.TestCase):
-    """make bootstrap-quickstart fails when the toolbox image does not build or does not run."""
+    """make bootstrap-quickstart and bootstrap-recreate fail when the toolbox image does not build or does not run."""
 
     setUp = BootstrapPreflightTests.setUp
+    TARGET, DONE, UP = "bootstrap-quickstart", "Bootstrap quick start complete.", "compose up -d"
 
     def quickstart(self, **env):
         (self.bin / "uname").write_text("#!/bin/sh\necho Linux\n")
@@ -161,7 +164,7 @@ class QuickstartTests(unittest.TestCase):
         (self.bin / "podman").write_text(COMPOSE_PODMAN)
         (self.bin / "podman").chmod(0o755)
         return subprocess.run(
-            ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "bootstrap-quickstart"],
+            ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), self.TARGET],
             cwd=self.root,
             env={**configuration.child_env(), "PATH": f"{self.bin}:{os.environ['PATH']}",
                  "TMPDIR": os.environ.get("TMPDIR", str(self.root)),
@@ -175,21 +178,27 @@ class QuickstartTests(unittest.TestCase):
     def test_a_failed_build_fails_and_starts_nothing(self):
         result = self.quickstart(FAKE_BUILD_EXIT="3")
         self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("quick start complete", result.stdout)
+        self.assertNotIn(self.DONE, result.stdout)
         self.assertEqual(self.calls(), ["compose build"])
 
     def test_a_toolbox_that_does_not_run_fails(self):
         result = self.quickstart(FAKE_RUNNING="false")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not running", result.stderr)
-        self.assertNotIn("quick start complete", result.stdout)
+        self.assertNotIn(self.DONE, result.stdout)
 
     def test_a_built_and_running_toolbox_completes(self):
         result = self.quickstart()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Bootstrap quick start complete.", result.stdout)
-        self.assertEqual(self.calls(), ["compose build", "compose up -d",
+        self.assertIn(self.DONE, result.stdout)
+        self.assertEqual(self.calls(), ["compose build", self.UP,
                                         "inspect --format {{.State.Running}} grumpylab-bootstrap-toolbox"])
+
+
+class RecreateTests(QuickstartTests):
+    """The same for a toolbox that is replaced."""
+
+    TARGET, DONE, UP = "bootstrap-recreate", "Toolbox rebuilt and recreated.", "compose up -d --force-recreate"
 
 
 class ToolboxSizeTests(unittest.TestCase):

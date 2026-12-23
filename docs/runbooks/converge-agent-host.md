@@ -95,7 +95,7 @@ make bootstrap-quickstart
 scripts/toolbox make check
 ```
 
-The first command takes several minutes, and reports success even when the image build failed: read its output. If a download timed out, run it again.
+The first command takes several minutes. It fails when the image isn't built or the toolbox doesn't run. If a download timed out, run it again.
 
 After a reboot the toolbox container is stopped; `make bootstrap-compose-up` starts it. Its message that the container name is already in use is harmless.
 
