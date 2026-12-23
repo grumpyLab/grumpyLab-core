@@ -114,16 +114,58 @@ class CheckTests(unittest.TestCase):
         for key in (["infra01"], ["groups", "old"]):  # an empty value is there too
             [problem] = absent(*key, file="hosts/zone.yaml")
             self.assertIn("is there, expected to be absent", problem)
-        # A typo or a moved file must not look like success.
+        # What it can't know must not look like success.
         for problem, text in ((absent("x", file="hosts/gone.yaml"), "gone.yaml not found"),
                               (absent("grups", "old", file="hosts/zone.yaml"), "no key 'grups'"),
                               (absent("vms", {"name": "b"}), "a key in a mapping"),
+                              (absent("groups", {"name": "b"}, file="hosts/zone.yaml"), "write it in quotes"),
                               (absent(), "goes with a key"),
                               (absent("x", value=1), "a value or absent"),
                               (self.check({"file": "hosts/zone.yaml", "key": ["x"], "absent": False}), "absent is true")):
             with self.subTest(text=text):
                 self.assertEqual(len(problem), 1)
                 self.assertIn(text, problem[0])
+
+    def test_nearly_the_same_key_is_not_absent(self):
+        write(self.config, "hosts/zone.yaml", "old-dns-a: {}\n17: {}\n'18': {}\n")
+
+        def absent(key):
+            return self.check({"file": "hosts/zone.yaml", "key": [key], "absent": True})
+
+        for key in ("Old-DNS-A", "old-dns-a ", " old-dns-a", "17", 18):
+            with self.subTest(key=key):
+                [problem] = absent(key)
+                self.assertIn("nearly the same key", problem)
+        self.assertEqual(absent("old-dns-b"), [])
+        # Written in the file's comment and in the script: a real typo can't be told from a name that is gone.
+        self.assertEqual(absent("old-dns-aa"), [])
+
+    def test_a_key_that_yaml_reads_as_something_else_is_not_absent(self):
+        for text, key in (("no: {}\n", "no"), ("on: {}\n", "on"), ("2031-04-05: {}\n", "2031-04-05"), ("~: {}\n", "null")):
+            write(self.config, "hosts/zone.yaml", text)
+            with self.subTest(text=text):
+                [problem] = self.check({"file": "hosts/zone.yaml", "key": [key], "absent": True})
+                self.assertIn("can't tell", problem)
+        write(self.config, "hosts/zone.yaml", "'no': {}\n")
+        for pin in ("{file: hosts/zone.yaml, key: [no], absent: true}", "{file: hosts/zone.yaml, key: [~], absent: true}"):
+            with self.subTest(pin=pin):
+                [problem] = self.check(raw=f"pins: [{pin}]\n")
+                self.assertIn("write it in quotes", problem)
+
+    def test_a_key_is_a_flat_list(self):
+        for pin in ({"value": 1}, {"absent": True}):
+            for key in ("vms", 0, {"name": "a"}, None, ["vms", ["name"]], [["vms"], "x"]):
+                with self.subTest(pin=pin, key=key):
+                    [problem] = self.check({"file": "hosts/vms.yaml", "key": key, **pin})
+                    self.assertIn("key is a list", problem)
+
+    def test_a_file_with_two_documents_gives_a_message(self):
+        write(self.config, "hosts/two.yaml", "a: 1\n---\nb: 2\n")
+        for pin in ({"value": 1}, {"absent": True}):
+            [problem] = self.check({"file": "hosts/two.yaml", "key": ["c"], **pin})
+            self.assertIn("two.yaml is not one valid YAML document", problem)
+        [problem] = self.check(raw="pins: []\n---\npins: []\n")
+        self.assertIn("not one valid YAML document", problem)
 
     def test_a_file_outside_the_configuration_is_refused(self):
         for path in ("../core/Makefile", "/etc/passwd"):

@@ -23,8 +23,13 @@ real_configuration). The file is optional: an installation without it pins nothi
         value: [node01, node02, node03]
 
 The facts are in FACTS below. A pin whose file, key or fact is missing fails, as
-does one whose value differs: a decision that disappears is a change to notice. For
-the same reason `absent` fails when the file, or a key before the last, is missing.
+does one whose value differs: a decision that disappears is a change to notice.
+
+`absent` fails when the file, or a key before the last, is missing, and when the mapping
+has nearly the same key: other capitals, spaces around it, or a number for a text. What no
+check can find is a real typo, or the full name where the file has the short one: both look
+like a name that is gone. So whoever adds an `absent` pin first tries it on a version of the
+file that still has the name, and sees it fail.
 """
 
 from __future__ import annotations
@@ -61,6 +66,28 @@ def load(path: Path) -> Any:
         return yaml.safe_load(path.read_text())
     except FileNotFoundError as error:
         raise Missing(f"{path.name} not found") from error
+    except yaml.YAMLError as error:  # two documents, for one
+        raise Missing(f"{path.name} is not one valid YAML document") from error
+
+
+def plain(key: Any) -> bool:
+    """A text or a whole number: a key that reads the same in the file and in the pin."""
+    return isinstance(key, (str, int)) and not isinstance(key, bool)
+
+
+def why_not_absent(mapping: Any, key: Any) -> str | None:
+    """None when the mapping has no such key, nor one that may be meant."""
+    if not isinstance(mapping, dict):
+        return "absent looks for a key in a mapping"
+    if not plain(key):
+        return f"YAML reads the last key as {key!r}; write it in quotes"
+    if key in mapping:
+        return "is there, expected to be absent"
+    odd = [k for k in mapping if not plain(k)]
+    if odd:  # an unquoted no, yes, on or off, or a date: it could be the name itself
+        return f"can't tell: YAML reads a key of the mapping as {odd[0]!r}; write it in quotes"
+    near = [k for k in mapping if str(k).strip().casefold() == str(key).strip().casefold()]
+    return f"{near[0]!r} is there, nearly the same key" if near else None
 
 
 def lookup(data: Any, key: list) -> Any:
@@ -176,7 +203,9 @@ def check_pin(config: Path, pin: Any) -> str | None:
     unknown = set(pin) - PIN_FIELDS
     if unknown:
         return f"{describe(pin)}: unknown field(s) {', '.join(sorted(unknown))}"
-    key = pin.get("key") or []
+    key = pin.get("key", [])
+    if not isinstance(key, list) or any(isinstance(step, list) for step in key):
+        return f"{describe(pin)}: key is a list of keys, indexes and {{field: value}} picks"
     if "absent" in pin and (pin["absent"] is not True or not key):
         return f"{describe(pin)}: absent is true, and goes with a key"
     try:
@@ -189,10 +218,8 @@ def check_pin(config: Path, pin: Any) -> str | None:
                 return f"{describe(pin)}: unknown fact; known: {', '.join(sorted(FACTS))}"
             data = FACTS[pin["fact"]](config, *(pin.get("args") or []))
         if "absent" in pin:
-            parent = lookup(data, key[:-1])
-            if not isinstance(parent, dict) or isinstance(key[-1], dict):
-                return f"{describe(pin)}: absent looks for a key in a mapping"
-            return f"{describe(pin)}: is there, expected to be absent" if key[-1] in parent else None
+            problem = why_not_absent(lookup(data, key[:-1]), key[-1])
+            return f"{describe(pin)}: {problem}" if problem else None
         found = lookup(data, key)
     except Missing as error:
         return f"{describe(pin)}: {error}"
@@ -207,7 +234,10 @@ def check(config: Path) -> list[str]:
     path = config / FILE
     if not path.is_file():
         return []
-    data = yaml.safe_load(path.read_text()) or {}
+    try:
+        data = load(path) or {}
+    except Missing as error:
+        return [str(error)]
     if not isinstance(data, dict) or set(data) - {"pins"} or not isinstance(data.get("pins") or [], list):
         return [f"{FILE}: a mapping with one key, pins, a list"]
     return [problem for pin in data.get("pins") or [] if (problem := check_pin(config, pin))]
