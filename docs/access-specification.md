@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-22  
+**Last updated:** 2026-12-23  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -243,7 +243,7 @@ All work on the agent sandbox host and its guests has the operator's standing ap
 
 - An agent **MUST NOT** stop, reset or rebuild the host while another session's guest has time left. `sandbox-host-check SANDBOX_ARGS=--empty` shows it, and the rebuild starts with it (unchecked for a stop or a reset).
 - The agent guard doesn't ask for the host's rebuild, check, converge, host key, snapshot and reset. It refuses `sandbox-host-apply` (`tests/test_agent_guard.py`).
-- <a id="standing-sudo"></a>**Standing sudo.** `agent-rw` has sudo on this host for as long as it lives, and only there. This is the one exception to the 72 hours of [elevated access](#elevated-access). The [weekly patch test](./runbooks/test-proxmox-patches.md) needs root, and nothing but a rebuild could renew a grant that ended. Root there stays behind the outer firewall, which the host cannot change. `outer.agent_rw_standing_sudo` turns it off.
+- <a id="standing-sudo"></a>**Standing sudo.** `agent-rw` has sudo on this host for as long as it lives, and only there. This is the one exception to the 72 hours of [elevated access](#elevated-access). The [weekly patch test](./technical-specification.md#patch-test) needs root, and nothing but a rebuild could renew a grant that ended. Root there stays behind the outer firewall, which the host cannot change. `outer.agent_rw_standing_sudo` turns it off.
 
 ### Copies to the agent VMs
 
