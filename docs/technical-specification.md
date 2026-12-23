@@ -544,7 +544,7 @@ Templates are built from the image catalog [`cloud-images.yaml`](../virtual-mach
 
 ### Agent sandbox
 
-The Tier 2 sandbox is a nested Proxmox VE host (ADR-008) where agents create, change and destroy VMs under standing approval ([what that covers](./access-specification.md#the-sandbox-host)). Its values are in the configuration's `metadata/config/private/agent-sandbox.yaml`. The operator's steps (bring-up, reset, rebuild, token rotation) are in the runbook [Agent sandbox](./agent-sandbox.md).
+The Tier 2 sandbox is a nested Proxmox VE host (ADR-008) where agents create, change and destroy VMs under standing approval ([what that covers](./access-specification.md#the-sandbox-host)). Its values are in the configuration's `metadata/config/private/agent-sandbox.yaml`. The operator's steps (bring-up, the rebuild's operator steps, token rotation) are in the runbook [Agent sandbox](./agent-sandbox.md).
 
 - the sandbox host **MUST** sit behind an operator-owned VM firewall that admits management only from the [agent jump hosts](./access-specification.md#agent-jump-hosts) and allows outbound traffic only to the configured resolvers and listed internet services, never to other private ranges
 - the outer node grants agents nothing beyond the `sandbox-operator` identity (power, snapshot, rollback, and host-key reads on the sandbox pool)
@@ -629,10 +629,15 @@ These checks keep agents to the rules. The security boundary stays the outer fir
 - **Before the idle shutdown** expired guests are removed. The check then closes the SSH and API ports to new connections, waits a moment, and looks again. A command that got in before is seen, and the host stays up. One that comes later is refused, waits until the host is off, and starts it again.
 - **Why it is still up:** as `agent-ro`, `journalctl -u grumpylab-sandbox-idle -n 5` on the host shows the reasons.
 
+<a id="sandbox-reset"></a>
+#### The sandbox host's reset
+
+`make sandbox-reset` rolls the host back to the snapshot `clean-baseline` and starts it. It is Tier 2, with standing approval. All guests are lost, and everything done on the host since the snapshot, also the updates that a [patch test](#patch-test) installed. It **MUST NOT** run while another session's guest has time left ([rule](./access-specification.md#the-sandbox-host)). It does not change the host's age.
+
 <a id="sandbox-rebuild"></a>
 #### The sandbox host's rebuild
 
-`make sandbox-host-rebuild` replaces the VM with a new clone of the `current` `pve-9` template and runs every step below in order. All guests, inner templates and snapshots are lost. It takes about an hour, runs in the main checkout with the keys and the Terraform state, outside the toolbox, and approves no command.
+`make sandbox-host-rebuild` replaces the VM with a new clone of the `current` `pve-9` template and runs every step below in order. All guests, inner templates and snapshots are lost. It takes about an hour, runs in the main checkout with the keys and the Terraform state, outside the toolbox, and approves no command. Before it starts, the agent key in use **MUST** be listed in the configuration's `metadata/config/private/agent-access.yaml`.
 
 | Step | What it does | Who |
 |---|---|---|
@@ -648,7 +653,8 @@ These checks keep agents to the rules. The security boundary stays the outer fir
 | `baseline` | Takes the `clean-baseline` snapshot, which a reset goes back to | Agent |
 | `guest` | Creates a guest, runs a command on it, and removes it | Agent |
 
-- **Run by an agent** it stops at each operator step, prints the commands, and says how to go on. After a failure it prints how to go on from that step.
+- **Run by an agent** it stops at each operator step, prints the commands, and says how to go on. After a failure it prints how to go on from that step, for example `make sandbox-host-rebuild SANDBOX_REBUILD_FROM=converge`.
+- **If the old host is too broken for `check`,** the rebuild starts with `SANDBOX_REBUILD_FROM=plan`. That skips the check for guests, so whoever starts it **MUST** first make sure that nobody has a guest there.
 - **The four firewall resources** are replaced together with the VM because Proxmox VE deletes a VM's firewall rules with the VM. For a moment there are no rules, as at the first bring-up. No guest can be created until they are back.
 - **The two pinned files** (`metadata/config/private/ssh/known_hosts` and `metadata/config/private/proxmox/ca/sandbox.pem`) **MUST** then reach the configuration through a pull request. Until it is merged, other worktrees refuse the new host.
 
@@ -691,7 +697,7 @@ The sandbox host gets Proxmox VE updates before the real nodes do. Updating the 
 - If the cause was something else, such as a download that failed, run the test again. It replaces the day's record.
 - If the update broke the host, commit the record and have the host [rebuilt](#sandbox-rebuild). It **MUST NOT** be repaired by hand.
 - Real nodes stay on the last set that passed.
-- A reset of the host also brings the old packages back, so the test **MUST** run again after one.
+- A [reset](#sandbox-reset) of the host also brings the old packages back, so the test **MUST** run again after one.
 
 **What a real node takes from it.** `scripts/proxmox-patch-apply` installs the newest set with `result: passed` whose `production_from` is over, never a newer version than in that set.
 

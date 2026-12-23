@@ -1,9 +1,9 @@
 # Test Proxmox VE Updates
 
-**Kind:** runbook
-**Audience:** Operator
-**Last updated:** 2026-12-23
-**Status:** Active runbook
+**Kind:** runbook  
+**Audience:** Operator  
+**Last updated:** 2026-12-23  
+**Status:** Active runbook  
 **Scope:** Installing a tested set of Proxmox VE updates on the real nodes, and what to do when the weekly test or an install fails
 
 The updates are tested on the sandbox host first, usually by an agent. What the test proves, which set a node may get and how the install works: [technical specification, the weekly patch test](../technical-specification.md#patch-test). Names here are those of the [example lab](../example-lab.yaml).

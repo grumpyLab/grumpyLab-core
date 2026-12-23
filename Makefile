@@ -378,7 +378,7 @@ help:
 	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild, on the host: pin the new key and open its PR)"
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
-	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset (operator)"
+	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"
 	@echo "  make bootstrap-preflight"
 	@echo "  make bootstrap-machine-up"
 	@echo "  make bootstrap-env-init"

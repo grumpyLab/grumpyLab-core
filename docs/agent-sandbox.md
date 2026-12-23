@@ -1,10 +1,10 @@
 # Agent Sandbox
 
-**Kind:** runbook
-**Audience:** Operator
-**Last updated:** 2026-12-23
-**Status:** Active runbook
-**Scope:** The operator's steps for the agent sandbox host: bring it up, reset it, rebuild it, and rotate its tokens
+**Kind:** runbook  
+**Audience:** Operator  
+**Last updated:** 2026-12-23  
+**Status:** Active runbook  
+**Scope:** The operator's steps for the agent sandbox host: bring it up, rebuild it, and rotate its tokens; and how to reset it
 
 What the sandbox is, its rules and <a id="daily-use-tier-2"></a>how agents use it every day: [technical specification, Agent sandbox](technical-specification.md#agent-sandbox). The decision is ADR-008 in the [architecture specification](architecture-specification.md#architectural-decision-summary). Every value comes from the configuration's `metadata/config/private/agent-sandbox.yaml`. Tiers are in the [access specification](access-specification.md#access-tiers).
 
@@ -24,7 +24,7 @@ To move the sandbox to another node, change `outer.target` and plan again.
 
 ## Reset and rebuild
 
-`make sandbox-reset` rolls the host back to `clean-baseline` and starts it. All guests and everything done inside since the snapshot are lost, also the updates that a patch test installed: have the [patch test](technical-specification.md#patch-test) run again.
+An agent may do the reset too, with standing approval ([Tier 2](access-specification.md#the-sandbox-host)). `make sandbox-reset` rolls the host back to `clean-baseline` and starts it. All guests and everything done inside since the snapshot are lost, also the updates that a patch test installed: have the [patch test](technical-specification.md#patch-test) run again.
 
 Rebuild it instead when it is 30 days old, when it no longer converges cleanly, or when a patch test broke it.
 
