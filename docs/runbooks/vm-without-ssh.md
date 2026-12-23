@@ -2,8 +2,8 @@
 
 **Kind:** runbook  
 **Audience:** Operators  
-**Last updated:** 2026-12-20  
-**Status:** Proven 2026-12-13 on a Debian 13 sandbox guest with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
+**Last updated:** 2026-12-23  
+**Status:** Proven on Debian 13, Rocky 9 and Ubuntu 24.04 sandbox guests with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
 **Scope:** Getting root on a VM when its SSH or network doesn't work. VMs have no account or password for this
 
 Everything here runs as `root` on the VM's Proxmox node, or in the node's web interface with the same rights. On a production VM each command is Tier 3.
@@ -49,16 +49,34 @@ Terraform sees a difference until the disk is back, so run no plan in between. A
 
 **Works only on a VM that has had the base since its boot menu waits.** Cloud images start the system at once and ignore the keyboard: Debian's sets `GRUB_TIMEOUT=0`, Ubuntu's hides the menu. The [base](../technical-specification.md#base-configuration) makes the menu of every VM wait 3 seconds. A VM built before that waits only after its next base converge.
 
-With the menu waiting it works, and needs nothing that runs in the VM:
+With the menu waiting it works, and needs nothing that runs in the VM. Stay in two terminals on the node: `qm terminal <VMID>` shows the VM's **serial** console, where the root shell opens, and `qm reset <VMID>` in the other restarts it.
 
-1. Open the VM's console in the node's web interface, and restart the VM.
-2. At the menu press `e`. Go down to the line that starts with `linux`, press `End`, and add a space and `rw init=/bin/bash`. Press `Ctrl-x`.
-3. The root shell opens on the **serial** console, because that is the image's last `console=` setting: `qm terminal <VMID>` on the node. The menu itself takes keys only from the web console. To have the shell there too, also add `console=tty0` at the end (not tested).
-4. Repair, run `sync`, then restart the VM from the node with `qm reset <VMID>`. The changed line applies to one start only.
+**Debian and Ubuntu**
+
+1. Restart the VM. At the menu press `e`: on Ubuntu in `qm terminal`, which shows the menu; on Debian in the VM's console in the node's web interface.
+2. Go down to the line that starts with `linux`, press `End`, and add a space and `rw init=/bin/bash`. Press `Ctrl-x`.
+
+**Rocky:** its menu is not drawn on the serial console, and takes keys only from the VM's keyboard. So send them from the node, without seeing the menu:
+
+```bash
+keys() { for key in "$@"; do qm sendkey <VMID> "$key"; done; }
+qm reset <VMID>
+for try in $(seq 20); do keys x; sleep 0.3; done     # any key stops the countdown; x does nothing else
+keys e down down down end                            # the linux line is the fourth
+keys spc r w spc i n i t equal slash b i n slash b a s h ctrl-x
+```
+
+**If a Rocky VM restarts by itself while you are at the menu,** start again with the `for` line: about 50 seconds after `qm reset` it restarted once in every timed test, most likely through its watchdog. After that one restart the menu stays.
+
+**In the shell**
+
+1. Repair. On Rocky, run `export SYSTEMD_OFFLINE=1` first: without it, `systemctl enable` and `unmask` fail with "Failed to connect to bus".
+2. Run `sync`, then restart the VM from the node with `qm reset <VMID>`. The changed line applies to one start only.
+3. On Rocky, log in again and run `restorecon -Rv` on the folders you changed, for example `/etc`: files written in that shell have no SELinux label.
 
 ## What was tested
 
-On one guest, in this order:
+On one Debian 13 guest, in this order:
 
 | Way | Situation | Result |
 |---|---|---|
@@ -67,4 +85,11 @@ On one guest, in this order:
 | Disk on another VM | The same guest, now locked out | Disk read and changed |
 | Boot line, menu waits 3 seconds | The same guest, still locked out | Root shell; SSH and the guest agent were enabled again, and worked after the restart |
 
-Not tested: the boot line on Rocky and Ubuntu, LVM storage, and the `qm` commands themselves. The test used the API calls behind them. On Rocky and Ubuntu guests only the base's change was tested: their generated menus wait 3 seconds (Ubuntu also after a failed start), a second converge changes nothing, and they restart normally.
+The boot line on Rocky 9 and Ubuntu 24.04 guests, 2026-12-23, each with the base applied twice (the second time with no change):
+
+| Guest | Situation | Result |
+|---|---|---|
+| Rocky 9 | SSH and guest agent masked; SSH refused after a restart | Root shell; both enabled again, and working after the restart, with SELinux enforcing |
+| Ubuntu 24.04 | SSH and guest agent masked | Root shell; both enabled again, and working after the restart |
+
+Not tested: the web console, a whole edit typed in `qm terminal` on Ubuntu (only the `e` was), LVM storage, UEFI guests, and the `qm` commands themselves. The tests used the API calls behind them.
