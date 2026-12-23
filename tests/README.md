@@ -2,9 +2,9 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-23
 
-`make test` runs every test here; `make check` runs them with the other gates.
+`make test` runs every test here with [`run.py`](run.py), and `make check` runs them with the other gates. One module: `scripts/toolbox python3 tests/run.py test_NAME.py`.
 
 ## The invented lab
 

@@ -41,7 +41,8 @@ from typing import Callable, Iterable
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # A test round is a command that runs the checks; only the match is used, never the command.
-TEST_COMMAND = re.compile(r"\bmake\s+(?:[\w-]+=\S+\s+)*(?:check|test)\b|run-tests\.py|\bpytest\b|\bunittest\b")
+# run-tests.py is the name of tests/run.py in older sessions.
+TEST_COMMAND = re.compile(r"\bmake\s+(?:[\w-]+=\S+\s+)*(?:check|test)\b|(?:run-tests|tests/run)\.py|\bpytest\b|\bunittest\b")
 
 
 def _time(value: str | None) -> dt.datetime | None:

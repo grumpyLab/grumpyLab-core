@@ -162,7 +162,7 @@ class TokenSecretTests(unittest.TestCase):
 
 class RunnerTests(unittest.TestCase):
     def test_the_tests_never_get_the_operators_settings(self):
-        loader = SourceFileLoader("run_tests", str(ROOT / "scripts/run-tests.py"))
+        loader = SourceFileLoader("run_tests", str(ROOT / "tests/run.py"))
         runner = importlib.util.module_from_spec(importlib.util.spec_from_loader("run_tests", loader))
         loader.exec_module(runner)
         environ = {**SETTINGS, "PATH": "/bin", "GRUMPYLAB_ENV_FILE": "/work/.env"}
