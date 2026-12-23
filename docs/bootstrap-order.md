@@ -54,7 +54,7 @@ scripts/toolbox make check
 scripts/toolbox make config-check
 ```
 
-The root `.env` is the only operator environment file. Host preparation (Podman machine on macOS, compose provider, troubleshooting) is in the [toolbox README](../services/containers/bootstrap/podman-compose/README.md); Secrets Manager setup is in [Store and change secrets](./runbooks/manage-secrets.md#1-set-up-bitwarden).
+The root `.env` is the only operator environment file. Host preparation (Podman machine on macOS, compose provider, troubleshooting) is in the runbook [Set up the toolbox](./runbooks/set-up-the-toolbox.md); Secrets Manager setup is in [Store and change secrets](./runbooks/manage-secrets.md#1-set-up-bitwarden).
 
 <a id="path-1-build-from-scratch"></a>
 ## Build from scratch

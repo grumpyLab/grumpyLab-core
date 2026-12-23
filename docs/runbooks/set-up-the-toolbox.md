@@ -1,0 +1,101 @@
+# Set Up the Toolbox
+
+**Kind:** runbook  
+**Audience:** Operator, and people who set up a grumpyLab working folder  
+**Last updated:** 2026-12-23  
+**Status:** Active runbook  
+**Scope:** Preparing a macOS or Linux machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
+
+What the toolbox is for: [technical specification](../technical-specification.md#operator-toolbox-prerequisites). Where everything in it lives, how `scripts/toolbox` works, and its repair: [toolbox structure](../toolbox-structure.md). Run every command from the core's checkout. `<configuration>` is the absolute path of the configuration's main checkout.
+
+## Prepare a Mac
+
+1. Install Podman and a compose provider, and create the Podman machine:
+
+   ```bash
+   brew install podman podman-compose
+   podman machine init --cpus 4 --memory 4096
+   podman machine start
+   ```
+
+2. Check it. All three commands succeed, with no provider error from the last one:
+
+   ```bash
+   podman info
+   podman machine list
+   podman compose version
+   ```
+
+   On macOS `podman compose version` also fails while the machine is stopped.
+
+### The machine's size
+
+The minimum is what an agent VM guarantees (`hosts/agents/agent-vms.yaml`), so that work that passes on the Mac also fits there. `make bootstrap-preflight` warns when the machine has less memory. On Linux there is no machine, and preflight does not look for one.
+
+To resize an existing machine, which stops every container on it:
+
+```bash
+podman machine stop
+podman machine set --cpus 4 --memory 4096
+podman machine start
+podman start grumpylab-bootstrap-toolbox
+```
+
+The last command is needed after every restart of the machine: the toolbox does not start by itself.
+
+The toolbox may use 2 GiB of that (`mem_limit` in [`compose.yaml`](../../services/containers/bootstrap/podman-compose/compose.yaml)), shared by everything that runs in it. On a 4-core, 4096 MiB Debian 13 guest, one `make check` peaked at about 290 MiB and two at once at about 500 MiB. A command that needs more is killed (exit code 137) and the toolbox keeps running. On a VM with swap, such a command can fill up to 2 GiB of swap first.
+
+## Prepare a Linux machine
+
+On Linux the toolbox runs in rootless Podman as your own user, with no Podman machine: the container shares the host's kernel and clock, so what the macOS section says about size and clock doesn't apply. Tested on Debian 13 with Podman 5.4 and podman-compose 1.3, the setup the agent hosts get from the `agent_host` role.
+
+1. Install Podman and a compose provider. On Debian or Ubuntu: `sudo apt install podman podman-compose`; on Fedora: `sudo dnf install podman podman-compose`.
+2. Give your user subordinate IDs, which rootless Podman needs. `grep "^$USER:" /etc/subuid /etc/subgid` shows one line in each. If not: `sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"`, then `podman system migrate`.
+3. Work from a login session (a desktop session, or `ssh`), not from `su` or `sudo -u`: rootless Podman needs `XDG_RUNTIME_DIR` and your user's systemd.
+4. For a toolbox that keeps running after you log out, as on the agent hosts: `sudo loginctl enable-linger "$USER"`.
+
+Then, from the repository root:
+
+```bash
+podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'   # true v2
+make bootstrap-preflight
+```
+
+`make bootstrap-preflight` checks Podman, the compose provider and the env template; on Linux it looks for no machine. On an agent host the role has done steps 1 to 4, and the toolbox reads the host's fetched secrets set ([`no-agent-secrets/`](../../services/containers/bootstrap/podman-compose/no-agent-secrets/README.md) when there is none).
+
+## Create the toolbox
+
+1. Build and start it. This checks the machine, creates `.env` from the example if there is none, and starts the container:
+
+   ```bash
+   GRUMPYLAB_CONFIG_HOST_DIR=<configuration> make bootstrap-quickstart
+   ```
+
+   Without the variable, the core is mounted in place of a configuration.
+
+2. Fill in the root `.env`, by hand or from Secrets Manager ([Store and change secrets](./manage-secrets.md)). It is the only `.env` that is read.
+3. Before the first Ansible run: `scripts/toolbox make ansible-keys-prepare`, then `scripts/toolbox make ansible-keys-check`.
+4. Check that it works: `scripts/toolbox make check`.
+
+To work in it with VS Code, use **Dev Containers: Reopen in Container**, or **Dev Containers: Attach to Running Container...** and pick `grumpylab-bootstrap-toolbox`.
+
+## Recreate it
+
+After the `Containerfile`, `requirements.txt` or `compose.yaml` changed. The running container keeps its old image and settings until then, and `scripts/toolbox` warns:
+
+```bash
+GRUMPYLAB_CONFIG_HOST_DIR=<configuration> make bootstrap-recreate
+```
+
+## When a step fails
+
+| What you see | Likely cause | What to do |
+|---|---|---|
+| `looking up compose provider failed` | No compose provider on `PATH` | On macOS `brew install podman-compose`, on Linux step 1 above. Then open a new shell |
+| Podman reports a machine or connection error (macOS) | The Podman machine is not running | `podman machine start`, then `podman start grumpylab-bootstrap-toolbox` |
+| `scripts/toolbox` stops because of the clock (macOS) | The machine's clock fell behind while the Mac slept, and could not be set | Run the command it prints. To look: `podman machine ssh chronyc tracking` |
+| `cannot find UID/GID for user` or `there might not be enough IDs available in the namespace` | No subordinate IDs for your user | Step 2 for Linux, then `podman system migrate` |
+| `XDG_RUNTIME_DIR` not set, or `Failed to connect to bus` | A `su` or `sudo -u` shell | Log in as the user (step 3 for Linux) |
+| The toolbox stops when you log out | No lingering | Step 4 for Linux |
+| `Permission denied` on files under `/workspace` | SELinux labels on a Fedora or RHEL host; the compose file sets none | Untested here: check `ausearch -m avc -ts recent`, and label the checkout for containers (`chcon -Rt container_file_t <checkout>`) |
+| A warning about cgroups v1 | An old distribution | Use a distribution with cgroups v2; the toolbox is tested only there |

@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents and contributors who change the toolbox or what runs in it  
-**Last updated:** 2026-12-21  
+**Last updated:** 2026-12-23  
 **Status:** Proposed. The certificate store's place is decided ([below](#first-case-the-certificate-store))  
 **Scope:** The operator's toolbox container: where each thing in it lives, who owns it, what survives a recreate, the rule for placing new things, the settings that move a location, and the checks for break-glass, repair and cleanup  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -56,6 +56,13 @@ The container runs as `root`, so `HOME` is `/root`. Its working directory is `/w
 | the rest (`/var`, `/opt`, `/srv`, `/tmp`, `/etc`) | container layer | — | Nothing of grumpyLab's, except what a decision record places there | **thrown away** |
 
 `scripts/toolbox` adds no mount. It runs `podman exec` in the checkout's folder, translates a host `GRUMPYLAB_CONFIG_DIR` into one of the two binds, and forwards a few variables by name, never by value. Secret values reach a run only through `scripts/operator_env.py`, which takes only the keys that a target declares ([secrets](./access-specification.md#secrets-manager-integration)).
+
+**What `scripts/toolbox` does on each run:**
+
+- It runs the command in the checkout the script belongs to. In a worktree under `.claude/worktrees/`, that is the worktree, so `make check` there validates its branch. A worktree's `.git` file names its Git folder by host path, so the script makes that path resolve in the container; the link is in the container layer and comes back on the next run after a recreate.
+- It forwards only `BWS_ACCESS_TOKEN`, `BWS_PROJECT_ID`, `BWS_PROJECT_ID_AGENTS` and `ANSIBLE_LIMIT` from the caller's environment.
+- It warns when the container is on an older image than the newest one built.
+- **On macOS it checks the clock.** Podman's machine falls behind while the Mac sleeps, and then GitHub refuses App tokens, make warns about clock skew, and tests that compare file times fail. Past 5 seconds, it asks chrony in the machine to step the clock, and if that doesn't help, sets it from the Mac's. chrony answers "200 OK" and changes nothing when it reaches no source. If both fail, the run stops with the offset and the command. `GRUMPYLAB_TOOLBOX_SKIP_CLOCK=1` skips the check.
 
 The folder `/run/grumpylab-agent` exists in **every** toolbox. Only the fetched set inside it (`$GRUMPYLAB_AGENT_SECRETS`, default `/run/grumpylab-agent/secrets`) or that set's status file marks an agent host.
 
