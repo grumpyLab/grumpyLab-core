@@ -104,6 +104,27 @@ class CheckTests(unittest.TestCase):
         self.assertIn("unknown field(s) typo", problems[2])
         self.assertIn("args go with a fact", problems[3])
 
+    def test_what_must_not_be_there(self):
+        def absent(*key, file="hosts/vms.yaml", **fields):
+            return self.check({"file": file, "key": list(key), "absent": True, **fields})
+
+        write(self.config, "hosts/zone.yaml", {"infra01": {"type": "A"}, "groups": {"old": {}}})
+        self.assertEqual(absent("old-dns-a", file="hosts/zone.yaml", why="retired"), [])
+        self.assertEqual(absent("groups", "older", file="hosts/zone.yaml"), [])
+        for key in (["infra01"], ["groups", "old"]):  # an empty value is there too
+            [problem] = absent(*key, file="hosts/zone.yaml")
+            self.assertIn("is there, expected to be absent", problem)
+        # A typo or a moved file must not look like success.
+        for problem, text in ((absent("x", file="hosts/gone.yaml"), "gone.yaml not found"),
+                              (absent("grups", "old", file="hosts/zone.yaml"), "no key 'grups'"),
+                              (absent("vms", {"name": "b"}), "a key in a mapping"),
+                              (absent(), "goes with a key"),
+                              (absent("x", value=1), "a value or absent"),
+                              (self.check({"file": "hosts/zone.yaml", "key": ["x"], "absent": False}), "absent is true")):
+            with self.subTest(text=text):
+                self.assertEqual(len(problem), 1)
+                self.assertIn(text, problem[0])
+
     def test_a_file_outside_the_configuration_is_refused(self):
         for path in ("../core/Makefile", "/etc/passwd"):
             with self.subTest(path=path):
@@ -186,13 +207,12 @@ class Rules:
                 self.assertTrue(target.images)
                 self.assertTrue(target.identity.secret_env)
 
-    def test_each_agent_ro_secret_is_in_the_catalog(self):
+    def test_each_proxmox_tokens_secret_is_in_the_catalog(self):
         catalog = {key["name"] for key in self.load(CATALOG)["keys"]}
         targets = self.load("metadata/config/private/proxmox-access.yaml")["pve_access_targets"]
-        for name, target in targets.items():
-            agent_ro = (target.get("identities") or {}).get("agent-ro")
-            if agent_ro:
-                self.assertIn(agent_ro["secret_env"], catalog, name)
+        for target, data in targets.items():
+            for name, identity in (data.get("identities") or {}).items():
+                self.assertIn(identity["secret_env"], catalog, f"{name} on {target}")
 
     def test_the_update_key_is_the_primarys_own(self):
         # Or, until the installation's settings have changed, the variables named before, with the secret in the catalog.

@@ -13,6 +13,9 @@ real_configuration). The file is optional: an installation without it pins nothi
         key: [infra_vms, {name: infra01}, vmid]   # mapping keys, list indexes, {field: value} picks
         value: 1053
         why: a decision recorded on the ticket    # optional
+      - file: services/dns/zones/lab.example.net.yaml
+        key: [old-dns-a]
+        absent: true                              # instead of a value: the mapping has no such key
       - fact: dns.reverse_ptr_count               # a value the core works out
         value: 10
       - fact: ansible.play_hosts
@@ -20,7 +23,8 @@ real_configuration). The file is optional: an installation without it pins nothi
         value: [node01, node02, node03]
 
 The facts are in FACTS below. A pin whose file, key or fact is missing fails, as
-does one whose value differs: a decision that disappears is a change to notice.
+does one whose value differs: a decision that disappears is a change to notice. For
+the same reason `absent` fails when the file, or a key before the last, is missing.
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ import checkout_paths  # noqa: E402
 import dns_reverse  # noqa: E402
 
 FILE = "metadata/config/private/expected-values.yaml"
-PIN_FIELDS = {"file", "fact", "key", "args", "value", "why"}
+PIN_FIELDS = {"file", "fact", "key", "args", "value", "absent", "why"}
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 INVENTORY = "metadata/inventory/private/hosts.yml"
 
@@ -167,20 +171,29 @@ def describe(pin: dict) -> str:
 
 def check_pin(config: Path, pin: Any) -> str | None:
     """None when the pin holds, or what is wrong with it."""
-    if not isinstance(pin, dict) or "value" not in pin or ("file" in pin) == ("fact" in pin):
-        return f"{pin!r}: a pin has a value, and either a file or a fact"
+    if not isinstance(pin, dict) or ("value" in pin) == ("absent" in pin) or ("file" in pin) == ("fact" in pin):
+        return f"{pin!r}: a pin has a value or absent, and either a file or a fact"
     unknown = set(pin) - PIN_FIELDS
     if unknown:
         return f"{describe(pin)}: unknown field(s) {', '.join(sorted(unknown))}"
+    key = pin.get("key") or []
+    if "absent" in pin and (pin["absent"] is not True or not key):
+        return f"{describe(pin)}: absent is true, and goes with a key"
     try:
         if "file" in pin:
             if "args" in pin:
                 return f"{describe(pin)}: args go with a fact, a file takes a key"
-            found = lookup(load(config_file(config, pin["file"])), pin.get("key") or [])
+            data = load(config_file(config, pin["file"]))
         else:
             if pin["fact"] not in FACTS:
                 return f"{describe(pin)}: unknown fact; known: {', '.join(sorted(FACTS))}"
-            found = lookup(FACTS[pin["fact"]](config, *(pin.get("args") or [])), pin.get("key") or [])
+            data = FACTS[pin["fact"]](config, *(pin.get("args") or []))
+        if "absent" in pin:
+            parent = lookup(data, key[:-1])
+            if not isinstance(parent, dict) or isinstance(key[-1], dict):
+                return f"{describe(pin)}: absent looks for a key in a mapping"
+            return f"{describe(pin)}: is there, expected to be absent" if key[-1] in parent else None
+        found = lookup(data, key)
     except Missing as error:
         return f"{describe(pin)}: {error}"
     if found != pin["value"]:
