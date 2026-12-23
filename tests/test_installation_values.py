@@ -17,6 +17,7 @@ import functools
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,7 @@ TSIG = {"name_env": "INTERNAL_DNS_KEY_NAME", "secret_env": "INTERNAL_DNS_KEY_SEC
 CATALOG = "metadata/config/shared/secrets-manager-catalog.yaml"
 BASE = "converge-base.yml"
 NOT_LINUX = ("opnsense", "synology")
+AGENT_POOL = "agent-hosts"
 
 
 def write(folder: Path, relative: str, data) -> None:
@@ -285,15 +287,88 @@ class Rules:
                  for host in (group or {}).get("hosts") or {}}
         self.assertEqual(set(expected_values.play_hosts(self.config, BASE)), linux)
 
+    def agent_vms(self):
+        path = self.path("hosts/agents/agent-vms.yaml")  # optional: an installation may have no agent VMs
+        return (yaml.safe_load(path.read_text()) or {}).get("agent_vms") or [] if path.is_file() else []
+
+    def test_agent_vms_are_protected_and_alone_in_their_pool(self):
+        # docs/technical-specification.md#agent-hosts-pool
+        for vm in self.agent_vms():
+            self.assertEqual((vm["pool"], vm["protection"]), (AGENT_POOL, True), vm["name"])
+        infra = self.load("hosts/infra/infra-vms.yaml")["infra_vms"]
+        self.assertEqual([vm["name"] for vm in infra if vm["pool"] == AGENT_POOL], [])
+
+    def test_only_terraform_has_rights_on_the_agent_vms_pool(self):
+        # An agent that could write to its own host's pool could change the host it runs on.
+        targets = self.load("metadata/config/private/proxmox-access.yaml")["pve_access_targets"]
+        holders = {name for target in targets.values() for name, identity in (target.get("identities") or {}).items()
+                   for acl in identity.get("acls") or [] if acl["path"].rstrip("/") == f"/pool/{AGENT_POOL}"}
+        self.assertLessEqual(holders, {"terraform"})
+
+    def test_agent_vms_have_one_address_everywhere(self):
+        groups = self.load(expected_values.INVENTORY)["all"]["children"]
+        zone_name = self.load("metadata/config/shared/defaults/dns.yaml")["dns_defaults"]["private_zone"].rstrip(".")
+        zone = self.load(f"services/dns/zones/{zone_name}.yaml")
+        for vm in self.agent_vms():
+            with self.subTest(vm=vm["name"]):
+                # A host may be in several groups, and any of its entries can be the one Ansible uses.
+                entries = {name: (group["hosts"][vm["name"]] or {}).get("ansible_host") for name, group in groups.items()
+                           if vm["name"] in ((group or {}).get("hosts") or {})}
+                self.assertIn("agent_hosts", entries)
+                self.assertEqual({a for a in entries.values() if a}, {vm["address"]}, entries)
+                if vm["name"] in zone:
+                    self.assertEqual(zone[vm["name"]]["value"], vm["address"])
+
 
 class TestDataRules(Rules, unittest.TestCase):
     config = configuration.TEST_DATA
 
 
+class AgentVmRulesTests(unittest.TestCase):
+    """The rules for agent VMs refuse what they are there for."""
+
+    VMS, INFRA = "hosts/agents/agent-vms.yaml", "hosts/infra/infra-vms.yaml"
+    ACCESS = "metadata/config/private/proxmox-access.yaml"
+
+    def refuses(self, rule, relative, edit):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config"
+            shutil.copytree(configuration.TEST_DATA, config, ignore=shutil.ignore_patterns(".terraform"))
+            data = yaml.safe_load((config / relative).read_text())
+            edit(data)
+            write(config, relative, data)
+            rules = type("Edited", (Rules, unittest.TestCase), {"config": config})(rule)
+            result = unittest.TestResult()
+            rules.run(result)
+            self.assertEqual((len(result.failures), result.errors), (1, []), (rule, relative))
+
+    def test_pool_and_protection(self):
+        rule = "test_agent_vms_are_protected_and_alone_in_their_pool"
+        self.refuses(rule, self.VMS, lambda data: data["agent_vms"][0].update(protection=False))
+        self.refuses(rule, self.VMS, lambda data: data["agent_vms"][0].update(pool="foundation"))
+        self.refuses(rule, self.INFRA, lambda data: data["infra_vms"][0].update(pool=AGENT_POOL))
+
+    def test_rights_on_the_pool(self):
+        def give(data):
+            target = next(t for t in data["pve_access_targets"].values() if "template-builder" in t["identities"])
+            target["identities"]["template-builder"]["acls"].append({"path": f"/pool/{AGENT_POOL}", "role": "PVEVMUser"})
+
+        self.refuses("test_only_terraform_has_rights_on_the_agent_vms_pool", self.ACCESS, give)
+
+    def test_addresses(self):
+        rule = "test_agent_vms_have_one_address_everywhere"
+        self.refuses(rule, self.VMS, lambda data: data["agent_vms"][0].update(address="192.0.2.99"))
+        for group in ("agent_hosts", "cloud_vms"):
+            self.refuses(rule, expected_values.INVENTORY, lambda data, group=group:
+                         data["all"]["children"][group]["hosts"]["workbench01"].update(ansible_host="192.0.2.99"))
+        self.refuses(rule, "services/dns/zones/lab.example.net.yaml",
+                     lambda data: data.update(workbench01={"type": "A", "value": "192.0.2.99"}))
+
+
 class InstallationRules(unittest.TestCase):
     config = configuration.CONFIG
 
-    path, load = Rules.path, Rules.load
+    path, load, agent_vms = Rules.path, Rules.load, Rules.agent_vms
 
 
 def _marked(rule):
