@@ -1,79 +1,48 @@
 # Test Proxmox VE Updates
 
-**Kind:** runbook (in review)  
-**Status:** Written 2026-12-12, not yet run in full  
-**Intended path:** `docs/runbooks/test-proxmox-patches.md`  
-**Last updated:** 2026-12-14  
-**Audience:** Agents, operators  
-**Scope:** The weekly update test on the sandbox host, its record, and what the real Proxmox nodes take from it. Patching those nodes is not part of it
+**Kind:** runbook
+**Audience:** Operator
+**Last updated:** 2026-12-23
+**Status:** Active runbook
+**Scope:** Installing a tested set of Proxmox VE updates on the real nodes, and what to do when the weekly test or an install fails
 
-The test runs weekly; the rules are in the [technical specification](../technical-specification.md#patch-test).
+The updates are tested on the sandbox host first, usually by an agent. What the test proves, which set a node may get and how the install works: [technical specification, the weekly patch test](../technical-specification.md#patch-test). Names here are those of the [example lab](../example-lab.yaml).
 
-## Run the test
+## Before you start
 
-Once a week, and at once for an urgent security fix. `make sandbox-list` says when it is due. Nothing starts it by itself yet.
+- **A set has passed.** The newest file in the configuration's `metadata/config/private/proxmox/patch-sets/` says `result: passed`, and the time in `production_from` is over: 7 days after the test, or 24 hours for an urgent security fix.
+- **Is a test due?** `make sandbox-list` says so. You can run it yourself with `scripts/toolbox make sandbox-host-patch-test`, and with `PATCH_TEST_ARGS=--urgent` for an urgent security fix. Commit the record it writes in a pull request.
+- **An elevated-access grant is open on the node,** for the check after the reboot: `make agent-access-sudo-grant` ([rule](../access-specification.md#elevated-access)).
 
-```bash
-scripts/toolbox make sandbox-host-patch-test
-```
+<a id="what-the-real-nodes-take-from-it"></a>
+## Update the nodes (Tier 3, monthly)
 
-For an urgent security fix:
+One node at a time, and each needs its own approval. Start with the node whose guests matter least, and end with the one that has the most critical guests: in the example lab `node03`, `node02`, `node01`.
 
-```bash
-scripts/toolbox make sandbox-host-patch-test PATCH_TEST_ARGS=--urgent
-```
+1. **Check the backups:** every VM on the node has a recent, complete one.
+2. **Before a node that runs a firewall of the pair,** check which firewall is active.
+3. **See what the node would take.** This changes nothing but the package lists:
 
-It is Tier 2, needs no confirmation, and takes longer than a foreground command may run, so start it in the background. It starts the host if that is off.
+   ```bash
+   scripts/toolbox python3 scripts/proxmox-patch-apply node03 --check
+   ```
 
-| Step | What it proves |
-|---|---|
-| `check` | Nobody uses the host, and its outer firewall is as configured. Otherwise nothing starts |
-| `update` | Every package updates, the host reboots, and Proxmox VE answers again |
-| `converge` | Our configuration still applies, and a second run changes nothing |
-| `template` | A template can be built, tested and promoted |
-| `validate` | The [checks of a real node](../../orchestration/ansible/playbooks/validate-proxmox.yml) pass, the services run, the newest kernel is the running one, and a template survives a dump and a restore, as in replication |
-| `guest` | A guest can be created, used and removed |
+4. **Install it.** It asks for the node's name:
 
-**Other sessions:** from the update until the reboot the host takes no new commands. `sandbox-up` in another session waits up to 10 minutes.
+   ```bash
+   scripts/toolbox python3 scripts/proxmox-patch-apply node03
+   ```
 
-## The record
-
-The test writes one file per day to the configuration's `metadata/config/private/proxmox/patch-sets/`. **Commit it in a pull request,** also after a failure.
-
-| Field | Meaning |
-|---|---|
-| `result`, `failed_step` | `passed`, or `failed` and where |
-| `production_from` | Real nodes may get this set from then on: 7 days after the test, 24 hours if urgent |
-| `pveversion` | Proxmox VE and the running kernel |
-| `changed` | What is different from the last set that passed |
-| `packages` | Every installed package with its exact version |
+5. **Reboot the node.** The command doesn't.
+6. **Check the node:** `make ansible-validate-proxmox PROXMOX_LIMIT=node03` passes, and its guests run.
+7. **Go on to the next node** only when both are right.
 
 ## When it fails
 
-1. Read the output. If the cause was something else, such as a download that failed, run the test again. It replaces the day's record.
-2. If the update broke the host, commit the record and [rebuild the host](../agent-sandbox.md#rebuild-the-sandbox-host). Don't repair it by hand.
-3. Real nodes stay on the last set that passed.
-
-A [reset](../agent-sandbox.md#reset-and-rebuild) also brings the old packages back. Run the test again after one.
-
-## What the real nodes take from it
-
-`scripts/proxmox-patch-apply` installs a set on one node. Run it with `--check` first: it reads the node and shows what it would take, and changes nothing but the package lists.
-
-```bash
-scripts/toolbox python3 scripts/proxmox-patch-apply <node> --check
-scripts/toolbox python3 scripts/proxmox-patch-apply <node>             # Tier 3: installs
-scripts/toolbox python3 scripts/proxmox-patch-apply --sandbox --check  # the sandbox host, Tier 2
-```
-
-- **Which set:** the newest one with `result: passed` whose `production_from` is over. Never a newer version than in that set.
-- **How:** for each package that the node has, the version from `packages`, as in `apt-get install <name>=<version>`, with `--no-remove` and no downgrade. A package that the set doesn't have is reported, not updated. One that is already newer on the node is reported and left alone.
-- **Approval:** on a real node it asks for the node's name at the terminal before it installs, so it runs only with a person there. `--check` and `--sandbox` don't ask.
-- **Afterwards** it reads the node again. Any package that differs from the set, a new dependency included, fails the run: don't go on to the next node. It doesn't reboot.
-- **Order:** one node at a time, each its own Tier 3 approval, with a reboot and checks in between: the node whose guests matter least first, and the one with the most critical guests last (in the [example lab](../example-lab.yaml) `node03`, `node02`, `node01`). Before a node that runs a firewall of the pair, check which one is active.
-- **Before each node:** recent, complete backups of its VMs.
-- **How often:** monthly.
-
-**What the test can't show:** the sandbox host is a VM. Problems with real hardware, drivers, network cards and disks appear only on the real nodes, so the first node is a test too.
-
-**Old versions can be gone.** Proxmox's package source keeps them. Debian's keeps only the newest of each release, so after 7 days an exact Debian version may no longer be there. Until a mirror or snapshot source is chosen, such a package waits for the next set: the command lists it as waiting.
+| What failed | What to do |
+|---|---|
+| The test, because of something else, such as a download | Run it again. It replaces the day's record |
+| The test, and the sandbox host is broken | Commit the record and [rebuild the host](../agent-sandbox.md#rebuild-the-sandbox-host). Don't repair it by hand. The nodes stay on the last set that passed |
+| The install says that the node differs from the set | Don't go on to the next node. Read which packages differ |
+| The install did not finish | Read the output, then run it with `--check` |
+| `--check` lists a package as waiting | Its exact version is no longer in Debian's package source. It waits for the next set |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent sandbox guests in the nested Proxmox host (Tier 2; see docs/agent-sandbox.md).
+"""Agent sandbox guests in the nested Proxmox host (Tier 2; see docs/technical-specification.md#agent-sandbox).
 
   sandbox up NAME [--image I] [--ttl HOURS] [--cores N] [--memory MIB] [--disk GIB] [--timeout S]
                            (remove expired guests, create sbx-NAME, wait for cloud-init,

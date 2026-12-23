@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-22  
+**Last updated:** 2026-12-23  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -544,14 +544,73 @@ Templates are built from the image catalog [`cloud-images.yaml`](../virtual-mach
 
 ### Agent sandbox
 
-The Tier 2 sandbox is a nested Proxmox VE host (ADR-008), configured in the configuration's `metadata/config/private/agent-sandbox.yaml` and operated as described in [`agent-sandbox.md`](./agent-sandbox.md):
+The Tier 2 sandbox is a nested Proxmox VE host (ADR-008) where agents create, change and destroy VMs under standing approval ([what that covers](./access-specification.md#the-sandbox-host)). Its values are in the configuration's `metadata/config/private/agent-sandbox.yaml`. The operator's steps (bring-up, reset, rebuild, token rotation) are in the runbook [Agent sandbox](./agent-sandbox.md).
 
 - the sandbox host **MUST** sit behind an operator-owned VM firewall that admits management only from the [agent jump hosts](./access-specification.md#agent-jump-hosts) and allows outbound traffic only to the configured resolvers and listed internet services, never to other private ranges
 - the outer node grants agents nothing beyond the `sandbox-operator` identity (power, snapshot, rollback, and host-key reads on the sandbox pool)
 - inside the nested host, the `agent@pve` token **MAY** manage VMs, templates, storage, and networks but **MUST NOT** hold user, realm, or node system rights
 - every sandbox guest **MUST** carry an expiry tag within the configured maximum TTL and stay within the configured VMID range and quotas; `sandbox gc` destroys guests whose expiry has passed or is missing
 
-<a id="sandbox-host-rules"></a>The sandbox host itself is disposable, with a maximum lifetime before it is rebuilt. The numbers are in `outer.lifetime` and `outer.idle`:
+```
+outer node (outer.target)
+  pool agent-sandbox (operator-owned)
+    sandbox host VM (outer.name, outer.vmid), cloned from the current pve-9 template
+      static address on outer.network.bridge, VM firewall:
+        in:  outer.firewall.inbound_tcp_ports from the agent jump hosts only
+        out: DNS to the configured resolvers; NTP/HTTP(S) to the internet; private ranges dropped
+      nested Proxmox VE (agent-owned)
+        NAT bridge inner.nat.bridge (inner.nat.cidr) with dnsmasq DHCP/DNS
+        pool templates: debian-13, rocky-9, ubuntu-24.04, pve-9 (built by pve-template, target `sandbox`)
+        pool sandbox: guests in inner.vmid_range, each with an expiry tag
+```
+
+- **Reach.** Agents reach the sandbox host through an agent jump host as `agent-ro` or `agent-rw`, and guests through the sandbox host with the targets below. Guest host keys are read through the guest agent, never trusted on first use.
+- **Capacity.** The host's memory and the guest quotas are sized for its node.
+
+<a id="sandbox-daily-use"></a>
+#### Daily use of the sandbox
+
+A sandbox test runs from start to end through these targets, without a confirmation. From the host, put `scripts/toolbox` in front of each. Each **SHOULD** be its own command, not chained with others in a shell wrapper.
+
+```bash
+make sandbox-up SANDBOX_ARGS='web --ttl 4'          # creates sbx-web, ready to use; optional --image/--cores/--memory/--disk
+make sandbox-converge SANDBOX_ARGS='sbx-web converge-base.yml'          # with --check first
+make sandbox-exec SANDBOX_ARGS='sbx-web -- sudo ss -ltnp | head'                     # the guest's shell reads all of it
+make sandbox-exec SANDBOX_ARGS='sbx-web --script .sandbox/probe.sh -- one two'       # a script file, with arguments
+make sandbox-copy SANDBOX_ARGS='sbx-web push tests/data.ldif /tmp/data.ldif'
+make sandbox-copy SANDBOX_ARGS='sbx-web pull /etc/os-release'                        # into .sandbox/sbx-web/
+make sandbox-down SANDBOX_ARGS='web'
+```
+
+- **`sandbox-up`** removes expired guests, creates the guest, waits until SSH works with the pinned host key and cloud-init is done, and writes the SSH config. A guest that does not become ready stays, so that it can be looked at; remove it with `sandbox-down`.
+- **`sandbox-down`** destroys the guest only if this worktree created it. Guests carry an `owner-<worktree>` tag, and `sandbox-list` shows it.
+- **`sandbox-converge`** runs one playbook from `orchestration/ansible/playbooks/` against one guest. The guest joins the groups in the playbook's `hosts:` patterns (`--group` overrides), and host keys stay strictly checked. It refuses other playbook paths, and extra variables that name `ansible_*` or load a file.
+- **`sandbox-exec`** runs one command or one script file. Anything longer than a simple command **SHOULD** be a script file, and so should any text that contains `ssh`, `scp` or `ansible` followed by a space: confirmation rules match the command's text, wherever those words are.
+  - Scratch scripts go in `.sandbox/` (gitignored). The toolbox sees only the repository, so a file in a system temp folder does not work.
+  - `scripts/sandbox exec` returns the guest's exit code. Make turns every failure into exit code 2 and prints the guest's (`exit 7`). 124 means a timeout (`--timeout`, 900 seconds by default) and 255 usually a failed connection.
+
+**What the tools refuse:**
+
+- creating a guest with a VMID outside `inner.vmid_range`, a TTL above `ttl.max_hours`, or anything over the quotas;
+- for `exec`, `copy` and `converge`: names other than `sbx-*`, guests missing from the generated SSH config, and addresses outside `inner.nat.cidr` or equal to its gateway;
+- for `exec` and `copy`: any option for SSH. Every SSH setting comes from the repository configuration, host keys stay pinned, and forwarding is off;
+- for `copy`: sending anything but files of this checkout, and always `.env`, `secrets/`, keys, Terraform state and Git data. Files from a guest are untrusted and land only in `.sandbox/<guest>/`.
+
+The single steps remain for guests that need them. `sandbox-destroy` takes any sandbox guest by its VMID, so its owner **MUST** be checked first:
+
+```bash
+make sandbox-list
+make sandbox-create SANDBOX_ARGS='web --ttl 8'      # create without waiting
+make sandbox-ssh-config                             # rewrite the SSH config for every running guest
+make sandbox-extend SANDBOX_ARGS='6000 --hours 24'
+make sandbox-destroy SANDBOX_ARGS='6000'
+make sandbox-gc                                     # destroys expired or untagged guests
+```
+
+<a id="sandbox-host-rules"></a>
+#### The sandbox host's lifetime
+
+The sandbox host itself is disposable, with a maximum lifetime before it is rebuilt. The numbers are in `outer.lifetime` and `outer.idle`:
 
 | Rule | Check |
 |---|---|
@@ -564,7 +623,39 @@ The Tier 2 sandbox is a nested Proxmox VE host (ADR-008), configured in the conf
 | It **MUST NOT** shut down while a guest has time left, a task or template job runs, or someone is logged in or connected. If a check fails, it stays up. | The same |
 | Commands that need the host **MUST** start it and wait until it answers. | `scripts/sandbox`, `scripts/pve-template` (`tests/test_sandbox_host.py`) |
 
-<a id="patch-test"></a>**The weekly patch test.** The sandbox host gets Proxmox VE updates before the real nodes do ([runbook](./runbooks/test-proxmox-patches.md)):
+These checks keep agents to the rules. The security boundary stays the outer firewall and the outer node's permissions.
+
+- **Starting it.** The next command that needs the host starts it, which takes a minute or two. `sandbox-list` never does, and neither do `sandbox-exec`, `sandbox-copy` and `sandbox-converge`: no guest runs on a host that is off, because every guest's time was over.
+- **Before the idle shutdown** expired guests are removed. The check then closes the SSH and API ports to new connections, waits a moment, and looks again. A command that got in before is seen, and the host stays up. One that comes later is refused, waits until the host is off, and starts it again.
+- **Why it is still up:** as `agent-ro`, `journalctl -u grumpylab-sandbox-idle -n 5` on the host shows the reasons.
+
+<a id="sandbox-rebuild"></a>
+#### The sandbox host's rebuild
+
+`make sandbox-host-rebuild` replaces the VM with a new clone of the `current` `pve-9` template and runs every step below in order. All guests, inner templates and snapshots are lost. It takes about an hour, runs in the main checkout with the keys and the Terraform state, outside the toolbox, and approves no command.
+
+| Step | What it does | Who |
+|---|---|---|
+| `check` | No guest has time left; the firewall is as configured | Agent |
+| `plan` | Shows the plan. It **MUST** replace the VM and its four firewall resources, and nothing else | Agent |
+| `apply` | Terraform shows the plan again, waits for `yes`, and replaces them | **Operator** |
+| `firewall` | Compares the new VM's firewall with the configuration | Agent |
+| `host-key` | Pins the new SSH host key, read through the outer node's API and not from the network | Agent |
+| `converge` | Forgets the old inner CA, then converges as the first login and pins the new one. `agent-rw` gets [standing sudo](./access-specification.md#standing-sudo). The new host's token gets the stored `SANDBOX_TOKEN_SECRET`, so no new token file is written | Agent |
+| `token` | Only if the converge wrote a new token file, because `SANDBOX_TOKEN_SECRET` wasn't set: puts the new token in `.env` and Secrets Manager, then deletes its file. Otherwise skipped. A file left from an earlier run stops the rebuild before the converge | **Operator** |
+| `boundary` | Tries from the new host: the internet answers; the hypervisors, jump hosts and gateway don't | Agent |
+| `templates` | Builds, tests and promotes the inner templates | Agent |
+| `baseline` | Takes the `clean-baseline` snapshot, which a reset goes back to | Agent |
+| `guest` | Creates a guest, runs a command on it, and removes it | Agent |
+
+- **Run by an agent** it stops at each operator step, prints the commands, and says how to go on. After a failure it prints how to go on from that step.
+- **The four firewall resources** are replaced together with the VM because Proxmox VE deletes a VM's firewall rules with the VM. For a moment there are no rules, as at the first bring-up. No guest can be created until they are back.
+- **The two pinned files** (`metadata/config/private/ssh/known_hosts` and `metadata/config/private/proxmox/ca/sandbox.pem`) **MUST** then reach the configuration through a pull request. Until it is merged, other worktrees refuse the new host.
+
+<a id="patch-test"></a>
+#### The weekly patch test
+
+The sandbox host gets Proxmox VE updates before the real nodes do. Updating the nodes is the operator's work ([runbook](./runbooks/test-proxmox-patches.md)).
 
 | Rule | Check |
 |---|---|
@@ -572,9 +663,44 @@ The Tier 2 sandbox is a nested Proxmox VE host (ADR-008), configured in the conf
 | It updates the host in place and reboots it, and only while nobody uses the host. | `make sandbox-host-patch-test` refuses otherwise (`tests/test_patch_sets.py`) |
 | It records the exact version of every package, and a failure too. | The same |
 | Nothing else **MAY** update the host. | `tests/test_patch_sets.py` |
-| A real node **MUST** only get versions that passed at least 7 days ago, or 24 hours for an urgent security fix. | Unchecked: no command applies a set yet. `production_from` in the record gives the time. |
+| A real node **MUST** only get versions that passed at least 7 days ago, or 24 hours for an urgent security fix. | `scripts/proxmox-patch-apply` takes no other set (`tests/test_proxmox_patch_apply.py`). Unchecked for updates by hand. |
 
-These checks keep agents to the rules. The security boundary stays the outer firewall and the outer node's permissions.
+`make sandbox-host-patch-test` runs it; an urgent security fix adds `PATCH_TEST_ARGS=--urgent`. It is Tier 2, needs no confirmation, and starts the host if that is off. It takes longer than a foreground command may run, so an agent starts it in the background. From the update until the reboot the host takes no new commands: `sandbox-up` in another session waits up to 10 minutes.
+
+| Step | What it proves |
+|---|---|
+| `check` | Nobody uses the host, and its outer firewall is as configured. Otherwise nothing starts |
+| `update` | Every package updates, the host reboots, and Proxmox VE answers again |
+| `converge` | The configuration still applies, and a second run changes nothing |
+| `template` | A template can be built, tested and promoted |
+| `validate` | The [checks of a real node](../orchestration/ansible/playbooks/validate-proxmox.yml) pass, the services run, the newest kernel is the running one, and a template survives a dump and a restore, as in replication |
+| `guest` | A guest can be created, used and removed |
+
+**The record.** The test writes one file per day to the configuration's `metadata/config/private/proxmox/patch-sets/`. It **MUST** be committed in a pull request, also after a failure.
+
+| Field | Meaning |
+|---|---|
+| `result`, `failed_step` | `passed`, or `failed` and where |
+| `production_from` | When real nodes may get this set |
+| `pveversion` | Proxmox VE and the running kernel |
+| `changed` | What is different from the last set that passed |
+| `packages` | Every installed package with its exact version |
+
+**After a failure:**
+
+- If the cause was something else, such as a download that failed, run the test again. It replaces the day's record.
+- If the update broke the host, commit the record and have the host [rebuilt](#sandbox-rebuild). It **MUST NOT** be repaired by hand.
+- Real nodes stay on the last set that passed.
+- A reset of the host also brings the old packages back, so the test **MUST** run again after one.
+
+**What a real node takes from it.** `scripts/proxmox-patch-apply` installs the newest set with `result: passed` whose `production_from` is over, never a newer version than in that set.
+
+- For each package that the node has, it installs the version from `packages`, with `--no-remove` and no downgrade. A package that the set doesn't have is reported, not updated. One that is already newer on the node is reported and left alone.
+- On a real node it asks for the node's name at the terminal before it installs (Tier 3), so it runs only with a person there. `--check`, which changes nothing but the package lists, and `--sandbox` (Tier 2) don't ask.
+- Afterwards it reads the node again. Any package that differs from the set, a new dependency included, fails the run. It doesn't reboot.
+- Proxmox's package source keeps old versions. Debian's keeps only the newest of each release, so an exact Debian version may be gone after 7 days. Until a mirror or snapshot source is chosen, such a package waits for the next set: the command lists it as waiting.
+
+**What the test can't show:** the sandbox host is a VM. Problems with real hardware, drivers, network cards and disks appear only on the real nodes, so the first node is a test too.
 
 ### Proxmox API identities
 
