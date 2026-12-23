@@ -236,7 +236,7 @@ $(eval $(call restore_operator_environment,BWS_ACCESS_TOKEN))
 # settings scripts/operator_env.py lists (grumpyLab-config-private#341).
 # Whatever neither the environment nor .env holds is fetched from Secrets
 # Manager with the read token before each recipe line
-# (secrets/README.md#runtime-retrieval). KEY@FILEVAR: only when the file in
+# (docs/technical-specification.md#runtime-retrieval). KEY@FILEVAR: only when the file in
 # FILEVAR is missing. PREFIX*: every .env name with that start, never fetched.
 # `private` keeps prerequisites from inheriting them. A caller can neither widen
 # a declaration nor turn the filter off: both variables are set here, whatever
@@ -908,7 +908,7 @@ bootstrap-env-init: bootstrap-preflight
 		(umask 077; cp "$(ROOT_ENV_EXAMPLE)" "$(ROOT_ENV_FILE)"); \
 		echo "Created $(ROOT_ENV_FILE) from $(ROOT_ENV_EXAMPLE)."; \
 	fi
-	@echo "See secrets/README.md for Secrets Manager setup and retrieval."
+	@echo "See docs/runbooks/manage-secrets.md for Secrets Manager setup and retrieval."
 
 # Build and start as two steps: podman-compose's `up --build` exits 0 when the
 # build fails. A failed build stops here, and so does a container that is not running:

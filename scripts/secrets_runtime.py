@@ -1,4 +1,4 @@
-"""Fetch a catalog secret at the moment a tool needs it (secrets/README.md#runtime-retrieval).
+"""Fetch a catalog secret at the moment a tool needs it (docs/technical-specification.md#runtime-retrieval).
 
 A value set in the environment, or in .env, always wins. A key that is in
 neither comes from the agent host's fetched set if there is one

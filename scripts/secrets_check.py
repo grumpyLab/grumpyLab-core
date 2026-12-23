@@ -4,7 +4,7 @@
   make secrets-check        the operator's, in a terminal
 
 For every key in the Makefile's GRUMPYLAB_SECRETS declarations, it reports the
-first source that holds it, in the order the targets use (secrets/README.md#runtime-retrieval):
+first source that holds it, in the order the targets use (docs/technical-specification.md#runtime-retrieval):
 the environment, .env, the agent host's fetched set, Secrets Manager. It also
 lists the names in .env that are not settings. The proof that .env needs only
 settings and the read token is a run that reports no key from .env, none

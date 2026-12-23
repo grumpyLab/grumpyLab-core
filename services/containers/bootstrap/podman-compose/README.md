@@ -34,7 +34,7 @@ Versions are pinned in the [`Containerfile`](Containerfile) and [`requirements.t
 
 The Rundeck CLI (`rd`) is not included; the PyPI package named `rd` is an unrelated tool. Add the Rundeck CLI when Rundeck workflows become active.
 
-The Podman secrets role uses `bws` on the controller. Secrets Manager setup and lookup mapping are described in [`secrets/README.md`](../../../../secrets/README.md#bitwarden-secrets-manager).
+The Podman secrets role uses `bws` on the controller. Setting up Secrets Manager is in [Store and change secrets](../../../../docs/runbooks/manage-secrets.md), and how a key is found in the [technical specification](../../../../docs/technical-specification.md#secrets-manager-integration).
 
 ## Quick start (Make targets)
 
@@ -187,7 +187,7 @@ scripts/toolbox make check
 2. From the repo root, initialize the canonical env file:
    - `(umask 077; cp .env.example .env)`
 3. Populate the root `.env` file with required operator secrets:
-   - enter direct values or use the Secrets Manager helper documented in [`secrets/README.md`](../../../../secrets/README.md#bitwarden-secrets-manager)
+   - enter direct values or use the Secrets Manager helper documented in [Store and change secrets](../../../../docs/runbooks/manage-secrets.md)
 4. Prepare runtime key files in repo-local non-home path: `make ansible-keys-prepare`
 5. Build and start the toolbox:
    - `cd services/containers/bootstrap/podman-compose`
