@@ -93,7 +93,7 @@ Gives agents what the [AI-PDLC entry gate](./ai-pdlc-specification.md#entry-gate
 
 | Step | Do | Needs | Tier | Check |
 |---|---|---|---|---|
-| 10 | **Agent accounts and the jump host:** `agent-ro` and `agent-rw` (`make agent-access-seed`, `make agent-access-bootstrap`); pin host keys; later sudo grants with [`make agent-access-sudo-grant`](../orchestration/ansible/roles/agent_access/README.md#granting-sudo) ([specification](./access-specification.md#agent-access-requirements)) | 6, 9 | 3 | `scripts/agent-ssh agent-ro@node01 hostname` works with strict host keys |
+| 10 | **Agent accounts and the jump host:** `agent-ro` and `agent-rw` (`make agent-access-seed`, `make agent-access-bootstrap`); pin host keys; later sudo grants with [`make agent-access-sudo-grant`](./runbooks/grant-agent-sudo.md) ([specification](./access-specification.md#agent-access-requirements)) | 6, 9 | 3 | `scripts/agent-ssh agent-ro@node01 hostname` works with strict host keys |
 | 11 | **Guardrails** for the new targets: [`.claude/settings.json`](../.claude/settings.json), the managed settings and the guard ([specification](./ai-pdlc-specification.md#in-the-loop)) | 3 | 3 | Every Tier 2 target runs without a prompt; a Tier 3 target is refused |
 | 12 | **Agent sandbox host:** plan, apply, pin its key, converge, store its token ([`agent-sandbox.md`](./agent-sandbox.md)) | 7, 9, 10, 11 | 3 | The outer firewall checks pass |
 | 13 | **Sandbox contents:** inner templates, the `clean-baseline` snapshot, the end-to-end check | 12 | 2 | Quota, TTL, and range violations are refused; `gc` reaps |

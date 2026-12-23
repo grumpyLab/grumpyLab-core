@@ -2,11 +2,11 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-22  
+**Last updated:** 2026-12-23  
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, and rolling back
 
-How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../technical-specification.md#private-dns-servers). The DNS change workflow itself (validate, plan, apply) is in [`services/dns/README.md`](../../services/dns/README.md); tiers are in the [access specification](../access-specification.md#access-tiers).
+How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../technical-specification.md#private-dns-servers). Changing records has its own runbook, [Change a DNS zone](./change-a-dns-zone.md); tiers are in the [access specification](../access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 
@@ -54,7 +54,7 @@ Before the cut-over: the RFC2136 provider package is installed, the reverse zone
 
 ## 5. Change records
 
-Edit the zone's file under `services/dns/zones/` (`lab.example.net.yaml` in the example lab), then `make config-validate`, `make dns-plan`, review, `make dns-apply` (Tier 3), and resolve the changed names against the primary.
+The steps are in [Change a DNS zone](./change-a-dns-zone.md#change-records).
 
 ## 6. Rotate the RFC2136 key
 
@@ -72,7 +72,7 @@ On the primary, it makes a new key, reloads named, and checks that the new key w
 
 ## 7. Roll back
 
-- **Records:** restore the previous zone YAML from Git, `make dns-plan`, and apply once the diff is a clean revert.
+- **Records:** [undo the change](./change-a-dns-zone.md#undo-a-change).
 - **octoDNS target:** revert the cut-over commit so the private zone targets `private_yaml` again. The server keeps the records it last received.
 - **Server:** point clients and NS back at the older servers (if they still serve the zone). To re-seed the primary from the YAML, stop named, remove `/var/lib/bind/db.<zone>` and its `.jnl`, and converge again.
 

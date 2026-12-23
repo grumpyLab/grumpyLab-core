@@ -2,11 +2,11 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
-> See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and [`services/dns/README.md`](../../../../services/dns/README.md) for the octoDNS workflow.
+> See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and the [technical specification](../../../../docs/technical-specification.md#dns) for the octoDNS workflow.
 
-Converge a private authoritative BIND 9 server (TODO Phase 12) on a Debian-family host:
+Converge a private authoritative BIND 9 server on a Debian-family host:
 
 - installs `bind9`, `bind9-utils`, and `bind9-dnsutils`;
 - writes `named.conf.options`: an allow-query ACL from the query sources plus localhost, authoritative only unless recursion is on (then recursion and the cache are open to the same ACL only, with optional forwarders; the role refuses recursion for any query source outside RFC 1918, so it is never an open resolver), no version or host name disclosure;

@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-23
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/access-specification.md`](../../../../docs/access-specification.md#access) for agent access tiers.
 
@@ -34,32 +34,11 @@ The jump host itself (`bastion01` in the [example lab](../../../../docs/example-
 
 VMs get it from their converge, and the Proxmox nodes from [`bootstrap-agent-access.yml`](../../playbooks/bootstrap-agent-access.yml) with `make agent-access-bootstrap`. Host keys are pinned in `metadata/config/private/ssh/known_hosts`; day-to-day agent logins use [`scripts/agent-ssh`](../../../../scripts/agent-ssh).
 
-`agent-access.yaml` names the jump hosts: `agent_access_jump_host` for one, or `agent_access_jump_hosts` for a list, in the order to try them. Every hop, in `scripts/agent-ssh` and in the playbooks, goes through [`scripts/agent-jump`](../../../../scripts/agent-jump), which uses the first jump host whose SSH port answers. For recovery while DNS is down, `agent_access_jump_addresses` gives a jump host's address: when its name doesn't resolve, the hop goes to that address and ssh checks the host key pinned under the name (`HostKeyAlias`). The address must be one of `agent_access_key_sources`.
-
-**All jump hosts must be names in one domain.** With an entry from another domain, or an IP address in the list, every connection behind a jump host is refused, also those that another entry could have carried. `make config-validate` refuses such a list.
-
-A new jump host also needs its host key pinned, its address in `agent_access_key_sources`, and its name on the `Match !host` line of `metadata/config/private/ssh/agent_ssh_config`; `make check` fails when that line and the setting differ.
+How the jump hosts are named and tried is in the [access specification](../../../../docs/access-specification.md#agent-jump-hosts).
 
 ## Granting sudo
 
-`agent-rw` sudo is an [elevated-access](../../../../docs/access-specification.md#elevated-access) grant: the operator approves the hosts and the hours every time (Tier 3), and it ends by itself after at most 72 hours. To grant, renew, or revoke it on a host that already has the account, run these on the operator's machine, not in the toolbox:
-
-```bash
-make agent-access-sudo-grant AGENT_SUDO_HOSTS='NODE JUMPHOST VM' HOURS=72
-make agent-access-sudo-revoke AGENT_SUDO_HOSTS='NODE'
-make agent-access-sudo-report        # when each grant ends; Tier 1 read as agent-ro
-```
-
-- On the Proxmox nodes and the jump hosts it logs in as the operator (root on the nodes, the operator's account with sudo on a jump host) and uses no agent credential, so it works when every agent grant has lapsed. `AGENT_SUDO_OPERATOR=<name>` sets the jump host login if it differs from ssh's own choice.
-- On VMs it runs the same script through Ansible, as Ansible's login ([`agent-rw-sudo.yml`](../../playbooks/agent-rw-sudo.yml)), one VM at a time. Ansible is in the toolbox, so the command hands the VMs to it after the other hosts; `make` prepares Ansible's key there.
-- The hosts come from the configuration: the inventory's `proxmox` group, the jump hosts in `metadata/config/private/agent-access.yaml`, and the inventory's `cloud_vms` and `managed_linux` VMs. A VM in a group whose `agent_access_withheld` entry names `agent-rw`, such as the agent VMs, is refused, and so is every other host. Each host needs a pinned host key. There is no "all" and no default for `HOURS`.
-- A VM that holds the LDAP directory (the `ldap` role in `hosts/infra/infra-vms.yaml`) is named before the grant, because root there reaches every account in the directory; the operator types `directory` to go on. Without a terminal nothing is granted there.
-- ssh and sudo ask for passwords on the terminal. Without a terminal, such as in an agent's shell, only keys and passwordless sudo work.
-- **One login through a jump host:** `AGENT_SUDO_VIA=<jump host>` (also for revoke) logs in to that jump host once, with one sudo password, and reaches the Proxmox nodes from there as root, the jump host's own path to them. Root there checks each node's key against the keys this repository pins (`metadata/config/private/ssh/known_hosts`), never its own known hosts, and never accepts a new one (`StrictHostKeyChecking=yes`, `BatchMode=yes`). The pinned keys of the nodes in that run go to the jump host in a temporary file, which is removed afterwards; nothing is added to root's files there. A node that isn't pinned is refused before any login. The jump host itself, if named, is granted in the same login. It relies on the jump host root's key on the nodes, which already exists, so it adds no trust. When the jump host is down, leave `AGENT_SUDO_VIA` out: each node is then reached directly.
-- `DRY_RUN=1` logs in and prints every change without making it.
-- A renewal starts a new period from now. It removes the old grant first, so `agent-rw` has no sudo for a moment; if the renewal fails part-way, `agent-rw` is left without sudo.
-- Record the new expiry time where your installation tracks its open work.
-- The report reads the expiry timer. Debian closes `/etc/sudoers.d` to `agent-ro`, so sudo given some other way does not show in it.
+`agent-rw`'s sudo is an [elevated-access](../../../../docs/access-specification.md#elevated-access) grant. The operator's steps are in the runbook [Grant agents sudo for a limited time](../../../../docs/runbooks/grant-agent-sudo.md).
 
 [`scripts/agent-access-sudo-grant.sh`](../../../../scripts/agent-access-sudo-grant.sh) does the work on the host and writes the same files as this role; [`tests/test_agent_access_sudo.py`](../../../../tests/test_agent_access_sudo.py) fails when the two differ. The sandbox host is not covered. `make sandbox-host-converge SANDBOX_CONNECT_USER=agent-rw` renews a grant there only while one is still running, because it needs that sudo itself. Once the grant has ended, only a [rebuild](../../../../docs/agent-sandbox.md#rebuild-the-sandbox-host) brings it back.
 
