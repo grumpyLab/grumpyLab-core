@@ -1,120 +1,90 @@
 # VM Template Workflow
 
-**Kind:** runbook (in review)  
-**Status:** Active runbook  
-**Intended path:** `docs/vm-template-workflow.md`  
+**Kind:** runbook  
+**Audience:** Operator  
 **Last updated:** 2026-12-23  
-**Audience:** Operators, maintainers, agents  
-**Scope:** Cloud image templates, Terraform Full Clone provisioning, and Ansible baseline convergence
+**Status:** Active runbook  
+**Scope:** From a cloud image to a running VM: the templates, the VM through Terraform, its converge, its DNS record and its backup job
 
-This runbook covers the private VM workflow from template creation through host convergence. The normative rules (naming, tags, lifecycle, VMID blocks, tiers) are in [`technical-specification.md`](technical-specification.md#cloud-template-lifecycle).
-
-## Where things are defined
-
-| What | Where |
-|---|---|
-| Images: sources, signatures, guest settings, provisioning, defaults | [`metadata/virtual-machines/images/cloud-images.yaml`](../metadata/virtual-machines/images/cloud-images.yaml) |
-| Vendor signing keys | [`metadata/virtual-machines/images/keys/`](../metadata/virtual-machines/images/keys/README.md) |
-| Targets: node, storage, pool, VMID blocks, build network, images per target | The configuration's `metadata/config/private/proxmox-templates.yaml` |
-| API identities, roles, ACLs, token secret names | The configuration's `metadata/config/private/proxmox-access.yaml` |
-| API URLs and pinned CA certificates | The configuration's `hosts/hypervisors/proxmox-standalone-nodes.yaml` and `metadata/config/private/proxmox/ca/` |
-
-No VMID, URL, storage name, or bridge is written in code. Templates are found by tags, never by VMID.
+How templates are built, tested, copied and named, and which command is in which tier: [technical specification, cloud template lifecycle](technical-specification.md#cloud-template-lifecycle). Names here are those of the [example lab](example-lab.yaml): `node01` builds, `node02` and `node03` get copies.
 
 ## One-time setup per target (Tier 3)
 
-1. Name the node's CA file as `api_ca_file` in `proxmox-standalone-nodes.yaml`: `metadata/config/private/proxmox/ca/<node>.pem`. The next step writes it.
-2. Apply the access model: `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node> ANSIBLE_CHECK=1`, review, then run it without `ANSIBLE_CHECK`. It creates the `templates` pool, the `template-builder@pve!grumpylab` token and its ACLs, enables `import` content on the image cache storage, installs the vendor-data snippet, and enables the datacenter firewall with permissive host policies. It also pins the node's API CA; commit that file in a pull request.
+1. Name the node's CA file as `api_ca_file` in the configuration's `hosts/hypervisors/proxmox-standalone-nodes.yaml`: `metadata/config/private/proxmox/ca/<node>.pem`. The next step writes it.
+2. Preview the access model, then apply it:
+
+   ```bash
+   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node> ANSIBLE_CHECK=1
+   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node>
+   ```
+
+   It creates the `templates` pool, the `template-builder` token and its rights, and pins the node's API CA. Commit that CA file in a pull request.
 3. Store each new token secret from `secrets/runtime/proxmox-tokens/` in Secrets Manager under its `secret_env` name, put it in `.env`, and delete the file.
-4. Set the target's `build_network.addresses` to free static addresses.
+4. On a node that builds, set the target's `build_network.addresses` in `proxmox-templates.yaml` to free static addresses.
 
 ## Phase 1: Build, test, and promote templates
 
-```bash
-make template-refresh                                # Tier 2: build, test, and promote what changed
-make template-rollback TEMPLATE_IMAGE=debian-13      # Tier 2: back to the previous template
-make template-prune                                  # Tier 2: remove what nothing will select again
-make template-pending                                # Tier 2: templates left tested, waiting for template-promote
-make template-list
-```
+An agent can do all of this except `template-promote`.
 
-`template-refresh` is the routine entry point: for each image enabled on the target, base images first, it builds a new candidate when the vendor image or the build inputs changed, tests the newest untested candidate, and promotes it to `current` if it passes. The template it replaces becomes `retired`: that is the rollback option, and targets keep one. A failure is logged with guest diagnostics and the run continues with the next image; the summary lists what was promoted. `TEMPLATE_ARGS=--no-promote` leaves passing templates `tested` for a manual `template-promote`. Add `TEMPLATE_ARGS=--all-targets` to cover every target. The single steps (`template-plan`, `template-build`, `template-test`) remain for debugging.
+1. Refresh the templates. This builds what changed, tests it, and promotes what passes:
 
-Omit `TEMPLATE_IMAGE` to act on every image enabled for the target; add `TEMPLATE_TARGET=<target>` for a target other than the first.
+   ```bash
+   make template-refresh
+   ```
 
-`build`:
+2. Read the summary: it names what was promoted and what failed. A failed image doesn't stop the others.
+3. If you kept templates back with `TEMPLATE_ARGS=--no-promote`, look at them and promote them (Tier 3):
 
-1. Lists the vendor index, picks the newest release (or the pinned one), fetches the checksum file, and verifies its signature when the catalog requires one.
-2. Skips the image if a non-retired template with the same digest exists (`--force` through `TEMPLATE_ARGS=--force` rebuilds).
-3. Has Proxmox download the image into the cache storage, checked against that digest (`download-url --checksum`); cached images are reused.
-4. Creates the VM from the cached image (`import-from`) with the catalog's guest settings, a cloud-init drive, a static build address, a throwaway SSH key, and the vendor-data snippet that starts the guest agent.
-5. Reads the VM's SSH host key through the guest agent and provisions it with Ansible through a jump host with strict host-key checking ([`template_provision`](../orchestration/ansible/roles/template_provision/README.md)): updates, packages, services, then cleanup so each clone is unique.
-6. Removes the build network and key, records provenance in tags and the description, converts the VM to a template, and tags it `candidate`.
+   ```bash
+   make template-pending
+   make template-promote
+   ```
 
-A derived image (`pve-9`) is cloned from its base image's newest `tested` or `current` template, tagged `base-<VMID>`, and runs its `build_playbook` first, so one refresh can rebuild a base and everything derived from it. A failed build is destroyed unless `TEMPLATE_ARGS=--keep-failed`.
+4. Remove what nothing will select again. `TEMPLATE_ARGS=--dry-run` lists it first:
 
-`test` full-clones the newest candidate as its mirrored test VMID (`9101` is tested as `8101`), boots it without `ciuser`, logs in as the login the build baked in (its `login-` tag, the target's `login_user`), verifies that cloud-init finished with no error or deprecation, the OS family, the services, name resolution, and unique host keys over SSH, destroys the clone, and tags the template `tested`, or `failed` if any check fails.
+   ```bash
+   make template-prune
+   ```
 
-Refresh promotes automatically. For templates left `tested`, `template-pending` lists, for each image, the newest `tested` template that is newer than `current`, and `template-promote` (Tier 3: the agent runs it only after the operator approves the exact command) moves all of them at once and retires the previous ones. A derived template moves only with the base it was built from. `TEMPLATE_IMAGE=<id> TEMPLATE_ARGS='--vmid N'` promotes one specific template. Promotion does not touch running VMs: the `proxmox-vm` module ignores clone-source changes.
-
-`template-rollback` (Tier 2: it returns to a template that was tested and approved) makes the newest `retired` template `current` again and marks the replaced one `failed`. `template-prune` removes `retired` templates beyond the target's `retention`, `failed` templates, candidates and tested templates older than `current`, and build or test VMs left by interrupted runs (older than `stale_vm_hours`); `TEMPLATE_ARGS=--dry-run` lists them first.
+**If a new template turns out bad,** go back to the one before: `make template-rollback TEMPLATE_IMAGE=debian-13`. Running VMs are never touched by a refresh, a promotion or a rollback.
 
 ### Replicate templates to the other nodes
 
-
-A replicated target needs its own `template-builder` token and access, set up once.
-
-In the example lab, `node02` and `node03` never build. They are replicated targets (`source: node01` in `proxmox-templates.yaml`) and get `node01`'s `current` template, which already passed the full test suite there:
+After `node01` has its `current` templates, copy them to each other node:
 
 ```bash
-make template-replicate TEMPLATE_TARGET=node02                         # Tier 2: every image enabled on the target
-make template-replicate TEMPLATE_TARGET=node03 TEMPLATE_IMAGE=debian-13
-make template-plan TEMPLATE_TARGET=node02                              # preview: replicate, resume, skip, or blocked
+make template-plan TEMPLATE_TARGET=node02          # what would be copied
+make template-replicate TEMPLATE_TARGET=node02
 make template-list TEMPLATE_TARGET=node02
 ```
 
-`template-refresh` on a replicated target does the same: it replicates what changed on the source. For each image, base images first:
-
-1. **Dump on the source.** vzdump of the source's `current` template onto `transfer_storage` (in the example lab `nfs-nas01-vms`, mounted by every node), with the source's `template-builder` token. Other backups of that VMID are never pruned.
-2. **Restore on the target.** `qmrestore` through the API into the next free generation slot of the target's block (`9101` becomes for example `9201`), into the `templates` pool on `local-lvm`. The copy's `sha-` tag and recorded digest must match the source, or the copy is destroyed.
-3. **Retag.** The provenance tags stay; the lifecycle becomes `candidate`, `from-node01-<vmid>` records the source, and a derived image's `base-<VMID>` names the target's own base.
-4. **Boot check on the target.** A full clone in the test block (`9201` as `8201`) starts with cloud-init `ip=dhcp` and passes when the guest agent answers; the DHCP address is reported if the guest gives one. The clone is always destroyed, and the copy becomes `tested`, or `failed`.
-5. **Promote.** The copy becomes `current`; the previous one becomes `retired`, the rollback option (`make template-rollback TEMPLATE_TARGET=node02 TEMPLATE_IMAGE=<image>`, Tier 2).
-6. **Clean up.** The dump is deleted from the shared store whether or not the restore worked. A run interrupted between dump and delete leaves a `vzdump-qemu-91IG-*` file there to remove by hand.
-
-A copy already `current` is skipped; a `candidate` or `tested` copy left by an interrupted run is boot-checked and promoted without a new dump; a `failed` copy blocks the image until `template-prune` removes it or `TEMPLATE_ARGS=--force` makes a new copy. `TEMPLATE_ARGS=--no-promote` leaves passing copies `tested`. `template-build` refuses a replicated target; native builds there are a fallback that needs a configuration change.
+- **An image is "blocked":** its last copy failed. `make template-prune TEMPLATE_TARGET=node02` removes it, then replicate again.
+- **A run was interrupted:** it can leave a file `vzdump-qemu-91*` on the shared store. Remove it by hand.
 
 ## Phase 2: Provision running VMs with Terraform
 
-Use the private Terraform environment and the [`proxmox-vm`](../iac/terraform/modules/proxmox-vm/) module. Set `template_image` to a catalog image id; the module clones that image's one `current` template on the VM's node, and the plan fails if there is none or more than one.
+1. Describe the VM in the configuration, with its `template_image`. The [onboarding runbook](runbooks/onboard-standalone-host.md) has the fields.
+2. Plan, read the plan, and apply it (Tier 3):
 
-```bash
-make tf-init-private
-make tf-plan-private
-make tf-apply-private
-```
+   ```bash
+   make tf-init-private
+   make tf-plan-private
+   make tf-apply-private
+   ```
 
-The module enforces Full Clone behavior (`clone.full = true`) and supplies cloud-init data for the SSH key, network, and DNS settings. With `cloud_init_login_from_template = true` it sets no `ciuser`, and the key goes to the login baked into the template ([specification](technical-specification.md#cloud-template-lifecycle)); set it only once every image the root uses has a `current` template with a `login-` tag: the module looks up only a template tagged `login-<cloud_init_user>` and fails the plan otherwise. Without it, the VM gets `cloud_init_user` as `ciuser`, and cloud-init reports the deprecated `user:` string.
+   The plan fails if the VM's node has no `current` template of that image, or more than one.
 
 ## Phase 3: Converge with Ansible
 
-After first boot and cloud-init completion:
+When the VM has started and cloud-init is done, apply the [base](technical-specification.md#base-configuration) (Tier 3). Without a limit, this covers every host in `cloud_vms`:
 
 ```bash
-make vm-converge
+make vm-converge VM_LIMIT=app01
 ```
-
-It applies the [base](./technical-specification.md#base-configuration) to the group `cloud_vms`.
 
 ## Phase 4: DNS workflow
 
-Update the private DNS zone under `services/dns/zones/` (in the example lab `lab.example.net.yaml`) as needed.
-
-```bash
-make config-validate
-make dns-plan
-make dns-apply
-```
+Add the VM's record to the private zone and apply it: [the onboarding runbook, step 6](runbooks/onboard-standalone-host.md#6-register-it-in-dns-tier-3-for-the-apply).
 
 ## Phase 5: Add the VM to its node's backup job
 
@@ -140,7 +110,3 @@ Every permanent VM needs this when it is built, moved or removed ([rule](technic
 
 - **Moved VM:** list it in a job of the new node and take it off the old node's, then set both nodes. A stopped copy left on the old node goes under `not_permanent`, with its reason. Otherwise the old job backs up the stopped copy, and retention deletes good backups in its favour.
 - **Removed or replaced VM:** removing a VM can drop it from its job, depending on how it is removed. After a replacement, check that it is still listed. Take a removed VM out of `backup-jobs.yaml` too: the target refuses a job that names a VM which the node doesn't have.
-
-## Full Clone policy
-
-grumpyLab uses a Full Clone bias for operational independence and simpler recovery: removing or pruning a template never affects VMs cloned from it. Linked Clone is intentionally out of scope.
