@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-20  
+**Last updated:** 2026-12-23  
 **Status:** Accepted modeling baseline  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -148,8 +148,8 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `metadata/config/hybrid/` | Hybrid-scope overrides |
 | `metadata/inventory/private/hosts.yml` | Minimal execution inventory for private automation |
 | `metadata/inventory/public/` | Public inventory scaffolding and execution inputs |
-| `hosts/` | Richer host metadata and descriptive manifests |
-| `virtual-machines/` | VM roles, templates, and instance definitions |
+| `hosts/` | Machines, physical and virtual: richer metadata and descriptive manifests |
+| `virtual-machines/` | On its way out, and takes no new files ([structure](./repo-structure.md#top-level-folders)). Until it moves, it holds the next two and an older list of planned VMs |
 | `virtual-machines/size-classes.yaml` | VM size classes: vCPU, RAM range, root disk, swap (no placement) |
 | `virtual-machines/templates/cloud-images.yaml` | Cloud image catalog: sources, signatures, guest settings, provisioning (no placement) |
 | `metadata/config/private/proxmox-templates.yaml` | Template placement: targets, storage, pools, VMID blocks, build networks |
@@ -160,7 +160,7 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `metadata/networks/segments.yaml` | Segment CIDRs, firewall gateways, VM resolvers and search domain, Proxmox bridges |
 | `metadata/publication/` | In a configuration: the accepted findings of the [publication check](#publication-check) |
 
-Execution inventory **SHOULD** remain minimal. Richer intent **SHOULD** go in `hosts/`, `virtual-machines/`, and shared metadata files.
+Execution inventory **SHOULD** remain minimal. Richer intent **SHOULD** go in `hosts/` and shared metadata files.
 
 Image, placement, access, sandbox, and size-class files are validated together by `make config-validate`. Values that are not yet known are left empty with a `DISCOVER:` or `DECIDE:` comment; validation reports them as pending rather than failing, and tools refuse operations that need them.
 
@@ -222,7 +222,7 @@ Configuration and metadata **MUST** inherit in this order:
 
 1. `metadata/config/shared/`
 2. scope-specific overrides under `metadata/config/{public,private,hybrid}/`
-3. platform or role overlays from `hosts/` or `virtual-machines/`
+3. platform or role overlays from `hosts/`
 4. host- or service-specific overrides
 
 Host-specific values **MUST** win over broader defaults.

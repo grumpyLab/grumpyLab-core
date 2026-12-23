@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who read the rules  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-23  
 **Status:** Accepted  
 **Scope:** How directories, repositories, hosts and files are named  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -11,7 +11,7 @@
 
 - Directory names **SHOULD** be spelled out where that makes navigation easier.
 - The metadata directory **MUST** be `metadata/`, not a shortened form like `meta/`.
-- The VM directory **SHOULD** be `virtual-machines/`, not an abbreviation.
+- The directory for VM sizes and images **MUST** be `metadata/virtual-machines/`, not an abbreviation. Until they move there (#321), they are in `virtual-machines/`, which **MUST NOT** take new files ([structure](../../docs/repo-structure.md#top-level-folders)).
 - File names **SHOULD** be descriptive and match the system they document.
 
 ## Repository names
