@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-15
 
-> See [`docs/technical-specification.md`](../../../../docs/technical-specification.md#proxmox-api-identities) for the identity model.
+> See [`docs/access-specification.md`](../../../../docs/access-specification.md#proxmox-api-identities) for the identity model.
 
 Apply one target's section of `metadata/config/private/proxmox-access.yaml` on a Proxmox node with `pveum`, `pvesh`, and `pvesm`: custom roles, pools, users, privilege-separated tokens, ACLs (granted to both user and token), storage content types, snippets, and datacenter firewall options. It is additive: nothing outside the configuration is removed. Every run first reads the node's state and prints the exact plan (roles, pools, users, tokens, ACLs, storage content, firewall options); the change tasks act only on that plan, so `--check` shows what an apply would do. Only custom roles that the node's ACLs use are created. Users are normally `name@pve`; a `name@pam` user (the Tier 1 `agent-ro@pam`) is a PVE entry for an existing Linux account, so the role first checks that the account exists and stops if it does not. Before enabling the datacenter firewall it lists guests whose own firewall option is on and stops unless `proxmox_access_allow_guest_firewalls=true`.
 

@@ -229,19 +229,10 @@ Host-specific values **MUST** win over broader defaults.
 
 ---
 
-## Secret References
+<a id="secret-references"></a><a id="per-node-variable-names"></a><a id="account-uid-and-gid-allocation"></a>
+## Secrets and Account IDs
 
-Moved to the [access specification](./access-specification.md#secret-references).
-
-### Per-node variable names
-
-Moved to the [access specification](./access-specification.md#per-node-variable-names).
-
----
-
-## Account UID and GID Allocation
-
-Moved to the [access specification](./access-specification.md#account-uid-and-gid-allocation).
+[Secret references](./access-specification.md#secret-references), [per-node variable names](./access-specification.md#per-node-variable-names) and the [allocation of account UIDs and GIDs](./access-specification.md#account-uid-and-gid-allocation) are in the access specification.
 
 ---
 

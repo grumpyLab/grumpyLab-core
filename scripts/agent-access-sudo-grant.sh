@@ -6,7 +6,7 @@
 # credential. It writes the same files as the agent_access Ansible role, byte for
 # byte (tests/test_agent_access_sudo.py compares them), so the role and this
 # script replace each other's grants. Every run is an elevated-access grant:
-# docs/technical-specification.md#elevated-access.
+# docs/access-specification.md#elevated-access.
 #
 # sudo never exists without an end: an earlier grant is removed first, and the
 # new one is installed only once its persistent expiry timer is running.

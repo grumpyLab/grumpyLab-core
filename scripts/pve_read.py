@@ -12,7 +12,7 @@ the API form of `pvesh get`, for example:
   pve-read node03 /access/permissions
 
 This tool only reads: it has no write method, and the token holds only
-PVEAuditor (docs/technical-specification.md#tier-1-proxmox-identity).
+PVEAuditor (docs/access-specification.md#tier-1-proxmox-identity).
 """
 
 from __future__ import annotations

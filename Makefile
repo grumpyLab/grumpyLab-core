@@ -1060,7 +1060,7 @@ bws-push-force: venv
 	$(PYTHON) scripts/push-secrets-manager.py --env-file $(ROOT_ENV_FILE) --force
 
 # Operator changes to the root .env: backup first, names only, hidden token
-# prompt, safe to re-run (docs/technical-specification.md#secrets-manager-integration).
+# prompt, safe to re-run (docs/access-specification.md#secrets-manager-integration).
 env-set: venv
 	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|agent-keys|ansible-key ...' (see scripts/env-set --help)" >&2; exit 1; }
 	$(PYTHON) scripts/env-set --env-file "$(GRUMPYLAB_ENV_FILE)" $(ENV_SET_ARGS)

@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
-How the servers work, what the converge refuses, what the validation checks and why a restore takes both servers: [technical specification, LDAP servers](../technical-specification.md#ldap-servers). Tiers are in the [same document](../technical-specification.md#access-tiers).
+How the servers work, what the converge refuses, what the validation checks and why a restore takes both servers: [technical specification, LDAP servers](../technical-specification.md#ldap-servers). Tiers are in the [access specification](../access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 

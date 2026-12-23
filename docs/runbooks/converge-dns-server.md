@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, and rolling back
 
-How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../technical-specification.md#private-dns-servers). The DNS change workflow itself (validate, plan, apply) is in [`services/dns/README.md`](../../services/dns/README.md); tiers are in the [technical specification](../technical-specification.md#access-tiers).
+How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../technical-specification.md#private-dns-servers). The DNS change workflow itself (validate, plan, apply) is in [`services/dns/README.md`](../../services/dns/README.md); tiers are in the [access specification](../access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 

@@ -6,7 +6,7 @@
                                       apply it (Tier 3: operator-authorized per change)
 
 Credentials come from LDAP_* in the environment (the root .env through Make).
-See scripts/ldap_ids.py and docs/data-specification.md#account-uid-and-gid-allocation.
+See scripts/ldap_ids.py and docs/access-specification.md#account-uid-and-gid-allocation.
 """
 
 from __future__ import annotations

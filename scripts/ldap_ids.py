@@ -2,7 +2,7 @@
 
 Managed accounts (agent-access.yaml, and managed_local_users in
 legacy-baseline.yaml, which is empty today) mirror an LDAP placeholder entry, and their IDs must
-match it (docs/data-specification.md#account-uid-and-gid-allocation).
+match it (docs/access-specification.md#account-uid-and-gid-allocation).
 
 The LDAP clients run on the agent jump host (agent-access.yaml), reached with
 scripts/agent-ssh as agent-ro: the toolbox has no LDAP client, and agents reach
