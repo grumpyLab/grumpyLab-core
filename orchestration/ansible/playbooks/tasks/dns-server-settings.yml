@@ -56,8 +56,10 @@
     # takes its own: -e dns_server_service_address_list=<free NAT IP>
     dns_server_service_addresses: >-
       {{ (dns_server_service_address_list | default('')).split(',') | map('trim') | select | list }}
-    # The sandbox has no outside servers; production's would be unreachable.
-    dns_server_outside_secondaries: []
+    # Production's outside servers would be unreachable. A stand-in on the NAT is named with
+    # -e dns_server_outside_secondary_list=<its NAT IP>
+    dns_server_outside_secondaries: >-
+      {{ (dns_server_outside_secondary_list | default('')).split(',') | map('trim') | select | list }}
 
 - name: Require a known infra VM
   when: dns_server_profile_name == 'sandbox' and infra_vm is defined
