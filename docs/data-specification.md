@@ -43,7 +43,7 @@ These rules cover everything in a public repository, not only its files: file na
 | | Rule | Check |
 |---|---|---|
 | **1** | A service's designation **MUST NOT** decide whether its file is published. | Unchecked |
-| **2** | What describes this lab **MUST** stay private. What another lab could use **MAY** be public. In doubt, it **MUST** stay private. | Every tracked file has a side in the configuration's `metadata/publication/sides.tsv`: `core`, `config-public` or `split` are published, `private` is not. A file without a side fails `make check` ([publication check](#publication-check)). Whether a side is right is the reviewer's judgment. |
+| **2** | What describes this lab **MUST** stay private. What another lab could use **MAY** be public. In doubt, it **MUST** stay private. | Every file of the core is public, and so is the example's; an installation's configuration is its own private repository. Which paths are a configuration's is in [`scripts/checkout_paths.py`](../scripts/checkout_paths.py). The [publication check](#publication-check) refuses a file at such a path. Whether any other new file belongs in the core is the reviewer's judgment. |
 | **3** | The content listed below **MUST NOT** be published. | `gitleaks` finds many kinds of secret, in CI and before a commit, but not all, so a planted file of each kind must prove its rule before a repository is published. The [lab-value scan](#publication-check) finds names, addresses, MAC addresses, accounts, keys, password hashes and dated quotes in published files. Habits, weaknesses and undated quotes are left to the review before publishing. |
 
 Never published (rule 3):
@@ -60,9 +60,18 @@ Where tickets go follows from these rules, and is specified with the [tickets](.
 
 ### Publication check
 
-`make publication-check`, part of `make check`, runs [`scripts/publication_check.py`](../scripts/publication_check.py). It builds the installation's values at run time from its private configuration (the DNS zones, inventory, networks, host and configuration files, keys and certificates) and stores none. It scans the contents and names of every published file. Commit data, tickets and pull requests are scanned before publishing, not yet by this check.
+`make publication-check` runs [`scripts/publication_check.py`](../scripts/publication_check.py) with the installation's configuration in `GRUMPYLAB_CONFIG_DIR`. It builds the installation's values at run time from there (the DNS zones, inventory, networks, host and configuration files, keys and certificates) and stores none. It scans the contents and names of every file of the core, also new ones that aren't in Git yet, and the branch's name and own commit messages.
 
-The configuration's `metadata/publication/scan-baseline.tsv` holds today's number of findings per file. The check fails when a number differs, so numbers can only fall: the change that cleans a file lowers its number (`make publication-baseline`), and `make publication-list` shows the findings. A higher number is an exception that the operator accepts in the pull request. Generic words such as Greek letters or `test` are not searched; they are left to the review. Neither are the addresses reserved for documentation and benchmarks, which the example lab uses.
+| When | What runs |
+|---|---|
+| Before a push to the core | `make publication-check`, by the author ([checks](./ai-pdlc-specification.md#checks)) |
+| Before a pull request, ticket or comment is posted | The same with `PUBLICATION_ARGS=<file>` on its text. `make work-file` does it by itself |
+| When a configuration pins a core | `make config-check`, on that core. It comes after the merge, so it only finds what the author missed |
+| `make check`, and the core's public CI | Only the paths: a file where a configuration's files belong, such as `hosts/`, is refused whatever it holds. They have only test data, so they scan for no values, and say so. The real values **MUST NOT** reach a public CI |
+
+It names the place and the kind of each finding, never the value: a part of a path that holds one is shown as `[…]`. Run by itself with an example configuration, it fails, since it scanned nothing. `make publication-list` shows the values, and its output **MUST NOT** be posted. A finding that the operator accepts goes into the configuration's `metadata/publication/accepted.tsv` with `--accept`, as its place, its kind and a hash, in a pull request there.
+
+Generic words such as Greek letters or `test` are not searched; they are left to the review. Neither are the addresses reserved for documentation and benchmarks, which the example lab uses. Texts that are already on GitHub are scanned only by hand, with the script's `github` and `history` commands.
 
 ### Names that sound public
 
@@ -149,7 +158,7 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `metadata/config/private/terraform-private.yaml` | Private Terraform root: provider node and identity |
 | `metadata/config/private/commit-identity.yaml` | Agent identities, and the names that branches and commits **MUST NOT** hold ([identity](ai-pdlc-specification.md#identity)) |
 | `metadata/networks/segments.yaml` | Segment CIDRs, firewall gateways, VM resolvers and search domain, Proxmox bridges |
-| `metadata/publication/` | The side of every tracked file and the lab-value baseline ([publication check](#publication-check)) |
+| `metadata/publication/` | In a configuration: the accepted findings of the [publication check](#publication-check) |
 
 Execution inventory **SHOULD** remain minimal. Richer intent **SHOULD** go in `hosts/`, `virtual-machines/`, and shared metadata files.
 

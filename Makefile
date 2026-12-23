@@ -291,7 +291,7 @@ else
 export GRUMPYLAB_ENV_ALL := 1
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list publication-baseline example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-validate-nfs ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-validate-nfs ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -307,11 +307,11 @@ help:
 	@echo "  make ansible-lint"
 	@echo "  make yaml-lint"
 	@echo "  make secret-scan"
-	@echo "  make publication-check       (every file has a side; lab values in public-side files only fall)"
+	@echo "  make publication-check       [PUBLICATION_ARGS=<file>...]   (no value of the installation in the core; needs its configuration)"
 	@echo "  make work-next [WORK_ARGS='--who agent|operator --limit N --json | --ticket REPO#N']   (on the host: the next tickets, read-only through gh)"
 	@echo "  make work-claim|work-block|work-release TICKET=REPO#N [NEED_FILE=.ticket-text/NAME.txt | NEED='question' | BY=REPO#M] [NOTE_FILE=... | NOTE=...] [BRANCH=...]   (on the host: docs/work-priority.md)"
 	@echo "  make work-file REPO=NAME TITLE='...' BODY_FILE=.ticket-text/NAME.md PRIORITY=1-4 WHO=agent|operator|both [BY=REPO#M,...]   (on the host: a new ticket, complete)"
-	@echo "  make publication-list [PUBLICATION_ARGS=<path>...] | publication-baseline"
+	@echo "  make publication-list [PUBLICATION_ARGS=<file>...]    (the same, showing the values: for the screen only)"
 	@echo "  make example-names           (write the page example-names.yaml names: which machine each example name stands for)"
 	@echo "  make tf-init-private"
 	@echo "  make tf-plan-private"
@@ -959,21 +959,17 @@ secret-scan:
 	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$(WORKDIR)" \
 		gitleaks git --config .gitleaks.toml --redact=100 --no-banner .
 
-# The split's publication check (docs/data-specification.md#publication): sides of
-# every file, and the lab-value scan against its baseline. The values come from the
-# private configuration at run time.
+# No value of an installation in the public core (docs/data-specification.md#publication).
+# The values come from the installation's configuration at run time: without a real one in
+# GRUMPYLAB_CONFIG_DIR this fails. Only as a part of make check, check-fast and config-check
+# may it be an example (PUBLICATION_FLAGS); it then still refuses a configuration's files. It
+# names places and kinds, never a value. PUBLICATION_ARGS: only these files, such as a PR's text.
 publication-check:
-ifeq ($(OWN_CONFIGURATION),no)
-	@echo "publication-check: skipped in a core without a configuration of its own; the configuration's checkout runs it."
-else
-	python3 scripts/publication_check.py check
-endif
+	python3 scripts/publication_check.py check --config-dir "$(GRUMPYLAB_CONFIG_DIR)" $(PUBLICATION_FLAGS) $(PUBLICATION_ARGS)
 
+# The same with the values: for the screen only.
 publication-list:
-	python3 scripts/publication_check.py list $(PUBLICATION_ARGS)
-
-publication-baseline:
-	python3 scripts/publication_check.py baseline
+	python3 scripts/publication_check.py list --config-dir "$(GRUMPYLAB_CONFIG_DIR)" $(PUBLICATION_ARGS)
 
 # The core's documents name an invented lab (docs/example-lab.yaml). This lab's
 # configuration says which of its machines each example name stands for; the
@@ -1035,7 +1031,7 @@ work-file: venv
 # each part's output printed whole when it ends, and every part run even if one fails.
 CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check
 check: tf-check
-	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target $(CHECK_PARTS)
+	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target PUBLICATION_FLAGS=--allow-example $(CHECK_PARTS)
 	@echo "All local validation gates passed."
 
 # While working: the parts that take seconds, and the tests related to what changed
@@ -1043,7 +1039,7 @@ check: tf-check
 # Not a gate: `make check` runs before every push.
 CHECK_FAST_PARTS := tf-check ansible-syntax yaml-lint secret-scan identity-check publication-check example-names-check test-changed
 check-fast:
-	@$(MAKE) --no-print-directory -j$(words $(CHECK_FAST_PARTS)) --keep-going --output-sync=target $(CHECK_FAST_PARTS)
+	@$(MAKE) --no-print-directory -j$(words $(CHECK_FAST_PARTS)) --keep-going --output-sync=target PUBLICATION_FLAGS=--allow-example $(CHECK_FAST_PARTS)
 	@echo "Quick checks passed. Before a push: make check."
 
 test-changed:
@@ -1078,11 +1074,13 @@ dns-install: venv
 # a required path missing, or a file the list doesn't know, is refused.
 # The layout, then the tests that check an installation's own values (tests/configuration.py):
 # they run on the configuration checked and must all run there; an example skips them.
+# Between them, the scan of this core for the installation's values.
 # Last, the agent keys due within 14 days: a warning that never fails the check,
 # silent on an example.
 config-check:
 	python3 scripts/config_check.py
 	python3 scripts/operators_config.py
+	python3 scripts/publication_check.py check --allow-example --config-dir "$(GRUMPYLAB_CONFIG_DIR)"
 	python3 tests/configuration.py real-checks
 	@python3 scripts/agent-key-expiry
 
