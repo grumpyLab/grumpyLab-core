@@ -1,7 +1,8 @@
 ---
 # Tier 3, one-time per outer Proxmox node: apply that node's section of
 # metadata/config/private/proxmox-access.yaml (pools, roles, users, tokens,
-# ACLs, storage content, snippets, datacenter firewall options).
+# ACLs, storage content, snippets, datacenter firewall options), and pin the
+# node's API CA in the configuration, again after a rebuild.
 #
 #   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01 [ANSIBLE_CHECK=1]
 #
@@ -17,14 +18,19 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/hypervisors/proxmox-standalone-nodes.yaml') }}"
   vars:
+    node_api_ca_file: "{{ (hypervisors | selectattr('name', 'equalto', inventory_hostname) | first | default({})).api_ca_file | default('') }}"
     agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
     agent_access_rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
     agent_access_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
     ansible_user: "{{ agent_access_rw_user }}"
     ansible_ssh_private_key_file: "{{ agent_access_rw_key_file }}"
     ansible_host_key_checking: true
+    # No ControlPath: Ansible would reuse a connection of the last minute to the same
+    # host, also one that was opened without checking the host key.
     ansible_ssh_common_args: >-
+      -o ControlPath=none
       -o IdentitiesOnly=yes
       -o StrictHostKeyChecking=yes
       -o UserKnownHostsFile={{ agent_access_known_hosts }}
@@ -48,6 +54,18 @@
       delegate_to: localhost
       become: false
       run_once: true
+
+    - name: Require a place for the node's CA where the tools look for it
+      ansible.builtin.assert:
+        that: node_api_ca_file is match('^metadata/config/private/proxmox/ca/[A-Za-z0-9_-]+\.pem$')
+        fail_msg: >-
+          {{ inventory_hostname }} needs api_ca_file in hosts/hypervisors/proxmox-standalone-nodes.yaml,
+          a .pem file in metadata/config/private/proxmox/ca/.
+
+    - name: Pin the node's API CA
+      ansible.builtin.import_tasks: tasks/pin-node-ca.yml
+      vars:
+        node_ca_pin: "{{ lookup('grumpylab_path', node_api_ca_file) }}"
   roles:
     - role: proxmox_access
       vars:

@@ -23,8 +23,8 @@ No VMID, URL, storage name, or bridge is written in code. Templates are found by
 
 ## One-time setup per target (Tier 3)
 
-1. Pin the node's API CA certificate in `metadata/config/private/proxmox/ca/<node>.pem`, verified out of band.
-2. Apply the access model: `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node> ANSIBLE_CHECK=1`, review, then run it without `ANSIBLE_CHECK`. It creates the `templates` pool, the `template-builder@pve!grumpylab` token and its ACLs, enables `import` content on the image cache storage, installs the vendor-data snippet, and enables the datacenter firewall with permissive host policies.
+1. Name the node's CA file as `api_ca_file` in `proxmox-standalone-nodes.yaml`: `metadata/config/private/proxmox/ca/<node>.pem`. The next step writes it.
+2. Apply the access model: `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node> ANSIBLE_CHECK=1`, review, then run it without `ANSIBLE_CHECK`. It creates the `templates` pool, the `template-builder@pve!grumpylab` token and its ACLs, enables `import` content on the image cache storage, installs the vendor-data snippet, and enables the datacenter firewall with permissive host policies. It also pins the node's API CA; commit that file in a pull request.
 3. Store each new token secret from `secrets/runtime/proxmox-tokens/` in Secrets Manager under its `secret_env` name, put it in `.env`, and delete the file.
 4. Set the target's `build_network.addresses` to free static addresses.
 
