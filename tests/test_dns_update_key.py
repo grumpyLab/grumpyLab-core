@@ -41,6 +41,8 @@ class FromThePrimary(unittest.TestCase):
         self.login.write_text("x")
         self.root = checkout_paths.Tree(ROOT, self.tmp / "config")
         self.environ = {"ANSIBLE_PRIVATE_KEY_FILE": str(self.login)}
+        self.ansible_user = dns_update_key.ansible_user  # the real one, for its own tests
+        self.enterContext(mock.patch.object(dns_update_key, "ansible_user", return_value="someone"))
 
     def ask(self, stdout="", code=0, stderr=""):
         done = subprocess.CompletedProcess([], code, stdout, stderr)
@@ -59,7 +61,7 @@ class FromThePrimary(unittest.TestCase):
     def test_the_key_is_read_over_ansibles_login_with_the_pinned_host_key(self):
         for text in (key_file(), key_file(head="// Ansible managed (bind9_server role): RFC2136 update key.\n").replace("\t", "    ")):
             self.assertEqual(self.ask(text), KEY)
-        self.assertTrue(self.argv[-2].endswith("@192.0.2.53"))
+        self.assertEqual(self.argv[-2], "someone@192.0.2.53")
         self.assertEqual(self.argv[-1], "sudo -n cat /etc/bind/keys/update.key")
         for word in ("StrictHostKeyChecking=yes", "GlobalKnownHostsFile=/dev/null", "BatchMode=yes", str(self.login),
                      f'UserKnownHostsFile="{self.tmp}/config/metadata/config/private/ssh/known_hosts"'):
@@ -78,6 +80,26 @@ class FromThePrimary(unittest.TestCase):
         self.refused("make ansible-keys-prepare")
         self.assertIsNone(self.argv)
 
+    @unittest.skipUnless(shutil.which("ansible-inventory"), "needs Ansible (the toolbox has it)")
+    def test_the_login_is_the_one_ansible_uses(self):
+        # The test inventory has infra01 in old_login_vms; Ansible's own program answers.
+        environ = {**os.environ, "GRUMPYLAB_CONFIG_DIR": str(self.tmp / "config")}
+        inventory = yaml.safe_load((self.tmp / "config/metadata/inventory/private/hosts.yml").read_text())["all"]
+        old = inventory["children"]["old_login_vms"]
+        self.assertIn("infra01", old["hosts"])
+        self.assertNotEqual(old["vars"]["ansible_user"], inventory["vars"]["ansible_user"])
+        for host, user in (("infra01", old["vars"]["ansible_user"]), ("infra02", inventory["vars"]["ansible_user"]),
+                           ("not-in-it", inventory["vars"]["ansible_user"])):
+            self.assertEqual(self.ansible_user(self.root, environ, host), user, host)
+
+    def test_an_inventory_that_cannot_be_read_stops_it(self):
+        for given, said in (({"return_value": subprocess.CompletedProcess([], 1, "", "ERROR! no inventory")}, "no inventory"),
+                            ({"return_value": subprocess.CompletedProcess([], 0, "not json", "")}, "was not read"),
+                            ({"side_effect": FileNotFoundError()}, "run this in the toolbox")):
+            with mock.patch.object(dns_update_key.subprocess, "run", **given):
+                with self.assertRaisesRegex(dns_update_key.KeyProblem, said):
+                    self.ansible_user(self.root, {}, "infra01")
+
     def test_it_needs_exactly_one_primary(self):
         for text in ("infra_vms: []\n", "infra_vms:\n- {roles: [dns-primary], address: 192.0.2.1}\n- {roles: [dns-primary], address: 192.0.2.2}\n",
                      "infra_vms:\n- {roles: [dns-primary], address: }\n"):
@@ -88,6 +110,8 @@ class FromThePrimary(unittest.TestCase):
         """The script itself, with a fake ssh first in PATH; returns the finished process."""
         folder = self.tmp / "bin"
         folder.mkdir(exist_ok=True)
+        (folder / "ansible-inventory").write_text("#!/bin/sh\necho '{\"_meta\": {\"hostvars\": {}}}'\n")
+        (folder / "ansible-inventory").chmod(0o755)
         (folder / "ssh").write_text(ssh)
         (folder / "ssh").chmod(0o755)
         (self.tmp / "config" / checkout_paths.MARKER).write_text(f"example: {'false' if live else 'true'}\n")
