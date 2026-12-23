@@ -10,6 +10,7 @@ in its environment: never in an argument, in a file, or on the screen.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -35,16 +36,34 @@ def load(path: Path) -> dict:
     return yaml.safe_load(path.read_text()) or {}
 
 
+def ansible_user(root, environ, host: str) -> str:
+    """The login Ansible itself uses for this host: the inventory's, or the default for a host it doesn't have."""
+    folder = root / "orchestration/ansible"
+    try:
+        done = subprocess.run(["ansible-inventory", "-i", str(folder / "inventory.yml"), "--list"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120, check=False,
+                              env={**environ, "ANSIBLE_CONFIG": str(folder / "ansible.cfg")})
+        known = json.loads(done.stdout)["_meta"]["hostvars"] if done.returncode == 0 else None
+    except FileNotFoundError:
+        raise KeyProblem("ansible-inventory isn't here, and it knows the DNS primary's login; run this in the toolbox") from None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        raise KeyProblem(f"the inventory was not read ({type(exc).__name__})") from None
+    if known is None:
+        raise KeyProblem(f"the inventory was not read: {done.stderr.strip()[-300:]}")
+    default = load(root / "metadata/config/shared/defaults/hosts.yaml")["host_defaults"]["ansible_user"]
+    return known.get(host, {}).get("ansible_user") or default
+
+
 def login(root, environ) -> list[str]:
     """The ssh command that prints the primary's key file."""
     primaries = [vm for vm in load(root / "hosts/infra/infra-vms.yaml").get("infra_vms") or []
                  if "dns-primary" in (vm.get("roles") or [])]
     if len(primaries) != 1 or not primaries[0].get("address"):
         raise KeyProblem("hosts/infra/infra-vms.yaml needs exactly one dns-primary with an address")
-    user = load(root / "metadata/config/shared/defaults/hosts.yaml")["host_defaults"]["ansible_user"]
     key = environ.get("ANSIBLE_PRIVATE_KEY_FILE", "")
     if not key or not Path(key).is_file():
         raise KeyProblem("Ansible's login key isn't here, and the DNS update key is read over it: make ansible-keys-prepare")
+    user = ansible_user(root, environ, str(primaries[0].get("name", "")))
     known = environ.get("AGENT_KNOWN_HOSTS") or root / "metadata/config/private/ssh/known_hosts"
     options = ["BatchMode=yes", "StrictHostKeyChecking=yes", f'UserKnownHostsFile="{known}"', "GlobalKnownHostsFile=/dev/null",
                "IdentitiesOnly=yes", "ConnectTimeout=10", "LogLevel=ERROR"]
