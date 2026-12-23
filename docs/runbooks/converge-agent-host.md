@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Converging and validating the VMs that Claude Code sessions run on (in the [example lab](../example-lab.yaml), `workbench01` and `workbench02`), signing them in, and using them
 
-How the hosts work, what the converge refuses and what the validation checks: [technical specification, agent hosts](../technical-specification.md#agent-hosts). Tiers are in the [same document](../technical-specification.md#access-tiers).
+How the hosts work, what the converge refuses and what the validation checks: [technical specification, agent hosts](../technical-specification.md#agent-hosts). Tiers are in the [access specification](../access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 

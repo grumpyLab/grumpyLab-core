@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
 
-Names here are examples: the certificate `dir-a-ldap` for `dir-a.lab.example.net`, on the two directory servers `dir-a` and `dir-b.lab.example.net`. Why the project uses this collection is in the [technical specification](../technical-specification.md#certificates); tiers are in the [same document](../technical-specification.md#access-tiers). The collection's own [runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md) holds the renewing and rolling back. This page adds what is particular to grumpyLab.
+Names here are examples: the certificate `dir-a-ldap` for `dir-a.lab.example.net`, on the two directory servers `dir-a` and `dir-b.lab.example.net`. Why the project uses this collection is in the [technical specification](../technical-specification.md#certificates); tiers are in the [access specification](../access-specification.md#access-tiers). The collection's own [runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md) holds the renewing and rolling back. This page adds what is particular to grumpyLab.
 
 ## How much time there is
 

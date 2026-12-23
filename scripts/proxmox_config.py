@@ -53,7 +53,7 @@ SIGNATURE_TYPES = {"none", "gpg-detached", "gpg-clearsigned"}
 CHECKSUM_ALGORITHMS = {"sha256", "sha512"}
 IMAGE_FORMATS = {"qcow2", "raw", "vmdk"}
 PACKAGE_MANAGERS = {"apt", "dnf"}
-# The Tier 1 Proxmox identity (docs/technical-specification.md#tier-1-proxmox-identity).
+# The Tier 1 Proxmox identity (docs/access-specification.md#tier-1-proxmox-identity).
 TIER1_IDENTITY = "agent-ro"
 
 

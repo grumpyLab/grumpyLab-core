@@ -6,7 +6,7 @@
 **Status:** Active runbook (the playbook is tested on a nested Proxmox VE guest in the agent sandbox)  
 **Scope:** Converging and validating the base on a standalone Proxmox VE hypervisor with [`converge-proxmox-node.yml`](../../orchestration/ansible/playbooks/converge-proxmox-node.yml). Patching the node is a separate runbook: [Test Proxmox VE updates](test-proxmox-patches.md).
 
-What the playbook does, how it connects and what the validation checks: [technical specification, Proxmox VE nodes](../technical-specification.md#proxmox-ve-nodes). Names here are examples: `node01` stands for a node in the `proxmox` group of the private inventory. Tiers are in the [technical specification](../technical-specification.md#access-tiers).
+What the playbook does, how it connects and what the validation checks: [technical specification, Proxmox VE nodes](../technical-specification.md#proxmox-ve-nodes). Names here are examples: `node01` stands for a node in the `proxmox` group of the private inventory. Tiers are in the [access specification](../access-specification.md#access-tiers).
 
 ## 1. Have it rehearsed in the sandbox (Tier 2)
 

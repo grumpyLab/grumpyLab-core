@@ -100,7 +100,7 @@ DNS remains a **repo-owned**, Git-reviewed workflow rooted in `services/dns/`.
 Current implementation choices:
 
 - public DNS authority through **Cloudflare**
-- private DNS rendered locally with an RFC2136/BIND9 path scaffolded for later use
+- private DNS on BIND, changed through RFC2136 updates ([private DNS servers](#private-dns-servers))
 - operator execution through the managed repo `.venv` on the host, or the bootstrap toolbox, which **MUST** use its image's Python and not the host's `.venv`
 - entrypoints through supported `make` targets or `./scripts/octodns`
 
@@ -167,15 +167,10 @@ Before a get host issues, and afterwards as the failsafe when it is lost, the op
 
 ---
 
-## Authentication and Authorization Implementation
+<a id="authentication-and-authorization-implementation"></a><a id="secret-leakage-prevention-implementation"></a><a id="proxmox-api-identities"></a><a id="tier-1-proxmox-identity"></a><a id="access-tiers"></a><a id="grants"></a><a id="grants-by-pr-approval"></a><a id="tier-1-catalog"></a><a id="elevated-access"></a><a id="requirements"></a><a id="agent-jump-hosts"></a>
+## Accounts, Access and Secrets
 
-Accounts, logins and least-privilege rules are in the [access specification](./access-specification.md#accounts). Private identity runs on OpenLDAP (ADR-009 in the [architecture specification](./architecture-specification.md#architectural-decision-summary)).
-
----
-
-## Secret Leakage Prevention Implementation
-
-Moved to the [access specification](./access-specification.md#leakage-prevention).
+The [access specification](./access-specification.md) has these rules: [accounts](./access-specification.md#accounts) and the [Proxmox API identities](./access-specification.md#proxmox-api-identities), [access tiers](./access-specification.md#access-tiers), [grants](./access-specification.md#grants), [agent access](./access-specification.md#agent-access-requirements), [secrets](./access-specification.md#secrets) and [leakage prevention](./access-specification.md#leakage-prevention). Private identity runs on OpenLDAP (ADR-009 in the [architecture specification](./architecture-specification.md#architectural-decision-summary)).
 
 ### Secrets Manager integration
 
@@ -185,20 +180,9 @@ The rules for Secrets Manager, secret sourcing and changes to the root `.env` ar
 
 ## Configuration Management vs Orchestration
 
+What configuration management and orchestration are, and where each lives, is in the [repository structure](./repo-structure.md#configuration-management-vs-orchestration). This section is about how hosts are converged.
+
 ### Configuration management
-
-Configuration management means making a node or reusable node role converge to a desired state.
-
-Typical home in this repo:
-
-- `orchestration/ansible/roles/`
-
-Typical examples:
-
-- baseline OS tuning
-- package installation
-- service enablement
-- kubelet, Podman, firewall, or utility host setup
 
 #### Converge layers
 
@@ -445,23 +429,6 @@ A standalone Proxmox VE hypervisor has no platform role yet, so [`converge-proxm
 - **What runs:** a service the configuration doesn't list doesn't run, and a name the core doesn't know is refused before anything runs.
 - **Tier:** Tier 3 on live hosts, as each service's own converge. The agent guard asks for it by its name.
 
-### Orchestration
-
-Orchestration means coordinating ordered actions across systems or over time.
-
-Typical homes in this repo:
-
-- `orchestration/ansible/playbooks/`
-- `orchestration/argocd/`
-- `orchestration/rundeck/`
-
-Typical examples:
-
-- bootstrap sequencing
-- maintenance windows
-- staged rollout or reboot coordination
-- GitOps deployment waves
-
 ---
 
 ## Deployment Workflows
@@ -486,7 +453,7 @@ Policy guardrails:
 3. The nodes are standalone, so a VMID only has to be free on the node a VM runs on, but the NFS dump store is shared: a VM restored onto another node (migration) **MUST** get a VMID that is free there. Address-derived IDs and the node digit in template IDs keep that true by construction.
 4. Lifecycle state (`candidate`, `tested`, `current`, `retired`, `failed`, expiry) lives in tags, never in the VMID, so promotion never renumbers a template. Consumers **MUST** select templates by tags, never by VMID.
 
-Account UIDs and GIDs follow the same idea, a reserved block per purpose: see [Account UID and GID allocation](./data-specification.md#account-uid-and-gid-allocation).
+Account UIDs and GIDs follow the same idea, a reserved block per purpose: see [Account UID and GID allocation](./access-specification.md#account-uid-and-gid-allocation).
 
 #### VM size classes
 
@@ -708,10 +675,6 @@ The sandbox host gets Proxmox VE updates before the real nodes do. Updating the 
 
 **What the test can't show:** the sandbox host is a VM. Problems with real hardware, drivers, network cards and disks appear only on the real nodes, so the first node is a test too.
 
-### Proxmox API identities
-
-<a id="tier-1-proxmox-identity"></a>Moved to the access specification: [Proxmox API identities](./access-specification.md#proxmox-api-identities), including the [Tier 1 identity](./access-specification.md#tier-1-proxmox-identity).
-
 ### Proxmox pools
 
 Proxmox pools are trust and lifecycle boundaries: `templates` (cloud templates), `agent-sandbox` (the sandbox host), `production` (workload VMs of the private Terraform root), `foundation` (foundational infrastructure VMs, such as the multi-role DNS/LDAP VMs: operator-applied only, and future unattended identities get no write rights there), and `agent-hosts` (the VMs that agent sessions run on, [below](#agent-hosts-pool)), defined per endpoint in the configuration's `metadata/config/private/proxmox-access.yaml`.
@@ -820,30 +783,6 @@ It leaves out:
 - **modules unrelated to the change.**
 
 So a change can pass `check-fast` and still fail `check`.
-
-### Access tiers
-
-Moved to the access specification: [Access tiers](./access-specification.md#access-tiers).
-
-#### Grants
-
-Moved to the access specification: [Grants](./access-specification.md#grants).
-
-#### Grants by PR approval
-
-Moved to the access specification: [Grants by PR approval](./access-specification.md#grants-by-pr-approval).
-
-#### Tier 1 catalog
-
-Moved to the access specification: [Tier 1 catalog](./access-specification.md#tier-1-catalog).
-
-#### Elevated access
-
-Moved to the access specification: [Elevated access](./access-specification.md#elevated-access).
-
-#### Requirements
-
-<a id="agent-jump-hosts"></a>Moved to the access specification: [Agent access requirements](./access-specification.md#agent-access-requirements), including the [agent jump hosts](./access-specification.md#agent-jump-hosts).
 
 ---
 

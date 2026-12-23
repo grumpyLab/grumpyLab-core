@@ -5,7 +5,7 @@
   agent-access-sudo revoke --hosts 'HOST ...' [--operator NAME] [--via JUMP] [--dry-run]
   agent-access-sudo report [--hosts 'HOST ...']
 
-grant and revoke are Tier 3 (docs/technical-specification.md#elevated-access):
+grant and revoke are Tier 3 (docs/access-specification.md#elevated-access):
 the operator approves the hosts and the hours each time. Each runs
 scripts/agent-access-sudo-grant.sh as root on one host after another, with no
 agent credential, so it works when every agent grant has lapsed:
@@ -32,7 +32,7 @@ refused (config-private#392). The jump host
 itself, if named, is granted in the same session. Without --via, or when the jump
 host is down, each node is reached directly, as before.
 
-report is a Tier 1 read as agent-ro (docs/technical-specification.md#tier-1-catalog).
+report is a Tier 1 read as agent-ro (docs/access-specification.md#tier-1-catalog).
 
 The hosts come from the configuration: the inventory's proxmox group, the
 jump hosts in agent-access.yaml, and the inventory's VMs. Names are completed

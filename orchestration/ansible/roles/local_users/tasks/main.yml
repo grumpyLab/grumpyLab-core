@@ -33,7 +33,7 @@
   failed_when: local_users_gid_owner.rc not in [0, 2]
 
 # Never take over another account's UID or another group's GID
-# (docs/data-specification.md#account-uid-and-gid-allocation).
+# (docs/access-specification.md#account-uid-and-gid-allocation).
 - name: Refuse UID or GID collisions
   ansible.builtin.assert:
     that: >-

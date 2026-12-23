@@ -6,7 +6,7 @@
 **Status:** Active runbook (each step is the tested workflow it links; this page puts them in order)  
 **Scope:** A new permanent VM on one of the standalone Proxmox VE nodes, from its first line of data to a converged, named and backed-up host
 
-Names here are examples: the new VM is `app01.lab.example.net` at `192.0.2.40`, on the node `node01`. The steps follow the [VM template workflow](../vm-template-workflow.md), which holds the commands' detail. Tiers are in the [technical specification](../technical-specification.md#access-tiers).
+Names here are examples: the new VM is `app01.lab.example.net` at `192.0.2.40`, on the node `node01`. The steps follow the [VM template workflow](../vm-template-workflow.md), which holds the commands' detail. Tiers are in the [access specification](../access-specification.md#access-tiers).
 
 ## 1. Decide (operator)
 
