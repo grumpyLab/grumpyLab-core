@@ -383,6 +383,20 @@ class ToolboxImageCertbotTests(unittest.TestCase):
         install = next(line for line in containerfile.splitlines() if "apt-get install" in line)
         self.assertRegex(install, r"\sbind9-dnsutils\s.*&& dig -v")
 
+    def test_every_download_is_checked_against_a_hash_in_the_file(self):
+        containerfile = (self.BUILD / "Containerfile").read_text().replace("\\\n", " ")
+        downloads = 0
+        for step in [line for line in containerfile.splitlines() if line.startswith("RUN") and "curl " in line and "https://" in line]:
+            fetched = len(re.findall(r"\bcurl -", step))
+            downloads += fetched
+            self.assertEqual(step.count("| sha256sum -c -"), fetched, step[:90])
+            # One hash for each download on both architectures, and a version they belong to.
+            self.assertEqual(len(re.findall(r"_sha256=[0-9a-f]{64}\b", step)), 2 * fetched, step[:90])
+            self.assertEqual(len(re.findall(r'test "\$[A-Z]+_VERSION" = ', step)), fetched, step[:90])
+        self.assertEqual(downloads, 4)  # terraform, argocd, gitleaks, bws
+        self.assertNotIn("SHA256SUMS", containerfile)
+        self.assertNotIn("checksums.txt", containerfile)
+
     def test_the_build_fails_without_the_plugin(self):
         containerfile = (self.BUILD / "Containerfile").read_text().replace("\\\n", " ")
         install = next(line for line in containerfile.splitlines() if "bootstrap-requirements.txt" in line and "pip install" in line)

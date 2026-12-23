@@ -1,5 +1,7 @@
 FROM docker.io/library/python:3.13-slim
 
+# Each download is checked against a hash in this file, not against a list from the same
+# server. A new version needs its new hashes: the build stops until both are changed.
 ARG TERRAFORM_VERSION=1.17.2
 ARG ARGOCD_VERSION=v3.6.2
 ARG GITLEAKS_VERSION=8.30.1
@@ -26,18 +28,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
-         amd64) bin_arch=amd64; argocd_sha256=80cc51ce8eb39d5601d54fd14225ed15a04ccf4baa3427f5c1e72a4e342aa0b2 ;; \
-         arm64) bin_arch=arm64; argocd_sha256=578e87773bfb0fe5047250f16f914d0362fbfce0b5b2b7ed7204776925dcdff9 ;; \
+         amd64) bin_arch=amd64; argocd_sha256=80cc51ce8eb39d5601d54fd14225ed15a04ccf4baa3427f5c1e72a4e342aa0b2; \
+           tf_sha256=e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b ;; \
+         arm64) bin_arch=arm64; argocd_sha256=578e87773bfb0fe5047250f16f914d0362fbfce0b5b2b7ed7204776925dcdff9; \
+           tf_sha256=858e08c181a76b6b223e8c767a8e983922eebe2d062db949a2de66ce040c368c ;; \
          *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
        esac \
     && test "$ARGOCD_VERSION" = v3.6.2 \
+    && test "$TERRAFORM_VERSION" = 1.17.2 \
     && tf_base="https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}" \
     && tf_zip="terraform_${TERRAFORM_VERSION}_linux_${bin_arch}.zip" \
     && curl -fsSL "${tf_base}/${tf_zip}" -o "/tmp/${tf_zip}" \
-    && curl -fsSL "${tf_base}/terraform_${TERRAFORM_VERSION}_SHA256SUMS" -o /tmp/terraform.sha256 \
-    && (cd /tmp && grep " ${tf_zip}\$" terraform.sha256 | sha256sum -c -) \
+    && echo "${tf_sha256}  /tmp/${tf_zip}" | sha256sum -c - \
     && unzip "/tmp/${tf_zip}" terraform -d /usr/local/bin \
-    && rm "/tmp/${tf_zip}" /tmp/terraform.sha256 \
+    && rm "/tmp/${tf_zip}" \
     && curl -fsSL "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-${bin_arch}" -o /tmp/argocd \
     && echo "${argocd_sha256}  /tmp/argocd" | sha256sum -c - \
     && install -m 0755 /tmp/argocd /usr/local/bin/argocd \
@@ -45,18 +49,18 @@ RUN arch="$(dpkg --print-architecture)" \
 
 RUN arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
-         amd64) bin_arch=x64 ;; \
-         arm64) bin_arch=arm64 ;; \
+         amd64) bin_arch=x64; gl_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;; \
+         arm64) bin_arch=arm64; gl_sha256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;; \
          *) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
        esac \
+    && test "$GITLEAKS_VERSION" = 8.30.1 \
     && gl_base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}" \
     && gl_tar="gitleaks_${GITLEAKS_VERSION}_linux_${bin_arch}.tar.gz" \
     && curl -fsSL "${gl_base}/${gl_tar}" -o "/tmp/${gl_tar}" \
-    && curl -fsSL "${gl_base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o /tmp/gitleaks.sha256 \
-    && (cd /tmp && grep " ${gl_tar}\$" gitleaks.sha256 | sha256sum -c -) \
+    && echo "${gl_sha256}  /tmp/${gl_tar}" | sha256sum -c - \
     && tar -xzf "/tmp/${gl_tar}" -C /usr/local/bin gitleaks \
     && chmod +x /usr/local/bin/gitleaks \
-    && rm "/tmp/${gl_tar}" /tmp/gitleaks.sha256
+    && rm "/tmp/${gl_tar}"
 
 RUN arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
