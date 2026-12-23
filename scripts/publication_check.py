@@ -10,16 +10,19 @@ The rules are in docs/data-specification.md#publication.
   publication_check.py history [--repo PATH] [--range REV]   commit data and ref names of a checkout
   publication_check.py github --repo OWNER/NAME              its tickets, pull requests and comments (gh)
 
-Every file of the core is public: tracked, or new and not ignored. Only the paths that
-belong to a configuration (checkout_paths.py) are left out, for a checkout that holds one.
+Every file of the core is public: tracked, or new and not ignored. A file at a path that
+belongs to a configuration (checkout_paths.py), such as hosts/, has no place in the core and
+is refused whatever it holds. That needs no values, so make check and the public CI do it too.
 
 The installation's values are built at run time from its configuration under
 --config-dir (default: this checkout), from the files in SOURCES, and never stored.
-The scan reads the contents and the names of the files. An example configuration has
-nothing to hide, so with one the check says that it scanned nothing.
+The scan reads the contents and the names of the files. With an example configuration
+there is nothing to scan for: check fails, so that nobody takes it for a clean result,
+unless --allow-example says that it is only a part of make check or make config-check.
 
 check names the place and the kind of a finding, never the value, so that its output can
-go into a log or a private ticket. list shows the values: its output stays on the machine.
+go into a log or a private ticket; a part of a path that holds a value is shown as […].
+list shows the values: its output stays on the machine.
 
 history and github read what a public repository shows besides its files:
 authors and committers, messages, branch and tag names, and on GitHub the
@@ -142,8 +145,17 @@ def tracked_files(root: Path, *options: str) -> list[str]:
 def public_files(root: Path) -> list[str]:
     """The core's files: tracked ones, and new ones that Git doesn't ignore."""
     names = tracked_files(root, "--cached", "--others", "--exclude-standard")
-    return sorted({name for name in names if checkout_paths.side(name) == "core"
-                   and ((root / name).exists() or (root / name).is_symlink())})
+    return sorted({name for name in names if (root / name).exists() or (root / name).is_symlink()})
+
+
+def misplaced(names: Iterable[str]) -> list[str]:
+    """Where files of a configuration lie in the core. Only the folder: a file's name may be a value."""
+    counts: dict[str, int] = {}
+    for name in names:
+        if checkout_paths.side(name) == "config":
+            prefix = next(p for p in checkout_paths.CONFIG_PATHS if name == p or name.startswith(p + "/"))
+            counts[prefix] = counts.get(prefix, 0) + 1
+    return [f"{prefix}: {n} file{'s' if n > 1 else ''}" for prefix, n in sorted(counts.items())]
 
 
 # --- lab values -------------------------------------------------------------
@@ -554,53 +566,69 @@ def test_data_errors(root: Path, config: Path) -> list[str]:
         test, real = path.read_text(errors="ignore"), counterpart.read_text(errors="ignore")
         text = path.suffix in SHARED_TEXT_SUFFIXES
         for kind, value in sorted(shared_tokens(test, text) & shared_tokens(real, text)):
-            errors.append(f"{TEST_DATA / relative}: a {kind} that {relative} in the configuration also has")
+            errors.append(f"{TEST_DATA / relative}: a {kind} that the same file in the configuration also has")
     return errors
 
 
+def _git(root: Path, *args: str) -> str:
+    run = subprocess.run(["git", "-c", f"safe.directory={root}", "-C", str(root), *args], capture_output=True, text=True)
+    return run.stdout.strip() if run.returncode == 0 else ""
+
+
 def branch_texts(root: Path) -> Iterator[tuple[str, int, str]]:
-    """The branch's name and the messages of its own commits; nothing without an origin/main.
+    """The branch's name and the messages of its own commits since origin/main.
 
     Their authors are left out: the identity check looks at those.
     """
-    def git(*args: str) -> str:
-        run = subprocess.run(["git", "-c", f"safe.directory={root}", "-C", str(root), *args],
-                             capture_output=True, text=True)
-        return run.stdout.strip() if run.returncode == 0 else ""
-
-    if not git("rev-parse", "--verify", "--quiet", "origin/main"):
-        return
-    yield "branch name", 1, git("branch", "--show-current")
-    for sha in git("rev-list", "origin/main..HEAD").split():
-        yield from _lines(f"commit {sha[:12]} message", git("log", "-1", "--format=%B", sha))
+    yield "branch name", 1, _git(root, "branch", "--show-current")
+    for sha in _git(root, "rev-list", "origin/main..HEAD").split():
+        yield from _lines(f"commit {sha[:12]} message", _git(root, "log", "-1", "--format=%B", sha))
 
 
-def cmd_check(root: Path, config: Path, paths: list[str], accept: bool) -> int:
+def masked(path: str, values: LabValues) -> str:
+    """The path without the parts that hold a value."""
+    return "/".join("[…]" if any(scan_text(path, 0, part, values)) else part for part in path.split("/"))
+
+
+def cmd_check(root: Path, config: Path, paths: list[str], accept: bool, allow_example: bool) -> int:
+    wrong = [] if paths else misplaced(public_files(root))
+    if wrong:
+        report("Publication check: files of a configuration are in the core", [
+            *wrong,
+            "Move them to the installation's private configuration. If they were committed, take them out of the"
+            " branch's history before a push; if they were pushed, tell the operator at once.",
+        ])
+        return 1
     if checkout_paths.example(config):
-        if paths:
+        if paths or not allow_example:
             raise CheckError("nothing was scanned: the configuration is an example. "
                              f"Name the installation's in {checkout_paths.CONFIG_VARIABLE}")
-        print("publication-check: nothing was scanned, the configuration is an example. "
+        print("publication-check: no file of a configuration is in the core. Nothing was scanned for an "
+              "installation's values, the configuration is an example. "
               f"Run make publication-check with {checkout_paths.CONFIG_VARIABLE} before a push.")
         return 0
-    shared = [] if paths else test_data_errors(root, config)
-    if shared:
-        report("Publication check: the test data shares values with the real configuration", shared + [
-            "Write the test data's values by hand (tests/config). A generic value both may hold goes into"
-            " SHARED_ACCEPTED in scripts/publication_check.py, with its reason.",
-        ])
     missing = [name for name in paths if not (root / name).is_file()]
     if missing:
         raise CheckError(f"not a file: {', '.join(missing)}")
     values = build_values(config)
+    shared = [] if paths else test_data_errors(root, config)
+    if shared:
+        report("Publication check: the test data shares values with the real configuration", [
+            *(f"{masked(name, values)}:{rest}" for name, _, rest in (line.partition(":") for line in shared)),
+            "Write the test data's values by hand (tests/config). A generic value both may hold goes into"
+            " SHARED_ACCEPTED in scripts/publication_check.py, with its reason.",
+        ])
     names = paths or public_files(root)
     findings = scan(root, names, values)
     if not paths:
-        findings += [f for place, number, text in branch_texts(root) for f in scan_text(place, number, text, values)]
+        if _git(root, "rev-parse", "--verify", "--quiet", "origin/main"):
+            findings += [f for place, number, text in branch_texts(root) for f in scan_text(place, number, text, values)]
+        else:
+            print("publication-check: the branch's name and commit messages were not read, there is no origin/main here.")
     new = unaccepted(config, findings, accept)
     if new:
         report("Publication check: an installation's values in what is public", [
-            *(f"{f.where}: {f.kind}" for f in new),
+            *(f"{Finding(masked(f.path, values), f.line, f.kind, f.value).where}: {f.kind}" for f in new),
             "See the values with make publication-list PUBLICATION_ARGS='<path>', on your machine only. Replace"
             " them with the example lab's (docs/example-lab.yaml), or move them to the configuration.",
         ])
@@ -687,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--range", action="append", default=[], metavar="REV",
                         help="history: revisions for git log (default: --all)")
     parser.add_argument("--accept", action="store_true", help="check, history, github: accept every finding")
+    parser.add_argument("--allow-example", action="store_true",
+                        help="check: an example configuration is fine, as in make check")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     config = (args.config_dir or root).resolve()
@@ -699,7 +729,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise CheckError("github needs --repo OWNER/NAME")
             return cmd_places(config, github_items(args.repo), args.accept)
         if args.command == "check":
-            return cmd_check(root, config, args.paths, args.accept)
+            return cmd_check(root, config, args.paths, args.accept, args.allow_example)
         return cmd_list(root, config, args.paths)
     except CheckError as exc:
         print(f"Publication check: {exc}", file=sys.stderr)

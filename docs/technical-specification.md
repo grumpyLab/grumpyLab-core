@@ -671,7 +671,7 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 | `test` | every module in `tests/`, four in parallel (`scripts/run-tests.py`) | 250 s |
 | `ansible-lint` | playbooks and roles | 58 s |
 | `ansible-syntax` | every playbook in one Ansible start | 7 s |
-| `publication-check` | nothing with the test data, and it says so; an installation's values in the core when run [with its configuration](./data-specification.md#publication-check) | 7 s with one |
+| `publication-check` | that no file of a configuration is in the core; an installation's values only when run [with its configuration](./data-specification.md#publication-check) | 7 s with one |
 | `yaml-lint` | every YAML file | 3 s |
 | `tf-check` | Terraform format, and validation without a backend | 3 s |
 | `secret-scan` | gitleaks over the whole history | 2 s |

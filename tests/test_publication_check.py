@@ -94,30 +94,36 @@ PUBLIC = {
     "src/tool.py": "HOST = 'osprey03.lab.example.net'\n",
 }
 MARKER = pc.checkout_paths.MARKER
+ZONE = "services/dns/zones/lab.example.net.yaml"
 
 
 class LabTests(unittest.TestCase):
-    """An invented checkout that is also its own private configuration."""
+    """An invented core, and an invented lab's configuration in a folder of its own."""
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
+        self.root, self.config = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        files = {**CONFIG, **PUBLIC, MARKER: "example: false\n"}
-        for name, text in files.items():
-            self.write(name, textwrap.dedent(text))
+        self.addCleanup(shutil.rmtree, self.config)
+        for name, text in PUBLIC.items():
+            self.write(name, text)
+        for name, text in {**CONFIG, MARKER: "example: false\n"}.items():
+            self.configure(name, textwrap.dedent(text))
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.git_add()
 
-    def write(self, name, text):
-        path = self.root / name
+    def write(self, name, text, folder=None):
+        path = (folder or self.root) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+
+    def configure(self, name, text):
+        self.write(name, text, self.config)
 
     def git_add(self):
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
 
     def values(self):
-        return pc.build_values(self.root)
+        return pc.build_values(self.config)
 
     def findings(self, name):
         return pc.scan(self.root, [name], self.values())
@@ -125,7 +131,7 @@ class LabTests(unittest.TestCase):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = pc.main([*args, "--root", str(self.root)])
+            code = pc.main([*args, "--root", str(self.root), "--config-dir", str(self.config)])
         return code, out.getvalue(), err.getvalue()
 
 
@@ -149,7 +155,7 @@ class ValueTests(LabTests):
                  "single": "agent_access_jump_host: snipe02\n"}
         for form, text in forms.items():
             with self.subTest(form=form):
-                self.write("metadata/config/private/agent-access.yaml", text)
+                self.configure("metadata/config/private/agent-access.yaml", text)
                 words = self.values().words
                 self.assertEqual(words.get("snipe02"), "host")
                 if form != "single":
@@ -158,10 +164,10 @@ class ValueTests(LabTests):
                 self.assertIn(("host", "snipe02"), {(f.kind, f.value) for f in self.findings("docs/planted.md")})
 
     def test_storage_ids_are_lab_values_but_proxmox_defaults_are_not(self):
-        self.write("hosts/hypervisors/proxmox-standalone-nodes.yaml",
-                   "hypervisors:\n  - name: kestrel01\n    storage: [local, local-lvm, nfs-heron_kestrel_01]\n")
-        self.write("metadata/config/private/proxmox-templates.yaml",
-                   "targets:\n  a: {transfer_storage: nfs-plover-xfer, datastore_id: local-lvm}\n")
+        self.configure("hosts/hypervisors/proxmox-standalone-nodes.yaml",
+                       "hypervisors:\n  - name: kestrel01\n    storage: [local, local-lvm, nfs-heron_kestrel_01]\n")
+        self.configure("metadata/config/private/proxmox-templates.yaml",
+                       "targets:\n  a: {transfer_storage: nfs-plover-xfer, datastore_id: local-lvm}\n")
         words = self.values().words
         self.assertEqual(words.get("nfs-heron_kestrel_01"), "storage")
         self.assertEqual(words.get("nfs-plover-xfer"), "storage")
@@ -178,7 +184,7 @@ class ValueTests(LabTests):
         self.assertFalse(any(str(a) == "1.1.1.1" for a in values.addresses))
 
     def test_a_missing_source_fails(self):
-        shutil.rmtree(self.root / "metadata/networks")
+        shutil.rmtree(self.config / "metadata/networks")
         with self.assertRaisesRegex(pc.CheckError, "metadata/networks/segments.yaml"):
             self.values()
 
@@ -189,8 +195,7 @@ class ScanTests(LabTests):
         return {(f.kind, f.value.lower()) for f in self.findings(name)}
 
     def test_service_names_the_core_derives_are_no_lab_value_but_their_full_names_are(self):
-        zone = "services/dns/zones/lab.example.net.yaml"
-        self.write(zone, (self.root / zone).read_text() + textwrap.dedent("""\
+        self.configure(ZONE, (self.config / ZONE).read_text() + textwrap.dedent("""\
             ldap01:
               type: A
               value: 10.77.3.30
@@ -251,11 +256,8 @@ class ScanTests(LabTests):
         for secret in (HASH, KEY_BODY[-32:], "invented.salt", PEM_BODY.splitlines()[1]):
             self.assertNotIn(secret, out + err)
 
-    def test_the_configurations_own_paths_are_not_scanned(self):
-        self.assertEqual(pc.public_files(self.root), sorted(PUBLIC))
-
     def test_slapd_is_the_services_name(self):
-        self.write("hosts/infra/more.yaml", "vms: [{name: slapd}]\n")
+        self.configure("hosts/infra/more.yaml", "vms: [{name: slapd}]\n")
         self.assertEqual(self.plant("systemctl restart slapd\n"), set())
 
 
@@ -315,39 +317,64 @@ class CheckTests(LabTests):
         self.assertRegex(err, r"commit [0-9a-f]{12} message:3: host")
         self.assertEqual(err.count("message:"), 1)
 
-    def test_an_example_scans_nothing_and_says_so(self):
+    def test_without_an_origin_main_it_says_that_the_messages_were_not_read(self):
+        self.assertIn("commit messages were not read, there is no origin/main", self.run_main("check")[1])
+        self.git("commit", "-q", "-m", "First")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertNotIn("were not read", self.run_main("check")[1])
+
+    def test_a_configurations_file_in_the_core_is_refused_by_its_place_alone(self):
+        """A real one that lands here by mistake; make check and the public CI have no values to know it by."""
+        self.configure(MARKER, "example: true\n")
+        for name in ("hosts/infra/kestrel01.yaml", ZONE, "metadata/config/private/dns-server.yaml", MARKER,
+                     "iac/terraform/environments/private/vms.tf"):
+            with self.subTest(name=name):
+                self.write(name, "nothing: known\n")
+                for options in ((), ("--allow-example",)):
+                    code, out, err = self.run_main("check", *options)
+                    self.assertEqual(code, 1)
+                    self.assertIn("files of a configuration are in the core", err)
+                    self.assertIn(": 1 file\n", err)
+                    self.assertNotIn("kestrel01", out + err)  # the name of the file may be a value
+                (self.root / name).unlink()
+        self.write("metadata/config/shared/templates/service.yaml", "the core's own\n")
+        self.write("tests/config/hosts/infra/vms.yaml", "test: data\n")
+        self.assertEqual(self.run_main("check", "--allow-example")[0], 0)
+
+    def test_a_value_in_a_path_is_not_shown(self):
+        self.write("docs/kestrel01/plover02-notes.md", "also osprey03\n")
+        code, out, err = self.run_main("check")
+        self.assertEqual(code, 1)
+        self.assertIn("docs/[…]/[…]:1: host", err)
+        self.assertIn("docs/[…]/[…] (file name): host", err)
+        for value in ("kestrel01", "plover02", "osprey03"):
+            self.assertNotIn(value, out + err)
+
+    def test_an_example_is_no_clean_result(self):
         self.write("docs/guide.md", "kestrel01\n")
-        self.write(MARKER, "example: true\n")
-        code, out, _ = self.run_main("check")
+        self.configure(MARKER, "example: true\n")
+        for args in ((), ("docs/guide.md",), ("docs/guide.md", "--allow-example")):
+            with self.subTest(args=args):
+                code, out, err = self.run_main("check", *args)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("nothing was scanned", err)
+        # As a part of make check it passes, and says what it didn't do.
+        code, out, _ = self.run_main("check", "--allow-example")
         self.assertEqual(code, 0)
-        self.assertIn("nothing was scanned", out)
-        # A text to post was meant to be checked: saying yes here would be wrong.
-        code, _, err = self.run_main("check", "docs/guide.md")
+        self.assertIn("Nothing was scanned", out)
+
+    def test_what_was_accepted_is_kept_in_the_configuration(self):
+        self.write("docs/guide.md", "kestrel01\n")
+        self.assertEqual(self.run_main("check")[0], 1)
+        self.assertEqual(self.run_main("check", "--accept")[0], 0)
+        self.assertNotIn("kestrel01", (self.config / pc.ACCEPTED).read_text())
+        self.assertFalse((self.root / pc.ACCEPTED).exists())
+        self.assertEqual(self.run_main("check")[0], 0)
+        self.write("docs/guide.md", "kestrel01\nplover02\n")
+        code, _, err = self.run_main("check")
         self.assertEqual(code, 1)
-        self.assertIn("nothing was scanned", err)
-
-    def test_the_configuration_may_be_another_folder_and_keeps_what_was_accepted(self):
-        core = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, core)
-        subprocess.run(["git", "init", "-q", str(core)], check=True)
-        (core / "guide.md").write_text("kestrel01\n")
-
-        def check(*options):
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = pc.main(["check", *options, "--root", str(core), "--config-dir", str(self.root)])
-            return code, err.getvalue()
-
-        self.assertEqual(check()[0], 1)
-        self.assertEqual(check("--accept")[0], 0)
-        self.assertNotIn("kestrel01", (self.root / pc.ACCEPTED).read_text())
-        self.assertFalse((core / pc.ACCEPTED).exists())
-        self.assertEqual(check()[0], 0)
-        (core / "guide.md").write_text("kestrel01\nplover02\n")
-        code, err = check()
-        self.assertEqual(code, 1)
-        self.assertIn("guide.md:2: host", err)
-        self.assertNotIn("guide.md:1:", err)
+        self.assertIn("docs/guide.md:2: host", err)
+        self.assertNotIn("docs/guide.md:1:", err)
 
 
 # The operator of the invented lab, planted at run time like the secrets above.
@@ -359,7 +386,7 @@ class PlacesTests(LabTests):
 
     def setUp(self):
         super().setUp()
-        self.write(pc.IDENTITY, "operator_identity:\n" + "".join(f"  - {v}\n" for v in OPERATOR))
+        self.configure(pc.IDENTITY, "operator_identity:\n" + "".join(f"  - {v}\n" for v in OPERATOR))
         self.git_add()
 
     def commit(self, message, author=("Example Bot", "bot@example.com")):
@@ -395,7 +422,7 @@ class PlacesTests(LabTests):
         first = self.commit("Fix kestrel01", author=(OPERATOR[0], OPERATOR[1]))
         code, out, _ = self.run_main("history", "--accept")
         self.assertEqual(code, 0)
-        accepted = (self.root / pc.ACCEPTED).read_text()
+        accepted = (self.config / pc.ACCEPTED).read_text()
         for value in (OPERATOR[0].lower(), OPERATOR[1], "kestrel01"):
             self.assertNotIn(value, accepted.lower())  # a hash, not the value
         code, out, _ = self.run_main("history")
@@ -438,11 +465,11 @@ class PlacesTests(LabTests):
         self.assertTrue(all(path.startswith("repos/o/r/") for path in asked))
 
     def test_a_bad_identity_list_stops_the_check(self):
-        self.write(pc.IDENTITY, "operator_identity: Pat\n")
+        self.configure(pc.IDENTITY, "operator_identity: Pat\n")
         with self.assertRaises(pc.CheckError):
             self.values()
-        self.write(pc.IDENTITY, "other: 1\n")
-        self.assertEqual(pc.identity(self.root), [])
+        self.configure(pc.IDENTITY, "other: 1\n")
+        self.assertEqual(pc.identity(self.config), [])
 
     def test_github_needs_a_repository_name(self):
         code, _, err = self.run_main("github")

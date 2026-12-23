@@ -43,7 +43,7 @@ These rules cover everything in a public repository, not only its files: file na
 | | Rule | Check |
 |---|---|---|
 | **1** | A service's designation **MUST NOT** decide whether its file is published. | Unchecked |
-| **2** | What describes this lab **MUST** stay private. What another lab could use **MAY** be public. In doubt, it **MUST** stay private. | Every file of the core is public, and so is the example's; an installation's configuration is its own private repository. Which paths are a configuration's is in [`scripts/checkout_paths.py`](../scripts/checkout_paths.py). Whether a new file belongs in the core is the reviewer's judgment. |
+| **2** | What describes this lab **MUST** stay private. What another lab could use **MAY** be public. In doubt, it **MUST** stay private. | Every file of the core is public, and so is the example's; an installation's configuration is its own private repository. Which paths are a configuration's is in [`scripts/checkout_paths.py`](../scripts/checkout_paths.py). The [publication check](#publication-check) refuses a file at such a path. Whether any other new file belongs in the core is the reviewer's judgment. |
 | **3** | The content listed below **MUST NOT** be published. | `gitleaks` finds many kinds of secret, in CI and before a commit, but not all, so a planted file of each kind must prove its rule before a repository is published. The [lab-value scan](#publication-check) finds names, addresses, MAC addresses, accounts, keys, password hashes and dated quotes in published files. Habits, weaknesses and undated quotes are left to the review before publishing. |
 
 Never published (rule 3):
@@ -67,9 +67,9 @@ Where tickets go follows from these rules, and is specified with the [tickets](.
 | Before a push to the core | `make publication-check`, by the author ([checks](./ai-pdlc-specification.md#checks)) |
 | Before a pull request, ticket or comment is posted | The same with `PUBLICATION_ARGS=<file>` on its text. `make work-file` does it by itself |
 | When a configuration pins a core | `make config-check`, on that core. It comes after the merge, so it only finds what the author missed |
-| `make check`, and the core's public CI | Nothing: they have only test data, and say so. The real values **MUST NOT** reach a public CI |
+| `make check`, and the core's public CI | Only the paths: a file where a configuration's files belong, such as `hosts/`, is refused whatever it holds. They have only test data, so they scan for no values, and say so. The real values **MUST NOT** reach a public CI |
 
-It names the place and the kind of each finding, never the value. `make publication-list` shows the values, and its output **MUST NOT** be posted. A finding that the operator accepts goes into the configuration's `metadata/publication/accepted.tsv` with `--accept`, as its place, its kind and a hash, in a pull request there.
+It names the place and the kind of each finding, never the value: a part of a path that holds one is shown as `[…]`. Run by itself with an example configuration, it fails, since it scanned nothing. `make publication-list` shows the values, and its output **MUST NOT** be posted. A finding that the operator accepts goes into the configuration's `metadata/publication/accepted.tsv` with `--accept`, as its place, its kind and a hash, in a pull request there.
 
 Generic words such as Greek letters or `test` are not searched; they are left to the review. Neither are the addresses reserved for documentation and benchmarks, which the example lab uses. Texts that are already on GitHub are scanned only by hand, with the script's `github` and `history` commands.
 

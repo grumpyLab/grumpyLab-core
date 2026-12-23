@@ -960,11 +960,12 @@ secret-scan:
 		gitleaks git --config .gitleaks.toml --redact=100 --no-banner .
 
 # No value of an installation in the public core (docs/data-specification.md#publication).
-# The values come from the installation's configuration at run time, so this scans only with
-# a real one in GRUMPYLAB_CONFIG_DIR; make check has the test data and says so. It names
-# places and kinds, never a value. PUBLICATION_ARGS: only these files, such as a PR's text.
+# The values come from the installation's configuration at run time: without a real one in
+# GRUMPYLAB_CONFIG_DIR this fails. Only as a part of make check, check-fast and config-check
+# may it be an example (PUBLICATION_FLAGS); it then still refuses a configuration's files. It
+# names places and kinds, never a value. PUBLICATION_ARGS: only these files, such as a PR's text.
 publication-check:
-	python3 scripts/publication_check.py check --config-dir "$(GRUMPYLAB_CONFIG_DIR)" $(PUBLICATION_ARGS)
+	python3 scripts/publication_check.py check --config-dir "$(GRUMPYLAB_CONFIG_DIR)" $(PUBLICATION_FLAGS) $(PUBLICATION_ARGS)
 
 # The same with the values: for the screen only.
 publication-list:
@@ -1030,7 +1031,7 @@ work-file: venv
 # each part's output printed whole when it ends, and every part run even if one fails.
 CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check
 check: tf-check
-	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target $(CHECK_PARTS)
+	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target PUBLICATION_FLAGS=--allow-example $(CHECK_PARTS)
 	@echo "All local validation gates passed."
 
 # While working: the parts that take seconds, and the tests related to what changed
@@ -1038,7 +1039,7 @@ check: tf-check
 # Not a gate: `make check` runs before every push.
 CHECK_FAST_PARTS := tf-check ansible-syntax yaml-lint secret-scan identity-check publication-check example-names-check test-changed
 check-fast:
-	@$(MAKE) --no-print-directory -j$(words $(CHECK_FAST_PARTS)) --keep-going --output-sync=target $(CHECK_FAST_PARTS)
+	@$(MAKE) --no-print-directory -j$(words $(CHECK_FAST_PARTS)) --keep-going --output-sync=target PUBLICATION_FLAGS=--allow-example $(CHECK_FAST_PARTS)
 	@echo "Quick checks passed. Before a push: make check."
 
 test-changed:
@@ -1079,7 +1080,7 @@ dns-install: venv
 config-check:
 	python3 scripts/config_check.py
 	python3 scripts/operators_config.py
-	python3 scripts/publication_check.py check --config-dir "$(GRUMPYLAB_CONFIG_DIR)"
+	python3 scripts/publication_check.py check --allow-example --config-dir "$(GRUMPYLAB_CONFIG_DIR)"
 	python3 tests/configuration.py real-checks
 	@python3 scripts/agent-key-expiry
 
