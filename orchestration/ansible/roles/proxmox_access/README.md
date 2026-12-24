@@ -15,3 +15,12 @@ With `proxmox_access_stored_secrets: true`, each of the target's tokens whose `s
 The firewall step turns the node (host) firewall off and sets permissive datacenter policies before enabling the datacenter firewall, so only VM-level rules take effect and hypervisor access does not change.
 
 Used by [`bootstrap-proxmox-access.yml`](../../playbooks/bootstrap-proxmox-access.yml) (outer nodes) and [`converge-sandbox-host.yml`](../../playbooks/converge-sandbox-host.yml) (nested sandbox).
+
+## Directory logins
+
+[`tasks/ldap-realm.yml`](tasks/ldap-realm.yml) gives the members of one directory group a login on the node ([rules](../../../../docs/technical-specification.md#directory-logins-on-proxmox)). It is not part of the role's main tasks: [`set-proxmox-ldap-realm.yml`](../../playbooks/set-proxmox-ldap-realm.yml) runs it alone, with `proxmox_access_realm` and `proxmox_access_realm_password`.
+
+- [`files/ldap-group.pl`](files/ldap-group.pl) reads the group's members over LDAPS, on the node, with the Perl library that Proxmox itself uses for LDAP.
+- [`files/ldap-realm.py`](files/ldap-realm.py) compares them and the realm with the node, and makes the changes. Both get the password on standard input.
+- **Unlike the rest of the role it also takes something away:** the group and the login of whoever left the directory group. What was set by hand it leaves alone and names: a login switched off, an extra right of the group, a login that nobody in the group has.
+- The bind password is in `/etc/pve/priv/realm/<realm>.pw`, where Proxmox keeps it itself.

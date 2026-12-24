@@ -170,6 +170,21 @@ def expand_range(start: str, end: str, cidr: str) -> list[str]:
     return [f"{ipaddress.ip_address(i)}/{network.prefixlen}" for i in range(int(first), int(last) + 1)]
 
 
+def realm_errors(realm: Any, roles: dict) -> list[str]:
+    """What is wrong with a target's ldap_realm (set-proxmox-ldap-realm.yml)."""
+    if not isinstance(realm, dict) or set(realm) != {"name", "group", "directory_group", "role"}:
+        return ["give name, group, directory_group and role; the servers and the login come from ldap/directory.yaml"]
+    errors = [f"{key} {realm[key]!r} must be lower-case letters, digits and -" for key in ("name", "group")
+              if not re.fullmatch(r"[a-z][a-z0-9-]{1,31}", str(realm[key]))]
+    if realm["name"] in ("pam", "pve"):
+        errors.append(f"name {realm['name']} is one of Proxmox's own realms")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", str(realm["directory_group"])):
+        errors.append(f"directory_group {realm['directory_group']!r} is no group name")
+    if realm["role"] != "Administrator" and realm["role"] not in roles and not re.fullmatch(r"PVE[A-Za-z]+", str(realm["role"])):
+        errors.append(f"unknown role {realm['role']}")
+    return errors
+
+
 class Config:
     """All Proxmox template and sandbox configuration for one repository."""
 
@@ -527,6 +542,8 @@ class Config:
         secret_envs: dict[str, str] = {}
         for target, data in (self.access.get("pve_access_targets") or {}).items():
             pools = {pool.get("id") for pool in data.get("pools") or []}
+            if "ldap_realm" in data:
+                errors += [f"proxmox-access.yaml {target}/ldap_realm: {error}" for error in realm_errors(data["ldap_realm"], roles)]
             for name, identity in (data.get("identities") or {}).items():
                 where = f"proxmox-access.yaml {target}/{name}"
                 user = identity.get("user", "")

@@ -492,6 +492,12 @@ A standalone Proxmox VE hypervisor has no platform role yet, so [`converge-proxm
 
   It uses `become` on the node to read `pvesm`. A failure means that the metadata or the node is wrong.
 - **The connection:** `make proxmox-converge` and `make ansible-validate-proxmox` connect as `agent-rw` through the jump host, with the node's pinned host key. `agent-rw` has root on a node only while an [elevated-access grant](./access-specification.md#elevated-access) is open there, and each converge stays Tier 3. Without `PROXMOX_LIMIT` a run covers every node, so a run on a real node **MUST** name it. Every task is safe to repeat. Tags narrow a run: `baseline`, and each role's name.
+- <a id="directory-logins-on-proxmox"></a>**Directory logins** are off unless a node's section in `proxmox-access.yaml` has an `ldap_realm` (name, group, directory group, role). `make proxmox-ldap-realm PROXMOX_LIMIT=<node>` (Tier 3, with a grant, for the preview too) then sets them with the [`proxmox_access`](../orchestration/ansible/roles/proxmox_access/README.md#directory-logins) role:
+  - an LDAP realm with the first two servers of `directory.yaml`, over LDAPS with the certificate checked, and with the shared bind account;
+  - a group on the node with the role on `/`, and a login `<name>@<realm>` for each member of the directory group. The role reads the members itself, because the directory's groups are `posixGroup` entries, which Proxmox's own realm sync can't follow. Nobody else has a login in the realm, so nobody else gets in.
+  - Who has left the directory group is taken out of the node's group and switched off. **A change of the group reaches a node only with the next run,** so a run **MUST** follow at once when somebody leaves.
+  - If the directory gives no answer, or the group is empty or missing, nothing is changed.
+  - `root@pam` and every login of another realm **MUST** stay as they are: a node **MUST NOT** depend on the directory, whose servers run on the nodes. The realm is never made the default one.
 - **In the sandbox** (Tier 2), a nested Proxmox VE guest needs about 4 GiB of memory from the sandbox's guest quota. Its disk is the template's, enough for the system alone; a test that puts VMs, templates or backups on the node asks for more with `--disk`. It keeps the connection that `make sandbox-converge` gives it. It has no entry in the node metadata, so the validation checks only its `local` storage and the major version. Bridges, addresses and the NFS datastore are checked on real nodes only.
 
   ```bash

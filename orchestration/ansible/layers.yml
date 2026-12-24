@@ -54,6 +54,7 @@ outside:
     read-proxmox-packages.yml: Day-2 operations
     apply-proxmox-patches.yml: Day-2 operations
     set-proxmox-backup-jobs.yml: Day-2 operations
+    set-proxmox-ldap-realm.yml: Day-2 operations
     agent-rw-sudo.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
@@ -88,6 +89,10 @@ exceptions:
     roles: [local_users]
     no_base: true
     reason: Only sets a password on an account that the base already made
+  set-proxmox-ldap-realm.yml:
+    roles: [proxmox_access]
+    no_base: true
+    reason: Only sets who of the directory logs in to a node, each time that group changes
   converge-sandbox-host.yml:
     roles: [agent_accounts]
     reason: Grants agent-rw's sudo, which the base never does
