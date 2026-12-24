@@ -24,7 +24,7 @@ How templates are built, tested, copied and named, and which command is in which
 
 ## Phase 1: Build, test, and promote templates
 
-An agent can do all of this except `template-promote`.
+An agent can do steps 1, 2 and 4.
 
 1. Refresh the templates. This builds what changed, tests it, and promotes what passes:
 

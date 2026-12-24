@@ -8,7 +8,7 @@
       promote every image whose newest tested template is newer than current;
       a derived image moves only with the base it was built from
   pve-template promote  --image I --vmid N [--target T]                         (Tier 3)
-  pve-template rollback --image I [--target T]                                  (Tier 2)
+  pve-template rollback --image I [--target T]                                  (Tier 3)
   pve-template prune    [--target T | --all-targets] [--image I ...] [--dry-run] (Tier 2)
       retired beyond retention, failed, superseded candidates, leftover VMs
   pve-template plan     [--target T] [--image I ...] [--force]
