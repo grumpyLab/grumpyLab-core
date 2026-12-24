@@ -30,6 +30,7 @@ import yaml
 
 import linux_versions as lv
 import vm_size_classes
+from cloud_images import tag_safe
 from checkout_paths import (agent_keys_dir, inside, named_file, require_live, secrets_dir, tree,  # noqa: F401 (secrets_dir: tests)
                             yaml_problem)
 
@@ -328,7 +329,8 @@ class Config:
 
     def vms_from(self, image_id: str, node: str) -> list[str]:
         """The settings that name an image for a VM on a node."""
-        return [where for where, named, at in self._vm_images() if named == image_id and at == node]
+        return [where for where, named, at in self._vm_images()
+                if tag_safe(str(named)) == tag_safe(image_id) and at == node]
 
     def _validate_vm_images(self) -> list[str]:
         """A VM names a real version, so that its host data say what it runs, also after it is built again."""

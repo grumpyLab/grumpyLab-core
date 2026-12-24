@@ -161,10 +161,12 @@ def remove_not_kept(args: argparse.Namespace, config: Config, target, service: T
     users = config.vms_from(image_id, target.node)
     if users:
         raise ConfigError(f"{image_id} is still named by {', '.join(users)}, and building one again needs its template")
-    templates = service.templates(image_id)
-    if not templates:
-        print(f"{image_id}: no template on {target.name}")
-        return 0
+    # Only a name exactly as the templates' tags have it: elsewhere `Debian-13` finds debian-13's templates.
+    dropped = service.not_kept()
+    if image_id not in dropped:
+        raise ConfigError(f"{target.name} has no templates of an image named exactly {image_id!r} that it doesn't keep; "
+                          f"it has: {', '.join(dropped) or 'none'}")
+    templates = dropped[image_id]
     for template in templates:
         print(f"{'would remove' if args.dry_run else 'to remove'}: {template.name} ({template.vmid}), {template.lifecycle}")
     if args.dry_run:

@@ -130,6 +130,9 @@ def catalog_errors(catalog: dict) -> list[str]:
         if distribution is None:
             if "source" in image:
                 errors.append(f"{where}: distribution is required")
+            theirs = [field for field in ("lts", "cpu_level", "supported_until") if field in image]
+            if image.get("base") and theirs:
+                errors.append(f"{where}: {', '.join(theirs)}: a derived image takes this from its base {image['base']}; leave it out here")
             continue
         if distribution not in distributions:
             errors.append(f"{where}: unknown distribution {distribution}")

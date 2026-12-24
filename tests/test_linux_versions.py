@@ -220,6 +220,22 @@ class VersionTests(unittest.TestCase):
                 self.assertIn(message, "\n".join(lv.catalog_errors(self.config.catalog)))
         self.assertEqual(lv.catalog_errors(self.config.catalog), [])
 
+    def test_a_derived_image_has_no_version_fields_of_its_own(self):
+        with mock.patch.dict(self.config.images()["pve-9"], {"cpu_level": "x86-64-v3"}):
+            self.assertEqual(lv.catalog_errors(self.config.catalog), [
+                "cloud-images.yaml image pve-9: cpu_level: a derived image takes this from its base debian-13; leave it out here"])
+
+    def test_the_configuration_check_prints_the_warnings(self):
+        loader = importlib.machinery.SourceFileLoader("validate_config_versions", str(ROOT / "scripts/validate-config.py"))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        out = io.StringIO()
+        with mock.patch.object(Config, "warnings", lambda config: ["ubuntu-24.04: an invented warning"]), \
+                mock.patch.object(module, "Config", lambda *_: self.config), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            module.main()
+        self.assertIn("warning: ubuntu-24.04: an invented warning\n", out.getvalue())
+
     def releases(self, debian="Version: 13.8\n", ubuntu=("24.04", "25.10", "26.04", "26.10"), rocky=("8", "9", "10")):
         def fetch(url):
             if "debian" in url:
@@ -309,11 +325,50 @@ class CommandTests(unittest.TestCase):
             code, _, err = self.run_cli("prune", "--not-kept", *argv)
             self.assertEqual(code, 2)
             self.assertIn(message, err)
-        with mock.patch.object(Config, "_vm_images", lambda config: [("infra-vms.yaml app01.template_image", "ubuntu-24.04", "node01")]):
-            code, _, err = self.run_cli("prune", "--not-kept", "--image", "ubuntu-24.04")
-        self.assertEqual(code, 2)
-        self.assertIn("still named by infra-vms.yaml app01.template_image", err)
+        for named in ("ubuntu-24.04", "Ubuntu-24.04"):
+            with self.vm(named, "node01"):
+                code, _, err = self.run_cli("prune", "--not-kept", "--image", "ubuntu-24.04")
+            self.assertEqual(code, 2)
+            self.assertIn("still named by infra-vms.yaml app01.template_image", err)
         self.assertEqual(set(self.api.vms), before)
+
+    def vm(self, image_id, node):
+        return mock.patch.object(Config, "_vm_images", lambda config: [("infra-vms.yaml app01.template_image", image_id, node)])
+
+    def test_another_spelling_never_reaches_a_template(self):
+        before = set(self.api.vms)
+        for spelling in ("Debian-13", "debian 13", "DEBIAN-13", "Ubuntu-24.04", "ubuntu"):
+            self.answer = spelling
+            code, out, err = self.run_cli("prune", "--not-kept", "--image", spelling)
+            self.assertEqual(code, 2, out)
+            self.assertIn(f"no templates of an image named exactly '{spelling}'", err)
+            self.assertIn("it has: rocky-9, ubuntu-24.04", err)
+        code, _, err = self.run_cli("prune", "--not-kept", "--image", "PVE-9")
+        self.assertEqual(code, 2)
+        self.assertIn("still named by agent-sandbox.yaml outer.image", err)
+        # No longer kept, but a VM there names it.
+        self.config.placement["linux_versions"] = {"ubuntu": ["LTS"]}
+        self.config.placement["targets"]["node01"]["images"] = []
+        with self.vm("debian-13", "node01"):
+            for spelling in ("Debian-13", "debian-13"):
+                self.answer = spelling
+                code, _, err = self.run_cli("prune", "--not-kept", "--image", spelling)
+                self.assertEqual(code, 2)
+                self.assertIn("still named by infra-vms.yaml app01.template_image", err)
+        self.assertEqual(set(self.api.vms), before)
+
+    def test_a_vm_on_another_node_is_no_obstacle(self):
+        before = set(self.api.vms)
+        with self.vm("ubuntu-24.04", "node02"):
+            code, _, err = self.run_cli("prune", "--not-kept", "--image", "ubuntu-24.04")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(set(self.api.vms), before - {9130, 9131})
+
+    def test_an_ordinary_prune_of_a_dropped_version_keeps_its_current_template(self):
+        self.api.add_vm(9132, "tmpl-ubuntu-24.04-9132", ["template", "img-ubuntu-24.04", "failed", "built-20261202"], template=True)
+        before = set(self.api.vms)
+        self.assertEqual(self.run_cli("prune", "--image", "ubuntu-24.04")[0], 0)
+        self.assertEqual(set(self.api.vms), before - {9132})
 
 
 if __name__ == "__main__":
