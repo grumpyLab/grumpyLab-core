@@ -119,9 +119,8 @@ class ValidatorTests(Copy):
                 (self.config / name).write_text(before)
 
     def test_a_setting_that_is_not_valid_yaml(self):
-        for name in (DNS, SANDBOX, "metadata/config/private/ldap/directory.yaml", "metadata/virtual-machines/none"):
-            if not (self.config / name).is_file():
-                continue
+        for name in (DNS, SANDBOX, NODES, AGENTS, "metadata/config/private/ldap/directory.yaml",
+                     "metadata/config/shared/services.yaml", "metadata/inventory/private/hosts.yml"):
             with self.subTest(name=name):
                 before = (self.config / name).read_text()
                 (self.config / name).write_text(f"a: 1\nb: '{MARK}\n")

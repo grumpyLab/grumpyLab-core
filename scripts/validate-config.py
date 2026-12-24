@@ -27,7 +27,10 @@ def reason(exc: Exception) -> str:
 def load_yaml(path: Path) -> dict:
     if not path.exists():
         return {}
-    data = yaml.safe_load(path.read_text())
+    try:
+        data = yaml.safe_load(path.read_text())
+    except yaml.YAMLError as exc:
+        raise SystemExit(f"Configuration validation failed: {path} is {yaml_problem(exc)}") from None
     return data or {}
 
 
@@ -140,7 +143,10 @@ def main() -> int:
 
     errors.extend(validate_secrets_catalog(root))
     errors.extend(validate_jump_hosts(root))
-    errors.extend(operators_config.validate(root))
+    try:
+        errors.extend(operators_config.validate(root))
+    except yaml.YAMLError as exc:
+        errors.append(f"operators.yaml, or the inventory it is compared with: {reason(exc)}")
     proxmox_errors, proxmox_pending = validate_proxmox(root)
     errors.extend(proxmox_errors)
     for item in proxmox_pending:
