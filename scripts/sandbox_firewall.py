@@ -79,7 +79,7 @@ echo "image ready: $target"
 class Driver(Protocol):
     """What the firewall needs from the sandbox tools (scripts/sandbox)."""
 
-    def create(self, name: str, extra: dict, claim: Callable[[int], None]) -> Guest: ...
+    def create(self, name: str, extra: dict, claim: Callable[[int], None], ttl_hours: int) -> Guest: ...
 
     def wait(self, guest: Guest) -> None: ...
 
@@ -179,7 +179,7 @@ class Firewall:
         """A guest with a second NIC on the firewall's LAN."""
         address = f"{self.image['client_address']}/{self.image['factory']['prefix']}"
         nic = {"net1": f"virtio,bridge={self.lan_bridge}", "ipconfig1": f"ip={address}"}
-        return self.driver.create(CLIENT, nic, claim)
+        return self.driver.create(CLIENT, nic, claim, RUN_HOURS)
 
     def _refuse_client(self, own: int | None = None) -> None:
         """One firewall run at a time: the client's fixed name is the lock on the one LAN."""
@@ -188,13 +188,15 @@ class Firewall:
                 continue
             tags = ci.parse_tags(vm.get("tags"))
             how = (f"it belongs to {ci.tag_value(tags, 'owner') or 'an unknown session'}; if that run is over, "
-                   f"`sandbox down {CLIENT}` there removes it" if "sandbox" in tags else
+                   f"`sandbox down {CLIENT}` there removes it, and once it has expired `sandbox gc` "
+                   f"or the next run does" if "sandbox" in tags else
                    f"it has no tags: if no run is going, `qm destroy {vmid} --purge` on the sandbox host")
             raise SandboxError(f"a firewall run is going, or one was killed: sbx-{CLIENT} ({vmid}); {how}")
 
     @contextlib.contextmanager
     def _alone(self, owner: str):
         """Hold the lock, clear what an earlier run of this checkout left, and yield the client."""
+        self.service.reap_expired()  # an expired client is no lock
         self._refuse_client()
         claimed: list[int] = []
         try:
@@ -350,7 +352,12 @@ class Firewall:
                 raise SandboxError(f"there is a firewall template ({old[-1]}); pass --replace to build a new one")
             free = [vmid for vmid in self._slot() if vmid not in self._vms()]
             if not free:
-                raise SandboxError("no free VMID for the firewall template")
+                held = ", ".join(f"{vmid} ({vm.get('name') or 'no name'}, "
+                                 f"{'template' if vm.get('template') else 'not a template'})"
+                                 for vmid, vm in sorted(self._vms().items()) if vmid in self._slot())
+                raise SandboxError(f"no free VMID for the firewall template; the slot holds {held}. A build that "
+                                   "was killed while copying leaves one that `gc` does not see: if no run is going, "
+                                   "`qm destroy VMID --purge` on the sandbox host")
             template = free[0]
             volume = self.fetch_image()
             done, copies = False, []  # copies: the template VMID once the copy into it was made

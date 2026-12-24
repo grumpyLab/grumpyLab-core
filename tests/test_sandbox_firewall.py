@@ -69,6 +69,11 @@ class FakeService:
     def now(self):
         return NOW
 
+    def reap_expired(self):
+        for vmid, vm in list(self.api.vms.items()):
+            if "expired" in ci.parse_tags(vm.get("tags")):
+                del self.api.vms[vmid]
+
     def guests(self):
         found = []
         for vm in self.api.vms.values():
@@ -101,7 +106,8 @@ class FakeDriver:
         self.on_create = self.on_host = None
         self.calls: list[tuple] = []
 
-    def create(self, name, extra, claim):
+    def create(self, name, extra, claim, ttl_hours):
+        self.ttl = ttl_hours
         self.calls.append(("create", name, extra))
         if self.fail == "create":
             raise SandboxError("the client did not start")
@@ -393,6 +399,20 @@ class FirewallTests(unittest.TestCase):
             firewall.build("wt")
         self.assertEqual(sorted(api.vms), [6500])  # only our own client went
         self.assertEqual([c[0] for c in driver.calls], ["create", "removed"])
+
+    def test_an_expired_client_is_no_lock(self):
+        old = {"vmid": 6500, "name": "sbx-fw-client", "status": "running", "tags": "sandbox;owner-other;expired"}
+        firewall, api, driver = self.firewall(FakeApi([old]))
+        firewall.build("wt")
+        self.assertEqual(sorted(api.vms), [9040])
+        self.assertEqual(driver.ttl, fw.RUN_HOURS)
+
+    def test_a_full_template_slot_is_named(self):
+        copies = [{"vmid": vmid, "name": fw.TEMPLATE_NAME} for vmid in range(9040, 9050)]
+        firewall, api, _ = self.firewall(FakeApi(copies))
+        with self.assertRaisesRegex(SandboxError, r"9040 \(tmpl-opnsense, not a template\).*9049.*qm destroy"):
+            firewall.build("wt")
+        self.assertEqual(len(api.vms), 10)
 
     def test_an_interrupted_create_removes_the_client_it_made(self):
         firewall, api, driver = self.firewall()
