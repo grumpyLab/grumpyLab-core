@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, agents  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Accepted  
 **Scope:** The platform's dependency layers, the order of the build with the level of each step, and the order of a recovery  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -83,7 +83,7 @@ Steps 1 and 2 can run in parallel. Step 4 can run at any time after step 3, in p
 | Step | Layer | Do | Needs | Tier | Check | Level |
 |---|---|---|---|---|---|---|
 | 5 | L1 | Configure the storage appliance's NFS exports and FS-segment reachability | 3 | Operator | `configure-synology.yml` validation passes (Tier 1) | Tactical |
-| 6 | L2 | Install Proxmox VE on each node, create bridges, mount shared storage; apply the access model (`make proxmox-access-bootstrap`, check mode first), which also pins each node's CA; commit the pins ([runbook](./runbooks/converge-proxmox-node.md), [specification](./access-specification.md#proxmox-api-identities)) | 3, 5 | Operator; 3 for the access model | A second check-mode run reports no changes; the API answers with the pinned CA | Tactical |
+| 6 | L2 | Install Proxmox VE on each node, create bridges, mount shared storage; log in to each once with its root password (`make node-first-login`), which creates the agent accounts, applies the access model, and pins the SSH host key and the API CA; commit the pins ([runbook](./runbooks/converge-proxmox-node.md), [specification](./access-specification.md#proxmox-api-identities)) | 3, 5 | Operator; 3 for the access model | A second run changes nothing but the end of `agent-rw`'s sudo; the API answers with the pinned CA | Tactical |
 | 7 | L2 | Proxmox identities for templates, the sandbox, Terraform and host-key reads, created by step 6's access model; store each token in the secrets manager | 1, 6 | 3 | Each token is refused outside its scope | Mature |
 | 8 | L3 | Bring up the OPNsense HA pair and the segment gateways; until then, use temporary direct management access. A segment without a gateway yet gets no new VMs: place them on the primary segment | 6 | Operator | The shared gateway (`192.0.2.1`) answers; segments route; egress works | Tactical |
 | 9 | L4 | Build, test, and promote cloud templates (`make template-refresh`, [workflow](./vm-template-workflow.md)) | 7, 8 | 2 | Every image `current` and tested | Mature |
@@ -95,7 +95,7 @@ Gives agents what the [AI-PDLC entry gate](./ai-pdlc-specification.md#entry-gate
 
 | Step | Do | Needs | Tier | Check | Level |
 |---|---|---|---|---|---|
-| 10 | **Agent accounts and the jump host:** `agent-ro` and `agent-rw` (`make agent-access-seed`, `make agent-access-bootstrap`); pin host keys; later sudo grants with [`make agent-access-sudo-grant`](./runbooks/grant-agent-sudo.md) ([specification](./access-specification.md#agent-access-requirements)) | 6, 9 | 3 | `scripts/agent-ssh agent-ro@node01 hostname` works with strict host keys | Tactical |
+| 10 | **The jump host:** an ordinary VM from the template, with Terraform and `make base-converge`, which creates its agent accounts. First it goes into the inventory and into `agent-access.yaml`, with its address and the networks that the agents come from ([rule](./access-specification.md#agent-jump-hosts)), and its host key is pinned (`make pve-host-key`). The nodes have their accounts from step 6. An older jump host outside the inventory keeps `scripts/bootstrap-agent-jump-host.sh`. Later sudo grants with [`make agent-access-sudo-grant`](./runbooks/grant-agent-sudo.md) ([specification](./access-specification.md#agent-access-requirements)) | 6, 7, 9 | 3 | `scripts/agent-ssh agent-ro@node01 hostname` works with strict host keys | Tactical |
 | 11 | **Guardrails** for the new targets: [`.claude/settings.json`](../.claude/settings.json), the managed settings and the guard ([specification](./ai-pdlc-specification.md#in-the-loop)) | 3 | 3 | Every Tier 2 target runs without a prompt; a Tier 3 target is refused | Tactical |
 | 12 | **Agent sandbox host:** plan, apply, pin its key, converge, store its token ([`agent-sandbox.md`](./agent-sandbox.md)) | 7, 9, 10, 11 | 3 | The outer firewall checks pass | Tactical |
 | 13 | **Sandbox contents:** inner templates, the `clean-baseline` snapshot, the end-to-end check | 12 | 2 | Quota, TTL, and range violations are refused; `gc` reaps | Mature |
@@ -147,9 +147,9 @@ These are levels of single steps, not separate bootstraps. The direction beyond 
 | 3 | The toolbox needs more on the workstation than Podman, and some steps still run outside it. On another workstation they can fail | [#305](https://github.com/grumpyLab/grumpyLab-core/issues/305), [#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) |
 | 4 | The coordinator uses the workstation's own Git and `gh`, outside the toolbox. The step depends on what is installed there | [#307](https://github.com/grumpyLab/grumpyLab-core/issues/307) |
 | 5 | To be assessed. The exports are configured by hand and only validated, so a rebuilt appliance depends on its own backup | [#358](https://github.com/grumpyLab/grumpyLab-core/issues/358) |
-| 6 | The first login to a new node uses access that is set up outside the toolbox, by hand. A build from nothing can stop there | [#306](https://github.com/grumpyLab/grumpyLab-core/issues/306) |
+| 6 | The first login was tried on a nested node only, and nobody has checked yet whether real nodes take `root`'s password over SSH. Installing a node, its bridges and its storage is work by hand. A build from nothing can stop there | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 8 | The firewall is configured on its own pages. Only the aliases are compared, so a wrong or lost rule isn't noticed by a check | [#281](https://github.com/grumpyLab/grumpyLab-core/issues/281), [#33](https://github.com/grumpyLab/grumpyLab-core/issues/33) |
-| 10 | The jump host is prepared by hand as root, and agent keys are rotated by hand. A step can be missed, or a key can run out | [#306](https://github.com/grumpyLab/grumpyLab-core/issues/306), [#24](https://github.com/grumpyLab/grumpyLab-core/issues/24) |
+| 10 | A jump host as an ordinary VM was tried alone, not in the order and with no hop through it, and agent keys are rotated by hand. A later step can find the way closed, or a key can run out | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136), [#24](https://github.com/grumpyLab/grumpyLab-core/issues/24) |
 | 11 | The guard works from patterns, which are still being corrected. It can ask about a harmless command or miss a form it doesn't know | [#278](https://github.com/grumpyLab/grumpyLab-core/issues/278) |
 | 12 | A rebuild needs the operator several times and their workstation for about an hour. It can stop halfway | [#156](https://github.com/grumpyLab/grumpyLab-core/issues/156) |
 | 14 | The agent tool's version is fixed when a VM is built, so the VMs drift apart. After a reboot, sessions need a login before they run again | [#170](https://github.com/grumpyLab/grumpyLab-core/issues/170), [#66](https://github.com/grumpyLab/grumpyLab-core/issues/66) |

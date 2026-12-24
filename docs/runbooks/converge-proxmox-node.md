@@ -2,9 +2,9 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-24  
 **Status:** Active runbook (the playbook is tested on a nested Proxmox VE guest in the agent sandbox)  
-**Scope:** Converging and validating the base on a standalone Proxmox VE hypervisor with [`converge-proxmox-node.yml`](../../orchestration/ansible/playbooks/converge-proxmox-node.yml). Patching the node is a separate runbook: [Test Proxmox VE updates](test-proxmox-patches.md).
+**Scope:** The first login on a freshly installed standalone Proxmox VE hypervisor, and converging and validating its base with [`converge-proxmox-node.yml`](../../orchestration/ansible/playbooks/converge-proxmox-node.yml). Patching the node is a separate runbook: [Test Proxmox VE updates](test-proxmox-patches.md).
 
 What the playbook does, how it connects and what the validation checks: [technical specification, Proxmox VE nodes](../technical-specification.md#proxmox-ve-nodes). Names here are examples: `node01` stands for a node in the `proxmox` group of the private inventory. Tiers are in the [access specification](../access-specification.md#access-tiers).
 
@@ -12,10 +12,32 @@ What the playbook does, how it connects and what the validation checks: [technic
 
 An agent runs the playbook on a nested Proxmox VE guest first ([specification](../technical-specification.md#proxmox-ve-nodes)). Read its result before converging a real node.
 
-## 2. Before the first converge of a node
+## 2. Log in to a new node for the first time (Tier 3, the operator)
+
+For a node that was just installed, or installed again. The rule, and what this creates: [first login on a node](../access-specification.md#first-login-on-a-node). You need the node's console and the `root` password from its installer.
+
+1. **The node is in the configuration:** in the `proxmox` group of the private inventory with its address as `ansible_host`, in `proxmox-standalone-nodes.yaml` with an `api_ca_file`, and with a section in `proxmox-access.yaml`. Storage that this section names is set up on the node.
+2. **At the node's console,** show the fingerprint: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+3. **In a terminal on your machine:**
+
+   ```bash
+   scripts/toolbox make node-first-login NODE=node01
+   ```
+
+   It shows the fingerprint it was offered. Type `yes` only if it is the console's, then the password when `ssh` asks. For a node that was installed again it asks for the word `reinstalled` instead.
+   **On a node that is set up already,** a run sets `agent-rw`'s sudo to end 8 hours from now, so it also shortens a grant that would last longer. `AGENT_SUDO_HOURS=<hours>` gives another time.
+4. **Afterwards:** commit the two pins (`known_hosts` and the file under `metadata/config/private/proxmox/ca/`) in a pull request, and store each new token secret in the secrets manager, as the output says.
+
+| What you see | What to do |
+|---|---|
+| `no host key from …` | The node isn't reachable from the toolbox: check its address and the network |
+| `no login as root` | The password was wrong, or the node refuses root's password over SSH. At the console, `sshd -T` shows `permitrootlogin` and `passwordauthentication`; both must be `yes` for this one login. Set them back afterwards if you want them closed |
+| A playbook failed | The host key stays pinned. Correct the cause and run the same command again |
+
+## 3. Before the first converge of a node
 
 1. **The node is in the inventory and the metadata:** it is in the `proxmox` group of the private inventory, and has an entry in `proxmox-standalone-nodes.yaml` with its address, bridges, storage and version.
-2. **Its SSH host key is pinned,** compared at the node's console: `make pve-host-key` reads only VMs, through their guest agent. At the console, as root:
+2. **Its SSH host key is pinned.** The first login did it. For a node that has its accounts but no pinned key, compare the key at the node's console; `make pve-host-key` reads only VMs, through their guest agent. At the console, as root:
 
    ```bash
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -25,7 +47,7 @@ An agent runs the playbook on a nested Proxmox VE guest first ([specification](.
 3. **Read-only checks pass first:** `make ansible-validate-proxmox PROXMOX_LIMIT=node01`. A failure here means the metadata or the node is wrong. Settle which before converging.
 4. **Open an elevated-access grant** for the node: `make agent-access-sudo-grant` ([rule](../access-specification.md#elevated-access)).
 
-## 3. Converge (Tier 3)
+## 4. Converge (Tier 3)
 
 One node at a time. Start with the node that carries the least: a node with the firewalls goes last. **Always pass `PROXMOX_LIMIT`.**
 
@@ -44,7 +66,7 @@ make proxmox-converge PROXMOX_LIMIT=node01                   # second run: expec
 
 Unattended upgrades are not installed.
 
-## 4. Validate
+## 5. Validate
 
 ```bash
 make ansible-validate-proxmox PROXMOX_LIMIT=node01
@@ -52,8 +74,8 @@ make ansible-validate-proxmox PROXMOX_LIMIT=node01
 
 Then check that agents can log in with `scripts/agent-login-check node01.lab.example.net` (the node's full name): it must print `PASS` with the system logs readable.
 
-## 5. Afterwards
+## 6. Afterwards
 
 - **Record the result per node,** and any metadata the validation proved wrong (bridges, addresses, version), in the node's ticket.
-- **After a node was reinstalled,** it has a new SSH host key and a new API CA. Once the host key is pinned, `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01` pins the CA again, with `ANSIBLE_CHECK=1` first: it shows the old and the new fingerprint and changes nothing. A run without it writes the new pin before it shows them. Commit the file under `metadata/config/private/proxmox/ca/` in a pull request. Until it is merged, tools in other checkouts refuse the node's API.
+- **After a node was reinstalled,** it has a new SSH host key and a new API CA. The first login pins both. If only the CA is new, `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01` pins the CA again, with `ANSIBLE_CHECK=1` first: it shows the old and the new fingerprint and changes nothing. A run without it writes the new pin before it shows them. Commit the file under `metadata/config/private/proxmox/ca/` in a pull request. Until it is merged, tools in other checkouts refuse the node's API.
 - **If a run fails half-way,** run it again. A failure in the validation changes nothing on the node. Correct the metadata or the node, then validate again.

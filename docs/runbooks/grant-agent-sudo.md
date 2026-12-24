@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Active runbook  
 **Scope:** Granting, renewing, revoking and listing `agent-rw`'s sudo on hosts that already have the account
 
@@ -10,7 +10,9 @@ The rules, and what a grant reaches: [access specification, elevated access](../
 
 ## Before you start
 
-- **Work on your own machine, not in the toolbox,** and in a terminal: ssh and sudo ask for passwords there. The command hands VMs over to Ansible in the toolbox by itself.
+- **Work in a terminal:** ssh and sudo ask for passwords there.
+- **In the toolbox** (`scripts/toolbox make …`), it reaches the Proxmox nodes as `root` and asks for that node's password each time, and the VMs through Ansible. A jump host that is a VM of the inventory counts as a VM.
+- **On your own machine** (the same `make` without the toolbox), it uses your own SSH login, for example a key that `root` on the nodes accepts. This is the only way for a jump host that isn't a VM of the inventory, and for `AGENT_SUDO_VIA`. It hands the VMs over to Ansible in the toolbox by itself.
 - **Each host has a pinned host key** and is in the inventory (`proxmox`, `cloud_vms` or `managed_linux`) or a jump host in the configuration's `metadata/config/private/agent-access.yaml`. Any other host is refused.
 
 ## Grant or renew
@@ -48,4 +50,5 @@ The report reads the expiry timer on each host. Sudo that was given some other w
 |---|---|
 | A renewal stops part-way | `agent-rw` is left without sudo on that host. Run it again |
 | A node is refused because it isn't pinned | Pin its host key first (`make pve-host-key` for a VM, the console for a node), then run it again |
+| A node refuses `root`'s password | [The first login's table](converge-proxmox-node.md#2-log-in-to-a-new-node-for-the-first-time-tier-3-the-operator) says what to look at on the console |
 | It asks for a password and there is no terminal | Run it in a terminal. Without one, only keys and passwordless sudo work |

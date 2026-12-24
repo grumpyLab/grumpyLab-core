@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""The first login on a freshly installed Proxmox node, from the toolbox.
+
+  node-first-login NODE --inventory FILE [--sudo-hours N]     (make node-first-login NODE=node01)
+
+A person runs it, in a terminal. It needs no jump host, no agent account and no key on
+the node, only root's password (docs/access-specification.md#first-login-on-a-node):
+
+1. it reads the node's SSH host key and shows its fingerprint. The operator compares it
+   with the one at the node's console;
+2. ssh asks for root's password, once. No script sees it: the login is one SSH
+   connection that stays open for this run;
+3. the host key is pinned in the configuration, only now that the login worked. After a
+   reinstall every older key of the node goes, of any type and under any of its names;
+4. over that connection it creates the agent accounts and applies the node's access
+   model (bootstrap-agent-access.yml, bootstrap-proxmox-access.yml), which also pins
+   the node's API CA;
+5. it closes the connection, also when a step failed.
+
+A wrong fingerprint or password changes nothing. Safe to run again after a failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from agent_access_config import jump_hosts, read_mappings  # noqa: E402
+from checkout_paths import require_live, tree  # noqa: E402
+from pve_guest import fingerprint  # noqa: E402
+from typed_confirmation import ask  # noqa: E402
+
+NODE_GROUP = "proxmox"
+PLAYBOOKS = ("bootstrap-agent-access.yml", "bootstrap-proxmox-access.yml")
+CONSOLE_COMMAND = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+# What ssh needs from the caller. Make loads secrets for the playbooks; none of them reaches ssh.
+SSH_ENVIRONMENT = ("HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER")
+
+
+class Stop(Exception):
+    """A reason to stop that the operator reads."""
+
+
+def node_address(hosts_file: Path, node: str) -> str:
+    """The node's address in the inventory's proxmox group."""
+    groups = read_mappings(hosts_file.read_text())["all"].get("children") or {}
+    hosts = (groups.get(NODE_GROUP) or {}).get("hosts") or {}
+    if node not in hosts:
+        raise Stop(f"{node!r} is not in the inventory's {NODE_GROUP} group ({', '.join(sorted(hosts)) or 'empty'})")
+    address = (hosts[node] or {}).get("ansible_host", "")
+    if not re.fullmatch(r"[0-9A-Fa-f:.]+", address):
+        raise Stop(f"{node} needs an IP address as ansible_host in the inventory: names may not resolve yet")
+    return address
+
+
+def node_names(access: Path, node: str, address: str) -> list[str]:
+    """The names a node's key is pinned under: its full name, its short name and its address."""
+    domain = jump_hosts(read_mappings(access.read_text()))[0].split(".", 1)[1]
+    return [f"{node}.{domain}", node, address]
+
+
+def ssh_options(known_hosts: Path, checking: str) -> list[str]:
+    options = [f"StrictHostKeyChecking={checking}", f"UserKnownHostsFile={known_hosts}",
+               "GlobalKnownHostsFile=/dev/null", "UpdateHostKeys=no", "HostKeyAlgorithms=ssh-ed25519",
+               "ConnectTimeout=15", "ForwardAgent=no", "ClearAllForwardings=yes"]
+    return ["-F", "/dev/null", *(part for option in options for part in ("-o", option))]
+
+
+def ssh_environment() -> dict[str, str]:
+    return {name: os.environ[name] for name in SSH_ENVIRONMENT if name in os.environ}
+
+
+def read_key(address: str, offered: Path) -> str:
+    """The key the node offers. No login is tried; ssh writes the key to a file of this run."""
+    result = subprocess.run(
+        ["ssh", *ssh_options(offered, "accept-new"), "-o", "BatchMode=yes", "-o", "PreferredAuthentications=none",
+         f"root@{address}", "true"],
+        env=ssh_environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    lines = offered.read_text().splitlines() if offered.exists() else []
+    if len(lines) != 1 or len(lines[0].split()) < 3:
+        raise Stop(f"no host key from {address}: {result.stderr.strip() or 'no answer'}")
+    return " ".join(lines[0].split()[1:3])
+
+
+def pinned_lines(pins: Path, names: list[str]) -> list[tuple[int, list[str], str]]:
+    """Every line for any of the node's names: its number, its names and its key."""
+    found = []
+    for number, line in enumerate(pins.read_text().splitlines() if pins.exists() else []):
+        fields = line.split()
+        if len(fields) >= 3 and not fields[0].startswith(("#", "@")) and set(fields[0].split(",")) & set(names):
+            found.append((number, fields[0].split(","), " ".join(fields[1:3])))
+    return found
+
+
+def older_keys(pins: Path, names: list[str], key: str) -> list[tuple[int, list[str], str]]:
+    """The pinned lines that say that the node had another key before.
+
+    That is another key of the same type. Keys of other types stay unnoticed beside the right
+    one, since a node has one of each; without it nothing shows that they are still the node's.
+    """
+    lines = pinned_lines(pins, names)
+    same_type = [line for line in lines if line[2].split()[0] == key.split()[0]]
+    return [line for line in same_type if line[2] != key] if same_type else lines
+
+
+def confirm_key(node: str, names: list[str], key: str, pins: Path) -> bool:
+    """The operator says that the key is the console's. True when it replaces older ones."""
+    older = older_keys(pins, names, key)
+    print(f"\n{node} offers this SSH host key:\n\n  {fingerprint(key)}\n\n"
+          f"Compare it with the one at the node's own console:\n\n  {CONSOLE_COMMAND}\n")
+    word = "yes"
+    if older:
+        word = "reinstalled"
+        for _, line_names, old in older:
+            print(f"Another key is pinned for it: {old.split()[0]} {fingerprint(old)} ({','.join(line_names)})")
+        print("That is right only if the node was installed again. Then every older key of it is taken out.\n")
+    answer = ask(f"Type '{word}' if the console shows the same fingerprint: ")
+    if answer is None:
+        raise Stop("run this in a terminal: a person compares the fingerprint and types the password")
+    if answer.strip() != word:
+        raise Stop("not confirmed; nothing was changed")
+    return bool(older)
+
+
+def pin(pins: Path, names: list[str], key: str, replace: bool) -> None:
+    """Pin the key under every name of the node. `replace`: every other key of these names goes, of any type."""
+    lines = pins.read_text().splitlines() if pins.exists() else []
+    known, gone = set(), set()
+    for number, line_names, pinned in pinned_lines(pins, names):
+        if pinned == key:
+            known |= set(line_names)
+        elif replace:
+            # A line can name another machine too, whose pin is none of this run's business.
+            others = [name for name in line_names if name not in names]
+            if others:
+                lines[number] = " ".join([",".join(others), *lines[number].split()[1:]])
+            else:
+                gone.add(number)
+    lines = [line for number, line in enumerate(lines) if number not in gone]
+    missing = [name for name in names if name not in known]
+    if missing:
+        lines.append(f"{','.join(missing)} {key}")
+    pins.write_text("\n".join(lines) + "\n")
+
+
+def open_connection(address: str, offered: Path, socket: Path) -> None:
+    """One login as root, with the password that ssh itself asks for."""
+    result = subprocess.run(
+        ["ssh", *ssh_options(offered, "yes"), "-M", "-N", "-f", "-o", f"ControlPath={socket}",
+         "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive",
+         "-o", "ServerAliveInterval=15", f"root@{address}"],
+        env=ssh_environment())
+    if result.returncode != 0:
+        raise Stop("no login as root; nothing was changed. If the node refuses root's password over SSH, see "
+                   "docs/runbooks/converge-proxmox-node.md")
+
+
+def close_connection(address: str, socket: Path) -> None:
+    if socket.exists():
+        subprocess.run(["ssh", "-F", "/dev/null", "-o", f"ControlPath={socket}", "-O", "exit", f"root@{address}"],
+                       env=ssh_environment(), stdin=subprocess.DEVNULL, capture_output=True)
+
+
+def playbook_argv(playbook: Path, inventory: Path, node: str, pins: Path, socket: Path, hours: int) -> list[str]:
+    """A playbook over the open connection only: without it, ssh has no way to log in."""
+    variables = {
+        "agent_access_connect_user": "root",
+        "agent_sudo_hours": hours,
+        "ansible_user": "root",
+        # A fresh node has no sudo, and root needs none.
+        "ansible_become": False,
+        "ansible_ssh_common_args": " ".join([
+            f"-o ControlPath={socket}", "-o BatchMode=yes", "-o StrictHostKeyChecking=yes",
+            f"-o UserKnownHostsFile={pins}", "-o GlobalKnownHostsFile=/dev/null"]),
+    }
+    return ["ansible-playbook", "-i", str(inventory), "--limit", node, "-e", json.dumps(variables), str(playbook)]
+
+
+def first_login(node: str, inventory: Path, hours: int) -> None:
+    root = tree()
+    pins = root / "metadata/config/private/ssh/known_hosts"
+    address = node_address(root / "metadata/inventory/private/hosts.yml", node)
+    names = node_names(root / "metadata/config/private/agent-access.yaml", node, address)
+    with tempfile.TemporaryDirectory(prefix="first-login-") as folder:
+        offered, socket = Path(folder) / "offered", Path(folder) / "connection"
+        key = read_key(address, offered)
+        replace = confirm_key(node, names, key, pins)
+        try:
+            open_connection(address, offered, socket)
+            pins.parent.mkdir(parents=True, exist_ok=True)
+            pin(pins, names, key, replace)
+            print(f"Logged in. {node}'s host key is pinned in {pins}.", flush=True)
+            for name in PLAYBOOKS:
+                playbook = root / "orchestration/ansible/playbooks" / name
+                status = subprocess.run(playbook_argv(playbook, inventory, node, pins, socket, hours),
+                                        env={**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True"},
+                                        stdin=subprocess.DEVNULL).returncode
+                if status != 0:
+                    raise Stop(f"{name} failed (exit {status}). The host key stays pinned. Correct the cause and "
+                               "run this again")
+        finally:
+            close_connection(address, socket)
+    print(f"\n{node} has the agent accounts and its access model; the connection is closed.\n"
+          "Now commit the pins (SSH host key and API CA) in a pull request, and store each new token secret "
+          "in the secrets manager.")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="node-first-login", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("node")
+    parser.add_argument("--inventory", type=Path, required=True, help="what Ansible gets with -i")
+    parser.add_argument("--sudo-hours", type=int, default=8, help="how long agent-rw has sudo afterwards (0-72)")
+    args = parser.parse_args(argv)
+    if not 0 <= args.sudo_hours <= 72:
+        parser.error("--sudo-hours must be from 0 to 72")
+    require_live()
+    # Closes the connection on a kill and with the terminal too: `finally` runs only for an exception.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, _frame: sys.exit(128 + received))
+    try:
+        first_login(args.node, args.inventory, args.sudo_hours)
+    except (Stop, ValueError) as exc:
+        print(f"node-first-login: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nnode-first-login: stopped; the connection is closed", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -69,6 +69,17 @@ Ansible's login has one name on every host (`deploy` in the example lab; the inv
 - the automation hosts (`automation01` and `automation02`), which run Rundeck and Ansible's scheduled runs, **MUST** be protected like the directory servers, and **MUST NOT** be the general-purpose Podman VM. Two of them give redundancy, as for the directory servers. They are not needed at bootstrap: until they are up, the toolbox runs Ansible ([bootstrap order](./bootstrap-order.md#services))
 - an automation host's key for Ansible's login **MUST** be made on that host and **MUST NOT** leave it, nor be stored in the secrets manager; a rebuilt host makes a new one. Hosts **MUST** accept it only from that host's address (`from=` in `authorized_keys`), and its public key reaches the configuration through a pull request (unchecked)
 
+### First login on a node
+
+A freshly installed Proxmox node has only `root`, with the password that a person chose in the installer. `make node-first-login NODE=node01` ([`scripts/node-first-login`](../scripts/node-first-login)) is the one way in, from the toolbox, with no jump host and no key on the node.
+
+- The operator **MUST** compare the SSH host key's fingerprint with the one at the node's own console before the password is typed. The key is pinned only after the login worked, and a wrong fingerprint or password changes nothing on either side.
+- `ssh` itself asks for the password, once. No script, variable, file or repository **MAY** hold it, and the node's `root` password **MUST NOT** be the same as another host's (the second half is unchecked).
+- That one connection creates the agent accounts, with [time-limited sudo](#elevated-access) for `agent-rw`, applies the node's [access model](#proxmox-api-identities) and pins its API CA. It is closed at the end, also after a failure.
+- Only a person runs it, in a terminal. It is Tier 3, and an agent **MUST NOT** be given the password.
+- `root` on a node is for this first login, for sudo grants and for repair, not for daily work (unchecked). Ansible's login **MUST NOT** be on a node (unchecked); Ansible reaches it as `agent-rw`.
+- After a reinstall the same command replaces the old pins: every older key goes that is pinned under the node's full name, its short name or its address, of any type. The operator types another word for that, because another key is pinned. When the right key is pinned already, keys of other types stay.
+
 ### The directory (LDAP)
 
 For the directory servers (`infra01` and `infra02`). Who may connect is in the configuration's `metadata/config/private/ldap/directory.yaml`, its only home.
@@ -329,7 +340,7 @@ Time-bound elevated access, such as passwordless sudo for `agent-rw` or the temp
 
 - the grant names the hosts and a duration of at most 72 hours, with one exception, [the sandbox host](#standing-sudo);
 - the expiry **MUST** be persistent: it is enforced on the host and survives a reboot (the `agent_access` role's expiry timer), and the expiry time is recorded in the work backlog;
-- renewal **SHOULD NOT** depend on a grant that may have lapsed; `make agent-access-sudo-grant` renews `agent-rw` sudo over the operator's own login on the Proxmox nodes and the jump host, and through Ansible, with Ansible's login, on VMs ([Granting sudo](./runbooks/grant-agent-sudo.md)). The agent VMs never get it;
+- renewal **SHOULD NOT** depend on a grant that may have lapsed; `make agent-access-sudo-grant` renews `agent-rw` sudo on the Proxmox nodes as `root`, with its password typed each time in the toolbox or with the operator's own key from their machine; through Ansible, with Ansible's login, on VMs; and over the operator's own login on a jump host that is no VM of the inventory ([Granting sudo](./runbooks/grant-agent-sudo.md)). The agent VMs never get it;
 - the grant **MAY** reach the Proxmox nodes through a jump host, with one login and one sudo there (`AGENT_SUDO_VIA`), over the jump host root's own SSH to the nodes. That path exists anyway, so it adds no trust. Host keys **MUST** be checked strictly against the keys pinned in the configuration, passed for that run only, never against the jump host's own known hosts, and the direct path stays as the fallback;
 - a grant on a VM that holds the LDAP directory reaches the whole directory: root there can read and change every person's account in it, not only that host. The command says so before it runs, and the operator decides at each grant.
 

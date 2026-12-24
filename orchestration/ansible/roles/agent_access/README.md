@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-24
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/access-specification.md`](../../../../docs/access-specification.md#access) for agent access tiers.
 
@@ -32,7 +32,7 @@ The jump host itself (`bastion01` in the [example lab](../../../../docs/example-
 | `agent_access_key_expiry` | `""` | Optional `YYYYMMDD` key expiry |
 | `agent_access_sudo_hours` | `""` | Hours of passwordless sudo (`rw` only); `0` removes it, empty leaves it alone |
 
-VMs get it from their converge, and the Proxmox nodes from [`bootstrap-agent-access.yml`](../../playbooks/bootstrap-agent-access.yml) with `make agent-access-bootstrap`. Host keys are pinned in `metadata/config/private/ssh/known_hosts`; day-to-day agent logins use [`scripts/agent-ssh`](../../../../scripts/agent-ssh).
+VMs get it from their converge, and the Proxmox nodes from [`bootstrap-agent-access.yml`](../../playbooks/bootstrap-agent-access.yml), with `make node-first-login` on a new node and `make agent-access-bootstrap AGENT_ACCESS_CONNECT_USER=agent-rw` later. Host keys are pinned in `metadata/config/private/ssh/known_hosts`; day-to-day agent logins use [`scripts/agent-ssh`](../../../../scripts/agent-ssh).
 
 How the jump hosts are named and tried is in the [access specification](../../../../docs/access-specification.md#agent-jump-hosts).
 

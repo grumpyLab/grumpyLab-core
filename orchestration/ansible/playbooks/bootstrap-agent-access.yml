@@ -2,7 +2,9 @@
 # Create the agent-ro and agent-rw accounts on hypervisors, connecting through
 # the jump host with the agent-rw key.
 #
-# First run per host: seed a temporary root key with `make agent-access-seed`,
+# A new node: `make node-first-login` runs this over its one login as root, without
+# the jump host. The older way, through a jump host that root on the nodes trusts:
+# seed a temporary root key with `make agent-access-seed`,
 # then run `make agent-access-bootstrap` (connects as root, removes the seeded
 # key at the end). Later runs: AGENT_ACCESS_CONNECT_USER=agent-rw (uses sudo).
 # Host keys are checked strictly against metadata/config/private/ssh/known_hosts.
