@@ -537,6 +537,7 @@ ansible-validate-proxmox:
 # with an elevated-access grant there; run with ANSIBLE_CHECK=1 first.
 proxmox-backup-jobs:
 	@[[ "$(PROXMOX_LIMIT)" =~ ^[A-Za-z0-9-]+$$ ]] || { echo "Usage: make proxmox-backup-jobs PROXMOX_LIMIT=NODE [ANSIBLE_CHECK=1]   (one node)" >&2; exit 1; }
+	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/set-proxmox-backup-jobs.yml \
 		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
