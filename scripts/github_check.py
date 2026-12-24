@@ -9,7 +9,8 @@ specification (#the-github-organization). This reads GitHub through gh's own
 login, on the host like make work-next, and changes nothing: REST requests are
 GETs and the GraphQL request is a query. It prints each difference and exits 1
 if there is one. What the file marks `unread`, which an App can't read, is not
-compared.
+compared. It also checks that the tickets of the bootstrap's tactical steps are
+open, and that a mature step links none that is (docs/bootstrap-order.md#levels).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Callable
 
 import yaml
 
+import bootstrap_levels
 from checkout_paths import tree
 
 CONFIG = tree() / "metadata/config/private/github.yaml"
@@ -167,6 +169,12 @@ def compare(wanted: dict, actual: dict) -> list[str]:
     return out
 
 
+def ticket_state(ticket: str, call: Callable[[list[str]], object] = gh) -> str | None:
+    """open or closed, for owner/repo#n; None if it can't be read."""
+    repository, number = ticket.split("#")
+    return (call([f"repos/{repository}/issues/{number}"]) or {}).get("state")
+
+
 def main(argv: list[str]) -> int:
     if argv:
         print(__doc__, file=sys.stderr)
@@ -174,6 +182,7 @@ def main(argv: list[str]) -> int:
     try:
         wanted = yaml.safe_load(Path(CONFIG).read_text())
         differences = compare(wanted, read_github(wanted))
+        steps = bootstrap_levels.ticket_problems(bootstrap_levels.read(bootstrap_levels.DOCUMENT.read_text()), ticket_state)
     except (CheckError, OSError, KeyError, yaml.YAMLError) as exc:
         print(f"github-check: {exc}", file=sys.stderr)
         return 2
@@ -181,7 +190,11 @@ def main(argv: list[str]) -> int:
         print(line)
     print(f"github-check: {len(differences)} difference(s) between {CONFIG.name} and GitHub"
           if differences else f"github-check: GitHub matches {CONFIG.name}")
-    return 1 if differences else 0
+    for line in steps:
+        print(line)
+    print(f"github-check: {len(steps)} level(s) of docs/bootstrap-order.md don't fit their tickets"
+          if steps else "github-check: the bootstrap's levels fit their tickets")
+    return 1 if differences or steps else 0
 
 
 if __name__ == "__main__":

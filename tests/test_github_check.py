@@ -138,6 +138,12 @@ class ReadOnlyTests(unittest.TestCase):
         listed = github_check.gh(["--paginate", "x"], run((0, '{"a": 1}\n{"a": 2}\n', "")))
         self.assertEqual(listed, [{"a": 1}, {"a": 2}])
 
+    def test_a_ticket_s_state_is_read(self):
+        asked = []
+        self.assertEqual(github_check.ticket_state("example-org/core#7", lambda args: asked.append(args) or {"state": "open"}), "open")
+        self.assertEqual(asked, [["repos/example-org/core/issues/7"]])
+        self.assertIsNone(github_check.ticket_state("example-org/core#8", lambda args: None))
+
     def test_make_runs_it_on_the_host(self):
         makefile = (ROOT / "Makefile").read_text()
         self.assertIn("\ngithub-check: venv\n\t@$(PYTHON) scripts/github_check.py\n", makefile)

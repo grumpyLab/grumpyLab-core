@@ -1,7 +1,9 @@
 """recovery-bundles: bundles of the configuration, the core and the collection, and their check."""
 
+import contextlib
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
+import io
 import os
 from pathlib import Path
 import shutil
@@ -95,6 +97,28 @@ class RecoveryBundlesTests(unittest.TestCase):
         (self.out / "old").write_text("x")
         with self.assertRaisesRegex(rb.BundleError, "not empty"):
             self.create()
+
+    def test_a_folder_that_stays_in_the_container_is_refused(self):
+        marker, host = self.tmp / "containerenv", {Path("/"), self.core.resolve(), self.config.resolve()}
+        marker.write_text("")
+        inside, outside = self.tmp / "elsewhere/bundles", self.core / "recovery-bundles"
+        with mock.patch.object(rb.os.path, "ismount", lambda path: Path(path) in host):
+            for folder, stays in ((inside, True), (outside, False), (self.config / "bundles", False)):
+                with self.subTest(folder):
+                    self.assertIs(rb.stays_in_container(folder, self.core, self.config, (str(marker),)), stays)
+                    # On the host itself every folder is the host's.
+                    self.assertFalse(rb.stays_in_container(folder, self.core, self.config, (str(self.tmp / "no"),)))
+            # A checkout that is itself only in the container is no way out.
+            host.remove(self.core.resolve())
+            self.assertTrue(rb.stays_in_container(outside, self.core, self.config, (str(marker),)))
+
+    def test_the_command_refuses_it_before_it_writes_anything(self):
+        said = io.StringIO()
+        with mock.patch.object(rb, "stays_in_container", lambda *_: True), contextlib.redirect_stderr(said):
+            for command in ("create", "check"):
+                self.assertEqual(rb.main([command, str(self.out)]), 1)
+        self.assertIn("where the host never sees it", said.getvalue())
+        self.assertFalse(self.out.exists())
 
     def test_the_configuration_s_pin_wins(self):
         pinned = run("rev-parse", "HEAD", cwd=self.collection)
