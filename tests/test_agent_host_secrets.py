@@ -243,9 +243,18 @@ class TokenPlaybookTests(unittest.TestCase):
         self.text = (PLAYBOOKS / "install-agent-secrets-token.yml").read_text()
         [self.play] = yaml.safe_load(self.text)
 
-    def test_the_token_is_asked_for_hidden_and_never_logged(self):
-        [prompt] = [p for p in self.play["vars_prompt"] if p["name"] == "secrets_token"]
-        self.assertTrue(prompt["private"])
+    def test_both_prompts_are_hidden_and_say_so(self):
+        # The date's too: a token pasted there would stay in the terminal's history.
+        self.assertEqual([p["name"] for p in self.play["vars_prompt"]], ["secrets_token", "secrets_token_expires"])
+        for prompt in self.play["vars_prompt"]:
+            self.assertIs(prompt["private"], True, prompt["name"])
+            self.assertIn("hidden", prompt["prompt"])
+
+    def test_the_accepted_date_is_shown_at_the_end(self):
+        [install] = [t for t in self.play["tasks"] if t["name"] == "Install the token"]
+        self.assertIn("secrets_token_expires", json.dumps(install["block"][-1]["ansible.builtin.debug"]))
+
+    def test_the_token_is_never_logged(self):
         for task in self.play["tasks"]:
             for step in task.get("block", [task]):
                 if "secrets_token |" in json.dumps(step) and "assert" not in json.dumps(step):
