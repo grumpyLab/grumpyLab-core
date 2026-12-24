@@ -1,0 +1,139 @@
+---
+# Lets the members of one directory group log in to a Proxmox node as admins (the target's
+# ldap_realm in metadata/config/private/proxmox-access.yaml, the servers from ldap/directory.yaml;
+# docs/technical-specification.md#directory-logins-on-proxmox).
+#   make proxmox-ldap-realm PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1   (reads, shows what would change)
+#   make proxmox-ldap-realm PROXMOX_LIMIT=node01                   (Tier 3)
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME set-proxmox-ldap-realm.yml -e identity_server_peer=sbx-LDAP:ADDRESS'
+# A change of the group reaches the node only when this runs again. root@pam and every other
+# login stay as they are, so the node never depends on the directory.
+- name: Reach the Proxmox nodes as the agent's read-write account
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+  tasks:
+    - name: Connect through the jump host
+      ansible.builtin.import_tasks: tasks/proxmox-agent-rw-connection.yml
+
+- name: Stop unless each node has that connection
+  ansible.builtin.import_playbook: validate-proxmox-connection.yml
+
+- name: Set the directory logins
+  hosts: proxmox
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+  vars:
+    # Where converge-identity-server.yml keeps a sandbox server's throwaway CA and passwords.
+    identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+  tasks:
+    # ansible_play_hosts_all holds every host of the play, also with serial: 1.
+    - name: Take one node only
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          Name one node (make proxmox-ldap-realm PROXMOX_LIMIT=node01). This run would cover
+          {{ ansible_play_hosts_all | join(', ') }}
+        quiet: true
+
+    - name: Take the node's settings
+      when: not sandbox_guest | default(false) | bool
+      block:
+        - name: Require an ldap_realm for this node
+          ansible.builtin.assert:
+            that: (pve_access_targets[inventory_hostname] | default({})).ldap_realm is defined
+            fail_msg: "{{ inventory_hostname }} has no ldap_realm in proxmox-access.yaml, so it gets no directory logins."
+            quiet: true
+
+        # identity_client is optional in directory.yaml: without it no host logs people in from the directory.
+        - name: Require the name of the bind password's variable
+          ansible.builtin.assert:
+            that: (identity_client | default({}, true)).bind_password_env | default('', true) | length > 0
+            fail_msg: >-
+              directory.yaml names no variable with the bind account's password. Set
+              identity_client.bind_password_env there first (docs/runbooks/converge-proxmox-node.md, step 6).
+            quiet: true
+
+        - name: Put them together with the directory's
+          vars:
+            _realm: "{{ pve_access_targets[inventory_hostname].ldap_realm }}"
+          ansible.builtin.set_fact:
+            proxmox_access_realm:
+              name: "{{ _realm.name }}"
+              group: "{{ _realm.group }}"
+              role: "{{ _realm.role }}"
+              servers: "{{ ldap.uris[:2] | map('regex_replace', '^ldaps://', '') | list }}"
+              base_dn: "{{ ldap.base_dn }}"
+              bind_dn: "{{ identity_server.bind_dn }}"
+              group_dn: "cn={{ _realm.directory_group }},ou=Groups,{{ ldap.base_dn }}"
+              ca: /etc/ssl/certs/ca-certificates.crt
+
+        - name: Take the bind password from the environment
+          ansible.builtin.set_fact:
+            proxmox_access_realm_password: "{{ lookup('ansible.builtin.env', identity_client.bind_password_env) }}"
+          no_log: true
+
+    # A nested node with a sandbox LDAP server beside it: its throwaway CA and password, and the
+    # invented group sbx1 (or -e proxmox_ldap_group=sbx2), as Administrator (or -e proxmox_ldap_role=PVEAuditor).
+    - name: Take the sandbox server's settings
+      when: sandbox_guest | default(false) | bool
+      block:
+        - name: Require the sandbox server
+          ansible.builtin.assert:
+            that:
+              - identity_server_peer | default('') is match('^sbx-[a-z0-9-]+:([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+              - (identity_server_sandbox_dir ~ '/bind') is file
+              - (identity_server_sandbox_dir ~ '/root.pem') is file
+            fail_msg: >-
+              Converge a sandbox LDAP server first, from this toolbox, and pass
+              -e identity_server_peer=<server guest>:<its address>.
+            quiet: true
+
+        - name: Give the node the throwaway CA
+          ansible.builtin.copy:
+            src: "{{ identity_server_sandbox_dir }}/root.pem"
+            dest: /usr/local/share/grumpylab-sandbox-ldap-ca.pem
+            owner: root
+            group: root
+            mode: "0644"
+          check_mode: false  # a throwaway guest; the preview reads the directory with it
+
+        - name: Put the settings together
+          vars:
+            _domain: >-
+              {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/shared/defaults/services.yaml'))
+                  | from_yaml).defaults.private_domain }}
+          ansible.builtin.set_fact:
+            proxmox_access_realm:
+              name: sandbox-directory
+              group: directory-admins
+              role: "{{ proxmox_ldap_role | default('Administrator') }}"
+              servers: ["{{ identity_server_peer.split(':') | first }}.{{ _domain }}"]
+              base_dn: "{{ ldap.base_dn }}"
+              bind_dn: "{{ identity_server.bind_dn }}"
+              group_dn: "cn={{ proxmox_ldap_group | default('sbx1') }},ou=Groups,{{ ldap.base_dn }}"
+              ca: /usr/local/share/grumpylab-sandbox-ldap-ca.pem
+
+        # The certificate names the server by its name, so the node must resolve it.
+        - name: Map the server's name to its address
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            regexp: '\s{{ proxmox_access_realm.servers[0] | regex_escape }}$'
+            line: "{{ identity_server_peer.split(':') | last }} {{ proxmox_access_realm.servers[0] }}"
+          check_mode: false
+
+        - name: Take the throwaway bind password
+          ansible.builtin.set_fact:
+            proxmox_access_realm_password: "{{ lookup('ansible.builtin.password', identity_server_sandbox_dir ~ '/bind') }}"
+          no_log: true
+
+    - name: Set the realm and its admins
+      ansible.builtin.include_role:
+        name: proxmox_access
+        tasks_from: ldap-realm.yml

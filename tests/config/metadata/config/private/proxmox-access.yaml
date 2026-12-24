@@ -66,6 +66,11 @@ pve_custom_roles:
   - VM.GuestAgent.FileRead
 pve_access_targets:
   node01:
+    ldap_realm:
+      name: lab
+      group: lab-admins
+      directory_group: lab-admins
+      role: Administrator
     pools:
     - id: templates
       comment: Cloud templates built by pve-template

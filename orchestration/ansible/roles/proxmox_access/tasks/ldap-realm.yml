@@ -1,0 +1,98 @@
+---
+# An LDAP realm, and the members of one directory group as admins (README.md#directory-logins).
+# Not part of main.yml: set-proxmox-ldap-realm.yml runs it alone, as often as the group changes.
+- name: Check the realm's settings
+  ansible.builtin.assert:
+    that:
+      - proxmox_access_realm.name | default('') | length > 0
+      - proxmox_access_realm.servers | default([]) | length in [1, 2]
+      - proxmox_access_realm.base_dn | default('') | length > 0
+      - proxmox_access_realm.bind_dn | default('') | length > 0
+      - proxmox_access_realm.group_dn | default('') | length > 0
+      - proxmox_access_realm.ca | default('') is match('^/')
+      - proxmox_access_realm.group | default('') | length > 0
+      - proxmox_access_realm.role | default('') | length > 0
+    fail_msg: The realm needs a name, one or two servers, base_dn, bind_dn, group_dn, ca, group and role.
+    quiet: true
+
+- name: Require the bind password
+  ansible.builtin.assert:
+    that: proxmox_access_realm_password | length > 0
+    fail_msg: The directory's bind password is empty in the environment.
+    quiet: true
+  no_log: true
+
+- name: Read who is in the directory group
+  ansible.builtin.command:
+    argv: [perl, -e, "{{ lookup('ansible.builtin.file', 'ldap-group.pl') }}"]
+    stdin: >-
+      {{ {'servers': proxmox_access_realm.servers, 'ca': proxmox_access_realm.ca, 'bind_dn': proxmox_access_realm.bind_dn,
+          'group_dn': proxmox_access_realm.group_dn, 'password': proxmox_access_realm_password} | to_json }}
+  register: proxmox_access_directory
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false
+  no_log: true  # the input holds the password; the outcome is shown below
+
+- name: Stop if the directory gave no answer
+  ansible.builtin.assert:
+    that: proxmox_access_directory.rc == 0
+    fail_msg: "Nothing was changed. {{ proxmox_access_directory.stderr }}"
+    quiet: true
+
+- name: Compare the node with it
+  vars:
+    _directory: "{{ proxmox_access_directory.stdout | from_json }}"
+  ansible.builtin.set_fact:
+    proxmox_access_realm_input:
+      realm:
+        name: "{{ proxmox_access_realm.name }}"
+        server1: "{{ proxmox_access_realm.servers[0] }}"
+        server2: "{{ proxmox_access_realm.servers[1] | default('') }}"
+        base_dn: "{{ proxmox_access_realm.base_dn }}"
+        bind_dn: "{{ proxmox_access_realm.bind_dn }}"
+        ca: "{{ proxmox_access_realm.ca }}"
+      group: "{{ proxmox_access_realm.group }}"
+      role: "{{ proxmox_access_realm.role }}"
+      members: "{{ _directory.members }}"
+
+- name: Work out what differs
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('ansible.builtin.file', 'ldap-realm.py') }}", plan]
+    stdin: "{{ proxmox_access_realm_input | combine({'password': proxmox_access_realm_password}) | to_json }}"
+  register: proxmox_access_realm_plan
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false
+  no_log: true
+
+- name: Stop if that can't be done
+  ansible.builtin.assert:
+    that: proxmox_access_realm_plan.rc == 0
+    fail_msg: "Nothing was changed. {{ proxmox_access_realm_plan.stderr }}"
+    quiet: true
+
+# The preview: in check mode the next task is skipped, and this one counts what is pending.
+- name: Show what differs
+  vars:
+    _plan: "{{ proxmox_access_realm_plan.stdout | from_json }}"
+  ansible.builtin.debug:
+    msg: "{{ (_plan.changes or ['no changes']) + (_plan.notes | map('regex_replace', '^', 'NOTE ') | list) }}"
+  changed_when: _plan.changes | length > 0
+
+- name: Set the realm, the group and its members
+  when: (proxmox_access_realm_plan.stdout | from_json).changes | length > 0
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('ansible.builtin.file', 'ldap-realm.py') }}", apply]
+    stdin: "{{ proxmox_access_realm_input | combine({'password': proxmox_access_realm_password}) | to_json }}"
+  register: proxmox_access_realm_applied
+  changed_when: true
+  failed_when: false
+  no_log: true
+
+- name: Stop if Proxmox refused a change
+  when: proxmox_access_realm_applied is not skipped
+  ansible.builtin.assert:
+    that: proxmox_access_realm_applied.rc == 0
+    fail_msg: "Settle this and run it again; what was done before it stays. {{ proxmox_access_realm_applied.stderr }}"
+    quiet: true

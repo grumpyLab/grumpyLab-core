@@ -74,7 +74,44 @@ make ansible-validate-proxmox PROXMOX_LIMIT=node01
 
 Then check that agents can log in with `scripts/agent-login-check node01.lab.example.net` (the node's full name): it must print `PASS` with the system logs readable.
 
-## 6. Afterwards
+## 6. Let directory admins log in (optional)
+
+The members of one directory group can log in to the node's web interface as admins ([how it works](../technical-specification.md#directory-logins-on-proxmox)). `root@pam` stays as it is, and is the way in while the directory is down.
+
+1. Decide the group and its role, and add them to the node in the configuration's `metadata/config/private/proxmox-access.yaml`, in a pull request:
+
+   ```yaml
+       ldap_realm:
+         name: lab                     # what the login page calls it, after the @
+         group: lab-admins             # the group on the node
+         directory_group: lab-admins   # the group in the directory
+         role: Administrator
+   ```
+
+2. In the same pull request, look at `metadata/config/private/ldap/directory.yaml`. It has to name the variable with the bind account's password, or the run stops:
+
+   ```yaml
+   identity_client:
+     bind_password_env: LDAP_BIND_PASSWORD
+   ```
+
+   The section's other settings are for [directory logins on ordinary hosts](../technical-specification.md#ldap-clients), and can wait.
+3. With an elevated-access grant for the node, preview it, then set it (Tier 3). The password is `LDAP_BIND_PASSWORD` in the operator's `.env`:
+
+   ```bash
+   make proxmox-ldap-realm PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1
+   make proxmox-ldap-realm PROXMOX_LIMIT=node01
+   ```
+
+4. Log in to the web interface as one of the admins, with the realm that step 1 names.
+
+**When the group changes, run it again,** at once when somebody leaves: until then they stay admins on the node. The run switches their login off, which also ends their sessions and API tokens there.
+
+**Another role** in the settings replaces the old one with the next run. **For another `name` or `group`, take the old one back first:** the run makes the new one and leaves the old one as it is, with its members' logins and rights.
+
+**To take it back,** remove `ldap_realm` from the node's settings, and the realm, its users and the group on the node's web interface (Datacenter, Permissions). Nothing removes them by itself.
+
+## 7. Afterwards
 
 - **Record the result per node,** and any metadata the validation proved wrong (bridges, addresses, version), in the node's ticket.
 - **After a node was reinstalled,** it has a new SSH host key and a new API CA. The first login pins both. If only the CA is new, `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01` pins the CA again, with `ANSIBLE_CHECK=1` first: it shows the old and the new fingerprint and changes nothing. A run without it writes the new pin before it shows them. Commit the file under `metadata/config/private/proxmox/ca/` in a pull request. Until it is merged, tools in other checkouts refuse the node's API.
