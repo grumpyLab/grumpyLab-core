@@ -140,7 +140,9 @@ AGENT_HOST_MAIN_ARGS = $(if $(AGENT_HOST_MAIN),-e "agent_host_main=$(AGENT_HOST_
 	$(if $(AGENT_HOST_CONFIG_MAIN),-e "agent_host_config_main=$(AGENT_HOST_CONFIG_MAIN)")
 # ansible.cfg does not check host keys; every Make target that logs in to a host with
 # Ansible's key runs through this and accepts only the keys pinned in AGENT_KNOWN_HOSTS.
+# It shares SSH connections with no other run (vars/own-connections.yml).
 PINNED_PLAYBOOK = ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) \
+	-e @$(ANSIBLE_PLAYBOOK_DIR)/vars/own-connections.yml \
 	--ssh-common-args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$(abspath $(AGENT_KNOWN_HOSTS)) -o GlobalKnownHostsFile=/dev/null"
 PODMAN_SERVICE ?= whoami
 # Agent keys live in the gitignored secrets/runtime; a git worktree always uses

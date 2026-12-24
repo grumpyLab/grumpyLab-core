@@ -22,6 +22,7 @@
     ansible_user: "{{ _rw_user }}"
     ansible_ssh_private_key_file: "{{ _key }}"
     ansible_host_key_checking: true
+    ansible_control_path_dir: "{{ lookup('grumpylab_run_folder') }}"  # vars/own-connections.yml
     # validate-proxmox-connection.yml connects to no node without it.
     proxmox_agent_rw_connection: true
     ansible_ssh_common_args: >-

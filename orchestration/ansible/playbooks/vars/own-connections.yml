@@ -1,0 +1,4 @@
+---
+# For every run that checks host keys strictly: it shares its SSH connections with no
+# other run (docs/technical-specification.md#ssh-host-keys-in-ansible-runs).
+ansible_control_path_dir: "{{ lookup('grumpylab_run_folder') }}"

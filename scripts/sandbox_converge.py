@@ -193,7 +193,8 @@ def plan_converge(config: Config, guest: str, playbook: str, *, groups: list[str
     }
     inventory = {"all": {"hosts": {guest: host_vars},
                          "children": {group: {"hosts": {guest: {}}} for group in [BASE_GROUP, *groups]}}}
-    argv = ["ansible-playbook", "--limit", guest, str(path)]
+    argv = ["ansible-playbook", "--limit", guest, str(path),
+            "-e", f"@{root / PLAYBOOK_DIR / 'vars/own-connections.yml'}"]
     if check:
         argv += ["--check", "--diff"]
     for value in extra_vars or []:

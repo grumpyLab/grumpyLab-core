@@ -4,11 +4,21 @@ ansible.cfg turns host key checking off, so a run checks keys only when it goes
 through PINNED_PLAYBOOK, or its playbook pins them itself (StrictHostKeyChecking=yes
 with the pinned known_hosts, in the playbook or a connection task it includes), or
 it never logs in over SSH (connection: local).
+
+A strict run also shares no SSH connection with another run, because a key is checked only
+when a connection is opened (docs/technical-specification.md#ssh-host-keys-in-ansible-runs).
 """
 
+import importlib.util
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
@@ -45,8 +55,75 @@ class HostKeyTests(unittest.TestCase):
                      "UserKnownHostsFile=$(abspath $(AGENT_KNOWN_HOSTS))", "GlobalKnownHostsFile=/dev/null"):
             self.assertIn(part, definition)
 
+    def test_every_script_with_strict_ssh_options_asks_ansible_for_the_check_too(self):
+        """Without it Ansible puts StrictHostKeyChecking=no ahead of the script's options, and ssh takes the first."""
+        texts = {path.name: path.read_text(errors="replace") for path in (ROOT / "scripts").iterdir() if path.is_file()}
+        strict = {name for name, text in texts.items() if '"--ssh-common-args"' in text or '"ansible_ssh_common_args"' in text}
+        self.assertLessEqual({"agent-access-sudo", "proxmox-patch-apply", "pve_templates.py", "sandbox_converge.py"}, strict)
+        asks = re.compile(r'"ANSIBLE_HOST_KEY_CHECKING"(?:: |\] = )"True"')
+        self.assertEqual(sorted(name for name in strict if not asks.search(texts[name])), [])
+
     def test_a_run_without_pinning_is_found(self):
         self.assertFalse(pins_itself(PLAYBOOKS / "converge-base.yml"))
+
+
+OWN = "vars/own-connections.yml"
+FOLDER = "lookup('grumpylab_run_folder')"
+
+
+class OwnConnectionTests(unittest.TestCase):
+    def test_every_strict_place_keeps_its_connections_to_itself(self):
+        """Every file that asks Ansible for strict checking, found by its text, so that a new one is found too."""
+        strict = re.compile(r'ansible_host_key_checking: true|ANSIBLE_HOST_KEY_CHECKING=True|"--ssh-common-args"'
+                            r'|"ansible_host_key_checking": True')
+        files = [ROOT / "Makefile", *PLAYBOOKS.rglob("*.yml"),
+                 *(path for path in (ROOT / "scripts").iterdir() if path.is_file())]
+        found = {str(path.relative_to(ROOT)): text for path in files if strict.search(text := path.read_text(errors="replace"))}
+        self.assertGreaterEqual(len(found), 9, sorted(found))
+        shared = sorted(name for name, text in found.items()
+                        if OWN not in text and FOLDER not in text and "-o ControlPath=none" not in text)
+        self.assertEqual(shared, [], f"add -e @.../{OWN}, or ansible_control_path_dir with the same lookup")
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_one_private_folder_per_run(self):
+        """All tasks, hosts and workers of a run get the same folder; the next run gets another; it is gone at the end."""
+        play = [{"hosts": "all", "gather_facts": False, "strategy": "free", "tasks": [
+            {"ansible.builtin.shell": "echo {{ ansible_control_path_dir }} $(stat -c %a {{ ansible_control_path_dir }}) >> {{ out }}",
+             "loop": [1, 2]},
+            {"ansible.builtin.shell": "echo {{ ansible_control_path_dir }} 700 >> {{ out }}", "delegate_to": "localhost"}]}]
+        folders = []
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "play.yml").write_text(yaml.safe_dump(play))
+            for run in ("one", "two"):
+                out = Path(tmp) / run
+                done = subprocess.run(["ansible-playbook", "-i", "a,b,c,", "-c", "local", "-e", f"@{PLAYBOOKS / OWN}",
+                                       "-e", f"out={out}", f"{tmp}/play.yml"], capture_output=True, text=True,
+                                      env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg")})
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                lines = out.read_text().splitlines()
+                self.assertEqual(len(lines), 9)
+                [line] = set(lines)
+                folder, mode = line.split()
+                self.assertEqual(mode, "700")
+                self.assertFalse(Path(folder).exists())
+                folders.append(folder)
+        self.assertNotEqual(*folders)
+
+    @unittest.skipUnless(importlib.util.find_spec("ansible"), "needs ansible-core")
+    def test_a_path_too_long_for_a_socket_gets_a_short_folder(self):
+        spec = importlib.util.spec_from_file_location("run_folder", ROOT / "orchestration/ansible/plugins/lookup/grumpylab_run_folder.py")
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(plugin.run_folder("/short/one", tmp), "/short/one")
+            long = "/" + "x" * plugin.MAX_FOLDER
+            folder = plugin.run_folder(long, tmp)
+            self.assertEqual(plugin.run_folder(long, tmp), folder)
+            self.assertEqual(Path(folder).stat().st_mode & 0o777, 0o700)
+            self.assertLessEqual(len(folder) - len(tmp), 30)
+            Path(folder).chmod(0o755)  # not private: refused
+            with self.assertRaises(plugin.AnsibleError):
+                plugin.run_folder(long, tmp)
 
 
 if __name__ == "__main__":
