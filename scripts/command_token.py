@@ -23,7 +23,8 @@ A command's script uses it like this, and does nothing else on GitHub:
   environment that is made here. Commits go between it and the checkout in a step of their own,
   on this machine and without the token. gh runs in an empty folder in the same way.
 - Each process may take TIME_LIMIT seconds; then it and what it started is ended.
-- The token is revoked at the end, also after an error or Ctrl-C. A closed terminal, a killed
+- The token is revoked at the end, also after an error or Ctrl-C (a Ctrl-C can act late, but no
+  later than the running process's end). A closed terminal, a killed
   Podman client, or a Ctrl-C without a terminal doesn't reach a command inside the toolbox's
   container: it runs to its end, a push still goes through, and only then the token is revoked.
   After a kill -9 in the container or a power cut nothing revokes it: GitHub ends it within the hour.

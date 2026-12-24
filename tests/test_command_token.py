@@ -38,7 +38,9 @@ cg.app_settings = lambda: {settings!r}
 cg.token_dir = lambda: Path({folder!r}) / cg.FOLDER
 with ct.command_token("example-config", ct.READ) as github:
     print("ready", flush=True)
-    time.sleep(30)
+    # In short pieces: Python acts on a signal that comes just before a sleep only once that sleep ends.
+    for _ in range(300):
+        time.sleep(0.1)
 """
 # A program that a setting could start: it writes down whether it was given the token.
 SPY = """#!/bin/sh
