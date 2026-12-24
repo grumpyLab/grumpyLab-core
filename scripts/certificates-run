@@ -60,6 +60,9 @@ stop() {
 toolbox() { "$CORE/scripts/toolbox" "$@" </dev/null; }
 
 # bash answers Ctrl-C only once a command in the foreground has ended, but at once while it waits.
+# It can even lose one: a Ctrl-C that comes just as a command in the foreground ends is
+# dropped, and the script goes on (bash 5.2, jobs.c). So whatever runs between a step's
+# message and the step goes through here too.
 # The command doesn't get the way to the screen (3, below): it may outlive this script.
 in_background() {
   "$@" 3>&- &
@@ -244,7 +247,7 @@ in_container() { podman exec "$CONTAINER" "$@" </dev/null; }
 
 say_when_waiting() {
   local code=0
-  in_container flock -n -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
+  in_background in_container flock -n -E "$BUSY" "$LOCK" true >/dev/null 2>&1 || code=$?
   [[ "$code" != "$BUSY" ]] || doing "another certificate step is running in the toolbox; waiting for it (up to $((LOCK_SECONDS / 60)) minutes)"
 }
 

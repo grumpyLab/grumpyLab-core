@@ -115,7 +115,10 @@ while words[0].startswith("-"):
     elif option != "-o": sys.exit("flock stand-in: " + option)
 words.pop(0)
 toolbox = words.pop() if words[-1].endswith("scripts/toolbox") else None
-lock = open(pathlib.Path(__file__).with_name("lock"), "w")
+lab = pathlib.Path(__file__).parent
+if wait == 0 and (lab / "slow-look").exists() and "certificates-bootstrap" in (lab / "calls").read_text():
+    time.sleep(5)  # the look before a step, once the first one has run
+lock = open(lab / "lock", "w")
 end = time.monotonic() + wait
 while True:
     try:
@@ -220,6 +223,7 @@ class CertificatesRunTests(unittest.TestCase):
                 interrupt_at = None
                 time.sleep(1)
                 os.write(terminal, b"\x03")
+                self.interrupted = time.monotonic()
             if len(re.findall(r"Type \w+ to go on", shown)) > answered and shown.endswith("stops: "):
                 answered += 1
                 if before_answer and answered == 1:
@@ -439,6 +443,14 @@ class CertificatesRunTests(unittest.TestCase):
         code, shown = self.run_script("no")
         self.assertIn("another certificate step is running in the toolbox; waiting for it", shown)
         self.assertEqual(self.requests(), self.ALL[:2])
+
+    def test_ctrl_c_does_not_wait_for_the_look_at_the_lock(self):
+        """bash may drop a Ctrl-C that comes as a command in the foreground ends (#360)."""
+        (self.lab / "slow-look").touch()
+        code, shown = self.run_script(interrupt_at="staging: requesting")
+        self.assertEqual(code, 130, shown[-3000:])
+        self.assertLess(time.monotonic() - self.interrupted, 3)
+        self.assertEqual(self.requests(), [])
 
     def test_two_runs_at_once_request_each_certificate_once(self):
         (self.lab / "slow").write_text("1\n")
