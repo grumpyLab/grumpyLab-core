@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Active runbook  
 **Scope:** From a cloud image to a running VM: the templates, the VM through Terraform, its converge, its DNS record and its backup job
 
@@ -18,7 +18,7 @@ How templates are built, tested, copied and named, and which command is in which
    make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node>
    ```
 
-   It creates the `templates` pool, the `template-builder` token and its rights, and pins the node's API CA. Commit that CA file in a pull request.
+   It creates the `templates` pool, the `template-builder` token and its rights, and pins the node's API CA. Commit that CA file in a pull request. It also turns on the node's datacenter firewall, with [host policies that let everything through](access-specification.md#proxmox-api-identities).
 3. Store each new token secret from `secrets/runtime/proxmox-tokens/` in Secrets Manager under its `secret_env` name, put it in `.env`, and delete the file.
 4. On a node that builds, set the target's `build_network.addresses` in `proxmox-templates.yaml` to free static addresses.
 
@@ -46,7 +46,7 @@ An agent can do steps 1, 2 and 4.
    make template-prune
    ```
 
-**If a new template turns out bad,** go back to the one before: `make template-rollback TEMPLATE_IMAGE=debian-13`. Running VMs are never touched by a refresh, a promotion or a rollback.
+**If a new template turns out bad,** go back to the one before: `make template-rollback TEMPLATE_IMAGE=debian-13`. On a node with copies, name the node too (`TEMPLATE_TARGET=node02`): without it, the command acts on the first target. Running VMs are never touched by a refresh, a promotion or a rollback.
 
 ### Replicate templates to the other nodes
 
@@ -59,7 +59,7 @@ make template-list TEMPLATE_TARGET=node02
 ```
 
 - **An image is "blocked":** its last copy failed. `make template-prune TEMPLATE_TARGET=node02` removes it, then replicate again.
-- **A run was interrupted:** it can leave a file `vzdump-qemu-91*` on the shared store. Remove it by hand.
+- **A run was interrupted:** it can leave its dump on the shared store, a file `vzdump-qemu-91IG-*`. Remove by hand only the file with the source template's own number (`make template-list` shows it, for example `9101`) and the time of the interrupted run. Files with other numbers are backups of other VMs.
 
 ## Phase 2: Provision running VMs with Terraform
 
@@ -73,10 +73,11 @@ make template-list TEMPLATE_TARGET=node02
    ```
 
    The plan fails if the VM's node has no `current` template of that image, or more than one.
+3. Pin the new VM's SSH host key, and merge that change. Until then the converge is refused. The command is at the end of [step 4 of the onboarding runbook](runbooks/onboard-standalone-host.md#4-provision-tier-3).
 
 ## Phase 3: Converge with Ansible
 
-When the VM has started and cloud-init is done, apply the [base](technical-specification.md#base-configuration) (Tier 3). Without a limit, this covers every host in `cloud_vms`:
+When cloud-init is done and the VM's host key is pinned and merged, apply the [base](technical-specification.md#base-configuration) (Tier 3). Without a limit, this covers every host in `cloud_vms`:
 
 ```bash
 make vm-converge VM_LIMIT=app01
