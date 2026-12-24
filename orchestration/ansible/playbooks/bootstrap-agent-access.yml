@@ -5,8 +5,7 @@
 # First run per host: seed a temporary root key with `make agent-access-seed`,
 # then run `make agent-access-bootstrap` (connects as root, removes the seeded
 # key at the end). Later runs: AGENT_ACCESS_CONNECT_USER=agent-rw (uses sudo).
-# Host keys are checked strictly against metadata/config/private/ssh/known_hosts,
-# overriding host_key_checking = False in ansible.cfg.
+# Host keys are checked strictly against metadata/config/private/ssh/known_hosts.
 - name: Bootstrap agent access on hypervisors
   hosts: proxmox
   gather_facts: false

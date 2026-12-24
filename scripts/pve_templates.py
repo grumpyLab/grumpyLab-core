@@ -184,7 +184,7 @@ class AnsibleProvisioner:
                 "ansible_host": "build",
                 "ansible_user": user,
                 "ansible_ssh_common_args": f"-F {ssh_config}",
-                # ansible.cfg turns host key checking off, which would add
+                # Whatever the settings say: with the check off, Ansible would add
                 # StrictHostKeyChecking=no ahead of the config and drop the pinned key.
                 "ansible_host_key_checking": True,
                 "ansible_python_interpreter": "auto_silent",

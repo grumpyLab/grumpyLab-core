@@ -138,12 +138,14 @@ AGENT_HOST_MAIN ?=
 AGENT_HOST_CONFIG_MAIN ?=
 AGENT_HOST_MAIN_ARGS = $(if $(AGENT_HOST_MAIN),-e "agent_host_main=$(AGENT_HOST_MAIN)") \
 	$(if $(AGENT_HOST_CONFIG_MAIN),-e "agent_host_config_main=$(AGENT_HOST_CONFIG_MAIN)")
-# ansible.cfg does not check host keys; every Make target that logs in to a host with
-# Ansible's key runs through this and accepts only the keys pinned in AGENT_KNOWN_HOSTS.
+# Every Make target that logs in to a host with Ansible's key runs through this and accepts
+# only the keys pinned in AGENT_KNOWN_HOSTS.
 # It shares SSH connections with no other run (vars/own-connections.yml).
 PINNED_PLAYBOOK = ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) \
 	-e @$(ANSIBLE_PLAYBOOK_DIR)/vars/own-connections.yml \
 	--ssh-common-args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$(abspath $(AGENT_KNOWN_HOSTS)) -o GlobalKnownHostsFile=/dev/null"
+# The same for a single module, without a playbook.
+PINNED_ANSIBLE = $(subst ansible-playbook -i,ansible -i,$(PINNED_PLAYBOOK))
 PODMAN_SERVICE ?= whoami
 # Agent keys live in the gitignored secrets/runtime; a git worktree always uses
 # the main checkout's (the rule is in scripts/checkout_paths.py).
@@ -488,7 +490,7 @@ tf-apply-private: venv
 	$(PYTHON) scripts/private-tf apply $(PRIVATE_TF_PLAN)
 
 ansible-ping-private: ansible-keys-prepare
-	ansible all -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) -m ping
+	$(PINNED_ANSIBLE) all -m ping
 
 # The base alone (docs/technical-specification.md#base-configuration), on one
 # host, a group, or managed_linux for all. Tier 3: run with ANSIBLE_CHECK=1 first.
@@ -559,7 +561,7 @@ podman-validate: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
 
 podman-logs: ansible-keys-prepare
-	ansible -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) podman_hosts --limit "$(ANSIBLE_LIMIT)" -b -m ansible.builtin.command -a "journalctl -u $(PODMAN_SERVICE).service -n 100 --no-pager"
+	$(PINNED_ANSIBLE) podman_hosts --limit "$(ANSIBLE_LIMIT)" -b -m ansible.builtin.command -a "journalctl -u $(PODMAN_SERVICE).service -n 100 --no-pager"
 
 # Private authoritative DNS servers from
 # metadata/config/private/dns-server.yaml; docs/runbooks/converge-dns-server.md.

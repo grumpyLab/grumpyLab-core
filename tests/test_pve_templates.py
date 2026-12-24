@@ -364,8 +364,8 @@ class ProvisionerTests(unittest.TestCase):
             self.assertEqual((directory / "known_hosts").read_text(), "192.0.2.200 ssh-ed25519 AAAAKEY\n")
 
     def test_ansible_keeps_the_pinned_host_key(self):
-        # ansible.cfg sets host_key_checking = False, and Ansible then puts
-        # StrictHostKeyChecking=no on the ssh command line, ahead of the pinning config.
+        # With the check off, Ansible puts StrictHostKeyChecking=no on the ssh command
+        # line, ahead of the pinning config. The build doesn't rely on the settings for it.
         import json
         import subprocess
         import tempfile

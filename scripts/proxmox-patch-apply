@@ -62,8 +62,8 @@ def playbook(name: str, node: str | None, variables: Path, known_hosts: Path) ->
 
 def run(command: list[str]) -> int:
     print("+ " + " ".join(command), flush=True)
-    # ansible.cfg turns the check off, and Ansible then puts its own StrictHostKeyChecking=no
-    # ahead of the options above, where ssh takes the first one.
+    # Whatever the settings say: with the check off, Ansible puts its own StrictHostKeyChecking=no
+    # ahead of the options above, and ssh takes the first one.
     env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True"}
     return subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, check=False).returncode
 

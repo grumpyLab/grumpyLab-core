@@ -186,7 +186,7 @@ def plan_converge(config: Config, guest: str, playbook: str, *, groups: list[str
     host_vars = {
         "ansible_host": guest,
         "ansible_ssh_common_args": f"-F {tree(root) / AGENT_SSH_CONFIG}",
-        # ansible.cfg turns host key checking off, which would add
+        # Whatever the settings say: with the check off, Ansible would add
         # StrictHostKeyChecking=no and override the pinned keys.
         "ansible_host_key_checking": True,
         "sandbox_guest": True,

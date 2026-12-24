@@ -267,7 +267,7 @@ A difference between hosts **MUST** be a setting or a condition, never a copied 
 <a id="ssh-host-keys-in-ansible-runs"></a>
 #### SSH host keys in Ansible runs
 
-- `ansible.cfg` doesn't check host keys, because new lab guests have none pinned. A run that logs in to a real host **MUST** check them strictly against the pinned file: through the Makefile's `PINNED_PLAYBOOK`, or in the connection that its playbook or script sets.
+- `ansible.cfg` checks host keys and refuses a host without a pinned one; it never asks. A run that logs in to a real host **MUST** use the configuration's pinned file: through the Makefile's `PINNED_PLAYBOOK` or `PINNED_ANSIBLE`, or in the connection that its playbook or script sets. A run that names no file finds only the login's own `known_hosts`, so it refuses rather than trusts. The check **MUST NOT** be turned off.
 - Such a run **MUST NOT** share an SSH connection with another run. A host's key is checked only when a connection is opened, and Ansible keeps one open for a minute for every run of the same login. So the run keeps its connections in a private folder of its own ([`vars/own-connections.yml`](../orchestration/ansible/playbooks/vars/own-connections.yml)), or uses `-o ControlPath=none`, which opens one for every task. `tests/test_makefile_host_keys.py` looks for both rules.
 
 #### Base configuration
