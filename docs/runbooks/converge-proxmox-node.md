@@ -15,7 +15,13 @@ An agent runs the playbook on a nested Proxmox VE guest first ([specification](.
 ## 2. Before the first converge of a node
 
 1. **The node is in the inventory and the metadata:** it is in the `proxmox` group of the private inventory, and has an entry in `proxmox-standalone-nodes.yaml` with its address, bridges, storage and version.
-2. **Its SSH host key is pinned:** `make pve-host-key HOST_KEY_ARGS='node01 --write'`.
+2. **Its SSH host key is pinned,** compared at the node's console: `make pve-host-key` reads only VMs, through their guest agent. At the console, as root:
+
+   ```bash
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+   Compare that fingerprint with the one of the line that you add to the configuration's `metadata/config/private/ssh/known_hosts`, in a pull request ([rule](../access-specification.md#agent-access-requirements)).
 3. **Read-only checks pass first:** `make ansible-validate-proxmox PROXMOX_LIMIT=node01`. A failure here means the metadata or the node is wrong. Settle which before converging.
 4. **Open an elevated-access grant** for the node: `make agent-access-sudo-grant` ([rule](../access-specification.md#elevated-access)).
 
