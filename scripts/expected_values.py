@@ -113,10 +113,11 @@ def lookup(data: Any, key: list) -> Any:
 
 
 def config_file(config: Path, relative: str) -> Path:
-    """A file of the configuration, never one outside it or of the core."""
-    if not isinstance(relative, str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
-        raise Missing(f"{relative!r} is not a path in the configuration")
-    return config / relative
+    """A YAML file of the configuration, never one outside it or of the core."""
+    try:
+        return checkout_paths.named_file(config, relative, (".yaml", ".yml"))
+    except ValueError as error:
+        raise Missing(str(error)) from None
 
 
 # --- facts: values the core works out from the configuration ---

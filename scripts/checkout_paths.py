@@ -114,6 +114,84 @@ def example(config: Path) -> bool:
     return values == ["true"]
 
 
+def inside(base: Path, value: object, suffixes: tuple[str, ...] = ()) -> Path:
+    """The file in the folder `base` that a setting names.
+
+    A setting names a file by its path from `base`. A path from the root, one with `..`, one
+    into the key folder and one with another ending than `suffixes` are refused, so a check
+    reads only what it is there to check. The rules hold for the path as written and for the
+    file it leads to, links followed. The ValueError says which rule was broken, and holds
+    nothing from the file.
+    """
+    path = PurePosixPath(value) if isinstance(value, str) and value.strip() else None
+    if path is None or path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"{value!r} is not the path of a file inside the configuration")
+    found = Path(base) / path
+    target = link_target(base, found)
+    if target is None:
+        raise ValueError(f"{value!r} leads out of the configuration through a link")
+    for step in (path, target):
+        if PurePosixPath(str(step).casefold()).is_relative_to(PurePosixPath(RUNTIME)):
+            raise ValueError(f"{value!r} is in the key folder")
+        if suffixes and step.suffix not in suffixes:
+            raise ValueError(f"{value!r} must end in {' or '.join(suffixes)}")
+    return found
+
+
+def link_target(base: Path, path: Path) -> PurePosixPath | None:
+    """Where `path` leads, links followed, from the folder `base`; None when that is outside it."""
+    resolved, top = Path(path).resolve(), Path(base).resolve()
+    return PurePosixPath(resolved.relative_to(top)) if resolved.is_relative_to(top) else None
+
+
+def of_the_configuration(path: str | os.PathLike) -> bool:
+    """Whether a path from the top of the tree is one of the configuration's (CONFIG_PATHS)."""
+    try:
+        return side(path) == "config"
+    except ValueError:  # a folder that holds files of both sides
+        return False
+
+
+def named_file(root: Path | Tree, value: object, suffixes: tuple[str, ...] = ()) -> Path:
+    """`inside` for a file that must be one of the configuration's own (CONFIG_PATHS)."""
+    base = root.config if isinstance(root, Tree) else root
+    found = inside(base, value, suffixes)
+    if not all(of_the_configuration(step) for step in (str(value), link_target(base, found))):
+        raise ValueError(f"{value!r} is not one of the configuration's files")
+    return found
+
+
+def outside_links(config: Path) -> list[str]:
+    """Links in the configuration's folders that a check must not follow.
+
+    A link may lead to another of the configuration's files (CONFIG_PATHS) with the same
+    ending, and nowhere else. Terraform's own `.terraform` folders are left out; no check
+    reads them.
+    """
+    def leads_out(path: Path) -> bool:
+        if not path.is_symlink():
+            return False
+        target = link_target(config, path)
+        return target is None or not of_the_configuration(target) or target.suffix != path.suffix
+
+    found: set[Path] = set()
+    for prefix in CONFIG_PATHS:
+        above = [config / parent for parent in (PurePosixPath(prefix), *PurePosixPath(prefix).parents)]
+        if out := {path for path in above if path != Path(config) and leads_out(path)}:
+            found |= out
+            continue
+        for folder, folders, files in os.walk(config / prefix):
+            folders[:] = [name for name in folders if name != ".terraform"]
+            found |= {path for name in (*folders, *files) if leads_out(path := Path(folder) / name)}
+    return sorted(str(path.relative_to(config)) for path in found)
+
+
+def yaml_problem(error: Exception) -> str:
+    """A YAML error without the text it quotes: only the line it is in."""
+    mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
+    return f"not valid YAML (line {mark.line + 1})" if mark else "not valid YAML"
+
+
 def own_configuration(core: Path = CORE) -> bool:
     """Whether a checkout holds an installation's configuration of its own.
 

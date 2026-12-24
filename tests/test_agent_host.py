@@ -99,13 +99,14 @@ class ConfigTests(unittest.TestCase):
             managed = root / self.settings["agent_host_managed_settings"]
             self.settings["agent_host_authorized_keys"] = []
             path.write_text(yaml.safe_dump(self.settings))
-            pending = validate_config().pending_agent_hosts
-            self.assertEqual(len(pending(root)), 2)
+            validate = validate_config().validate_agent_hosts
+            errors, pending = validate(root)
+            self.assertEqual((errors, len(pending)), ([], 2))
             self.settings["agent_host_authorized_keys"] = [KEY]
             path.write_text(yaml.safe_dump(self.settings))
             managed.parent.mkdir(parents=True)
             managed.write_text("{}")
-            self.assertEqual(pending(root), [])
+            self.assertEqual(validate(root), ([], []))
 
 
 class PlaybookTests(unittest.TestCase):

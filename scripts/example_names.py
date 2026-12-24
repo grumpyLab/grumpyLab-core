@@ -61,7 +61,7 @@ import sys
 
 import yaml
 
-from checkout_paths import Tree, config_dir
+from checkout_paths import Tree, config_dir, inside, yaml_problem
 
 ROOT = Path(__file__).resolve().parents[1]
 # Where a configuration's page links the core's documents (the form of the configuration's own documents).
@@ -86,8 +86,18 @@ class Row:
 def load_yaml(path: Path) -> object:
     try:
         return yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as exc:
+    except OSError as exc:
         raise ConfigError(f"{path}: {exc.__class__.__name__}: {exc}") from None
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: {yaml_problem(exc)}") from None
+
+
+def named(root: Path, value: object, where: str, suffixes: tuple[str, ...] = (".yaml", ".yml")) -> Path:
+    """The file under `root` that the list names; one outside it is refused."""
+    try:
+        return inside(root, value, suffixes)
+    except ValueError as exc:
+        raise ConfigError(f"{where}: {exc}") from None
 
 
 def at(data: object, path: str, where: str) -> object:
@@ -138,7 +148,7 @@ class Lab:
 
     def file(self, name: str, where: str) -> object:
         if name not in self._files:
-            path = self.root / name
+            path = named(self.root, name, where)
             if not path.is_file():
                 raise ConfigError(f"{where}: {name} does not exist")
             self._files[name] = load_yaml(path)
@@ -189,7 +199,7 @@ class Lab:
         if not link:
             return ""
         page, _, anchor = str(link).partition("#")
-        path = self.core / page
+        path = named(self.core, page, where, (".md", ".yaml", ".yml"))
         if not path.is_file():
             raise ConfigError(f"{where}: rule {page} does not exist")
         if anchor and anchor not in anchors(path.read_text()):
@@ -215,7 +225,7 @@ def rows(config_path: Path, root: Path, core: Path | None = None) -> tuple[dict,
     lab = Lab(root, core)
     examples: set[str] | None = None
     if config.get("example_lab"):
-        example = read_config(core / str(config["example_lab"]))
+        example = read_config(named(core, config["example_lab"], f"{config_path.name}: example_lab"))
         examples = {str(entry.get("example")) for entry in example["entries"] if isinstance(entry, dict)}
     result, roles, names = [], set(), set()
     for index, entry in enumerate(config["entries"]):
@@ -313,10 +323,10 @@ def main(argv: list[str], out=print, err=None) -> int:
     try:
         root = home(config_path, trees)
         config, text = render(config_path, root, trees.core)
+        target = args.out or (named(root, config["page"], f"{args.config}: page", (".md",)) if config.get("page") else None)
     except ConfigError as exc:
         err(f"example_names: {exc}")
         return 2
-    target = args.out or (root / str(config["page"]) if config.get("page") else None)
     if args.command == "write":
         if target is None:
             out(text.rstrip("\n"))

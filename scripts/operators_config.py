@@ -17,7 +17,7 @@ import sys
 
 import yaml
 
-from checkout_paths import tree
+from checkout_paths import tree, yaml_problem
 
 CONFIG = Path("metadata/config/private/operators.yaml")
 INVENTORY = Path("metadata/inventory/private/hosts.yml")
@@ -176,7 +176,10 @@ def without_operator(root) -> list[str]:
 
 def main() -> int:
     root = tree()
-    errors = validate(root)
+    try:
+        errors = validate(root)
+    except yaml.YAMLError as error:
+        errors = [f"{CONFIG.name}, or a file it is compared with, is {yaml_problem(error)}"]
     for error in errors:
         print(f"operators: {error}", file=sys.stderr)
     if errors:

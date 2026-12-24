@@ -396,7 +396,7 @@ class SandboxService:
                         "# and GRUMPYLAB_CORE; the hop to the sandbox host needs all three.", ""]
         lines_known = []
         written = []
-        known_hosts = self.config.tree / self.inner["known_hosts"]
+        known_hosts = self.config.file(self.inner["known_hosts"], "agent-sandbox.yaml inner.known_hosts")
         # Paths relative to GRUMPYLAB_ROOT, the configuration tree (set by
         # scripts/agent-ssh and ssh_env), so the file works on the host and inside the toolbox alike.
         known_hosts_ref = "${GRUMPYLAB_ROOT}/" + self.inner["known_hosts"]
@@ -419,7 +419,7 @@ class SandboxService:
             ]
             lines_known.append(f"{address} {key}")
             written.append(guest.name)
-        config_path = self.config.tree / self.inner["ssh_config"]
+        config_path = self.config.file(self.inner["ssh_config"], "agent-sandbox.yaml inner.ssh_config")
         config_path.parent.mkdir(parents=True, exist_ok=True)
         _replace(known_hosts, "\n".join(lines_known) + ("\n" if lines_known else ""))
         _replace(config_path, "\n".join(lines_config) + "\n")

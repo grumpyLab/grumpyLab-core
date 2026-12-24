@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from checkout_paths import Tree  # noqa: E402
 from proxmox_config import Config  # noqa: E402
 from pve_api import ApiError  # noqa: E402
 from pve_fake import FakePve  # noqa: E402
@@ -274,10 +275,13 @@ class SandboxTests(unittest.TestCase):
         self.service.guest_address = lambda vmid: "10.10.0.50"
         self.service.host_key = lambda vmid: "ssh-ed25519 AAAAGUEST"
         with tempfile.TemporaryDirectory() as tmp:
-            self.inner["ssh_config"] = f"{tmp}/sandbox.conf"
-            self.inner["known_hosts"] = f"{tmp}/known_hosts"
+            self.config.tree = Tree(ROOT, Path(tmp))
             self.service.write_ssh_config("192.0.2.60", "agent-rw")
-            text = Path(tmp, "sandbox.conf").read_text()
+            text = Path(tmp, self.inner["ssh_config"]).read_text()
+            self.inner["ssh_config"] = f"{tmp}/elsewhere.conf"
+            with self.assertRaisesRegex(ValueError, "inner.ssh_config: .* inside the configuration"):
+                self.service.write_ssh_config("192.0.2.60", "agent-rw")
+            self.assertFalse(Path(tmp, "elsewhere.conf").exists())
         self.assertIn("IdentityFile ${GRUMPYLAB_SECRETS_DIR}/agent-rw.key", text)
         self.assertIn("ProxyCommand ssh -F ${GRUMPYLAB_ROOT}/metadata/config/private/ssh/agent_ssh_config", text)
         self.assertNotIn(str(ROOT), text)

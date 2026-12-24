@@ -7,9 +7,10 @@ import sys
 
 import yaml
 from secrets_manager_catalog import catalog_keys
-from checkout_paths import Tree, tree
+from checkout_paths import Tree, named_file, tree, yaml_problem
 from proxmox_config import Config, ConfigError
 import agent_access_config
+import config_check
 import dns_server_config
 import identity_server_config
 import operators_config
@@ -19,10 +20,18 @@ VALID_EXPOSURE = {"private", "public", "hybrid", "both"}
 EXPOSURE_ALIASES = {"both": "hybrid"}
 
 
+def reason(exc: Exception) -> str:
+    """What to print for an error: for YAML only the line, never the text in it."""
+    return yaml_problem(exc) if isinstance(exc, yaml.YAMLError) else str(exc)
+
+
 def load_yaml(path: Path) -> dict:
     if not path.exists():
         return {}
-    data = yaml.safe_load(path.read_text())
+    try:
+        data = yaml.safe_load(path.read_text())
+    except yaml.YAMLError as exc:
+        raise SystemExit(f"Configuration validation failed: {path} is {yaml_problem(exc)}") from None
     return data or {}
 
 
@@ -43,7 +52,7 @@ def validate_proxmox(root: Tree) -> tuple[list[str], list[str]]:
     try:
         return Config(root.core, root.config).validate()
     except (ConfigError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
-        return [f"proxmox configuration: {exc}"], []
+        return [f"proxmox configuration: {reason(exc)}"], []
 
 
 def validate_jump_hosts(root: Path | Tree) -> list[str]:
@@ -66,17 +75,20 @@ def validate_jump_hosts(root: Path | Tree) -> list[str]:
     return errors
 
 
-def pending_agent_hosts(root: Path | Tree) -> list[str]:
-    """Values the production agent-host converge refuses to run without."""
+def validate_agent_hosts(root: Path | Tree) -> tuple[list[str], list[str]]:
+    """Errors, and the values the production agent-host converge refuses to run without."""
     path = root / "metadata/config/private/agent-hosts.yaml"
     settings = load_yaml(path)
-    pending = []
+    errors, pending = [], []
     if not settings.get("agent_host_authorized_keys"):
         pending.append(f"{path.name}: agent_host_authorized_keys")
     managed = settings.get("agent_host_managed_settings")
-    if not managed or not (root / managed).is_file():
-        pending.append(f"{path.name}: {managed or 'agent_host_managed_settings'} does not exist yet")
-    return pending
+    try:
+        if not managed or not named_file(root, managed, (".json",)).is_file():
+            pending.append(f"{path.name}: {managed or 'agent_host_managed_settings'} does not exist yet")
+    except ValueError as exc:
+        errors.append(f"{path.name}: agent_host_managed_settings {exc}")
+    return errors, pending
 
 
 # A service that runs somewhere carries its operational posture
@@ -97,6 +109,11 @@ def validate_operational_fields(services: dict) -> list[str]:
 
 def main() -> int:
     root = tree()  # the configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout
+    if unreadable := config_check.unreadable(root.config):  # before anything else is read
+        print("Configuration validation failed:", file=sys.stderr)
+        for error in unreadable:
+            print(f" - {error}", file=sys.stderr)
+        return 1
     defaults = load_yaml(root / "metadata/config/shared/defaults/services.yaml").get("defaults", {})
     services = load_yaml(root / "metadata/config/shared/services.yaml").get("services", {})
     public_overrides = load_yaml(root / "metadata/config/public/dns/overrides.yaml").get("overrides", {}).get("services", {})
@@ -127,7 +144,10 @@ def main() -> int:
 
     errors.extend(validate_secrets_catalog(root))
     errors.extend(validate_jump_hosts(root))
-    errors.extend(operators_config.validate(root))
+    try:
+        errors.extend(operators_config.validate(root))
+    except yaml.YAMLError as exc:
+        errors.append(f"operators.yaml, or the inventory it is compared with: {reason(exc)}")
     proxmox_errors, proxmox_pending = validate_proxmox(root)
     errors.extend(proxmox_errors)
     for item in proxmox_pending:
@@ -135,12 +155,12 @@ def main() -> int:
     try:
         dns_errors, dns_pending = dns_server_config.validate(root)
     except (KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
-        dns_errors, dns_pending = [f"dns-server.yaml: {exc}"], []
+        dns_errors, dns_pending = [f"dns-server.yaml: {reason(exc)}"], []
     errors.extend(dns_errors)
     try:
         errors.extend(vm_size_classes.validate(root))
     except yaml.YAMLError as exc:
-        errors.append(f"VM size classes: {exc}")
+        errors.append(f"VM size classes: {reason(exc)}")
     for item in dns_pending:
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
     try:
@@ -152,11 +172,13 @@ def main() -> int:
     try:
         ldap_errors, ldap_pending = identity_server_config.validate(root)
     except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
-        ldap_errors, ldap_pending = [f"directory.yaml: {exc}"], []
+        ldap_errors, ldap_pending = [f"directory.yaml: {reason(exc)}"], []
     errors.extend(ldap_errors)
     for item in ldap_pending:
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
-    for item in pending_agent_hosts(root):
+    agent_errors, agent_pending = validate_agent_hosts(root)
+    errors.extend(agent_errors)
+    for item in agent_pending:
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
 
     print(f"Loaded {len(services)} shared services with default TTL {defaults.get('ttl', 'unset')}")
