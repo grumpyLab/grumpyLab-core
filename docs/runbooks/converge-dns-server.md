@@ -105,7 +105,14 @@ Once this is on, a secondary gets the zones only with a key; its address alone n
 
 This takes a good day for zones that were signed longer than a few hours, and two if there is a DS record. Most of it is waiting. All of it is Tier 3. `<zone>` is each zone of `dns-server.yaml`, reverse zones included; the `rndc` commands run on the primary unless a step says otherwise.
 
-1. **Remove the trust first:** every DS record in a parent zone, and every trust anchor in a resolver. Then wait until the old DS record is out of all caches, which is its TTL (often a day). Skip this step if there never was any.
+1. **Remove the trust first:** every DS record in a parent zone, and every trust anchor in a resolver. Skip this step if there never was any. Before you go on, ask each of the parent zone's name servers. Every one must print nothing:
+
+   ```bash
+   dig +short <parent zone> NS
+   dig @<name server> +short <zone> DS
+   ```
+
+   An error can print nothing too: without `+short` the answer must say `status: NOERROR`. Only when all of them have dropped the record does the wait start: until it is out of all caches, which is its TTL (often a day). A resolver that still has it refuses the whole zone once the signatures are gone.
 2. **Take the signatures away.** Set `dnssec_policy: insecure` in the production profile of `dns-server.yaml`, converge, and look at a zone:
 
    ```bash
@@ -113,21 +120,33 @@ This takes a good day for zones that were signed longer than a few hours, and tw
    sudo rndc dnssec -status <zone>
    ```
 
+   A zone that was signed for days is still signed, and shows this for its key. `goal: hidden` means that named wants to take the key out, and `ds: unretentive` that it waits for word about the DS record:
+
+   ```text
+   key: <id> (ECDSAP256SHA256), CSK
+     published:      yes - since …
+     Rollover is due since …
+     - goal:           hidden
+     - dnskey:         omnipresent
+     - ds:             unretentive
+   ```
+
+   A zone that was signed only for a short time says `published: no` and `Key has been removed from the zone`: it is unsigned already, and needs no step 3.
 3. **Tell named that there is no DS record, for each zone,** also if there never was one. Until then a zone stays signed, without an end and without a message. `<id>` is the number after `key:` of the key whose `published` says `yes`:
 
    ```bash
    sudo rndc dnssec -checkds -key <id> withdrawn <zone>
    ```
 
-   A zone in which no key is published any more is unsigned already. That is so when it had been signed only for a short time.
-4. **Wait 25 hours.** named takes the keys and signatures out by itself: a day for old DS records, and an hour for safety. Then every zone must be unsigned, on the primary and on each secondary. Both commands must print nothing:
+   It answers `KSK <id>: Marked DS as withdrawn since …`, and named's log gives the time of the `next key event`, 25 hours later.
+4. **Wait 25 hours.** named takes the keys and signatures out by itself: a day for old DS records, and an hour for safety. Then `rndc dnssec -status` says `published: no`, `Key has been removed from the zone` and `ds: hidden`, and every zone must be unsigned, on the primary and on each secondary. Both commands must print nothing:
 
    ```bash
    dig @<server> +short <zone> DNSKEY
    dig @<server> +dnssec +short <zone> SOA | grep "SOA "
    ```
 
-5. **Move the keys out** of named's key folder, the role's `bind9_server_dnssec_key_dir`. The converge refuses the next step while they are there. On Debian:
+5. **Move the keys out** of named's key folder, the role's `bind9_server_dnssec_key_dir`. The converge refuses the next step while they are there. This is for Debian; on a RedHat-family host the folder is `/var/named/dynamic/keys`:
 
    ```bash
    sudo install -d -m 0700 /root/old-dnssec-keys
@@ -144,7 +163,7 @@ This takes a good day for zones that were signed longer than a few hours, and tw
    An outside secondary needs the same, in its own way.
 8. **Check:** `make ansible-validate-dns` passes. It compares the serials of all DNS VMs. Compare an outside secondary's yourself: `dig @<server> +short <zone> SOA`.
 
-**Changed your mind?** Until step 6, set `default` again and converge. A zone that has lost its signatures gets a new key, so a DS record or trust anchor from before no longer fits.
+**Changed your mind?** Before step 6, a zone that is unsigned already can be signed again: set `default` and converge. It gets a new key, so a DS record or trust anchor from before no longer fits. Going back during the 25 hours, while a zone is still signed, has not been tried.
 
 ## 9. Roll back
 
