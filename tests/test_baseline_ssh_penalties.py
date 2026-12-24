@@ -19,8 +19,8 @@ class PenaltyExemptTests(unittest.TestCase):
     def test_the_base_passes_the_jump_sources(self):
         [play] = [p for p in load(ROOT / "orchestration/ansible/playbooks/converge-base.yml") if "roles" in p]
         value = play["vars"]["common_baseline_ssh_penalty_exempt"]
-        self.assertIn("/private/agent-access.yaml", value)
-        self.assertIn(".agent_access_key_sources", value)
+        self.assertIn("/private/agent-access.yaml", play["vars"]["base_agent_access"])
+        self.assertIn("base_agent_access.agent_access_key_sources", value)
         sources = load(configuration.path("metadata/config/private/agent-access.yaml"))["agent_access_key_sources"]
         self.assertGreater(len(sources), 0)
 

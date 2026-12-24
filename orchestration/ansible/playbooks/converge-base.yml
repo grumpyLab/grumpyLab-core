@@ -21,9 +21,13 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
   vars:
     agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
-    # Every agent login comes from these; sshd must never penalize them.
+    base_agent_access: "{{ lookup('ansible.builtin.file', agent_accounts_config ~ '/private/agent-access.yaml') | from_yaml }}"
+    # Every agent login comes from these; sshd must never penalize them. On a jump host
+    # they come from the agents' own networks (the agent_accounts role).
     common_baseline_ssh_penalty_exempt: >-
-      {{ (lookup('ansible.builtin.file', agent_accounts_config ~ '/private/agent-access.yaml') | from_yaml).agent_access_key_sources }}
+      {{ base_agent_access.agent_access_key_sources
+         + ((base_agent_access.agent_access_jump_host_sources | default({}, true)).values() | flatten | unique
+            if agent_accounts_is_jump_host | bool else []) }}
     base_operators_file: "{{ agent_accounts_config ~ '/private/operators.yaml' }}"
     base_operators: "{{ (lookup('ansible.builtin.file', base_operators_file) | from_yaml).operators }}"
     # Proxmox nodes are patched in stages by orchestrate-package-maintenance.yml,

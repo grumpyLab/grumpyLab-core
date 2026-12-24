@@ -192,7 +192,7 @@
 
     - name: Show which keys file sshd uses for the account
       ansible.builtin.command:
-        argv: [/usr/sbin/sshd, -T, -C, "user={{ agent_access_user }},host=check.invalid,addr={{ agent_access_key_sources[0] | default('127.0.0.1') }}"]
+        argv: [/usr/sbin/sshd, -T, -C, "user={{ agent_access_user }},host=check.invalid,addr={{ agent_access_key_sources[0] | default('127.0.0.1') | split('/') | first }}"]
       register: agent_access_sshd_effective
       changed_when: false
       check_mode: false  # read-only

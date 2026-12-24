@@ -9,6 +9,13 @@ agent_accounts_private: "{{ lookup('ansible.builtin.file', agent_accounts_config
 agent_accounts_public_keys: "{{ agent_accounts_private.agent_access_public_keys }}"
 agent_accounts_key_sources: "{{ agent_accounts_private.agent_access_key_sources }}"
 
+# Every other host takes the agents' keys from the jump hosts. A jump host takes them from
+# where the agents are, listed for each account (agent_access_jump_host_sources).
+agent_accounts_jump_hosts: >-
+  {{ agent_accounts_private.agent_access_jump_hosts | default([agent_accounts_private.agent_access_jump_host | default('')], true) }}
+agent_accounts_is_jump_host: >-
+  {{ inventory_hostname | split('.') | first in agent_accounts_jump_hosts | map('split', '.') | map('first') }}
+
 # The accounts this host gets: all, except those withheld from one of its groups.
 agent_accounts_withheld: >-
   {{ group_names | select('in', agent_accounts_private.agent_access_withheld)
