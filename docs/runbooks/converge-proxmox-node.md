@@ -25,6 +25,7 @@ For a node that was just installed, or installed again. The rule, and what this 
    ```
 
    It shows the fingerprint it was offered. Type `yes` only if it is the console's, then the password when `ssh` asks. For a node that was installed again it asks for the word `reinstalled` instead.
+   **On a node that is set up already,** a run sets `agent-rw`'s sudo to end 8 hours from now, so it also shortens a grant that would last longer. `AGENT_SUDO_HOURS=<hours>` gives another time.
 4. **Afterwards:** commit the two pins (`known_hosts` and the file under `metadata/config/private/proxmox/ca/`) in a pull request, and store each new token secret in the secrets manager, as the output says.
 
 | What you see | What to do |

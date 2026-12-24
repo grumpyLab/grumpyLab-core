@@ -78,7 +78,7 @@ A freshly installed Proxmox node has only `root`, with the password that a perso
 - That one connection creates the agent accounts, with [time-limited sudo](#elevated-access) for `agent-rw`, applies the node's [access model](#proxmox-api-identities) and pins its API CA. It is closed at the end, also after a failure.
 - Only a person runs it, in a terminal. It is Tier 3, and an agent **MUST NOT** be given the password.
 - `root` on a node is for this first login, for sudo grants and for repair, not for daily work (unchecked). Ansible's login **MUST NOT** be on a node (unchecked); Ansible reaches it as `agent-rw`.
-- After a reinstall the same command replaces the old pins. The operator types another word for that, because another key is pinned.
+- After a reinstall the same command replaces the old pins: every older key goes that is pinned under the node's full name, its short name or its address, of any type. The operator types another word for that, because another key is pinned. When the right key is pinned already, keys of other types stay.
 
 ### The directory (LDAP)
 

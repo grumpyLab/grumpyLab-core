@@ -9,10 +9,12 @@ import os
 from pathlib import Path
 import pty
 import select
+import signal
 import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 
 import configuration
 
@@ -41,6 +43,7 @@ for word in "$@"; do last=$word; done
 echo "playbook $(basename "$last")" >> "$HOME/calls"
 printf '%s\n' "$@" > "$HOME/arguments-$(basename "$last")"
 [ ! -e "$HOME/fails-$(basename "$last")" ] || exit 2
+[ ! -e "$HOME/slow" ] || exec sleep 30
 '''
 
 
@@ -57,7 +60,7 @@ class NodeFirstLoginTests(unittest.TestCase):
         self.old = next(line for line in self.pins.read_text().splitlines() if "node01" in line)
         self.pins.write_text("\n".join(self.others) + "\n")
 
-    def run_script(self, answer, *arguments, node="node01"):
+    def run_script(self, answer, *arguments, node="node01", stop=None):
         """The exit code and the output, with `answer` typed once the question is there."""
         main, side = pty.openpty()
         process = subprocess.Popen(
@@ -75,6 +78,10 @@ class NodeFirstLoginTests(unittest.TestCase):
                 if not chunk:
                     break
                 output += chunk
+            if stop and any(call.startswith("playbook") for call in self.calls()):
+                time.sleep(0.5)  # until the script waits for it
+                process.send_signal(stop)
+                stop = None
             if not typed and "Type '" in output:
                 os.write(main, (answer + "\n").encode())
                 typed = True
@@ -153,6 +160,58 @@ class NodeFirstLoginTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertEqual(self.pins.read_text().splitlines(),
                          [*self.others, f"192.0.2.11 {KEY}", f"node01.lab.example.net,node01 {KEY}"])
+
+    def pinned_after(self, *lines, answer):
+        self.pins.write_text("\n".join([*self.others, *lines]) + "\n")
+        status, output = self.run_script(answer)
+        self.assertEqual(status, 0, output)
+        now = self.pins.read_text().splitlines()
+        self.assertEqual(now[:len(self.others)], self.others)
+        return now[len(self.others):], output
+
+    ECDSA, RSA = "ecdsa-sha2-nistp256 AAAAE2VjZHNhb2xk", "ssh-rsa AAAAB3NzaC1yc2Fvb2xk"
+    FULL = f"node01.lab.example.net,node01,192.0.2.11 {KEY}"
+
+    def test_after_a_reinstall_every_older_key_goes_of_any_type_and_name(self):
+        old = self.old.split()[1:3]
+        for lines in ([self.old, f"node01.lab.example.net,node01,192.0.2.11 {self.ECDSA}", f"192.0.2.11 {self.RSA}"],
+                      # The new key is there already, but an old one is still under the address.
+                      [f"node01.lab.example.net {KEY}", f"192.0.2.11 {' '.join(old)}", f"node01 {self.ECDSA}"],
+                      # No ed25519 key was pinned at all: nothing shows that the others are still the node's.
+                      [f"node01 {self.ECDSA}", f"192.0.2.11 {self.RSA}"]):
+            with self.subTest(lines=lines):
+                self.pins.write_text("\n".join([*self.others, *lines]) + "\n")
+                status, output = self.run_script("yes")
+                self.assertEqual(status, 1, output)
+                self.assertIn("Type 'reinstalled'", output)
+                self.assertEqual(self.pins.read_text().splitlines(), [*self.others, *lines])
+                left, _ = self.pinned_after(*lines, answer="reinstalled")
+                self.assertEqual({line.split(" ", 1)[1] for line in left}, {KEY})
+                self.assertEqual({name for line in left for name in line.split()[0].split(",")},
+                                 {"node01.lab.example.net", "node01", "192.0.2.11"})
+
+    def test_a_line_that_names_another_machine_too_keeps_it(self):
+        old = " ".join(self.old.split()[1:3])
+        left, _ = self.pinned_after(f"node01,spare01 {old}", answer="reinstalled")
+        self.assertEqual(left, [f"spare01 {old}", self.FULL])
+
+    def test_with_the_right_key_pinned_the_other_types_stay(self):
+        lines = [self.FULL, f"node01 {self.ECDSA}", f"192.0.2.11 {self.RSA}"]
+        left, output = self.pinned_after(*lines, answer="yes")
+        self.assertEqual(left, lines)
+        self.assertNotIn("Another key", output)
+
+    def test_a_kill_and_a_closed_terminal_close_the_connection_too(self):
+        (self.home / "slow").touch()
+        folders = self.home / "tmp"
+        folders.mkdir()
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number), unittest.mock.patch.dict(os.environ, {"TMPDIR": str(folders)}):
+                (self.home / "calls").unlink(missing_ok=True)
+                status, output = self.run_script("yes", stop=number)
+                self.assertEqual(status, 128 + number, output)
+                self.assertIn("-O exit", self.calls()[-1])
+                self.assertEqual(list(folders.iterdir()), [])
 
     def test_a_failed_playbook_stops_the_run_and_closes_the_connection(self):
         (self.home / "fails-bootstrap-agent-access.yml").touch()

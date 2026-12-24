@@ -10,7 +10,8 @@ the node, only root's password (docs/access-specification.md#first-login-on-a-no
    with the one at the node's console;
 2. ssh asks for root's password, once. No script sees it: the login is one SSH
    connection that stays open for this run;
-3. the host key is pinned in the configuration, only now that the login worked;
+3. the host key is pinned in the configuration, only now that the login worked. After a
+   reinstall every older key of the node goes, of any type and under any of its names;
 4. over that connection it creates the agent accounts and applies the node's access
    model (bootstrap-agent-access.yml, bootstrap-proxmox-access.yml), which also pins
    the node's API CA;
@@ -35,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent_access_config import jump_hosts, read_mappings  # noqa: E402
 from checkout_paths import require_live, tree  # noqa: E402
-from pve_guest import GuestError, apply_known_hosts, fingerprint, plan_known_hosts  # noqa: E402
+from pve_guest import fingerprint  # noqa: E402
 from typed_confirmation import ask  # noqa: E402
 
 NODE_GROUP = "proxmox"
@@ -90,34 +91,65 @@ def read_key(address: str, offered: Path) -> str:
     return " ".join(lines[0].split()[1:3])
 
 
+def pinned_lines(pins: Path, names: list[str]) -> list[tuple[int, list[str], str]]:
+    """Every line for any of the node's names: its number, its names and its key."""
+    found = []
+    for number, line in enumerate(pins.read_text().splitlines() if pins.exists() else []):
+        fields = line.split()
+        if len(fields) >= 3 and not fields[0].startswith(("#", "@")) and set(fields[0].split(",")) & set(names):
+            found.append((number, fields[0].split(","), " ".join(fields[1:3])))
+    return found
+
+
+def older_keys(pins: Path, names: list[str], key: str) -> list[tuple[int, list[str], str]]:
+    """The pinned lines that say that the node had another key before.
+
+    That is another key of the same type. Keys of other types stay unnoticed beside the right
+    one, since a node has one of each; without it nothing shows that they are still the node's.
+    """
+    lines = pinned_lines(pins, names)
+    same_type = [line for line in lines if line[2].split()[0] == key.split()[0]]
+    return [line for line in same_type if line[2] != key] if same_type else lines
+
+
 def confirm_key(node: str, names: list[str], key: str, pins: Path) -> bool:
-    """The operator says that the key is the console's. True when it replaces a pinned one."""
-    lines = pins.read_text().splitlines() if pins.exists() else []
-    conflicts = plan_known_hosts(lines, names, [key]).conflicts
+    """The operator says that the key is the console's. True when it replaces older ones."""
+    older = older_keys(pins, names, key)
     print(f"\n{node} offers this SSH host key:\n\n  {fingerprint(key)}\n\n"
           f"Compare it with the one at the node's own console:\n\n  {CONSOLE_COMMAND}\n")
     word = "yes"
-    if conflicts:
+    if older:
         word = "reinstalled"
-        for old, _ in conflicts:
-            print(f"Another key is pinned for it: {fingerprint(' '.join(old.split()[1:3]))} ({old.split()[0]})")
-        print("That is right only if the node was installed again.\n")
+        for _, line_names, old in older:
+            print(f"Another key is pinned for it: {old.split()[0]} {fingerprint(old)} ({','.join(line_names)})")
+        print("That is right only if the node was installed again. Then every older key of it is taken out.\n")
     answer = ask(f"Type '{word}' if the console shows the same fingerprint: ")
     if answer is None:
         raise Stop("run this in a terminal: a person compares the fingerprint and types the password")
     if answer.strip() != word:
         raise Stop("not confirmed; nothing was changed")
-    return bool(conflicts)
+    return bool(older)
 
 
 def pin(pins: Path, names: list[str], key: str, replace: bool) -> None:
-    """Pin the key under every name. A key pinned so far under some of them only gets a line for the rest."""
-    apply_known_hosts(pins, names, [key], replace=replace)
-    text = pins.read_text()
-    known = {name for line in text.splitlines() if " ".join(line.split()[1:3]) == key for name in line.split()[0].split(",")}
+    """Pin the key under every name of the node. `replace`: every other key of these names goes, of any type."""
+    lines = pins.read_text().splitlines() if pins.exists() else []
+    known, gone = set(), set()
+    for number, line_names, pinned in pinned_lines(pins, names):
+        if pinned == key:
+            known |= set(line_names)
+        elif replace:
+            # A line can name another machine too, whose pin is none of this run's business.
+            others = [name for name in line_names if name not in names]
+            if others:
+                lines[number] = " ".join([",".join(others), *lines[number].split()[1:]])
+            else:
+                gone.add(number)
+    lines = [line for number, line in enumerate(lines) if number not in gone]
     missing = [name for name in names if name not in known]
     if missing:
-        pins.write_text(f"{text}{'' if text.endswith(chr(10)) else chr(10)}{','.join(missing)} {key}\n")
+        lines.append(f"{','.join(missing)} {key}")
+    pins.write_text("\n".join(lines) + "\n")
 
 
 def open_connection(address: str, offered: Path, socket: Path) -> None:
@@ -192,11 +224,12 @@ def main(argv: list[str]) -> int:
     if not 0 <= args.sudo_hours <= 72:
         parser.error("--sudo-hours must be from 0 to 72")
     require_live()
-    # Closes the connection on a kill too: `finally` runs only for an exception.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    # Closes the connection on a kill and with the terminal too: `finally` runs only for an exception.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, _frame: sys.exit(128 + received))
     try:
         first_login(args.node, args.inventory, args.sudo_hours)
-    except (Stop, GuestError, ValueError) as exc:
+    except (Stop, ValueError) as exc:
         print(f"node-first-login: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
