@@ -14,6 +14,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -204,6 +205,9 @@ class CertificatesRunTests(unittest.TestCase):
         environment.pop("GRUMPYLAB_CONFIG_DIR", None)
         pid, terminal = pty.fork()
         if pid == 0:
+            # A check started with & by a shell without job control ignores Ctrl-C, its children
+            # with it, and bash can't turn that back on in a script.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
             os.execve(self.core / "scripts/certificates-run", ["certificates-run", str(self.config)], environment)
         shown, answers, answered = "", list(answers), 0
         if typed_ahead:
