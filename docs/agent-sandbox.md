@@ -42,7 +42,7 @@ It takes about an hour, most of it for the templates. What each step does, and w
 3. **At `apply`,** type the step's name, read the plan, and answer `yes` only if it replaces the VM and its four firewall resources and nothing else.
 4. **At `token`,** if it isn't skipped, type the step's name. It asks for the Bitwarden write token.
 5. **Commit the two pinned files** in a pull request: `metadata/config/private/ssh/known_hosts` and `metadata/config/private/proxmox/ca/sandbox.pem`.
-6. **If the `token` step ran,** the toolbox still holds the old token. Recreate it when no session needs it: `make bootstrap-recreate`.
+6. **If the `token` step ran,** each agent host has the old token until its next daily fetch. To give it the new one at once, as root on the agent host: `systemctl restart grumpylab-agent-secrets.service`. The toolbox keeps no token, so it needs nothing.
 
 **If a step fails,** the command prints how to go on from there, for example `make sandbox-host-rebuild SANDBOX_REBUILD_FROM=converge`. If the old host is too broken for `check`, make sure that nobody has a guest there and start from `plan`.
 

@@ -82,7 +82,7 @@ scripts/toolbox make env-set ENV_SET_ARGS='--dry-run fill --all'
 | Remove keys the repository no longer uses (refuses a key that `.env.example` or the catalog still lists; does not change Secrets Manager) | `remove KEY ...` |
 | Push named keys to Secrets Manager, each to [its own project](../technical-specification.md#two-projects) (asks for the write token) | `push KEY ... [--force]` |
 | Renew the agents' SSH keys: create new ones, put them in use and push them, or go back (`switch` and `back` ask for the write token) | `agent-keys new`, `agent-keys switch`, `agent-keys back` |
-| Store a new operations-read token as `BWS_ACCESS_TOKEN`: typed in at a hidden prompt, stored only if it fetches every catalog key. Then revoke the old token in Bitwarden and run `make bootstrap-recreate` | `read-token` |
+| Store a new operations-read token as `BWS_ACCESS_TOKEN`: typed in at a hidden prompt, stored only if it fetches every catalog key. Then revoke the old token in Bitwarden. A shell in which the old one is exported still uses it: unset it there | `read-token` |
 
 Token files are deleted only after a successful push. For a change that the tool doesn't cover, a script that follows the same rule is fine.
 
