@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import bz2
 import datetime as dt
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 from urllib import parse
 from urllib.error import URLError
 
@@ -23,6 +26,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import cloud_images as ci  # noqa: E402
 import sandbox_firewall as fw  # noqa: E402
 from sandbox_vms import Guest, SandboxError  # noqa: E402
+
+_loader = importlib.machinery.SourceFileLoader("sandbox_cli", str(ROOT / "scripts/sandbox"))
+cli = importlib.util.module_from_spec(importlib.util.spec_from_loader("sandbox_cli", _loader))
+_loader.exec_module(cli)
 
 NOW = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 OLD = {"vmid": 9040, "name": fw.TEMPLATE_NAME, "template": 1, "tags": f"{fw.TEMPLATE_TAG};built-202512010000"}
@@ -34,7 +41,13 @@ class FakeApi:
         self.bridges, self.fail = bridges, fail
         self.calls: list[tuple] = []
 
+    def digest(self, vmid):
+        return str(sorted(self.vms.get(vmid, {}).items()))
+
     def get(self, path, params=None):
+        if path.endswith("/config"):
+            vmid = int(path.split("/")[-2])
+            return {**self.vms.get(vmid, {}), "digest": self.digest(vmid)}
         if path.endswith("/qemu"):
             return list(self.vms.values())
         return [{"iface": name, "type": "bridge"} for name in self.bridges]
@@ -44,10 +57,13 @@ class FakeApi:
         parts = path.split("/qemu")[1].strip("/").split("/")
         if self.fail and self.fail in path:
             raise SandboxError("no space")
+        if "digest" in (data or {}) and data["digest"] != self.digest(int(parts[0])):
+            raise SandboxError("checksum mismatch")
         if method == "POST" and parts == [""]:
             self.vms[data["vmid"]] = {"vmid": data["vmid"], "name": data["name"], "status": "stopped"}
         elif method == "POST" and parts[-1] == "clone":
-            self.vms[data["newid"]] = {"vmid": data["newid"], "name": data["name"]}
+            tags = self.vms.get(int(parts[0]), {}).get("tags")
+            self.vms[data["newid"]] = {"vmid": data["newid"], "name": data["name"], "tags": tags}
         elif method == "POST" and parts[-1] == "config" and "tags" in data:
             self.vms[int(parts[0])]["tags"] = data["tags"]
         elif method == "POST" and parts[-1] == "template":
@@ -440,6 +456,46 @@ class FirewallTests(unittest.TestCase):
                                                     for _, path, _ in api.calls[made[0]:]])
                 self.assertIn(vm["vmid"], api.vms)
                 self.assertIn(9040, api.vms)  # the old template stays
+
+    def test_the_wan_call_is_refused_if_the_guest_changed_since_it_was_read(self):
+        firewall, api, _ = self.firewall()
+        real = api.call
+
+        def call(method, node, path, data=None, timeout=None):
+            if "digest" in (data or {}):  # the computer slept: the number is another run's guest
+                api.vms[6000] = {"vmid": 6000, "name": "sbx-fw-build-bbbbbb", "status": "running"}
+            real(method, node, path, data, timeout)
+
+        api.call = call
+        with self.assertRaisesRegex(SandboxError, "checksum"):
+            firewall.build("wt")
+        self.assertEqual(api.vms[6000]["name"], "sbx-fw-build-bbbbbb")
+        self.assertNotIn(9040, api.vms)
+
+    def test_a_half_made_copy_is_removed_only_while_it_is_this_runs(self):
+        newer = {"vmid": 9040, "name": fw.TEMPLATE_NAME, "template": 1,
+                 "tags": f"{fw.TEMPLATE_TAG};ver-x;built-209912312359"}
+        for case, replaced in (("another build's template", True), ("its own copy", False)):
+            with self.subTest(case):
+                firewall, api, _ = self.firewall(FakeApi(fail="/9040/template"))
+                real = api.call
+
+                def call(method, node, path, data=None, timeout=None, real=real, api=api, replaced=replaced):
+                    if replaced and path.endswith("/9040/template"):
+                        api.vms[9040] = dict(newer)
+                    real(method, node, path, data, timeout)
+
+                api.call = call
+                with self.assertRaises(SandboxError):
+                    firewall.build("wt")
+                self.assertEqual(sorted(api.vms), [9040] if replaced else [])
+
+    def test_a_download_that_runs_out_of_time_is_a_plain_error(self):
+        config = SimpleNamespace(root=ROOT, sandbox_host_address=lambda: "192.0.2.1")
+        driver = cli.FirewallDriver(config, None, "wt", "", lambda: None)
+        with mock.patch.object(cli.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 5)):
+            with self.assertRaisesRegex(cli.SandboxError, "within 5s"):
+                driver.host("true", [], 5)
 
     def test_no_step_gets_longer_than_the_time_left(self):
         end = dt.timedelta(hours=fw.RUN_HOURS) - fw.CLEANUP_MARGIN

@@ -219,7 +219,10 @@ class FirewallDriver:
         """Run a script as root on the sandbox host."""
         command = [str(self.config.root / "scripts/agent-ssh"), f"agent-rw@{self.config.sandbox_host_address()}",
                    "sudo -n bash -s -- " + " ".join(shlex.quote(a) for a in arguments)]
-        return subprocess.run(command, input=script, text=True, timeout=timeout, check=False).returncode
+        try:
+            return subprocess.run(command, input=script, text=True, timeout=timeout, check=False).returncode
+        except subprocess.TimeoutExpired as exc:
+            raise SandboxError(f"the script on the sandbox host did not finish within {timeout}s") from exc
 
 
 def explain_unreachable(config: Config) -> None:

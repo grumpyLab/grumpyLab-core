@@ -354,11 +354,17 @@ class Firewall:
         (self.root / RECORDS / f"{kind}.json").unlink(missing_ok=True)
         return True
 
-    def _clean_up(self, kind: str, owner: str, half_template: int | None = None) -> None:
+    def _clean_up(self, kind: str, owner: str, copy: tuple[int, list[set[str]]] | None = None) -> None:
         """Remove what this run made: each step is tried, whatever happens to another."""
         def template() -> None:
-            if half_template is not None and half_template in self._vms():
-                self._destroy_template(half_template)
+            vm = self._vms().get(copy[0]) if copy else None
+            if not vm:
+                return
+            # After a sleep the number may hold another build's template.
+            if vm.get("name") == TEMPLATE_NAME and ci.parse_tags(vm.get("tags")) in copy[1]:
+                self._destroy_template(copy[0])
+            else:
+                self.log(f"left VM {copy[0]} ({vm.get('name')}) alone: it is not the copy this run made")
 
         for step in (lambda: self._remove_recorded(kind, owner, own_run=True), template):
             try:
@@ -399,13 +405,13 @@ class Firewall:
             template = free[0]
             seen = {vmid: self._vms()[vmid].get("tags") for vmid in old}
             volume = self.fetch_image(self._step(run, 1800))
-            done, copies = False, []  # copies: the template VMID once the copy into it was made
+            done, copies = False, []  # copies: the template once copied into, with the tags it may have
             try:
                 self._seed_and_copy(run, mark, volume, template, owner, copies)
                 done = True
             finally:
                 with uninterrupted():
-                    self._clean_up("build", owner, None if done or not copies else template)
+                    self._clean_up("build", owner, None if done or not copies else copies[0])
             run.guest = None  # removed by the cleanup
             for vmid in old:
                 timeout = self._step(run)
@@ -415,8 +421,20 @@ class Firewall:
         self.log(f"built the firewall template ({template})")
         return template
 
+    def _plug_wan(self, run: Run, vmid: int, name: str) -> None:
+        """Connect the WAN only to the guest that was seeded.
+
+        Proxmox refuses the change when the configuration is no longer the one
+        read here, even if the computer slept in between.
+        """
+        timeout = self._step(run)
+        config = self.service.api.get(f"/nodes/{self.node}/qemu/{vmid}/config") or {}
+        if config.get("name") != name or not config.get("digest"):
+            raise SandboxError(f"VM {vmid} is no longer {name}; its WAN stays unplugged")
+        self._api("POST", f"/{vmid}/config", {**self._nics(), "digest": config["digest"]}, timeout=timeout)
+
     def _seed_and_copy(self, run: Run, mark: str, volume: str, template: int, owner: str,
-                       copies: list[int]) -> None:
+                       copies: list[tuple[int, list[set[str]]]]) -> None:
         image, storage = self.image, self.inner["storage"]
         client = run.client.name
         self.service._check_quota(self.service.guests(), image["memory_mib"], image["disk_gib"])
@@ -435,7 +453,8 @@ class Firewall:
         run.guest = (vmid, name)
         # Tags only after the VM is in its pool; it is not started without them.
         timeout = self._step(run)
-        self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner)}, timeout=timeout)
+        tags = self._tags(owner)
+        self._api("POST", f"/{vmid}/config", {"tags": tags}, timeout=timeout)
         timeout = self._step(run)
         self._api("PUT", f"/{vmid}/resize", {"disk": "scsi0", "size": f"{image['disk_gib']}G"}, timeout=timeout)
         timeout = self._step(run)
@@ -448,17 +467,17 @@ class Firewall:
         os.chmod(pulled, 0o600)
         timeout = self._step(run, 600)
         self._api("POST", f"/{vmid}/status/shutdown", {"timeout": min(300, timeout)}, timeout=timeout)
-        timeout = self._step(run)
-        self._api("POST", f"/{vmid}/config", self._nics(), timeout=timeout)  # plugs the WAN in
+        self._plug_wan(run, vmid, name)
         timeout = self._step(run, 1800)
         self._api("POST", f"/{vmid}/clone", {"newid": template, "name": TEMPLATE_NAME, "full": True,
                                              "pool": self.service.target.template_pool, "storage": storage},
                   timeout=timeout)
-        copies.append(template)
+        copies.append((template, [ci.parse_tags(tags)]))  # the clone carries the guest's tags
         built = f"built-{self.service.now():%Y%m%d%H%M}"
         timeout = self._step(run)
-        self._api("POST", f"/{template}/config", {
-            "tags": ci.tags_value([TEMPLATE_TAG, ci.tag_safe(f"ver-{image['version']}"), built])}, timeout=timeout)
+        tags = ci.tags_value([TEMPLATE_TAG, ci.tag_safe(f"ver-{image['version']}"), built])
+        copies[0][1].append(ci.parse_tags(tags))
+        self._api("POST", f"/{template}/config", {"tags": tags}, timeout=timeout)
         timeout = self._step(run)
         self._api("POST", f"/{template}/template", timeout=timeout)
         self._step(run)
