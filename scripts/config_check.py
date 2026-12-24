@@ -4,7 +4,8 @@
   make config-check                     the tree in GRUMPYLAB_CONFIG_DIR, or this checkout's
   scripts/config_check.py [FOLDER]      another tree
 
-Refuses a required path that is missing, and a file that matches no line of the
+Refuses a link that leads out of the configuration, before anything is read through
+it, a required path that is missing, and a file that matches no line of the
 list (unknown). Only the configuration's side is looked at (scripts/checkout_paths.py
 CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
 every file when the tree is not a Git checkout. Standard library only.
@@ -17,7 +18,7 @@ import re
 import subprocess
 import sys
 
-from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir
+from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
 
@@ -58,6 +59,8 @@ def tree_files(folder: Path) -> list[str]:
 
 
 def check(folder: Path, layout: list | None = None) -> list[str]:
+    if links := outside_links(folder):
+        return [f"{link} is a link that leads out of the configuration" for link in links]
     layout = read_layout() if layout is None else layout
     files = tree_files(folder)
     errors = [f"missing required path: {name}" for name, required, regex in layout

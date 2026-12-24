@@ -168,6 +168,8 @@ Image, placement, access, sandbox, and size-class files are validated together b
 
 `GRUMPYLAB_CONFIG_DIR` **MAY** name another configuration tree by its absolute path; unset, the configuration is this checkout. Paths inside the tree are the same as in this repository. `scripts/checkout_paths.py` is the one place that decides which paths belong to the configuration, and `make` looks the tree up once and exports it. The tree's `grumpylab-config.yaml` says `example: true` or `example: false`; a checkout that still holds its own configuration needs no such file. A wrong, relative or empty value, or an unclear file, **MUST** stop the tool, and anything that reaches a live system **MUST** refuse an example.
 
+A setting that names a file **MUST** name one of the configuration's own files, by its path from the top of the tree. The checks refuse any other path, and a link that leads out of the tree, before they read it. An error about a file **MUST NOT** quote its text: for YAML it gives the line number.
+
 ---
 
 ## Required Host and Service Properties

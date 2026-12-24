@@ -14,7 +14,7 @@ import re
 
 import yaml
 
-from checkout_paths import tree
+from checkout_paths import named_file, tree, yaml_problem
 
 CONFIG = Path("metadata/config/private/dns-server.yaml")
 VMS = Path("hosts/infra/infra-vms.yaml")
@@ -62,13 +62,18 @@ def _zone_errors(root: Path, zones) -> tuple[list[str], dict[str, dict]]:
             errors.append(f"zones: invalid zone name {name!r} (no trailing dot)")
             continue
         try:
-            source = root / str(zone["source"]) if zone.get("source") else None
-        except ValueError:  # outside the repository, or a folder of both sides
-            source = None
-        if source is None or not source.is_file():
-            errors.append(f"zone {name}: source {zone.get('source')!r} does not exist")
+            source = named_file(root, zone.get("source"), (".yaml", ".yml"))
+        except ValueError as exc:
+            errors.append(f"zone {name}: source {exc}")
             continue
-        records = yaml.safe_load(source.read_text()) or {}
+        if not source.is_file():
+            errors.append(f"zone {name}: source {zone['source']!r} does not exist")
+            continue
+        try:
+            records = yaml.safe_load(source.read_text()) or {}
+        except yaml.YAMLError as exc:
+            errors.append(f"zone {name}: source {zone['source']!r} is {yaml_problem(exc)}")
+            continue
         if not isinstance(records, dict):
             errors.append(f"zone {name}: source is not a mapping of records")
             continue

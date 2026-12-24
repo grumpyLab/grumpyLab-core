@@ -26,7 +26,8 @@ from urllib import parse
 
 import yaml
 
-from checkout_paths import agent_keys_dir, require_live, secrets_dir, tree  # noqa: F401 (secrets_dir: tests)
+from checkout_paths import (agent_keys_dir, named_file, require_live, secrets_dir, tree,  # noqa: F401 (secrets_dir: tests)
+                            yaml_problem)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,7 +65,10 @@ class ConfigError(ValueError):
 def load_yaml(path: Path) -> dict:
     if not path.exists():
         raise ConfigError(f"missing configuration file: {path}")
-    data = yaml.safe_load(path.read_text()) or {}
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: {yaml_problem(exc)}") from None
     if not isinstance(data, dict):
         raise ConfigError(f"{path}: expected a mapping")
     return data
@@ -220,6 +224,13 @@ class Config:
     def target_names(self) -> list[str]:
         return list((self.placement.get("targets") or {}).keys())
 
+    def file(self, value: object, where: str) -> Path:
+        """The configuration's file that the setting `where` names; one outside it is refused."""
+        try:
+            return named_file(self.tree, value)
+        except ValueError as exc:
+            raise ConfigError(f"{where}: {exc}") from None
+
     def hypervisor_names(self) -> list[str]:
         return [entry["name"] for entry in self.hypervisors.get("hypervisors") or []]
 
@@ -286,7 +297,8 @@ class Config:
             raise ConfigError(f"target {name}: kind must be hypervisor or sandbox")
         if not network.addresses and source is None:
             pending.append(f"target {name}: no build network addresses configured")
-        if ca_file and not (self.tree / ca_file).exists():
+        ca_path = self.file(ca_file, "the pinned CA file") if ca_file else None
+        if ca_path and not ca_path.exists():
             pending.append(f"target {name}: pinned CA file {ca_file} does not exist yet")
         jumps = []
         for jump in raw.get("ssh_jumps") or []:
@@ -302,7 +314,7 @@ class Config:
             kind=kind,
             node=node,
             api_url=api_url,
-            ca_file=str(self.tree / ca_file) if ca_file else None,
+            ca_file=str(ca_path) if ca_path else None,
             identity=self.identity(name, raw["identity"]),
             image_cache_storage=None if source is not None else raw["image_cache_storage"],
             snippets_storage=None if source is not None else raw.get("snippets_storage", raw["image_cache_storage"]),
@@ -367,11 +379,27 @@ class Config:
                 if a.start <= b.end and b.start <= a.end:
                     errors.append(f"VMID blocks overlap across outer targets (the node digit must differ): "
                                   f"{a_name} and {b_name}")
+        errors.extend(self._validate_files())
         errors.extend(self._validate_access())
         sandbox_errors, sandbox_pending = self._validate_sandbox()
         errors.extend(sandbox_errors)
         pending.extend(sandbox_pending)
         return errors, sorted(set(pending))
+
+    def _validate_files(self) -> list[str]:
+        """Every file that these settings name is one of the configuration's own."""
+        inner = self.sandbox.get("inner") or {}
+        named = [(f"proxmox-standalone-nodes.yaml {entry.get('name')}.api_ca_file", entry.get("api_ca_file"))
+                 for entry in self.hypervisors.get("hypervisors") or []]
+        named += [(f"agent-sandbox.yaml inner.{key}", inner.get(key)) for key in ("ca_file", "known_hosts", "ssh_config")]
+        errors = []
+        for where, value in named:
+            try:
+                if value:
+                    self.file(value, where)
+            except ConfigError as exc:
+                errors.append(str(exc))
+        return errors
 
     def _validate_login(self, target: Target, images: dict[str, dict]) -> list[str]:
         where = f"target {target.name}"
@@ -621,11 +649,12 @@ def node_api(config: Config, node: str, identity: str, environ: dict | None = No
     api_url, ca_file = hypervisor.get("api_url"), hypervisor.get("api_ca_file")
     if not api_url:
         raise ConfigError(f"{node}: api_url is not set in {PATHS['hypervisors']}")
-    if not ca_file or not (config.tree / ca_file).exists():
+    ca_path = config.file(ca_file, f"{node}: api_ca_file") if ca_file else None
+    if not ca_path or not ca_path.exists():
         raise ConfigError(f"{node}: pinned CA file missing: {ca_file}")
     require_live(config.tree)
     return PveApi(api_url, ident.token_id, token_secret(ident, environ),
-                  ca_file=str(config.tree / ca_file), **kwargs)
+                  ca_file=str(ca_path), **kwargs)
 
 
 def api_for(target: Target, environ: dict | None = None, **kwargs):

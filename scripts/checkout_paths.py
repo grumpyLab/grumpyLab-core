@@ -114,6 +114,63 @@ def example(config: Path) -> bool:
     return values == ["true"]
 
 
+def inside(base: Path, value: object, suffixes: tuple[str, ...] = ()) -> Path:
+    """The file in the folder `base` that a setting names.
+
+    A setting names a file by its path from `base`. A path from the root, one with `..`, one
+    into the key folder, one with another ending than `suffixes` and one whose links lead out
+    of `base` are refused, so a check reads only what it is there to check. The ValueError
+    says which rule was broken, and holds nothing from the file.
+    """
+    path = PurePosixPath(value) if isinstance(value, str) and value.strip() else None
+    if path is None or path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"{value!r} is not the path of a file inside the configuration")
+    if PurePosixPath(str(path).casefold()).is_relative_to(PurePosixPath(RUNTIME)):
+        raise ValueError(f"{value!r} is in the key folder")
+    if suffixes and path.suffix not in suffixes:
+        raise ValueError(f"{value!r} must end in {' or '.join(suffixes)}")
+    found = Path(base) / path
+    if not found.resolve().is_relative_to(Path(base).resolve()):
+        raise ValueError(f"{value!r} leads out of the configuration through a link")
+    return found
+
+
+def named_file(root: Path | Tree, value: object, suffixes: tuple[str, ...] = ()) -> Path:
+    """`inside` for a file that must be one of the configuration's own (CONFIG_PATHS)."""
+    found = inside(root.config if isinstance(root, Tree) else root, value, suffixes)
+    if side(str(value)) != "config":
+        raise ValueError(f"{value!r} is not one of the configuration's files")
+    return found
+
+
+def outside_links(config: Path) -> list[str]:
+    """Links in the configuration's folders that lead out of it: a check must not follow them.
+
+    Terraform's own `.terraform` folders are left out; no check reads them.
+    """
+    base = Path(config).resolve()
+
+    def leads_out(path: Path) -> bool:
+        return path.is_symlink() and not path.resolve().is_relative_to(base)
+
+    found: set[Path] = set()
+    for prefix in CONFIG_PATHS:
+        above = [config / parent for parent in (PurePosixPath(prefix), *PurePosixPath(prefix).parents)]
+        if out := {path for path in above if path != Path(config) and leads_out(path)}:
+            found |= out
+            continue
+        for folder, folders, files in os.walk(config / prefix):
+            folders[:] = [name for name in folders if name != ".terraform"]
+            found |= {path for name in (*folders, *files) if leads_out(path := Path(folder) / name)}
+    return sorted(str(path.relative_to(config)) for path in found)
+
+
+def yaml_problem(error: Exception) -> str:
+    """A YAML error without the text it quotes: only the line it is in."""
+    mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
+    return f"not valid YAML (line {mark.line + 1})" if mark else "not valid YAML"
+
+
 def own_configuration(core: Path = CORE) -> bool:
     """Whether a checkout holds an installation's configuration of its own.
 
