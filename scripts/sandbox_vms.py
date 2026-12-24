@@ -226,16 +226,20 @@ class SandboxService:
         """VMID to name of every VM on the node, including ones still being cloned."""
         return {int(vm["vmid"]): vm.get("name", "") for vm in self.api.get(f"/nodes/{self.node}/qemu") or []}
 
-    def _clone(self, source: int, full_name: str, expires: dt.datetime) -> int:
+    def _clone(self, source: int, full_name: str, expires: dt.datetime,
+               claim: Callable[[int], None] | None = None) -> int:
         """Clone to the lowest free VMID; take the next one if another session got there first.
 
         Taken means another VM is listed there, or Proxmox refused the VMID as
         locked or existing: a clone still running elsewhere may not be listed yet.
+        `claim` is told each VMID before it is asked for.
         """
         tried: set[int] = set()
         for attempt in range(3):
             vmid = ci.allocate_vmid(self.vmids, set(self._names()) | tried)
             tried.add(vmid)
+            if claim:
+                claim(vmid)
             self.log(f"creating {full_name} ({vmid}) from template {source}, expires {expires:%Y-%m-%d %H:%M}Z")
             try:
                 self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{source}/clone", {
