@@ -701,7 +701,7 @@ make sandbox-firewall SANDBOX_ARGS=test
   - be changed only when it differs, so that a second converge reports nothing.
 
   The sandbox's `agent` token needs no new right to put a NIC on it: it has `PVESDNUser` on the local network zone.
-- **Image.** The sandbox host downloads it and compares it with the pinned digest at every use. With the release's public key in the repository (`public_key` in the same file), it checks the project's signature too; the key is not there yet. Nothing is downloaded to the controller.
+- **Image.** The sandbox host downloads it and compares it with the pinned digest at every use. It **MUST** also check the project's signature of the unpacked image, with the release's public key in the repository ([vendor signing keys](../metadata/virtual-machines/images/keys/README.md)). Nothing is downloaded to the controller.
 - **The build** runs the firewall as a sandbox guest, which counts against the quotas and expires after two hours, so `sandbox gc` removes one that a killed run left. Its WAN stays unplugged until the new login is confirmed and the factory login refused. The guest is then copied into the template slot; an older template is removed only after that.
 - **Seeding.** A client guest on the LAN logs in once with the image's factory login, takes the configuration, and restores it through the web interface with a new random root password, API key and throwaway CA. The factory login **MUST NOT** be used anywhere but on that isolated bridge, and a firewall that still has it **MUST NOT** get a NIC on any other LAN.
 - **Credentials** of a build are throwaway. They are kept only in `.sandbox/opnsense/` of the checkout that built the template (ignored by Git), so `test` runs from that checkout.

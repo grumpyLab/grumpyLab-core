@@ -6,8 +6,8 @@
 # The digest is the one in the project's checksum file for the release
 # (checksums_url, read 2026-12-23). The sandbox host downloads the image and
 # compares its download with it at every use; nothing is downloaded to the
-# controller. The project also signs the unpacked image: with the release's public
-# key in public_key, the host checks that too. The key is not in the repository yet.
+# controller. It also checks the project's signature of the unpacked image with the
+# release's public key (keys/README.md). A new release needs its own key.
 version: "26.7"
 url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-nano-amd64.img.bz2
 checksums_url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-checksums-amd64.sha256

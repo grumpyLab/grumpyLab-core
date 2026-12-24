@@ -42,12 +42,13 @@ RUN_HOURS = 2
 REMOTE_CREDENTIALS = "opnsense.json"
 IMAGE_CACHE = "/var/cache/grumpylab"
 
-# Run as root on the sandbox host: URL, SHA-256, target volume file, cache file and,
-# to check the project's signature, its URL and the public key in base64. The cached
-# download is compared with the pinned digest at every use, and unpacked again.
+# Run as root on the sandbox host: URL, SHA-256, target volume file, cache file, the
+# signature's URL and the project's public key in base64. The cached download is
+# compared with the pinned digest at every use, unpacked again, and the unpacked
+# image with the project's signature.
 FETCH_IMAGE = r"""
 set -euo pipefail
-url=$1 sha=$2 target=$3 cache=$4 signature_url=${5-} key=${6-}
+url=$1 sha=$2 target=$3 cache=$4 signature_url=$5 key=$6
 mkdir -p "$(dirname "$target")" "$(dirname "$cache")"
 work=$(mktemp -d "$(dirname "$target")/.opnsense.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -58,12 +59,10 @@ if ! { [ -s "$cache" ] && echo "$sha  $cache" | sha256sum --check --status; }; t
     mv "$work/image.bz2" "$cache"
 fi
 bunzip2 --stdout "$cache" >"$work/image.raw"
-if [ -n "$key" ]; then
-    fetch "$signature_url" "$work/image.sig"
-    openssl base64 -d -in "$work/image.sig" -out "$work/image.sig.bin"
-    printf '%s' "$key" | base64 -d >"$work/key.pub"
-    openssl dgst -sha256 -verify "$work/key.pub" -signature "$work/image.sig.bin" "$work/image.raw"
-fi
+fetch "$signature_url" "$work/image.sig"
+openssl base64 -d -in "$work/image.sig" -out "$work/image.sig.bin"
+printf '%s' "$key" | base64 -d >"$work/key.pub"
+openssl dgst -sha256 -verify "$work/key.pub" -signature "$work/image.sig.bin" "$work/image.raw"
 mv "$work/image.raw" "$target"
 echo "image ready: $target"
 """
@@ -186,12 +185,9 @@ class Firewall:
             raise SandboxError("the firewall image needs the sandbox's storage `local`")
         sha = self.image["sha256"]
         name = f"opnsense-{sha[:16]}.raw"
-        arguments = [self.image["url"], sha, f"/var/lib/vz/import/{name}", f"{IMAGE_CACHE}/opnsense-{sha[:16]}.bz2"]
-        key = ROOT / self.image["public_key"]
-        if key.is_file():
-            arguments += [self.image["signature_url"], base64.b64encode(key.read_bytes()).decode()]
-        else:
-            self.log(f"warning: {self.image['public_key']} is not there, so the signature is not checked")
+        key = (ROOT / self.image["public_key"]).read_bytes()
+        arguments = [self.image["url"], sha, f"/var/lib/vz/import/{name}", f"{IMAGE_CACHE}/opnsense-{sha[:16]}.bz2",
+                     self.image["signature_url"], base64.b64encode(key).decode()]
         if self.driver.host(FETCH_IMAGE, arguments):
             raise SandboxError("the sandbox host could not fetch and verify the image")
         return f"{storage}:import/{name}"

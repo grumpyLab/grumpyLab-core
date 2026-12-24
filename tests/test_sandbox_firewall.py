@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import bz2
 import datetime as dt
 import json
@@ -13,7 +14,6 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest import mock
 from urllib import parse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,9 +145,20 @@ class FirewallTests(unittest.TestCase):
         source, cache, target = (self.root / n for n in ("source.bz2", "cache/image.bz2", "import/image.raw"))
         source.write_bytes(bz2.compress(b"disk"))
         sha = subprocess.run(["sha256sum", str(source)], capture_output=True, text=True, check=True).stdout.split()[0]
+        key, public, signature = (self.root / n for n in ("key.pem", "key.pub", "image.sig"))
+
+        def openssl(*args):
+            return subprocess.run(["openssl", *map(str, args)], capture_output=True, check=True).stdout
+
+        openssl("genpkey", "-algorithm", "RSA", "-out", key)
+        openssl("pkey", "-in", key, "-pubout", "-out", public)
+        (self.root / "disk").write_bytes(b"disk")
+        openssl("dgst", "-sha256", "-sign", key, "-out", self.root / "sig.bin", self.root / "disk")
+        signature.write_bytes(openssl("base64", "-in", self.root / "sig.bin"))
         curl = self.root / "bin/curl"
         curl.parent.mkdir()
-        curl.write_text(f'#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\ncp "{source}" "$2"\n')
+        curl.write_text('#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\n'
+                        f'case "$3" in *.sig) cp "{signature}" "$2";; *) cp "{source}" "$2";; esac\n')
         curl.chmod(0o755)
         bunzip2 = curl.parent / "bunzip2"  # the toolbox has none; the sandbox host does
         bunzip2.write_text(f'#!/bin/sh\nexec "{sys.executable}" -c "import bz2,sys;'
@@ -156,7 +167,8 @@ class FirewallTests(unittest.TestCase):
         env = {**os.environ, "PATH": f"{curl.parent}:{os.environ['PATH']}"}
 
         def run(digest):
-            return subprocess.run(["bash", "-s", "--", "https://x.example/i", digest, str(target), str(cache)],
+            return subprocess.run(["bash", "-s", "--", "https://x.example/i", digest, str(target), str(cache),
+                                   "https://x.example/i.sig", base64.b64encode(public.read_bytes()).decode()],
                                   input=fw.FETCH_IMAGE, text=True, capture_output=True, env=env, check=False)
 
         self.assertEqual(run(sha).returncode, 0)
@@ -165,6 +177,10 @@ class FirewallTests(unittest.TestCase):
         self.assertEqual(run(sha).returncode, 0)
         self.assertEqual(cache.read_bytes(), source.read_bytes())
         self.assertNotEqual(run("0" * 64).returncode, 0)
+        signature.write_bytes(openssl("base64", "-in", self.root / "disk"))  # not the project's signature
+        target.unlink()
+        self.assertNotEqual(run(sha).returncode, 0)
+        self.assertFalse(target.exists())
 
     def test_build_keeps_the_wan_unplugged_until_the_seed_is_done(self):
         firewall, api, driver = self.firewall()
@@ -228,16 +244,12 @@ class FirewallTests(unittest.TestCase):
         self.assertEqual([c[0] for c in driver.calls], ["host"])
         self.assertEqual(api.calls, [])
 
-    def test_the_signature_is_checked_when_the_key_is_there(self):
-        key = self.root / "key.pub"
-        key.write_text("public key")
+    def test_the_releases_public_key_goes_to_the_host(self):
         firewall, _, driver = self.firewall()
-        with mock.patch.object(fw, "ROOT", self.root):
-            firewall.image["public_key"] = "key.pub"
-            firewall.fetch_image()
-            firewall.image["public_key"] = "absent.pub"
-            firewall.fetch_image()
-        self.assertEqual([len(c[1]) for c in driver.calls], [6, 4])
+        self.assertIn(firewall.image["version"], firewall.image["public_key"])
+        firewall.fetch_image()
+        sent = base64.b64decode(driver.calls[0][1][5])
+        self.assertTrue(sent.startswith(b"-----BEGIN PUBLIC KEY-----"))
 
     def test_test_clones_checks_and_removes(self):
         firewall, api, driver = self.firewall(FakeApi([OLD]))
