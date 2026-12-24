@@ -762,8 +762,9 @@ operators-converge: ansible-keys-prepare
 # Time-limited agent-rw sudo (Tier 3, each run approved): over the operator's
 # own login on the Proxmox nodes and the jump host, so a lapsed grant never
 # blocks its own renewal, and through Ansible on VMs. HOURS counts only on the
-# command line, never from the environment. Run on the operator's machine; the
-# script hands the VMs to the toolbox, where this prepares Ansible's key.
+# command line, never from the environment. In the toolbox it asks for root's password
+# on a node; on the operator's machine it hands the VMs to the toolbox, where this
+# prepares Ansible's key.
 AGENT_SUDO_FLAGS = --hosts "$(AGENT_SUDO_HOSTS)" $(if $(AGENT_SUDO_OPERATOR),--operator "$(AGENT_SUDO_OPERATOR)") \
 	$(if $(AGENT_SUDO_VIA),--via "$(AGENT_SUDO_VIA)") $(if $(DRY_RUN),--dry-run)
 AGENT_SUDO_PREREQUISITES = $(if $(filter 1,$(GRUMPYLAB_TOOLBOX)),ansible-keys-prepare)

@@ -391,8 +391,31 @@ class WrapperTests(unittest.TestCase):
                 status, _, calls = self.main("grant", "--hosts", "node01", f"--hours={hours}")
                 self.assertEqual((status, calls), (2, []))
 
+    def test_a_node_gets_its_grant_from_the_toolbox_as_root(self):
+        """ssh itself asks for root's password at the terminal; the address works before there is DNS."""
+        for tty in (True, False):
+            with self.subTest(tty=tty):
+                status, output, calls = self.main("grant", "--hosts", "node01 app01", "--hours", "8", tty=tty, toolbox=True)
+                self.assertEqual(status, 0, output)
+                argv = calls[0][0]
+                self.assertEqual(argv[-2], "root@node01.example.test")
+                for option in ("HostName=192.0.2.11", "HostKeyAlias=node01.example.test", "StrictHostKeyChecking=yes"):
+                    self.assertIn(option, argv)
+                self.assertEqual("BatchMode=yes" in argv, not tty)
+                self.assertEqual(calls[1][0][0], "ansible-playbook")
+
+    def test_a_jump_host_that_is_a_vm_goes_through_ansible_in_the_toolbox_only(self):
+        inventory = self.tmp / "hosts.yml"
+        inventory.write_text(STAND_IN["hosts.yml"].replace("        app01:\n", "        app01:\n        gatea:\n"))
+        status, output, calls = self.main("grant", "--hosts", "gatea", "--hours", "8", toolbox=True)
+        self.assertEqual(status, 0, output)
+        self.assertEqual((len(calls), calls[0][0][0]), (1, "ansible-playbook"))
+        status, output, calls = self.main("grant", "--hosts", "gatea", "--hours", "8")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(calls[0][0][-2], "gatea.example.test")
+
     def test_refuses_operator_hosts_in_the_toolbox_and_agent_logins(self):
-        for hosts, args, toolbox in (("gatea", [], True), ("node01 dir01", [], True),
+        for hosts, args, toolbox in (("gatea", [], True), ("gatea node01", [], True), ("node01", ["--via", "gatea"], True),
                                      ("gatea", ["--operator", "agent-rw"], False),
                                      ("gatea", ["--operator", "a b"], False)):
             with self.subTest(hosts=hosts, args=args, toolbox=toolbox):
