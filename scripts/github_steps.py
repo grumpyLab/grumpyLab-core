@@ -43,12 +43,23 @@ IDENTITIES = "metadata/config/private/commit-identity.yaml"
 BRANCH = re.compile(r"(?:host-key|pins)/[a-z0-9][a-z0-9-]*")
 
 
+def git_command(words: tuple[str, ...]) -> str:
+    """The command in Git's words, after the options that stand before it."""
+    rest = iter(words)
+    for word in rest:
+        if word == "-c":
+            next(rest, None)  # its setting
+        elif not word.startswith("-"):
+            return word
+    return ""
+
+
 def git(folder: Path, *words: str, **options) -> str:
     """Git in a checkout that another user may own (the toolbox runs as root). Never with a token."""
     result = subprocess.run(["git", "-c", f"safe.directory={folder}", "-C", str(folder), *words],
                             capture_output=True, text=True, **options)
     if result.returncode != 0:
-        raise CoordinatorError(f"git {words[0]} in {folder}: {result.stderr.strip()[:300]}")
+        raise CoordinatorError(f"git {git_command(words)} in {folder}: {result.stderr.strip()[:300]}")
     return result.stdout.rstrip("\n")
 
 
@@ -85,8 +96,8 @@ def fetch(name: str, folder: Path) -> str:
 
 
 def changed_files(folder: Path) -> list[str]:
-    """Every changed file, and new ones among the pins, which Git doesn't know yet."""
-    changed = git(folder, "diff", "--name-only", "HEAD").splitlines()
+    """Every changed file, and new ones among the pins, which Git doesn't know yet. A renamed one counts under both names."""
+    changed = git(folder, "diff", "--name-only", "--no-renames", "HEAD").splitlines()
     new = git(folder, "ls-files", "--others", "--exclude-standard", "--", CA_FOLDER, KNOWN_HOSTS).splitlines()
     return sorted({*changed, *new})
 
@@ -203,7 +214,7 @@ def changed_pins(config: Path) -> list[str]:
         if linked(config, name):
             raise CoordinatorError(f"{name} is a link, or lies behind one; a pin is a plain file of the configuration")
         if not (config / name).is_file():
-            raise CoordinatorError(f"{name} is deleted in the checkout. This command only adds and changes pins: "
+            raise CoordinatorError(f"{name} is deleted or renamed in the checkout. This command only adds and changes pins: "
                                    f"bring the file back with git checkout HEAD -- {name}, or take it out in a pull request of your own")
     return names
 

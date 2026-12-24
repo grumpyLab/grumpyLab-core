@@ -241,7 +241,7 @@ class StepTests(unittest.TestCase):
             git("checkout", "-q", "HEAD", "--", ".", cwd=self.config)
 
         pin.unlink()
-        refused("is deleted in the checkout")
+        refused("is deleted or renamed in the checkout")
         for target in (elsewhere, self.config / steps.IDENTITIES):
             pin.unlink()
             pin.symlink_to(target)
@@ -256,6 +256,29 @@ class StepTests(unittest.TestCase):
         code, out, err = self.run_step("pins")
         self.assertEqual((code, self.branches()), (1, ["main"]), out + err)
         self.assertNotIn("not a pin at all", out + err)
+
+    def test_pins_names_the_old_file_of_a_renamed_pin(self):
+        new = f"{steps.CA_FOLDER}/node02.pem"
+        git("mv", CA, new, cwd=self.config)
+        code, out, err = self.run_step("pins")
+        self.assertEqual((code, self.branches(), self.gh_calls(), self.github.requests), (1, ["main"], [], []), out + err)
+        self.assertIn(f"{CA} is deleted or renamed in the checkout", err)
+        # What the message says to do is enough: the new file is then proposed, and the old one stays.
+        self.assertIn(f"git checkout HEAD -- {CA}", err)
+        git("checkout", "HEAD", "--", CA, cwd=self.config)
+        code, out, err = self.run_step("pins")
+        self.assertEqual(code, 0, out + err)
+        [branch] = [name for name in self.branches() if name != "main"]
+        changed = git("diff", "--name-status", "--no-renames", "main", branch, cwd=self.origin("example-config"))
+        self.assertEqual(changed, f"A\t{new}")
+
+    def test_an_error_of_git_names_the_command_that_failed(self):
+        for words, command in ((("rev-parse", "--verify", "nothing"), "rev-parse"),
+                               (("-c", f"core.hooksPath={os.devnull}", "merge", "--ff-only", "nothing"), "merge"),
+                               (("--no-pager", "diff", "nothing", "--"), "diff")):
+            with self.assertRaises(cg.CoordinatorError) as caught:
+                steps.git(self.config, *words)
+            self.assertTrue(str(caught.exception).startswith(f"git {command} in {self.config}: "), caught.exception)
 
     def test_a_link_on_githubs_main_is_never_written_through(self):
         elsewhere = self.folder / "elsewhere"
