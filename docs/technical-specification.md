@@ -96,22 +96,24 @@ See the [data specification](./data-specification.md#network-segment-model) for 
 
 ### DNS
 
-DNS remains a **repo-owned**, Git-reviewed workflow rooted in `services/dns/`.
+DNS is a **repo-owned**, Git-reviewed workflow: each zone is an octoDNS YAML file in the configuration's `services/dns/zones/`.
 
-Current implementation choices:
+- **The public zone** is served by **Cloudflare**. octoDNS reaches it with `CLOUDFLARE_TOKEN`, a scoped token (Zone Read, DNS Read and DNS Edit on the zone).
+- **The private zone** is served by the [private DNS servers](#private-dns-servers) and changed through RFC2136 updates. An installation that still moves from an existing DNS server **MAY** write the zone to local YAML instead: until its cut-over, that server is the reference.
+- **Cloudflare options** of a record, such as `proxied`, **MUST** be under `octodns: cloudflare:`. octoDNS silently ignores them under any other key (`tests/test_dns_provider_options.py`).
+- **Commands:** the `make` targets, or `./scripts/octodns` with `validate`, `plan`, `apply` or `force`, the only script that is called directly. In the toolbox they **MUST** use the image's Python, and on the host the repository's `.venv` (`make dns-install`).
 
-- public DNS authority through **Cloudflare**
-- private DNS on BIND, changed through RFC2136 updates ([private DNS servers](#private-dns-servers))
-- operator execution through the managed repo `.venv` on the host, or the bootstrap toolbox, which **MUST** use its image's Python and not the host's `.venv`
-- entrypoints through supported `make` targets or `./scripts/octodns`
+  | Target | What it does |
+  |---|---|
+  | `config-validate`, `dns-validate` | Check the configuration and the zone files; `dns-validate` runs both |
+  | `dns-plan` | Shows what would change at the providers |
+  | `dns-apply` | Applies it (Tier 3) |
+  | `dns-force` | Applies it also when octoDNS stops because the plan changes or deletes unusually many records (Tier 3). The plan **MUST** be read first |
+  | `dns-migrate` | Writes the public zone's records, as the provider serves them, into the zone files. Changes nothing at the provider |
 
-DNS changes are expected to follow this pattern:
+- **Order:** a change **MUST** be merged first, then planned and applied from `main`. The plan **MUST** show that change and nothing else. It **MUST** be applied only from an approved operator environment. An undo goes the same way, never by editing the provider by hand.
 
-1. update the zone definition under `services/dns/`
-2. validate configuration
-3. review the planned diff
-4. apply only from an approved operator environment
-5. verify public and private resolution behavior
+The operator's steps are in the runbook [Change a DNS zone](./runbooks/change-a-dns-zone.md).
 
 ### Certificates
 
@@ -258,6 +260,8 @@ Ansible configures a host in layers. They are not the platform layers L0-L9 of t
 3. A limit of a playbook **MUST** also bind the layers it imports.
 4. A role **MUST NOT** depend on a higher layer.
 
+A playbook **MUST** name every repository path through `lookup('grumpylab_path', 'metadata/...')`, because the configuration may be in another checkout ([configuration tree](./data-specification.md#configuration-tree)). A role **MUST** get its repository paths passed in, and **MUST NOT** look them up itself. The one exception is `cloud_init_base`, whose default reads Ansible's login from the configuration's `defaults/hosts.yaml`. `tests/test_ansible_config_lookup.py` checks the playbooks, and that neither they nor the roles hold a fixed path; a role's own lookup is unchecked.
+
 A difference between hosts **MUST** be a setting or a condition, never a copied role list (the tests find a base role outside the base playbook; other copies are unchecked). Checks that can refuse a host come before the first role that changes it (unchecked: the order in each playbook).
 
 #### Base configuration
@@ -318,7 +322,7 @@ The VMs that Claude Code sessions run on (in the [example lab](./example-lab.yam
 
 #### Private DNS servers
 
-The private authoritative DNS runs on the foundation VMs (in the example lab, `infra01` primary on `node02` and `infra02` secondary on `node03`). They are listed in the configuration's `hosts/infra/infra-vms.yaml` and configured from its `metadata/config/private/dns-server.yaml` by the [`bind9_server`](../orchestration/ansible/roles/bind9_server/README.md) role. The DNS change workflow itself is in [`services/dns/README.md`](../services/dns/README.md). The operator's steps are in the runbook [Converge the private DNS server](./runbooks/converge-dns-server.md).
+The private authoritative DNS runs on the foundation VMs (in the example lab, `infra01` primary on `node02` and `infra02` secondary on `node03`). They are listed in the configuration's `hosts/infra/infra-vms.yaml` and configured from its `metadata/config/private/dns-server.yaml` by the [`bind9_server`](../orchestration/ansible/roles/bind9_server/README.md) role. The DNS change workflow itself is [above](#dns). The operator's steps are in the runbook [Converge the private DNS server](./runbooks/converge-dns-server.md).
 
 - **Roles:** each VM may host several roles, and the `roles` list in `infra-vms.yaml` decides its part. A `dns-primary` VM is primary for each zone in `dns-server.yaml` (in the example lab, `lab.example.net`). A `dns-secondary` VM transfers every zone from the primaries. The `ldap` role has its own playbook ([LDAP servers](#ldap-servers)).
 - **Service names** come from the roles. The DNS VMs, primaries first, are `ns1`, `ns2`, … as A records, because NS records may not point at a CNAME. Such an A record is the VM's first service address when it has one (`service_addresses` in `infra-vms.yaml`, IPv4 in the VM's segment, used by no other VM), else the VM's own address. The DNS converge adds the service addresses to the VM's interface with the [`service_addresses`](../orchestration/ansible/roles/service_addresses/README.md) role, and stops if another host still answers on one, for example the old server before a cut-over. The `ldap` VMs are `ldap<NN>`, numbered from `01`, as CNAMEs. `python3 scripts/dns_server_config.py --names` prints them. They enter the zone at the cut-over, not before.
@@ -327,8 +331,12 @@ The private authoritative DNS runs on the foundation VMs (in the example lab, `i
 - **Who owns the zone file:** the first converge **seeds** it from its octoDNS YAML. From then on named owns the file, and records **MUST** change only through octoDNS RFC2136 updates signed with the primary's [update key](access-specification.md#the-dns-update-key), never by editing the file or re-running the seed. A seed's serial is the higher of today's first (`YYYYMMDD01`) and one above the highest serial a secondary still serves for the zone, so a rebuilt primary, also one rebuilt twice in a day, is always transferred. A secondary that doesn't answer is reported and left out. The primary has one update key, so a rotation takes effect at once.
 - **Transfers and NOTIFY:** on a primary, transfers are allowed to localhost, to the TSIG key, and to the secondaries' addresses, which are also sent NOTIFY. A secondary accepts NOTIFY only from the primaries, answers their queries so a primary can read its serial before a seed, and takes no updates. Recursion is off unless the profile turns it on.
   - **Outside secondaries:** a DNS server that isn't in `infra-vms.yaml`, such as hardware being replaced that still serves a name-server address, is listed in `dns-server.yaml` under `outside_secondaries` (name, address, reason). Every DNS VM, primary or secondary, answers its queries, allows it to transfer, sends it NOTIFY and lets it through the firewall, and a seed's serial is also above its serial. A primary with a service address notifies it from that address, which is the one it knows as its primary; without that, it would ignore the NOTIFY. The entry is temporary: it goes when a server the configuration manages takes over. An address there **MUST NOT** also be a VM's address or service address.
-- **DNSSEC** is off unless a profile sets `dnssec_policy` to one of BIND's built-in policies: `default` signs, and `insecure` takes a signed zone back to unsigned in steps. A zone **MUST** go through `insecure` before `none`, so that validators never see its signatures vanish at once. The primary signs inline: its zone file and RFC2136 updates stay unsigned, and secondaries transfer and serve the signed zone. Signing needs exactly one `dns-primary`, because each primary would make keys of its own. The keys stay on the primary ([key handling](../orchestration/ansible/roles/bind9_server/README.md#dnssec-keys)). The converge refuses `none` while the key directory still holds keys: the zone goes through `insecure` first.
+- **DNSSEC** is off unless a profile sets `dnssec_policy` to one of BIND's built-in policies: `default` signs, and `insecure` takes a signed zone back to unsigned in steps. A zone **MUST** go through `insecure` before `none`, so that validators never see its signatures vanish at once. `none` **MUST** be set only once the zone is served unsigned and every DS record and trust anchor for it is gone, and the keys have been moved out of the key directory. The primary signs inline: its zone file and RFC2136 updates stay unsigned, and secondaries transfer and serve the signed zone. Signing needs exactly one `dns-primary`, because each primary would make keys of its own. The keys stay on the primary ([key handling](../orchestration/ansible/roles/bind9_server/README.md#dnssec-keys)). The converge refuses `none` while the key directory still holds keys: the zone goes through `insecure` first.
   - **Publishing trust:** validators trust a zone only through a DS record in its parent or a trust anchor of their own; that choice belongs to the configuration. A DS record or trust anchor **MUST** be published only after the validation has passed on every host in `dns_servers`, primary and secondaries, with the policy in place. After a primary is rebuilt (new keys), the DS record or trust anchor **MUST** be replaced before any resolver validates against it: until then, resolvers answer SERVFAIL for the whole zone. Until the keys are backed up and restored ([grumpyLab-core#205](https://github.com/grumpyLab/grumpyLab-core/issues/205)), a DS record or trust anchor **MUST NOT** be published at all.
+- **Resolver settings,** with recursion on. The reasons and measurements are in the [role's README](../orchestration/ansible/roles/bind9_server/README.md#recursion-without-ipv6).
+  - named asks other servers over IPv4 only. `bind9_server_query_ipv6` **MUST** be true only on a host with working IPv6 to the internet, together with `ufw_ipv6`: otherwise some first lookups fail while the cache is cold.
+  - The cache is limited to `bind9_server_max_cache_size` (`512m`), which **SHOULD NOT** be 100 MB or lower.
+- **Own addresses between the servers:** transfers and NOTIFY between the DNS VMs use the VMs' own addresses, never a service address, so their access lists and firewall rules name those.
 - **The firewall** (`ufw`) allows SSH, and port 53 (TCP and UDP) only from the profile's `query_sources` and the other servers' addresses. Port-53 rules for sources or peers that were removed are deleted on the next converge.
 - **The converge** refuses to run in production while a DNS VM's address, the SOA RNAME, or the recursion or forwarders setting is empty (`forwarders: []` is a set value: no forwarders). On the first build, the primary is converged and validated before the secondary, which waits for its first zone transfer. `DNS_LIMIT=<name>` limits a run to one VM; `--limit` doesn't work, because it applies before the playbooks add the VMs. Tags narrow a run: `baseline`, `firewall`, `dns`. The primary makes its update key itself, and a run stops when the key it has isn't the one the settings name.
 - **Check mode on a fresh VM** previews the baseline only. The firewall and BIND roles end after their package step and print `NOT PREVIEWED` with what is missing, and the run must still end with `failed=0`. A sandbox guest shows the rest.
@@ -791,7 +799,7 @@ Operator environment bias:
 - Toolbox-local `.env` files are not supported for bootstrap workflows.
 - The toolbox container is created without `.env`: the compose file passes no `env_file`, and neither it nor `.devcontainer/devcontainer.json` reads a `.env` name, so no value from `.env` is stored in the container's configuration. Inside the toolbox, a Make recipe reads from the root `.env` only the settings and secrets its target declares ([`scripts/operator_env.py`](../scripts/operator_env.py)); outside it, macOS's make 3.81 gives every recipe the whole file ([not covered](#runtime-retrieval)).
 
-Use [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#macos-prerequisites-and-preflight) for the canonical preflight commands (macOS today; other workstations are a backlog item) and [`../services/containers/bootstrap/podman-compose/README.md`](../services/containers/bootstrap/podman-compose/README.md#troubleshooting-macos-podman-compose) for troubleshooting and remediation.
+Preparing a machine, creating the toolbox and fixing it are in the runbook [Set up the toolbox](./runbooks/set-up-the-toolbox.md).
 
 ---
 

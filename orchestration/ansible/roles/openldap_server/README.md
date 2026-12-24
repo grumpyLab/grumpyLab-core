@@ -2,11 +2,11 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-23
 
 > See [`docs/runbooks/converge-identity-server.md`](../../../../docs/runbooks/converge-identity-server.md) for the operator flow.
 
-Converge one server of a pair that replicates both ways (TODO Phase 13), on a Debian-family host that may also run BIND. It never touches `named`.
+Converge one server of a pair that replicates both ways, on a Debian-family host that may also run BIND. It never touches `named`.
 
 **The certificate comes from outside the role.** In production, `cert_get_put` writes the certificate with its chain and the key to `/etc/ldap/tls/`, and restarts slapd. Until it has run once, the role fills the gap with a self-signed pair: slapd runs, but no client or peer trusts it. Later runs leave the files alone and only check that they fit each other.
 

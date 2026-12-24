@@ -313,11 +313,11 @@ Time-bound elevated access, such as passwordless sudo for `agent-rw` or the temp
 
 - the grant names the hosts and a duration of at most 72 hours, with one exception, [the sandbox host](#standing-sudo);
 - the expiry **MUST** be persistent: it is enforced on the host and survives a reboot (the `agent_access` role's expiry timer), and the expiry time is recorded in the work backlog;
-- renewal **SHOULD NOT** depend on a grant that may have lapsed; `make agent-access-sudo-grant` renews `agent-rw` sudo over the operator's own login on the Proxmox nodes and the jump host, and through Ansible, with Ansible's login, on VMs ([Granting sudo](../orchestration/ansible/roles/agent_access/README.md#granting-sudo)). The agent VMs never get it;
+- renewal **SHOULD NOT** depend on a grant that may have lapsed; `make agent-access-sudo-grant` renews `agent-rw` sudo over the operator's own login on the Proxmox nodes and the jump host, and through Ansible, with Ansible's login, on VMs ([Granting sudo](./runbooks/grant-agent-sudo.md)). The agent VMs never get it;
 - the grant **MAY** reach the Proxmox nodes through a jump host, with one login and one sudo there (`AGENT_SUDO_VIA`), over the jump host root's own SSH to the nodes. That path exists anyway, so it adds no trust. Host keys **MUST** be checked strictly against the keys pinned in the configuration, passed for that run only, never against the jump host's own known hosts, and the direct path stays as the fallback;
 - a grant on a VM that holds the LDAP directory reaches the whole directory: root there can read and change every person's account in it, not only that host. The command says so before it runs, and the operator decides at each grant.
 
-How to grant, renew and revoke it is in the [`agent_access` README](../orchestration/ansible/roles/agent_access/README.md#granting-sudo).
+How to grant, renew and revoke it is in the runbook [Grant agents sudo for a limited time](./runbooks/grant-agent-sudo.md).
 
 ### Agent access requirements
 
@@ -327,6 +327,9 @@ How to grant, renew and revoke it is in the [`agent_access` README](../orchestra
 - `agent-ro` may read system logs, through the groups `systemd-journal` and `adm` where a host has them. These are its only groups. Logs can hold names, addresses, and whatever a program writes by mistake, so a program that logs a secret is a defect to fix at the source
 - the agents' public keys are kept in the configuration's `agent-access.yaml`, each with the date it is to be replaced, and hosts accept exactly those. The date is tracked there, not enforced on each host; `make config-check` warns from 14 days before
 - <a id="agent-jump-hosts"></a>there are two agent jump hosts (`bastion01` and `bastion02`), and agents use whichever is up. No other host is a jump host, and agents get no direct SSH path around them, except for [copies to the agent VMs](#copies-to-the-agent-vms). The tooling takes several jump hosts in the order to try them (`agent_access_jump_hosts` in `agent-access.yaml`), and every hop uses the first one whose SSH port answers (`scripts/agent-jump`). A jump host is used only once its host key is pinned and its name and address are in `agent-access.yaml`
+  - All jump hosts **MUST** be names in one domain. With an entry from another domain, or an IP address in the list, every connection behind a jump host is refused, also those that another entry could have carried. `make config-validate` refuses such a list
+  - A new jump host also needs its address in `agent_access_key_sources`, and its name on the `Match !host` line of the configuration's `metadata/config/private/ssh/agent_ssh_config`; the checks fail while that line and the setting differ
+  - For recovery while DNS is down, `agent_access_jump_addresses` gives a jump host's address, which **MUST** be one of `agent_access_key_sources`. When the name doesn't resolve, the hop goes there, and ssh checks the host key pinned under the name
 - agent and agent-access SSH connections **MUST** check host keys strictly against the configuration's `metadata/config/private/ssh/known_hosts`; a changed host key **MUST** be verified out of band before that file is updated. A host key is verified by the path that built the host:
   - hosts built by automation (for example template build VMs and sandbox guests) are pinned by their tooling, which reads the key from the guest; no manual check is needed;
   - for other Proxmox VMs, `scripts/pve-host-key` (`make pve-host-key`) is the check: it reads the key through the QEMU guest agent over the TLS-pinned API, refuses to overwrite a different pinned key without `--replace`, and pins only the IP addresses the guest itself reports;
@@ -504,7 +507,7 @@ The access each failure leaves. An installation records its own state, and what 
 | **A VM's SSH or network is down** | From its node: the guest agent, then its disk on another VM ([runbook](./runbooks/vm-without-ssh.md)), then a rebuild | Everything over SSH. |
 | **A node can't be reached either** | `root` at its own console, with its password | Its VMs. |
 | **Every jump host is down** | Ansible from the operator's workstation, with Ansible's login | All agent SSH: there is no path around the jump hosts. |
-| **`agent-rw`'s sudo has ended** | Its login. The operator [grants it again](../orchestration/ansible/roles/agent_access/README.md#granting-sudo), on VMs through Ansible. | Root work by agents until then. |
+| **`agent-rw`'s sudo has ended** | Its login. The operator [grants it again](./runbooks/grant-agent-sudo.md), on VMs through Ansible. | Root work by agents until then. |
 | **Secrets Manager is unavailable** | The workstation works from `.env`. | Fetching, storing and rotating secrets. Container deployments stop, unless each value is set in the environment. |
 | **The operator's workstation is lost** | The secrets in Bitwarden. A new workstation starts from the [bootstrap path](./bootstrap-order.md#path-1-build-from-scratch). | Production changes that run only from that workstation, and whatever has no copy elsewhere. |
 | **`.env` may be exposed** | — | Revoke the Bitwarden token at once, then replace every value in it. |
