@@ -140,10 +140,13 @@ AGENT_HOST_MAIN_ARGS = $(if $(AGENT_HOST_MAIN),-e "agent_host_main=$(AGENT_HOST_
 	$(if $(AGENT_HOST_CONFIG_MAIN),-e "agent_host_config_main=$(AGENT_HOST_CONFIG_MAIN)")
 # Every Make target that logs in to a host with Ansible's key runs through this and accepts
 # only the keys pinned in AGENT_KNOWN_HOSTS.
-# It shares SSH connections with no other run (vars/own-connections.yml).
-PINNED_PLAYBOOK = ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) \
+# It shares SSH connections with no other run (vars/own-connections.yml). The options hang on
+# an equals sign, because `ansible` would take their -o for its own.
+# ssh says the same for a missing file as for a host that isn't in it, so say which it is.
+PINNED_KEYS_THERE = { [[ -s "$(abspath $(AGENT_KNOWN_HOSTS))" ]] || { echo "No pinned SSH host keys: $(abspath $(AGENT_KNOWN_HOSTS)) is missing or empty. Is this the right configuration?" >&2; exit 1; }; }
+PINNED_PLAYBOOK = $(PINNED_KEYS_THERE) && ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PRIVATE_KEY_ARG) \
 	-e @$(ANSIBLE_PLAYBOOK_DIR)/vars/own-connections.yml \
-	--ssh-common-args "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$(abspath $(AGENT_KNOWN_HOSTS)) -o GlobalKnownHostsFile=/dev/null"
+	--ssh-common-args="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$(abspath $(AGENT_KNOWN_HOSTS)) -o GlobalKnownHostsFile=/dev/null"
 # The same for a single module, without a playbook.
 PINNED_ANSIBLE = $(subst ansible-playbook -i,ansible -i,$(PINNED_PLAYBOOK))
 PODMAN_SERVICE ?= whoami
@@ -519,11 +522,13 @@ ansible-check: ansible-keys-prepare
 # As the agent's read-write account through the jump host (tasks/proxmox-agent-rw-connection.yml):
 # each run needs an elevated-access grant on the nodes it converges.
 proxmox-converge:
+	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-proxmox-node.yml \
 		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 ansible-validate-proxmox:
+	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/validate-proxmox.yml \
 		$(PROXMOX_LIMIT_ARGS)
@@ -714,6 +719,7 @@ agent-access-unseed:
 		--jump-address "$(AGENT_ACCESS_JUMP_ADDRESS)" $(foreach h,$(AGENT_ACCESS_SEED_HOSTS),--host $(h))
 
 agent-access-bootstrap:
+	@$(PINNED_KEYS_THERE)
 	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-agent-access.yml \
 		--limit "$(AGENT_ACCESS_LIMIT)" -e agent_access_connect_user=$(AGENT_ACCESS_CONNECT_USER) \
@@ -823,6 +829,7 @@ pve-read: venv
 
 proxmox-access-bootstrap:
 	@[[ -n "$(PROXMOX_ACCESS_LIMIT)" ]] || { echo "Usage: make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-proxmox-access.yml \
 		--limit "$(PROXMOX_ACCESS_LIMIT)" $(ANSIBLE_CHECK_ARGS)
@@ -874,6 +881,7 @@ sandbox-host-patch-test: venv
 	$(PYTHON) scripts/sandbox-patch-trial $(PATCH_TEST_ARGS)
 
 sandbox-host-converge:
+	@$(PINNED_KEYS_THERE)
 	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-sandbox-host.yml \
 		$(if $(SANDBOX_CONNECT_USER),-e sandbox_connect_user=$(SANDBOX_CONNECT_USER)) \

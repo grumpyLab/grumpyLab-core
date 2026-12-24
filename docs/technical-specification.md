@@ -267,7 +267,15 @@ A difference between hosts **MUST** be a setting or a condition, never a copied 
 <a id="ssh-host-keys-in-ansible-runs"></a>
 #### SSH host keys in Ansible runs
 
-- `ansible.cfg` checks host keys and refuses a host without a pinned one; it never asks. A run that logs in to a real host **MUST** use the configuration's pinned file: through the Makefile's `PINNED_PLAYBOOK` or `PINNED_ANSIBLE`, or in the connection that its playbook or script sets. A run that names no file finds only the login's own `known_hosts`, so it refuses rather than trusts. The check **MUST NOT** be turned off.
+- `ansible.cfg` checks host keys and refuses a host without a pinned one; it never asks. A run that logs in to a real host **MUST** use the configuration's pinned file: through the Makefile's `PINNED_PLAYBOOK` or `PINNED_ANSIBLE`, or in the connection that its playbook or script sets. A run that names no file finds only the login's own `known_hosts`, so it refuses rather than trusts. The check **MUST NOT** be turned off. One way to do it is left, for a run without `make`: `ANSIBLE_HOST_KEY_CHECKING=False` in the environment, which wins over `ansible.cfg`. It **MUST NOT** be set.
+- **When ssh refuses a host,** its words say which case it is. Every key is confirmed out of band before it is pinned ([how](./access-specification.md#agent-access-requirements)):
+
+  | ssh says | It means | Next |
+  |---|---|---|
+  | "No … host key is known for … and you have requested strict checking" | The host isn't pinned | A VM: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`. A Proxmox node or an appliance: compare the fingerprint at its console, then add the line in a pull request |
+  | "REMOTE HOST IDENTIFICATION HAS CHANGED" | The host shows another key than the pinned one: it was rebuilt, or something else answers | A rebuilt VM: `make host-key-repin REPIN_HOST=<fqdn>`. A reinstalled node: its console. If nobody rebuilt it, stop and find out why |
+
+  ssh's own advice for a changed key, `ssh-keygen -R`, **MUST NOT** be followed before the new key is confirmed: it removes the pin that has just warned. When the pinned file itself is missing, ssh says the same as for a host that isn't pinned; the `make` targets then stop first and name the file.
 - Such a run **MUST NOT** share an SSH connection with another run. A host's key is checked only when a connection is opened, and Ansible keeps one open for a minute for every run of the same login. So the run keeps its connections in a private folder of its own ([`vars/own-connections.yml`](../orchestration/ansible/playbooks/vars/own-connections.yml)), or uses `-o ControlPath=none`, which opens one for every task. `tests/test_makefile_host_keys.py` looks for both rules.
 
 #### Base configuration

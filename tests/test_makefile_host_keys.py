@@ -14,6 +14,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -53,6 +54,44 @@ class HostKeyTests(unittest.TestCase):
         [line] = [line for line in shown.splitlines() if "journalctl" in line]
         for part in ("ANSIBLE_HOST_KEY_CHECKING=True ansible -i ", "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/", OWN):
             self.assertIn(part, line)
+
+    @unittest.skipUnless(importlib.util.find_spec("ansible"), "needs ansible-core")
+    def test_ansible_accepts_both_pinned_command_lines(self):
+        """Read by Ansible's own parsers, which run nothing: `ansible` has an option -o of its own."""
+        from ansible.cli.adhoc import AdHocCLI
+        from ansible.cli.playbook import PlaybookCLI
+        configuration.live_copy(self)
+        for target, program, cli in (("podman-logs", "ansible", AdHocCLI), ("ansible-ping-private", "ansible", AdHocCLI),
+                                     ("podman-validate", "ansible-playbook", PlaybookCLI)):
+            with self.subTest(target=target):
+                shown = subprocess.run(["make", "-n", target], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+                [line] = [line for line in shown.replace("\\\n", " ").splitlines() if " --ssh-common-args" in line]
+                words = shlex.split(line.split("ANSIBLE_HOST_KEY_CHECKING=True ", 1)[1])
+                self.assertEqual(words[0], program)
+                parser = cli(words)
+                parser.init_parser()
+                options = parser.parser.parse_args(words[1:])
+                self.assertRegex(options.ssh_common_args, r"^-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/\S+/known_hosts "
+                                                          r"-o GlobalKnownHostsFile=/dev/null$")
+
+    def test_a_missing_file_of_pinned_keys_is_named_before_anything_runs(self):
+        configuration.live_copy(self)  # and any Ansible program that is started fails
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty"
+            empty.touch()
+            for path in (empty, Path(tmp) / "missing"):
+                for target in ("proxmox-converge", "ansible-validate-proxmox", "agent-access-bootstrap", "sandbox-host-converge"):
+                    with self.subTest(target=target, path=path.name):
+                        done = subprocess.run(["make", target, f"AGENT_KNOWN_HOSTS={path}"], cwd=ROOT, capture_output=True, text=True)
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn(f"No pinned SSH host keys: {path} is missing or empty", done.stderr)
+                        self.assertNotIn("no fake for", done.stderr)
+        text = (ROOT / "Makefile").read_text()
+        self.assertIn("PINNED_PLAYBOOK = $(PINNED_KEYS_THERE) && ", text)
+        # Each target whose playbook names the pinned file itself checks for it on a line of its own.
+        own = [name for how, name in self.runs() if how != "$(PINNED_PLAYBOOK)" and not
+               re.search(r"^\s*connection:\s*local\b", (PLAYBOOKS / name).read_text(), re.M)]
+        self.assertEqual(text.count("\t@$(PINNED_KEYS_THERE)\n"), len(own), own)
 
     def runs(self):
         text = (ROOT / "Makefile").read_text()
