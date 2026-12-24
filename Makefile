@@ -362,6 +362,7 @@ help:
 	@echo "  make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem | agent-github-key-remove AGENT_VM=NAME   (operator)"
 	@echo "  make agent-secrets-token AGENT_VM=NAME   (operator; asks for the Bitwarden token)"
 	@echo "  make coordinator-github-check | coordinator-github-token   (the coordinator's GitHub App: its key works; a new token)"
+	@echo "  make command-token-check REPOSITORY=NAME   (a command's own GitHub token once, read-only: made, used, revoked)"
 	@echo "  make agent-access-seed     (temporary root key on hypervisors via the jump host)"
 	@echo "  make agent-access-bootstrap [AGENT_ACCESS_LIMIT=node01] [AGENT_ACCESS_CONNECT_USER=agent-rw]"
 	@echo "  make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the agent accounts, on running VMs)"
@@ -708,6 +709,13 @@ coordinator-github-token:
 
 coordinator-github-check:
 	python3 scripts/coordinator_github.py check
+
+# The whole way of a command's own token once, reading only: made for one repository,
+# used by gh, revoked (docs/access-specification.md#github-from-the-toolbox).
+.PHONY: command-token-check
+command-token-check:
+	@[[ -n "$(REPOSITORY)" ]] || { echo "Usage: make command-token-check REPOSITORY=NAME" >&2; exit 1; }
+	@python3 scripts/command_token.py check "$(REPOSITORY)"
 
 agent-access-seed:
 	bash scripts/seed-agent-root-key.sh --key "$(AGENT_RW_SSH_PRIVATE_KEY_FILE)" --jump "$(AGENT_ACCESS_JUMP)" \

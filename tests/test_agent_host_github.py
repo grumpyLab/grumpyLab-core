@@ -59,6 +59,7 @@ class FakeGitHub:
     def __init__(self, public_key, app_id="12345", installation="678", app="example-agent-x"):
         self.public_key, self.app_id, self.installation, self.app = public_key, app_id, installation, app
         self.requests, self.revoked, self.status, self.grant = [], [], 201, None
+        self.change = {}  # what an answer says differently from what was asked
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -92,9 +93,12 @@ class FakeGitHub:
                 if fake.status != 201:
                     return self.reply(fake.status, {"message": "Server Error"})
                 expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                named = body.get("repositories")
                 return self.reply(201, {"token": TOKEN, "expires_at": expires,
                                         "permissions": fake.grant or body["permissions"],
-                                        "repository_selection": "all"})
+                                        "repository_selection": "selected" if named else "all",
+                                        **({"repositories": [{"name": name} for name in named]} if named else {}),
+                                        **fake.change})
 
             def do_DELETE(self):
                 fake.revoked.append((self.path, self.headers.get("Authorization")))
