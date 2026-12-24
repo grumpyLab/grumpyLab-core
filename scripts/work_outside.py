@@ -23,7 +23,8 @@ ISSUE_FIELDS = """author { login __typename } body lastEditedAt labels(first: 10
       timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) { nodes { ... on RenamedTitleEvent { createdAt } } }"""
 
 APPROVED = re.compile(r"(?:i approve|approved)[.!]?", re.I)  # the whole first line
-FROM = re.compile(r"^[ \t]*From outside:(.*)$", re.I | re.M)
+# Also in bold, in a list, quoted, in a tag or a comment: whatever stands before it but a word.
+FROM = re.compile(r"^(?:<[^>\n]*>|\d+[.)]|[^\w\n]|_)*from[ \t]+outside(?:[^\w\n:：]|_)*[:：](.*)$", re.I | re.M)
 URL = re.compile(r"github\.com/([\w.-]+)/([\w.-]+)/issues/(\d+)", re.I)
 SHORT = re.compile(r"(?<![\w/.-])(?:(?:([\w.-]+)/)?([\w.-]+))?#(\d+)\b")
 GH = re.compile(r"\bGH-(\d+)\b", re.I)
@@ -68,6 +69,9 @@ def why_approval(key: str, issue: dict, outside: Collection[str], settings) -> s
     """Why a project ticket needs an approval, if it does. `outside`: the issues that outside accounts opened."""
     if any((label or {}).get("name", "").lower() == LABEL for label in (issue.get("labels") or {}).get("nodes") or []):
         return f"it has the label {LABEL}"
+    # Whatever the line names, or nothing: a moved or mistyped ticket can't be looked up.
+    if FROM.search(issue.get("body") or ""):
+        return 'it has a line "From outside:"'
     linked = sorted(mentioned(issue.get("body") or "", key, settings) & set(outside))
     return f"it links {linked[0].split('/', 1)[1]}, which an outside account opened" if linked else None
 

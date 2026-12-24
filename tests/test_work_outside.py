@@ -54,11 +54,42 @@ class TriageTests(unittest.TestCase):
 class NeedTests(unittest.TestCase):
     def test_the_label_or_a_link_needs_an_approval(self):
         for ticket, why in ((issue(labels=["Outside"]), "it has the label outside"),
-                            (issue(body="From outside: widget-core#8"), "it links widget-core#8")):
+                            (issue(body="From outside: widget-core#8"), 'it has a line "From outside:"'),
+                            (issue(body="See widget-core#8"), "it links widget-core#8")):
             with self.subTest(why):
                 self.assertIn(why, gate(ticket).missing)
                 self.assertIn(wo.NO_APPROVAL, gate(ticket).missing)
         self.assertEqual(gate(issue(body="See widget-core#9 and #10.", labels=["bug"])), wo.Gate())
+
+    def test_the_line_needs_an_approval_whatever_it_names(self):
+        repo = f"https://github.com/{OWNER}/widget-core"
+        lines = {
+            "a number that was not read (a moved ticket too)": "From outside: widget-core#4711",
+            "an unknown repository": "From outside: nowhere#8",
+            "another owner": "From outside: somebody/widget-core#8",
+            "no number sign": "From outside: widget-core 8",
+            "nothing": "From outside:",
+            "a pull request": f"From outside: {repo}/pull/8",
+            "a discussion": f"From outside: {repo}/discussions/8",
+            "bold": "**From outside:** widget-core#4711",
+            "bold without the colon": "__From outside__: widget-core#4711",
+            "a list item": "- From outside: widget-core#4711",
+            "a numbered item": "2. From outside: widget-core#4711",
+            "quoted": "> From outside: widget-core#4711",
+            "quoted, in a list, in bold": "> * **From outside:** widget-core#4711",
+            "a heading": "### From outside: widget-core#4711",
+            "a tag": "<b>From outside:</b> widget-core#4711",
+            "a hidden comment": "<!-- From outside: widget-core#4711 -->",
+            "capitals and spaces": "  FROM  OUTSIDE : widget-core#4711",
+        }
+        for name, line in lines.items():
+            for body in (line, f"Why: a reason.\r\n\r\n{line}\r\nDone when it works."):
+                with self.subTest(name, body=body):
+                    self.assertIn('a line "From outside:"', gate(issue(body=body)).missing or "")
+                    self.assertIsNone(gate(issue(body=body), said(1, "Approved")).missing)
+        for prose in ("Requests from outside: how they are handled.", "This comes from outside the project."):
+            with self.subTest(prose):
+                self.assertEqual(gate(issue(body=prose)), wo.Gate())
 
     def test_every_way_to_name_an_issue_is_found(self):
         for text in ("#8", "(#8)", "GH-8", "widget-core#8", "Widget-Core#8", f"{OWNER}/widget-core#8",
