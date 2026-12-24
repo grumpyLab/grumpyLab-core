@@ -25,7 +25,7 @@ A change is undone the way it was made, through Git and a plan, never by editing
 1. Restore the zone file as it was, in a new commit on a branch: `git revert <commit>`, or `git checkout <commit>~1 -- services/dns/zones/example.net.yaml`.
 2. Go through steps 1 to 5 above. The plan must show exactly the reverse of the change.
 
-If the private DNS server itself has to go back, see [Converge the private DNS server](./converge-dns-server.md#7-roll-back).
+If the private DNS server itself has to go back, see [Converge the private DNS server](./converge-dns-server.md#8-roll-back).
 
 ## Bring in a zone from an existing BIND server
 

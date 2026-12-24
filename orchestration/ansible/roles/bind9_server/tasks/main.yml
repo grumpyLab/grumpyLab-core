@@ -170,6 +170,10 @@
       that dns-server.yaml names. Give dns-server.yaml the name and algorithm in that file.
     quiet: true
 
+- name: Give this server the key for signed transfers
+  when: bind9_server_transfer_key | length > 0
+  ansible.builtin.import_tasks: transfer-key.yml
+
 - name: Configure server options
   ansible.builtin.template:
     src: named.conf.options.j2
@@ -314,3 +318,44 @@
   loop_control:
     loop_var: zone
     label: "{{ zone.name }}"
+
+# A secondary that ran before answers with its old copy, whether transfers work or not, and
+# after a reload it looks for a newer one only at its next refresh, up to an hour later. So
+# it asks now, and the run fails here if it can't get what a primary has.
+- name: Let a secondary look for newer zones now
+  when:
+    - bind9_server_role == 'secondary'
+    - not ansible_check_mode
+  ansible.builtin.command: rndc refresh {{ zone.name }}
+  changed_when: false
+  loop: "{{ bind9_server_zones }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"
+
+- name: Read each primary's serial
+  when:
+    - bind9_server_role == 'secondary'
+    - not ansible_check_mode
+  ansible.builtin.command: dig @{{ item.1 }} +short +time=3 +tries=2 {{ item.0 }}. SOA
+  register: bind9_server_primary_serials
+  changed_when: false
+  failed_when: false  # one that is down is left out: this server keeps what it has
+  loop: "{{ bind9_server_zones | map(attribute='name') | product(bind9_server_primaries) | list }}"
+  loop_control:
+    label: "{{ item.0 }} @{{ item.1 }}"
+
+- name: Wait until each zone is as new as its primary's
+  when:
+    - bind9_server_role == 'secondary'
+    - not ansible_check_mode
+    - item.stdout.split() | length == 7  # an SOA answer has 7 fields
+  ansible.builtin.command: dig @127.0.0.1 +short {{ item.item.0 }}. SOA
+  register: bind9_server_caught_up
+  changed_when: false
+  until: (bind9_server_caught_up.stdout.split() + ['0', '0', '0'])[2] | int >= item.stdout.split()[2] | int
+  retries: "{{ bind9_server_transfer_retries }}"
+  delay: 2
+  loop: "{{ bind9_server_primary_serials.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.0 }} @{{ item.item.1 }}"

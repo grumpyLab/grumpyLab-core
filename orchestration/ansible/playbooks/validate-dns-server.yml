@@ -253,12 +253,35 @@
     # the secondary still had: the secondary never transferred the new zone.
     - name: Transfer each zone from each answering primary
       when: dns_server_my_role == 'secondary' and item.rc != 9
-      ansible.builtin.command: dig @{{ item.item.1 }} +noall +answer +nottlid +time=3 +tries=2 {{ item.item.0.name }}. AXFR
+      ansible.builtin.command: >-
+        dig {{ '-k /etc/bind/keys/transfer.key' if dns_server_transfer_key | length > 0 else '' }}
+        @{{ item.item.1 }} +noall +answer +nottlid +time=3 +tries=2 {{ item.item.0.name }}. AXFR
       register: dns_server_primary_axfr
       changed_when: false
       loop: "{{ dns_server_primary_soa.results | default([]) }}"
       loop_control:
         label: "{{ item.item.0.name }} @{{ item.item.1 }}"
+
+    # With a transfer key, this secondary's address alone gives it nothing.
+    - name: Ask each answering primary for a transfer without the key
+      when: dns_server_my_role == 'secondary' and dns_server_transfer_key | length > 0 and item.rc != 9
+      ansible.builtin.command: dig @{{ item.item.1 }} +noall +answer +time=3 +tries=2 {{ item.item.0.name }}. AXFR
+      register: dns_server_unsigned_axfr
+      changed_when: false
+      failed_when: false
+      loop: "{{ dns_server_primary_soa.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.0.name }} @{{ item.item.1 }}"
+
+    - name: Assert it is refused without the key
+      when: dns_server_my_role == 'secondary' and item.stdout_lines is defined
+      ansible.builtin.assert:
+        that: item.stdout_lines | reject('match', '[ \t]*(;|$)') | list | length == 0
+        fail_msg: "{{ item.item.item.0.name }}: primary {{ item.item.item.1 }} transferred the zone without the transfer key"
+        quiet: true
+      loop: "{{ dns_server_unsigned_axfr.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.item.0.name }} @{{ item.item.item.1 }}"
 
     - name: Assert the secondary serves its primaries' records
       when: dns_server_my_role == 'secondary' and item.rc is defined

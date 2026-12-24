@@ -156,6 +156,21 @@ def _profile(name: str, profile) -> tuple[list[str], list[str]]:
         if "secret" in key or "name" in key:
             errors.append(f"{where}.update_key: name environment variables only, never values")
 
+    # Optional: without it, transfers between the servers are limited by address.
+    transfer = profile.get("transfer_key")
+    if transfer is not None:
+        if name != "production":
+            errors.append(f"{where}.transfer_key: only production has one; a sandbox test gets a throwaway key")
+        elif not isinstance(transfer, dict) or set(transfer) != {"name", "algorithm"}:
+            errors.append(f"{where}.transfer_key: give name and algorithm; the primary makes the key, never values here")
+        else:
+            if not KEY_NAME.fullmatch(str(transfer["name"])):
+                errors.append(f"{where}.transfer_key.name: invalid key name")
+            elif isinstance(key, dict) and transfer["name"] == key.get("name"):
+                errors.append(f"{where}.transfer_key.name: the update key has that name; this one may not change a zone")
+            if not KEY_ALGORITHM.fullmatch(str(transfer["algorithm"])):
+                errors.append(f"{where}.transfer_key.algorithm: use hmac-sha224/256/384/512")
+
     policy = profile.get("dnssec_policy", "none")
     if policy not in DNSSEC_POLICIES:
         errors.append(f"{where}.dnssec_policy: use {', '.join(DNSSEC_POLICIES)}")
@@ -455,6 +470,11 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
             # Each primary would sign with keys of its own, and secondaries would mix them.
             errors.append(f"profiles.production.dnssec_policy: signing needs exactly one dns-primary VM in {VMS}, "
                           f"not {len(primaries)}")
+    if isinstance(production, dict) and production.get("transfer_key"):
+        primaries = [vm for vm in load_vms(root) if isinstance(vm, dict) and "dns-primary" in (vm.get("roles") or [])]
+        if len(primaries) != 1:
+            # Each primary would make a key of its own under the same name.
+            errors.append(f"profiles.production.transfer_key: needs exactly one dns-primary VM in {VMS}, not {len(primaries)}")
     errors += _address_clashes(loaded, load_vms(root))
     errors += _octodns_key_errors(root, production.get("update_key") if isinstance(production, dict) else None)
     errors += _outside_secondary_errors(data, load_vms(root))

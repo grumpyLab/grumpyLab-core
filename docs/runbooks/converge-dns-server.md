@@ -4,7 +4,7 @@
 **Audience:** Operator  
 **Last updated:** 2026-12-23  
 **Status:** Active runbook  
-**Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, and rolling back
+**Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, signing the zone transfers, and rolling back
 
 How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../technical-specification.md#private-dns-servers). Changing records has its own runbook, [Change a DNS zone](./change-a-dns-zone.md); tiers are in the [access specification](../access-specification.md#access-tiers).
 
@@ -70,7 +70,34 @@ On the primary, it makes a new key, reloads named, and checks that the new key w
 - **What notices it:** only an octoDNS run in those seconds; repeat it. Lookups and zone transfers don't use the key, and the next octoDNS run reads the new one.
 - **If the primary went down in the middle,** run it again: it first makes named take the key that is in the file.
 
-## 7. Roll back
+## 7. Sign the zone transfers
+
+Once this is on, a secondary gets the zones only with a key; its address alone no longer counts ([rules](../access-specification.md#the-dns-transfer-key)). Outside secondaries aren't affected.
+
+**Turn it on (Tier 3), in one run over all DNS VMs:** without `DNS_LIMIT`. The primary's step comes first, and all of them switch within seconds.
+
+1. In `dns-server.yaml`, set `transfer_key` in the production profile: `{name: grumpylab-transfer, algorithm: hmac-sha256}`. It holds no secret: the primary makes the key.
+2. Preview, then converge:
+
+   ```bash
+   make dns-server-converge ANSIBLE_CHECK=1
+   make dns-server-converge
+   ```
+
+   The preview says `NOT PREVIEWED` for the secondary's key, because the primary has none yet.
+3. **Check 1, in the converge itself:** the task "Wait until each zone is as new as its primary's" passes on each secondary. Without it you wouldn't notice a secondary that is behind: it looks for changes by itself only once an hour (`refresh`), and until then everything seems fine.
+4. **Check 2:** `make ansible-validate-dns`. It transfers each zone with the key, and checks that the primary refuses it without. A secondary whose transfers fail goes on answering with its old copy for 14 days (`expire`) and only then stops, so lookups that work prove nothing.
+5. `make dns-server-converge` again must report `changed=0`.
+
+**If the run stops halfway,** lookups go on: a secondary keeps answering with the copy it has, for up to 14 days. But it gets no changes, so change no records until it is settled. Correct the cause and run it again over all.
+
+**One VM at a time** works too, the primary first. Then a secondary gets no changes until its own converge, so keep the time between them short. A secondary before the primary stops with "Converge the primary first", before it changes named's configuration.
+
+**After a rebuild of the primary** it has a new key: run the converge over all DNS VMs, not only the primary. The same goes for replacing the key: remove `/etc/bind/keys/transfer.key` on the primary, then converge all.
+
+**Take it back:** remove `transfer_key` from `dns-server.yaml` and converge all DNS VMs in one run, then validate. Transfers are limited by address again. The key files stay behind, unused.
+
+## 8. Roll back
 
 - **Records:** [undo the change](./change-a-dns-zone.md#undo-a-change).
 - **octoDNS target:** revert the cut-over commit so the private zone targets `private_yaml` again. The server keeps the records it last received.
