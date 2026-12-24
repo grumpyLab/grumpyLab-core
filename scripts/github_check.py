@@ -5,9 +5,10 @@
 
 grumpyLab-core#122. The configuration records the organization in
 metadata/config/private/github.yaml; the rules are in the technical
-specification (#the-github-organization). This reads GitHub through gh's own
-login, on the host like make work-next, and changes nothing: REST requests are
-GETs and the GraphQL request is a query. It prints each difference and exits 1
+specification (#the-github-organization). In the toolbox it reads GitHub with a
+token of its own, for reading only and revoked at the end (scripts/command_token.py);
+elsewhere, as on an agent host, through gh's own login. It changes nothing: REST
+requests are GETs and the GraphQL request is a query. It prints each difference and exits 1
 if there is one. What the file marks `unread`, which an App can't read, is not
 compared. It also checks that the tickets of the bootstrap's tactical steps are
 open, and that a mature step links none that is (docs/bootstrap-order.md#levels).
@@ -15,12 +16,14 @@ open, and that a mature step links none that is (docs/bootstrap-order.md#levels)
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import Callable
+from typing import Callable, Iterator
 
 import yaml
 
@@ -55,7 +58,7 @@ class CheckError(Exception):
 def gh(args: list[str], run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> object:
     """The JSON answer of one gh api call; a list is paged, one item per line. A 403 or 404 gives None."""
     if run is subprocess.run and not shutil.which("gh"):
-        raise CheckError("gh is not installed or not on PATH; this runs on the host, not in the toolbox")
+        raise CheckError("gh is not installed or not on PATH")
     listing = args[0] == "--paginate"
     command = ["gh", "api", *args, *(["--jq", ".[]"] if listing else [])]
     result = run(command, capture_output=True, text=True, check=False)
@@ -175,15 +178,38 @@ def ticket_state(ticket: str, call: Callable[[list[str]], object] = gh) -> str |
     return (call([f"repos/{repository}/issues/{number}"]) or {}).get("state")
 
 
+@contextlib.contextmanager
+def reader() -> Iterator[Callable[[list[str]], object]]:
+    """What reads GitHub: gh's own login, or in the toolbox a token for this command alone.
+
+    The token has every right that the App has, lowered to reading, and is revoked at the end.
+    """
+    if os.environ.get("GRUMPYLAB_TOOLBOX") != "1":
+        yield gh
+        return
+    import command_token
+    import coordinator_github
+
+    if not shutil.which("gh"):
+        raise CheckError("gh is not in this toolbox: recreate it (docs/runbooks/set-up-the-toolbox.md#recreate-it)")
+    rights = {name: "read" for name in coordinator_github.app_settings()["permissions"]}
+    with command_token.command_token(command_token.EVERY_REPOSITORY, rights) as github:
+        yield lambda args: gh(args, run=lambda command, **_: github.gh(command[1:]))
+
+
 def main(argv: list[str]) -> int:
+    from coordinator_github import CoordinatorError
+
     if argv:
         print(__doc__, file=sys.stderr)
         return 2
     try:
         wanted = yaml.safe_load(Path(CONFIG).read_text())
-        differences = compare(wanted, read_github(wanted))
-        steps = bootstrap_levels.ticket_problems(bootstrap_levels.read(bootstrap_levels.DOCUMENT.read_text()), ticket_state)
-    except (CheckError, OSError, KeyError, yaml.YAMLError) as exc:
+        levels = bootstrap_levels.read(bootstrap_levels.DOCUMENT.read_text())
+        with reader() as call:
+            differences = compare(wanted, read_github(wanted, call))
+            steps = bootstrap_levels.ticket_problems(levels, lambda ticket: ticket_state(ticket, call))
+    except (CheckError, CoordinatorError, OSError, KeyError, yaml.YAMLError) as exc:
         print(f"github-check: {exc}", file=sys.stderr)
         return 2
     for line in differences:

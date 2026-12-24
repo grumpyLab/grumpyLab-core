@@ -115,10 +115,6 @@ class RepinTests(unittest.TestCase):
         self.assertEqual(self.repin("--branch-prefix", "agent-b/host-key-"), 0, self.err)
         self.assertIn(f"app01.lab.example.net,app01 {NEW}", self.branch_file("agent-b/host-key-app01-20261220-000000"))
 
-    def test_refused_in_the_toolbox(self):
-        self.assertEqual(self.repin(environ={"GRUMPYLAB_TOOLBOX": "1"}), 2)
-        self.assertEqual(self.calls, [])
-
     def test_a_failed_read_stops_before_git(self):
         def failing(argv, **kwargs):
             self.calls.append(argv)

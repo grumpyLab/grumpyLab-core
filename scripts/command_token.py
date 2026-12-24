@@ -5,6 +5,8 @@
                                          (make command-token-check REPOSITORY=NAME)
   command_token.py credential get        Git's credential helper, for that one repository; only Git calls it
 
+`make github-check` alone asks for a token for all repositories, to read (EVERY_REPOSITORY).
+
 A command's script uses it like this, and does nothing else on GitHub:
 
     with command_token("REPOSITORY", WRITE) as github:
@@ -57,6 +59,7 @@ from coordinator_github import CoordinatorError  # noqa: E402
 READ = {"contents": "read", "metadata": "read"}
 WRITE = {"contents": "write", "metadata": "read", "pull_requests": "write"}
 LEVELS = {"read": 1, "write": 2}
+EVERY_REPOSITORY = None  # reading only, for make github-check
 REMOTE = f"https://{coordinator.HOST}"  # the tests put a stand-in here
 URL_VARIABLE = "GRUMPYLAB_COMMAND_URL"
 TIME_LIMIT = 300
@@ -115,7 +118,7 @@ class Github:
     """What a command gets: three things it can do with its token."""
 
     def __init__(self, repository: str, token: str, folder: Path):
-        self.repository = repository  # ORG/NAME
+        self.repository = repository  # ORG/NAME, or "" for every repository: then only gh can be used
         self.url = f"{REMOTE}/{repository}.git"
         self._token, self._folder = token, folder
         self._git = folder / "git"  # the command's own empty repository
@@ -131,6 +134,8 @@ class Github:
         return subprocess.CompletedProcess(argv, result.returncode, self._clean(result.stdout), self._clean(result.stderr))
 
     def _remote_git(self, *words: str) -> str:
+        if not self.repository:
+            raise CoordinatorError("Git needs a token for one repository")
         result = self._run(["git", *words], self._git)
         if result.returncode != 0:
             raise CoordinatorError(f"git {words[0]} with {self.repository}: {result.stderr.strip()[:300]}")
@@ -169,16 +174,23 @@ class Github:
         return self._run(["gh", *words], self._folder, text)
 
 
+@contextlib.contextmanager
+def without_token(repository: str) -> Iterator[Github]:
+    """The same for a public repository, ORG/NAME: nobody's settings, and no token and no other login either."""
+    with tempfile.TemporaryDirectory(prefix="command-token-") as folder:
+        yield Github(repository, "", Path(folder).resolve())
+
+
 def wider_than(asked: dict[str, str], granted: dict[str, str]) -> list[str]:
     """The rights in `granted` that `asked` doesn't cover. An unknown level counts as more."""
     return sorted(name for name, level in granted.items()
                   if LEVELS.get(level, 99) > LEVELS.get(asked.get(name, ""), 0))
 
 
-def check_answer(answer: dict, name: str, permissions: dict[str, str]) -> None:
+def check_answer(answer: dict, name: str | None, permissions: dict[str, str]) -> None:
     """Refuse a token that reaches further than this one repository and these rights."""
     listed = [repository.get("name") for repository in answer.get("repositories") or []]
-    if answer.get("repository_selection") != "selected" or listed != [name]:
+    if name is not EVERY_REPOSITORY and (answer.get("repository_selection") != "selected" or listed != [name]):
         raise CoordinatorError(f"GitHub's token isn't for {name} alone "
                                f"({answer.get('repository_selection')}: {', '.join(map(str, listed)) or 'none named'})")
     wider = wider_than(permissions, answer.get("permissions") or {})
@@ -221,11 +233,17 @@ def undisturbed() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def command_token(name: str, permissions: dict[str, str], environ=os.environ) -> Iterator[Github]:
-    """GitHub for one command: `name` is a repository of the organization, `permissions` READ or WRITE."""
+def command_token(name: str | None, permissions: dict[str, str], environ=os.environ) -> Iterator[Github]:
+    """GitHub for one command: `name` is a repository of the organization, `permissions` READ or WRITE.
+
+    With EVERY_REPOSITORY the permissions may only read.
+    """
     if environ.get("GRUMPYLAB_TOOLBOX") != "1":
         raise CoordinatorError("this runs in the toolbox: put scripts/toolbox in front of the make command")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+    if name is EVERY_REPOSITORY:
+        if set(permissions.values()) != {"read"}:
+            raise CoordinatorError("a token for every repository may only read")
+    elif not re.fullmatch(r"[A-Za-z0-9._-]+", name):
         raise CoordinatorError(f"not a repository's name: {name!r}")
     settings = coordinator.app_settings()
     missing = wider_than(settings["permissions"], permissions)
@@ -240,7 +258,8 @@ def command_token(name: str, permissions: dict[str, str], environ=os.environ) ->
         tokens.check_app(config, key)
         _, answer = tokens._call(
             "POST", f"{api_url}/app/installations/{settings['installation_id']}/access_tokens",
-            f"Bearer {tokens.jwt(settings['app_id'], key)}", {"repositories": [name], "permissions": dict(permissions)})
+            f"Bearer {tokens.jwt(settings['app_id'], key)}",
+            {"permissions": dict(permissions), **({} if name is EVERY_REPOSITORY else {"repositories": [name]})})
         return answer
 
     with ending_cleanly(), tempfile.TemporaryDirectory(prefix="command-token-") as folder:
@@ -251,7 +270,7 @@ def command_token(name: str, permissions: dict[str, str], environ=os.environ) ->
             if not token:
                 raise CoordinatorError("GitHub's answer has no token")
             check_answer(answer, name, permissions)
-            yield Github(f"{settings['org']}/{name}", token, Path(folder).resolve())
+            yield Github("" if name is EVERY_REPOSITORY else f"{settings['org']}/{name}", token, Path(folder).resolve())
         finally:
             if token:
                 with undisturbed():
