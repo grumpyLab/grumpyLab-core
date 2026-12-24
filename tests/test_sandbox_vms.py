@@ -102,6 +102,12 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual((size(guest), guest.disk_gib), ("20G", 20))
         self.assertEqual(size(self.service.create("cc", disk_gib=32, public_key=KEY)), "32G")
 
+    def test_a_template_size_that_is_no_whole_gib_is_rounded_up(self):
+        self.api.vms[9000]["config"]["scsi0"] = "local:vm-disk,size=20992M"  # 20.5 GiB
+        guest = self.service.create("web", public_key=KEY)
+        self.assertEqual(guest.disk_gib, 21)
+        self.assertTrue(self.api.vms[guest.vmid]["config"]["scsi0"].endswith("size=21G"))
+
     def test_less_than_the_template_is_refused_before_cloning(self):
         self.api.vms[9000]["config"]["scsi0"] = "local:vm-disk,size=20G"
         with self.assertRaisesRegex(SandboxError, "less than the debian-13 template's 20 GiB"):

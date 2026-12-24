@@ -100,7 +100,9 @@ def run(args: argparse.Namespace, config: Config, target_name: str) -> int:
         raise ConfigError(f"target {target.name} builds its own templates; replicate needs a target with a source")
     if args.command == "list":
         for template in service.templates(args.image[0] if args.image else None):
-            print(f"{template.vmid:>6}  {template.name:<40} {template.lifecycle or '?':<10} {template.image}")
+            size = service.disk_gib(template.vmid)
+            print(f"{template.vmid:>6}  {template.name:<40} {template.lifecycle or '?':<10} "
+                  f"{'?' if size is None else format(size, 'g'):>5} GiB  {template.image}")
         return 0
     if args.command in ("plan", "build"):
         plan = service.plan(images, force=args.force)

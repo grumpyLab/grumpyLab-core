@@ -33,7 +33,7 @@ An agent can do steps 1, 2 and 4.
    ```
 
 2. Read the summary: it names what was promoted and what failed. A failed image doesn't stop the others.
-   When the catalog's [disk size](technical-specification.md#cloud-template-lifecycle) changed, all images of that size are built again, `debian-13` before `pve-9`; name both if you name images.
+   When the catalog's [disk size](technical-specification.md#cloud-template-lifecycle) changed, all images of that size are built again, `debian-13` before `pve-9`; name both if you name images. Then [copy them to the other nodes](#replicate-templates-to-the-other-nodes) again; `make template-list` shows the sizes.
 3. If you kept templates back with `TEMPLATE_ARGS=--no-promote`, look at them and promote them (Tier 3):
 
    ```bash

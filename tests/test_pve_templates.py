@@ -225,6 +225,11 @@ class TemplateServiceTests(unittest.TestCase):
         self.set_disk(template.vmid, "16384M")
         self.assertEqual(self.service.plan(["debian-13"])[0].action, "skip")
 
+    def test_an_unknown_disk_size_counts_as_right(self):
+        template = self.build()
+        self.api.vms[template.vmid]["config"]["scsi0"] = "local:vm-disk"
+        self.assertEqual(self.service.plan(["debian-13"])[0].action, "skip")
+
     def test_a_derived_image_waits_for_a_base_that_is_not_too_large(self):
         base = self.build()
         self.service.test("debian-13")
