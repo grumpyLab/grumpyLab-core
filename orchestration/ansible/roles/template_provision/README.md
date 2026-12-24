@@ -2,9 +2,9 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-23
 
-> See [`docs/vm-template-workflow.md`](../../../../docs/vm-template-workflow.md) for the template lifecycle.
+> See [the technical specification](../../../../docs/technical-specification.md#cloud-template-lifecycle) for the template lifecycle.
 
 Provision and clean a cloud template build VM: wait for first-boot cloud-init, apply updates, install the catalog's packages and enable its services, clean package caches, then reset cloud-init state and machine-id and remove SSH host keys, build access, history, and logs so every clone is unique. Last, it deletes the build user (the image's default user, UID 1000) with its home and cloud-init's `/etc/sudoers.d/90-cloud-init-users`, so templates carry no login account; each clone's cloud-init creates its own user (`template_provision_remove_build_user`, default `true`).
 

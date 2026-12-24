@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cloud template lifecycle on a Proxmox target (see docs/vm-template-workflow.md).
+"""Cloud template lifecycle on a Proxmox target (see docs/technical-specification.md#cloud-template-lifecycle).
 
   pve-template refresh  [--target T | --all-targets] [--image I ...] [--force] [--no-promote]  (Tier 2)
       build what changed, test it, and promote what passes; one failure

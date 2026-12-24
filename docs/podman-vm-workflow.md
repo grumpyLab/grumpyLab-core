@@ -1,55 +1,40 @@
 # Podman VM Workflow
 
 **Kind:** runbook  
-**Audience:** Operators, maintainers  
-**Last updated:** 2026-12-06  
-**Status:** Active runbook scaffold  
-**Scope:** Deploying and validating Podman quadlet workloads on VM hosts
+**Audience:** Operator  
+**Last updated:** 2026-12-23  
+**Status:** Scaffold: not yet run from start to end on a real host  
+**Scope:** Deploying, checking and rolling back a container service on a Podman host
 
-This runbook defines the execution path for private Podman workloads on VM hosts.
+How services are described, and how their secrets reach the host: [technical specification, Podman workflow](technical-specification.md#podman-workflow). `<host>` is the host's name in the inventory group `podman_hosts`, and `whoami` stands for a service. Each converge and deploy is Tier 3.
 
-## Preconditions
+## Before you start
 
-1. Podman host exists in `metadata/inventory/private/hosts.yml` under `podman_hosts`.
-2. The VM is described in `hosts/podman/hosts.yaml`.
-3. Quadlet artifact exists under `services/containers/podman/quadlets/`.
-4. Service metadata exists in `metadata/config/shared/services.yaml`.
-5. Private overrides exist in `metadata/config/private/podman/services.yaml`.
+- The host is in `podman_hosts` in the inventory and described in the configuration's `hosts/podman/hosts.yaml`.
+- The service has its quadlet under `services/containers/podman/quadlets/`, its entry in `metadata/config/shared/services.yaml`, and its settings for this installation in `metadata/config/private/podman/services.yaml`.
+- If it needs secrets: they are in Secrets Manager, and `BWS_PROJECT_ID` and a read token are set where Ansible runs.
 
-## Converge Host Baseline
+## Deploy
 
-```bash
-make podman-converge ANSIBLE_LIMIT=<host>
-```
+1. Set up the host. This applies the base and Podman:
 
-## Deploy Services
+   ```bash
+   make podman-converge ANSIBLE_LIMIT=<host>
+   ```
 
-```bash
-make podman-deploy ANSIBLE_LIMIT=<host>
-```
+2. Deploy its services:
 
-## Validate Services
+   ```bash
+   make podman-deploy ANSIBLE_LIMIT=<host>
+   ```
 
-```bash
-make podman-validate ANSIBLE_LIMIT=<host>
-```
+3. Check them:
 
-## Inspect Logs
+   ```bash
+   make podman-validate ANSIBLE_LIMIT=<host>
+   ```
 
-```bash
-make podman-logs ANSIBLE_LIMIT=<host> PODMAN_SERVICE=whoami
-```
+## When a service doesn't work
 
-## Secret Retrieval Pattern
-
-- Enable `podman_bitwarden_enabled: true` in private Podman metadata when ready.
-- Supply `BWS_PROJECT_ID` and a read-only `BWS_ACCESS_TOKEN` to the Ansible controller.
-- Define secret keys and destination filenames in `podman_bitwarden_secret_entries`.
-- Lookup happens on the controller; only secret values, not the access token, are
-  delivered to managed hosts. See the [role documentation](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md).
-
-## Rollback Pattern
-
-1. Restore previous image tag/digest in quadlet unit.
-2. Re-run deploy playbook.
-3. Re-run validate playbook.
+1. Read its log: `make podman-logs ANSIBLE_LIMIT=<host> PODMAN_SERVICE=whoami`.
+2. If the new version is at fault, roll back: restore the image's earlier tag or digest in the quadlet, through Git, then deploy and check again (steps 2 and 3).

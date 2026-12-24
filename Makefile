@@ -508,7 +508,7 @@ vm-converge: ansible-keys-prepare
 		-e base_hosts=cloud_vms $(VM_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Check mode (--check --diff) against the primary converge playbooks. A live read: Tier 3 until it connects as agent-ro (Tier 1 catalog in
-# docs/technical-specification.md). Not a validation gate and
+# docs/access-specification.md). Not a validation gate and
 # not part of `make check`. converge-dns-server.yml is left out until the first
 # production DNS converge, because check mode can't model a first install; use
 # `make dns-server-converge ANSIBLE_CHECK=1` for the DNS servers.
