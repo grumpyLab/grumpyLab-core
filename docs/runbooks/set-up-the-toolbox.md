@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator, and people who set up a grumpyLab working folder  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Active runbook  
 **Scope:** Preparing a macOS or Linux machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
 
@@ -81,11 +81,25 @@ To work in it with VS Code, use **Dev Containers: Reopen in Container**, or **De
 
 ## Recreate it
 
-After the `Containerfile`, `requirements.txt` or `compose.yaml` changed. The running container keeps its old image and settings until then, and `scripts/toolbox` warns:
+After the `Containerfile`, `requirements.txt` or `compose.yaml` changed. The running container keeps its old image and settings until then, and `scripts/toolbox` warns. Recreate it when nothing uses it: whatever runs in it is cut off. The first line keeps the old image for the way back:
 
 ```bash
+podman tag grumpylab-bootstrap-toolbox:latest grumpylab-bootstrap-toolbox:before
 GRUMPYLAB_CONFIG_HOST_DIR=<configuration> make bootstrap-recreate
+scripts/toolbox make check
 ```
+
+If the build fails, the old toolbox keeps running.
+
+**The way back,** when the new image builds but doesn't work. The home volume stays. `scripts/toolbox` doesn't warn about the older image then:
+
+```bash
+podman tag grumpylab-bootstrap-toolbox:before grumpylab-bootstrap-toolbox:latest
+cd services/containers/bootstrap/podman-compose
+GRUMPYLAB_CONFIG_HOST_DIR=<configuration> podman compose up -d --force-recreate
+```
+
+Once the new one works, `podman rmi grumpylab-bootstrap-toolbox:before` frees the space.
 
 ## When a step fails
 
