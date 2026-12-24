@@ -136,12 +136,16 @@ class ValidateTests(unittest.TestCase):
         for line, message in (("  agent-rw: 192.0.2.10/32\n", "no list for agent-rw"),
                               ("  agent-rw: [198.51.100.0/24, 192.0.2.10/24]\n", "'192.0.2.10/24' is not a network"),
                               ("  agent-rw: [bastion/32]\n", "'bastion/32' is not a network"),
+                              ("  agent-rw: [192.0.2.0/255.255.255.0]\n", "is not a network that sshd takes"),
+                              ("  agent-rw: [192.0.2.0/0.0.0.255]\n", "is not a network that sshd takes"),
+                              ('  agent-rw: ["192.0.2.10/32, 198.51.100.0/24"]\n', "quotes of its own"),
                               ("  agent-rw: [192.0.2.10]\n", "needs a prefix"), ("", "no list for agent-rw")):
             with self.subTest(line=line):
                 [error] = self.errors(TWO + self.KEYS + lists + line)
                 self.assertIn(message, error)
         for value, message in (("192.0.2.20", "must be a list"), ("[]", "must be a list"),
-                               ("[192.0.2.20, 192.0.2.10/24]", "'192.0.2.10/24' is not an address or a network")):
+                               ("[192.0.2.20, 192.0.2.10/24]", "'192.0.2.10/24' is not an address or a network"),
+                               ("[192.0.2.0/255.255.255.0]", "that sshd takes"), ("['192.0.2.20, 192.0.2.21']", "quotes of its own")):
             with self.subTest(value=value):
                 [error] = self.errors(TWO + f"agent_access_key_sources: {value}\n")
                 self.assertIn(message, error)

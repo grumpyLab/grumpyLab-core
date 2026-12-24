@@ -6,6 +6,10 @@ scripts/agent_access_config.py checks the same in the configuration; tests hold 
 """
 
 import ipaddress
+import re
+
+# Python also takes a netmask (/255.255.255.0) and a zone (%eth0) for a network; sshd doesn't.
+SSHD_NETWORK = re.compile(r"[0-9A-Fa-f:.]+(/(0|[1-9][0-9]{0,2}))?")
 
 
 def network_faults(value, prefix=False):
@@ -17,6 +21,8 @@ def network_faults(value, prefix=False):
     faults = []
     for entry in value:
         try:
+            if not SSHD_NETWORK.fullmatch(str(entry)):
+                raise ValueError
             ipaddress.ip_network(str(entry))  # strict: 192.0.2.10/24 has host bits set
         except ValueError:
             faults.append(f"{entry} is not a network")

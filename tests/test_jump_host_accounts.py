@@ -100,7 +100,7 @@ class JumpHostAccountsTests(unittest.TestCase):
     def test_a_wrong_entry_stops_before_any_key_is_written(self):
         """Also when it is only the second account's: agent-ro's key must not be written first."""
         for value, message in (("192.0.2.10/32", "not a list"), ("[198.51.100.0/24, 192.0.2.10/24]", "192.0.2.10/24 is not a network"),
-                               ("[bastion/32]", "bastion/32 is not a network"), ("[192.0.2.10]", "needs a prefix")):
+                               ("[192.0.2.0/255.255.255.0]", "is not a network"), ("[192.0.2.10]", "needs a prefix")):
             with self.subTest(value=value):
                 result, found = self.evaluate(
                     JUMPS + f"agent_access_jump_host_sources:\n  agent-ro: [198.51.100.0/24]\n  agent-rw: {value}\n", "bastion01")
@@ -123,7 +123,9 @@ class JumpHostAccountsTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         for value in ([], "192.0.2.10/32", None, ["192.0.2.10/32"], ["192.0.2.10"], ["192.0.2.10/24"], ["192.0.2.300/32"],
-                      ["198.51.100.0/24", "x"], ["2001:db8::/32"], ["2001:db8::1/32"]):
+                      ["198.51.100.0/24", "x"], ["2001:db8::/32"], ["2001:db8::1/32"], ["192.0.2.0/255.255.255.0"],
+                      ["192.0.2.0/0.0.0.255"], ["fe80::1%eth0/128"], ["192.0.2.0/024"], ["192.0.2.10/32, 198.51.100.0/24"],
+                      ["198.51.100.0/24", "192.0.2.10/32"], ["0.0.0.0/0"]):
             with self.subTest(value=value):
                 try:
                     agent_access_config.jump_host_sources({"agent_access_jump_host_sources": {"agent-rw": value}}, "agent-rw")
@@ -131,6 +133,15 @@ class JumpHostAccountsTests(unittest.TestCase):
                 except ValueError:
                     accepted = False
                 self.assertEqual(module.network_faults(value, prefix=True) == [], accepted)
+                try:
+                    agent_access_config.key_sources({"agent_access_key_sources": value})
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                self.assertEqual(module.network_faults(value) == [], accepted)
+        self.assertEqual(module.network_faults(["198.51.100.0/24", "192.0.2.10/32"], prefix=True), [])
+        for refused in ("192.0.2.0/255.255.255.0", "192.0.2.0/0.0.0.255", "192.0.2.0/024", "fe80::1%eth0/128"):
+            self.assertTrue(module.network_faults([refused]), refused)
 
     def test_sshd_is_asked_with_an_address_also_when_the_source_is_a_network(self):
         text = (ROLES / "agent_access/tasks/main.yml").read_text()

@@ -56,6 +56,10 @@ def read_mappings(text: str) -> dict:
             stack.append((indent, parent[key]))
             opened = (parent, key, indent)
         elif value.startswith("["):
+            for item in value.strip("[]").split(","):
+                # A comma inside quotes: YAML reads one entry where this would read two.
+                if item.strip()[:1] in ("'", '"') and (len(item.strip()) < 2 or item.strip()[-1] != item.strip()[0]):
+                    raise ValueError(f"{key}: give each entry quotes of its own, or none: {raw.strip()!r}")
             parent[key] = [item.strip().strip("'\"") for item in value.strip("[]").split(",") if item.strip()]
         else:
             parent[key] = value.strip("'\"")
@@ -106,13 +110,26 @@ def jump_addresses(access: dict, hosts: list[str]) -> dict[str, str]:
     return {name: str(address) for name, address in addresses.items()}
 
 
+# Python also takes a netmask (/255.255.255.0) and a zone (%eth0) for a network; sshd doesn't.
+SSHD_NETWORK = re.compile(r"[0-9A-Fa-f:.]+(/(0|[1-9][0-9]{0,2}))?")
+
+
+def is_network(text: str) -> bool:
+    """Whether sshd's from= takes this address or network: a mask as a number, and no host bits set."""
+    import ipaddress
+
+    try:
+        ipaddress.ip_network(text)
+    except ValueError:
+        return False
+    return bool(SSHD_NETWORK.fullmatch(text))
+
+
 def jump_host_sources(access: dict, account: str) -> list[str]:
     """Where the jump host accepts the account's key from (agent_access_jump_host_sources).
 
     Each entry is an address or network with its prefix, as sshd's from= takes it.
     """
-    import ipaddress
-
     sources = access.get("agent_access_jump_host_sources") or {}
     if not isinstance(sources, dict):
         raise ValueError("agent_access_jump_host_sources must map account names to lists of networks")
@@ -122,25 +139,19 @@ def jump_host_sources(access: dict, account: str) -> list[str]:
     for network in networks:
         if "/" not in network:
             raise ValueError(f"agent_access_jump_host_sources: {account}: {network!r} needs a prefix, such as /32")
-        try:
-            ipaddress.ip_network(network)
-        except ValueError:
-            raise ValueError(f"agent_access_jump_host_sources: {account}: {network!r} is not a network") from None
+        if not is_network(network):
+            raise ValueError(f"agent_access_jump_host_sources: {account}: {network!r} is not a network that sshd takes")
     return networks
 
 
 def key_sources(access: dict) -> list[str]:
     """Where every other host accepts the agents' keys from: the jump hosts (agent_access_key_sources)."""
-    import ipaddress
-
     sources = access.get("agent_access_key_sources")
     if not isinstance(sources, list) or not sources:
         raise ValueError("agent_access_key_sources must be a list of addresses, such as [192.0.2.20]")
     for source in sources:
-        try:
-            ipaddress.ip_network(source)
-        except ValueError:
-            raise ValueError(f"agent_access_key_sources: {source!r} is not an address or a network") from None
+        if not is_network(source):
+            raise ValueError(f"agent_access_key_sources: {source!r} is not an address or a network that sshd takes")
     return sources
 
 
