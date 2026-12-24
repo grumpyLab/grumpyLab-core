@@ -281,7 +281,9 @@ class SandboxTests(unittest.TestCase):
     def test_wait_ready_retries_ssh_then_waits_for_cloud_init(self):
         ran = self.wait([255, 255, 0, 0])
         self.assertEqual(ran[:3], ["true"] * 3)
-        self.assertIn("cloud-init status --wait", ran[3])
+        # As root: another user can lose sight of the state during the first boot, and then waits for ever.
+        self.assertTrue(ran[3].startswith("sudo -n cloud-init status --wait"), ran[3])
+        self.assertEqual(ran[3].count("cloud-init status"), ran[3].count("sudo -n cloud-init status"))
 
     def test_wait_ready_accepts_cloud_init_warnings(self):
         self.wait([0, 2])
