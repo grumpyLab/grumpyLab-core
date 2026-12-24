@@ -77,13 +77,3 @@ On the primary, it makes a new key, reloads named, and checks that the new key w
 - **Server:** point clients and NS back at the older servers (if they still serve the zone). To re-seed the primary from the YAML, stop named, remove `/var/lib/bind/db.<zone>` and its `.jnl`, and converge again.
 
 To try a change first, an agent runs it on sandbox guests ([specification](../technical-specification.md#private-dns-servers)).
-
-## 8. Stop signing a zone (Tier 3)
-
-Only for a profile with DNSSEC on ([rules](../technical-specification.md#private-dns-servers)). Not run on a real server yet.
-
-1. Set `dnssec_policy: insecure` in `dns-server.yaml` and converge.
-2. Remove every DS record and trust anchor for the profile's zones.
-3. Wait until each zone is served unsigned: `scripts/toolbox dig +dnssec SOA lab.example.net @<server>` shows no `RRSIG`, on the primary and on each secondary.
-4. On the primary, move the key files out of the key directory (`/var/lib/bind/keys`). The converge refuses `none` while they are there.
-5. Set `dnssec_policy: none` and converge.
