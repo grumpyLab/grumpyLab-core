@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 from pathlib import Path
 import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -80,7 +82,13 @@ class SeedTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
     def test_certificates_and_password_hash_come_from_openssl(self):
         pems = seed.certificates("192.0.2.1")
-        self.assertIn("BEGIN CERTIFICATE", pems["server.crt"])
+        with tempfile.TemporaryDirectory() as tmp:
+            ca, server = Path(tmp, "ca.crt"), Path(tmp, "server.crt")
+            ca.write_text(pems["ca.crt"])
+            server.write_text(pems["server.crt"])
+            # Strict, as Python 3.13 verifies it on the client guest.
+            subprocess.run(["openssl", "verify", "-x509_strict", "-purpose", "sslserver", "-verify_ip", "192.0.2.1",
+                            "-CAfile", str(ca), str(server)], check=True, capture_output=True)
         self.assertTrue(seed.password_hash("throwaway").startswith("$6$"))
 
 

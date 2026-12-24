@@ -694,6 +694,13 @@ make sandbox-firewall SANDBOX_ARGS=test
 ```
 
 - **Networks.** The firewall's first NIC, its LAN, is on the isolated bridge `inner.lan_bridge`, which has no uplink and no address on the host. Its second, the WAN, is on the NAT bridge. The commands stop unless the bridge exists.
+- **The LAN bridge** is the host's converge to make; it does not yet. It **MUST**:
+  - be named by `inner.lan_bridge`, and be there after a reboot and in the `clean-baseline` snapshot;
+  - have no physical port, and no address, DHCP, NAT or forwarding on the host, so that nothing on it reaches anything else;
+  - leave the NAT bridge and the outer firewall as they are (`sandbox-host-check --boundary` still holds);
+  - be changed only when it differs, so that a second converge reports nothing.
+
+  The sandbox's `agent` token needs no new right to put a NIC on it: it has `PVESDNUser` on the local network zone.
 - **Image.** The sandbox host downloads it and refuses another digest. Nothing is downloaded to the controller.
 - **Seeding.** A client guest on the LAN logs in once with the image's factory login, takes the configuration, and restores it through the web interface with a new random root password, API key and throwaway CA. The factory login **MUST NOT** be used anywhere but on that isolated bridge, and a firewall that still has it **MUST NOT** get a NIC on any other LAN.
 - **Credentials** of a build are throwaway. They are kept only in `.sandbox/opnsense/` of the checkout that built the template (ignored by Git), so `test` runs from that checkout.

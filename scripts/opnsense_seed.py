@@ -142,7 +142,8 @@ def certificates(address: str) -> dict[str, str]:
         _openssl(["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=sandbox-firewall",
                   "-keyout", str(d / "server.key"), "-out", str(d / "server.csr")])
         (d / "ext").write_text(f"subjectAltName=IP:{address}\nbasicConstraints=CA:FALSE\n"
-                               "extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n")
+                               "extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n"
+                               "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
         _openssl(["x509", "-req", "-in", str(d / "server.csr"), "-CA", str(d / "ca.crt"), "-CAkey", str(d / "ca.key"),
                   "-CAcreateserial", "-days", "30", "-extfile", str(d / "ext"), "-out", str(d / "server.crt")])
         return {name: (d / name).read_text() for name in ("ca.crt", "ca.key", "server.crt", "server.key")}

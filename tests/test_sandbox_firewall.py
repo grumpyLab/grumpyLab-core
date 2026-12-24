@@ -132,6 +132,21 @@ class FirewallTests(unittest.TestCase):
         self.assertIn(("DELETE", "/nodes/testbed01/qemu/9040"), [c[:2] for c in api.calls])
         self.assertEqual(driver.calls[-1], ("down", "fw-client"))
 
+    def test_a_half_created_build_vm_is_removed(self):
+        api = FakeApi()
+        call = api.call
+
+        def resize_fails(method, node, path, data=None, timeout=None):
+            if path.endswith("/resize"):
+                raise SandboxError("no space")
+            call(method, node, path, data, timeout)
+
+        api.call = resize_fails
+        firewall, api, _ = self.firewall(api)
+        with self.assertRaisesRegex(SandboxError, "no space"):
+            firewall.build()
+        self.assertIn(("DELETE", "/nodes/testbed01/qemu/9040"), [c[:2] for c in api.calls])
+
     def test_nothing_starts_without_the_bridge_or_a_verified_image(self):
         firewall, api, driver = self.firewall(FakeApi(bridges=("vmbr10",)))
         with self.assertRaisesRegex(SandboxError, "bridge vmbr11"):

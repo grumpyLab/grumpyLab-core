@@ -16,7 +16,6 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
-from urllib import parse
 
 import yaml
 
@@ -174,10 +173,8 @@ class Firewall:
         if existing:
             self._destroy_vm(vmid)
         client = self._client()
-        created = False
         try:
             self._create_build_vm(vmid, volume)
-            created = True
             api = self.service.api
             api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/status/start")
             factory = self.image["factory"]
@@ -191,7 +188,7 @@ class Firewall:
                 "tags": ci.tags_value([TEMPLATE_TAG, ci.tag_safe(f"ver-{self.image['version']}")])})
             api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/template")
         except Exception:
-            if created:
+            if self._vm(vmid):  # also a VM whose creation only half succeeded
                 self._destroy_vm(vmid)
             raise
         finally:
@@ -229,7 +226,7 @@ class Firewall:
             if self.driver.push(client.name, str(CREDENTIALS), REMOTE_CREDENTIALS):
                 raise SandboxError("could not copy the credentials to the client guest")
             if self.driver.script(client.name, SEED_SCRIPT,
-                                  f"check {parse.quote(self.url, safe=':/')} {REMOTE_CREDENTIALS}", 1200):
+                                  f"check {self.url} {REMOTE_CREDENTIALS}", 1200):
                 raise SandboxError("the firewall's API did not answer (above)")
             self.log(f"the guest from template {source} answers on its API")
         finally:
