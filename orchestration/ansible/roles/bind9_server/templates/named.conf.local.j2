@@ -1,6 +1,15 @@
 // {{ ansible_managed }} (bind9_server role, metadata/config/private/dns-server.yaml)
+{% set transfer_key = bind9_server_transfer_key.name | default('') %}
 {% if bind9_server_update_key | length > 0 %}
 include "{{ bind9_server_key_dir }}/update.key";
+{% endif %}
+{% if transfer_key %}
+include "{{ bind9_server_key_dir }}/transfer.key";
+{% endif %}
+{% if bind9_server_role == 'primary' and transfer_key %}
+{%   for address in bind9_server_secondaries %}
+server {{ address }} { keys { "{{ transfer_key }}"; }; };
+{%   endfor %}
 {% endif %}
 {% if bind9_server_role == 'primary' and bind9_server_outside_notify_source %}
 {%   for address in bind9_server_outside_secondaries %}
@@ -13,7 +22,7 @@ zone "{{ zone.name }}" {
 {% if bind9_server_role == 'secondary' %}
     type secondary;
     file "{{ bind9_server_cache_dir }}/db.{{ zone.name }}";
-    primaries { {% for address in bind9_server_primaries %}{{ address }}; {% endfor %}};
+    primaries { {% for address in bind9_server_primaries %}{{ address }}{{ ' key "' ~ transfer_key ~ '"' if transfer_key else '' }}; {% endfor %}};
     allow-notify { {% for address in bind9_server_primaries %}{{ address }}; {% endfor %}};
     // Secondaries refuse updates: allow-update is not valid here, and
     // allow-update-forwarding defaults to none.
@@ -22,14 +31,15 @@ zone "{{ zone.name }}" {
     also-notify { {% for address in bind9_server_outside_secondaries %}{{ address }}; {% endfor %}};
 {%   endif %}
 {% else %}
+{%   set peers = 'key "' ~ transfer_key ~ '"' if transfer_key else 'grumpylab-secondaries' %}
     type primary;
     file "{{ bind9_server_zone_dir }}/db.{{ zone.name }}";
 {%   if bind9_server_update_key | length > 0 %}
     allow-update { key "{{ bind9_server_update_key.name }}"; };
-    allow-transfer { localhost; grumpylab-secondaries; grumpylab-outside-secondaries; key "{{ bind9_server_update_key.name }}"; };
+    allow-transfer { localhost; {{ peers }}; grumpylab-outside-secondaries; key "{{ bind9_server_update_key.name }}"; };
 {%   else %}
     allow-update { none; };
-    allow-transfer { localhost; grumpylab-secondaries; grumpylab-outside-secondaries; };
+    allow-transfer { localhost; {{ peers }}; grumpylab-outside-secondaries; };
 {%   endif %}
 {%   if bind9_server_dnssec_policy != 'none' %}
     dnssec-policy {{ bind9_server_dnssec_policy }};

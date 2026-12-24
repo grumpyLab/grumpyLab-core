@@ -456,11 +456,21 @@ Environment variable and Secrets Manager key names that repeat per node or per h
 
 The TSIG key that signs changes to the internal zones. It is quick to make again and one server uses it, so it isn't in Secrets Manager.
 
-- **The DNS primary makes it and has the only copy,** in named's key file, readable by root and `named`. The converge makes it when there is none, so a rebuilt primary has a new one, and otherwise leaves it alone. Secondaries take no key: they transfer by address.
+- **The DNS primary makes it and has the only copy,** in named's key file, readable by root and `named`. The converge makes it when there is none, so a rebuilt primary has a new one, and otherwise leaves it alone. Secondaries never get this key.
 - **octoDNS reads it from the primary** over Ansible's login at the start of each run, and holds it in that run's environment only. It **MUST NOT** be put in `.env`, Secrets Manager, a file elsewhere, a process argument or any output. So a run that needs it, a plan too, also needs Ansible's login.
 - **`make dns-key-rotate` replaces it** (Tier 3, the operator's; it asks for a word).
 - Its name and algorithm are no secrets: `update_key` in `dns-server.yaml`, and the same in octoDNS's `config.yaml`; `make config-validate` compares them.
 - An installation whose `update_key` still names environment variables (`secret_env`) keeps working from those until it has changed. That form goes once none uses it.
+
+### The DNS transfer key
+
+An optional TSIG key that signs zone transfers and NOTIFY between the DNS primary and its own secondaries (`transfer_key` in `dns-server.yaml`). Without it, transfers are limited by address only.
+
+- **The primary makes it,** at a converge that finds none, and each secondary's converge copies it from there over Ansible's login. Only these servers have it, readable by root and `named`. It isn't in Secrets Manager, and **MUST NOT** be put in `.env`, a repository, a process argument or any output.
+- It can read whole zones and change none. It **MUST** be another key than the update key.
+- `dns-server.yaml` holds its name and algorithm, which are no secrets, and **MUST NOT** hold its value.
+- A rebuilt primary makes a new one, so every secondary **MUST** be converged after it.
+- Outside secondaries don't get it: they stay limited by address.
 
 ### SSH key handling
 
@@ -480,6 +490,7 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 | Bitwarden machine token | `BWS_ACCESS_TOKEN` | Not in Bitwarden | Revoke at once if `.env` may be exposed |
 | Cloudflare DNS credentials | `CLOUDFLARE_TOKEN` (a scoped API token, no account email) | — | — |
 | Internal DNS update key | Not in Secrets Manager | Only on the primary DNS server, readable by root and `named` ([rules](#the-dns-update-key)) | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
+| Internal DNS transfer key, if used | Not in Secrets Manager | Only on the primary DNS server and its own secondaries, readable by root and `named` ([rules](#the-dns-transfer-key)) | [Sign the zone transfers](./runbooks/converge-dns-server.md#7-sign-the-zone-transfers) |
 | OPNsense API credentials | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | — | — |
 | Ansible key | `ANSIBLE_PRIVATE_KEY_B64` | Also a key file under `secrets/runtime/`; the public half is on every VM that Terraform builds | — |
 | Agent SSH keys | `AGENT_RO_SSH_PRIVATE_KEY_B64`, `AGENT_RW_SSH_PRIVATE_KEY_B64` | Also key files under `secrets/runtime/` | Before the date recorded with each key |

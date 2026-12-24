@@ -15,6 +15,8 @@ def render(**overrides) -> str:
     values = {
         "ansible_managed": "managed",
         "bind9_server_update_key": {},
+        "bind9_server_transfer_key": {},
+        "bind9_server_key_dir": "/etc/bind/keys",
         "bind9_server_zones": [{"name": "lab.example.net"}, {"name": "2.0.192.in-addr.arpa"}],
         "bind9_server_role": "primary",
         "bind9_server_primaries": [],

@@ -269,6 +269,24 @@ class DnsServerConfigTests(unittest.TestCase):
         production["update_key"] = {"generate": True, "name": "a b", "algorithm": "hmac-md5"}
         self.assertEqual(len(self.validate()[0]), 2)
 
+    def test_the_transfer_key_is_named_and_never_given(self):
+        production = self.data["profiles"]["production"]
+        self.assertEqual(self.validate()[0], [])  # optional
+        production["transfer_key"] = {"name": "grumpylab-transfer", "algorithm": "hmac-sha256"}
+        self.assertEqual(self.validate()[0], [])
+        for wrong, text in (({"secret": "c2VjcmV0"}, "never values"), ({"name": "a b"}, "invalid key name"),
+                            ({"algorithm": "hmac-md5"}, "use hmac-sha"), ({"name": production["update_key"]["name"]}, "the update key has that name")):
+            with self.subTest(wrong=wrong):
+                production["transfer_key"] = {"name": "grumpylab-transfer", "algorithm": "hmac-sha256", **wrong}
+                self.assertTrue(any(text in error for error in self.validate()[0]), self.validate()[0])
+        production["transfer_key"] = {"name": "grumpylab-transfer", "algorithm": "hmac-sha256"}
+        # Two primaries would each make a key of their own.
+        self.vms["infra_vms"][1]["roles"] = ["dns-primary"]
+        self.assertTrue(any("transfer_key: needs exactly one dns-primary VM" in error for error in self.validate()[0]))
+        self.vms["infra_vms"][1]["roles"] = ["dns-secondary"]
+        self.data["profiles"]["sandbox"]["transfer_key"] = production["transfer_key"]
+        self.assertTrue(any("only production has one" in error for error in self.validate()[0]))
+
     def test_octodns_signs_with_the_primarys_key(self):
         provider = {"class": "octodns_bind.Rfc2136Provider", "host": "192.0.2.53", "key_name": "grumpylab-update",
                     "key_algorithm": "hmac-sha256", "key_secret": "env/INTERNAL_DNS_KEY_SECRET"}

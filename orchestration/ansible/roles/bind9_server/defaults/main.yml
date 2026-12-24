@@ -25,7 +25,7 @@ bind9_server_recursion: false
 bind9_server_forwarders: []
 # primary: serves zones seeded from their octoDNS YAML and takes RFC2136 updates;
 # secondary: transfers each zone from bind9_server_primaries (and takes NOTIFY
-# from them). Transfers are limited by address.
+# from them). Transfers are limited by bind9_server_transfer_key, or by address without one.
 bind9_server_role: primary
 bind9_server_primaries: []
 # Secondary servers (on a primary): allowed to transfer and sent NOTIFY.
@@ -46,6 +46,17 @@ bind9_server_transfer_retries: 30
 #   {name, algorithm, secret}             from the controller (old settings).
 # An empty mapping disables updates.
 bind9_server_update_key: {}
+
+# TSIG key that signs zone transfers and NOTIFY between a primary and its own secondaries:
+#   {name, algorithm}            the primary makes it when it has none, and each secondary gets
+#                                a copy from bind9_server_transfer_key_from, or
+#   {name, algorithm, secret}    from the controller (a sandbox test's throwaway key).
+# With it, a primary transfers to a secondary only when the request is signed; the address
+# alone no longer counts. Outside secondaries don't have it and stay limited by address.
+# An empty mapping keeps every transfer limited by address.
+bind9_server_transfer_key: {}
+# On a secondary: the primary's name in the inventory.
+bind9_server_transfer_key_from: ""
 
 # DNSSEC signing on a primary, with one of BIND's built-in policies: none (no
 # signing), default (a CSK, ECDSAP256SHA256, NSEC, keys that do not expire) or

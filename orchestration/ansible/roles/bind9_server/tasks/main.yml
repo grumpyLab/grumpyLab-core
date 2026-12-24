@@ -170,6 +170,10 @@
       that dns-server.yaml names. Give dns-server.yaml the name and algorithm in that file.
     quiet: true
 
+- name: Give this server the key for signed transfers
+  when: bind9_server_transfer_key | length > 0
+  ansible.builtin.import_tasks: transfer-key.yml
+
 - name: Configure server options
   ansible.builtin.template:
     src: named.conf.options.j2
@@ -300,6 +304,40 @@
 - name: Apply configuration changes before checking transfers
   ansible.builtin.meta: flush_handlers
 
+# A run that stopped after writing a file and before the reload leaves nothing to change for
+# the next one, so no handler runs. named itself says when it last read its configuration.
+- name: Make sure that named has read its files
+  when: not ansible_check_mode
+  block:
+    - name: Read when each of named's files last changed
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      register: bind9_server_files
+      loop:
+        - "{{ bind9_server_conf_dir }}/named.conf.options"
+        - "{{ bind9_server_conf_dir }}/named.conf.local"
+        - "{{ bind9_server_key_dir }}/update.key"
+        - "{{ bind9_server_key_dir }}/transfer.key"
+
+    - name: Ask named when it last read them
+      ansible.builtin.command: rndc status
+      register: bind9_server_status
+      changed_when: false
+
+    # In the same second it may have read them before the change, so that counts as not read.
+    - name: Reload named if a file is newer
+      vars:
+        _configured: "{{ bind9_server_status.stdout | regex_search('last configured: \\w+, (.+) GMT', '\\1') | first }}"
+        _read_at: >-
+          {{ ((_configured | to_datetime('%d %b %Y %H:%M:%S')) - ('1970-01-01 00:00:00' | to_datetime)).total_seconds() | int }}
+        _newest: >-
+          {{ bind9_server_files.results | selectattr('stat.exists') | map(attribute='stat.mtime') | map('int') | max }}
+      when: _newest | int >= _read_at | int
+      ansible.builtin.systemd_service:
+        name: "{{ bind9_server_service }}"
+        state: reloaded
+
 - name: Wait for each secondary zone's first transfer
   when:
     - bind9_server_role == 'secondary'
@@ -314,3 +352,102 @@
   loop_control:
     loop_var: zone
     label: "{{ zone.name }}"
+
+# A secondary that ran before answers with its old copy, whether transfers work or not, and
+# after a reload it looks for a newer one only at its next refresh, up to an hour later. So
+# it asks now, and the run fails here if it can't get what a primary has.
+- name: Let a secondary look for newer zones now
+  when:
+    - bind9_server_role == 'secondary'
+    - not ansible_check_mode
+  ansible.builtin.command: rndc refresh {{ zone.name }}
+  changed_when: false
+  loop: "{{ bind9_server_zones }}"
+  loop_control:
+    loop_var: zone
+    label: "{{ zone.name }}"
+
+- name: Read each primary's serial
+  when:
+    - bind9_server_role == 'secondary'
+    - not ansible_check_mode
+  ansible.builtin.command: dig @{{ item.1 }} +short +time=3 +tries=2 {{ item.0 }}. SOA
+  register: bind9_server_primary_serials
+  changed_when: false
+  failed_when: false  # one that is down is left out: this server keeps what it has
+  loop: "{{ bind9_server_zones | map(attribute='name') | product(bind9_server_primaries) | list }}"
+  loop_control:
+    label: "{{ item.0 }} @{{ item.1 }}"
+
+- name: Say which zones could not be compared
+  # An SOA answer has 7 fields, and so may dig's own message when nobody answers (rc 9).
+  when: item.stdout is defined and (item.rc != 0 or item.stdout.split() | length != 7)
+  ansible.builtin.debug:
+    msg: >-
+      NOT COMPARED: the primary {{ item.item.1 }} gave no answer for {{ item.item.0 }}, so nobody checked that
+      {{ inventory_hostname }} has its newest zone and can transfer it. Converge again once named runs there.
+  loop: "{{ bind9_server_primary_serials.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.0 }} @{{ item.item.1 }}"
+
+- name: Require that transfers work
+  when:
+    - bind9_server_role == 'secondary'
+    - not ansible_check_mode
+  block:
+    - name: Wait until each zone is as new as its primary's
+      when: item.rc == 0 and item.stdout.split() | length == 7
+      ansible.builtin.command: dig @127.0.0.1 +short {{ item.item.0 }}. SOA
+      register: bind9_server_caught_up
+      changed_when: false
+      until: (bind9_server_caught_up.stdout.split() + ['0', '0', '0'])[2] | int >= item.stdout.split()[2] | int
+      retries: "{{ bind9_server_transfer_retries }}"
+      delay: 2
+      loop: "{{ bind9_server_primary_serials.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.0 }} @{{ item.item.1 }}"
+
+  rescue:
+    - name: Stop and name the primary whose zone doesn't arrive
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} doesn't get the newest zone from its primary:
+          {% for late in bind9_server_caught_up.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') %}
+          {{ late.item.item.0 }} from {{ late.item.item.1 }} (serial {{ late.item.stdout.split()[2] }} there,
+          {{ (late.stdout.split() + ['none', 'none', 'none'])[2] }} here);
+          {% endfor %}
+          the primary probably refuses the transfer. Either it has not loaded the transfer key that this server
+          has, or it doesn't know this server's address, or a firewall closes TCP 53 to it. Its named log says which.
+          Converge the primary, or all DNS VMs in one run.
+
+# Equal serials don't show it: until a record changes, a server that can't transfer looks the same.
+- name: Prove that each primary accepts this server's key
+  when:
+    - bind9_server_role == 'secondary'
+    - bind9_server_transfer_key | length > 0
+    - not ansible_check_mode
+  block:
+    - name: Transfer one zone from each primary with the key
+      when: item.item.0 == bind9_server_zones[0].name and item.rc == 0 and item.stdout.split() | length == 7
+      ansible.builtin.command: >-
+        dig -k {{ bind9_server_key_dir }}/transfer.key @{{ item.item.1 }} +noall +answer +time=5 +tries=1 {{ item.item.0 }}. AXFR
+      register: bind9_server_signed
+      changed_when: false
+      failed_when: false
+      loop: "{{ bind9_server_primary_serials.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.0 }} @{{ item.item.1 }}"
+
+    # A whole zone begins and ends with its SOA record.
+    - name: Stop if a primary refuses the key
+      when: item.stdout is defined
+      ansible.builtin.assert:
+        that: item.stdout | regex_findall('\\sIN\\s+SOA\\s') | length == 2
+        fail_msg: >-
+          The primary {{ item.item.item.1 }} refuses a transfer of {{ item.item.item.0 }} that is signed with
+          {{ inventory_hostname }}'s transfer key: it has another key, or has not loaded the one it has.
+          Converge the primary, or all DNS VMs in one run.
+        quiet: true
+      loop: "{{ bind9_server_signed.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.item.0 }} @{{ item.item.item.1 }}"

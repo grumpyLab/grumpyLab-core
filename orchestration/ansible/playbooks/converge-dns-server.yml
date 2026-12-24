@@ -21,6 +21,9 @@
 # (roles/service_addresses/README.md has what a pair rehearsal showed).
 # DNSSEC signing (the profile's dnssec_policy) is rehearsed with
 # -e dns_server_dnssec_policy=default on both runs.
+# Signed transfers (the profile's transfer_key) are rehearsed with a throwaway key, the same
+# one on both runs: -e dns_server_transfer_key_secret=<base64>. In production the primary makes
+# the key and the secondary's run fetches it there, which needs both in one inventory.
 #
 # Tags: those of converge-base.yml (baseline and each role's name), firewall, dns.
 - name: Add the production DNS servers to the inventory
@@ -167,5 +170,7 @@
       # They copy from the primary's service address, which the role above has added by now.
       bind9_server_outside_notify_source: "{{ dns_server_service_addresses | first | default('') }}"
       bind9_server_update_key: "{{ dns_server_update_key }}"
+      bind9_server_transfer_key: "{{ dns_server_transfer_key }}"
+      bind9_server_transfer_key_from: "{{ dns_server_transfer_key_from }}"
       # Primaries sign; secondaries serve the signed zone they transfer.
       bind9_server_dnssec_policy: "{{ dns_server_dnssec_policy if dns_server_my_role == 'primary' else 'none' }}"

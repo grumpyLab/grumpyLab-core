@@ -35,6 +35,9 @@
     # DNS servers outside infra-vms.yaml (outside_secondaries in dns-server.yaml):
     # every DNS VM, primary or secondary, lets them transfer and sends them NOTIFY.
     dns_server_outside_secondaries: "{{ outside_secondaries | default([], true) | map(attribute='address') | list }}"
+    # With a transfer_key, the primary makes that key and each secondary fetches it there.
+    dns_server_transfer_key: "{{ profiles.production.transfer_key | default({}, true) }}"
+    dns_server_transfer_key_from: "{{ infra_vms | selectattr('roles', 'contains', 'dns-primary') | map(attribute='name') | first | default('') }}"
 
 # A sandbox guest stands in for one infra VM (-e infra_vm=infra01) and takes
 # its roles; without infra_vm it is a lone primary.
@@ -60,6 +63,12 @@
     # -e dns_server_outside_secondary_list=<its NAT IP>
     dns_server_outside_secondaries: >-
       {{ (dns_server_outside_secondary_list | default('')).split(',') | map('trim') | select | list }}
+    # Guests are converged one at a time, so a pair gets a throwaway key from the command line:
+    # -e dns_server_transfer_key_secret=<base64>. Without it, transfers stay limited by address.
+    dns_server_transfer_key: >-
+      {{ {'name': 'grumpylab-sandbox-transfer', 'algorithm': 'hmac-sha256', 'secret': dns_server_transfer_key_secret}
+         if dns_server_transfer_key_secret | default('') | length > 0 else {} }}
+    dns_server_transfer_key_from: ""
 
 - name: Require a known infra VM
   when: dns_server_profile_name == 'sandbox' and infra_vm is defined
