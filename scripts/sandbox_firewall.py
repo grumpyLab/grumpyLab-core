@@ -17,6 +17,7 @@ import datetime as dt
 import json
 import os
 import signal
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
@@ -30,6 +31,11 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE_FILE = ROOT / "metadata/virtual-machines/images/opnsense-image.yaml"
 SEED_SCRIPT = "scripts/opnsense_seed.py"
 CREDENTIALS = Path(".sandbox/opnsense/credentials.json")
+# The number of the build guest, written before it is created: a build that was killed
+# before the guest got its tags leaves one that `sandbox list` and `gc` do not know.
+BUILD_RECORD = Path(".sandbox/opnsense/build.json")
+# How long the cleanup waits for Proxmox to finish a task that locks a guest.
+LOCK_WAIT = 600
 TEMPLATE_TAG = "firewall-template"
 # Image digit 4 of the sandbox's template VMIDs (9NIG), which no cloud image uses.
 TEMPLATE_SLOT = 4
@@ -118,6 +124,8 @@ class Firewall:
     root: Path
     image: dict
     log: Callable[[str], None] = print
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
 
     @property
     def inner(self) -> dict:
@@ -206,13 +214,57 @@ class Firewall:
             found.append(vmid)
         return found
 
+    def _recorded(self) -> int | None:
+        path = self.root / BUILD_RECORD
+        return json.loads(path.read_text())["vmid"] if path.is_file() else None
+
+    def _record(self, vmid: int) -> None:
+        path = self.root / BUILD_RECORD
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"vmid": vmid}))
+
+    def _settle(self, vmid: int) -> None:
+        """Wait while a task still running on the host locks the guest (an import goes on after Ctrl-C)."""
+        deadline = self.clock() + LOCK_WAIT
+        while self._vms().get(vmid, {}).get("lock") and self.clock() < deadline:
+            self.sleep(10)
+
+    def _remove_guest(self, vmid: int) -> None:
+        vm = self._vms()[vmid]
+        if "sandbox" in ci.parse_tags(vm.get("tags")):
+            self.service.destroy(vmid, force=True)
+            return
+        # Not tagged yet, so never started, and unknown to the sandbox's own destroy.
+        if vm.get("status") == "running":
+            raise SandboxError(f"VM {vmid} runs without the sandbox's tags; leaving it alone")
+        self._api("DELETE", f"/{vmid}", {"purge": True, "destroy-unreferenced-disks": True})
+        self.log(f"removed the untagged VM {vmid}")
+
+    def _remove_unfinished(self) -> None:
+        """Remove what a killed build of this checkout left: its number, its name, stopped, no tags."""
+        vmid = self._recorded()
+        if vmid is None or vmid not in self.service.vmids:
+            return
+        self._settle(vmid)
+        vm = self._vms().get(vmid)
+        if vm and vm.get("name") == f"sbx-{BUILD_GUEST}" and vm.get("status") == "stopped" and not vm.get("tags"):
+            self._remove_guest(vmid)
+
     def _clean_up(self, name: str, before: set[int], owner: str, half_template: int | None = None) -> None:
         """Remove what a run made: each step is tried, whatever happened before."""
-        steps = [lambda vmid=vmid: self.service.destroy(vmid, force=True) for vmid in self._left(name, before, owner)]
-        if half_template is not None and half_template in self._vms():
-            steps.append(lambda: self._destroy_template(half_template))
-        steps.append(lambda: self.driver.down(CLIENT))
-        for step in steps:
+        def guests() -> None:
+            made = self._recorded() if name == BUILD_GUEST else None
+            if made is not None and made not in before:
+                self._settle(made)  # it has no name until its disk is there
+            for vmid in self._left(name, before, owner):
+                self._settle(vmid)
+                self._remove_guest(vmid)
+
+        def template() -> None:
+            if half_template is not None and half_template in self._vms():
+                self._destroy_template(half_template)
+
+        for step in (guests, template, lambda: self.driver.down(CLIENT)):
             try:
                 step()
             except RuntimeError as exc:  # SandboxError and ApiError are both RuntimeErrors
@@ -220,8 +272,10 @@ class Firewall:
 
     def _refuse_leftover(self, name: str) -> None:
         for vmid in self._left(name, set()):
-            raise SandboxError(f"sbx-{name} ({vmid}) exists: an earlier run left it, or one is running; "
-                               f"`sandbox destroy {vmid}` if it is yours")
+            tagged = "sandbox" in ci.parse_tags(self._vms()[vmid].get("tags"))
+            how = (f"`sandbox destroy {vmid}` if it is yours" if tagged else
+                   f"it has no tags: if no build is running, `qm destroy {vmid} --purge` on the sandbox host")
+            raise SandboxError(f"sbx-{name} ({vmid}) exists: an earlier run left it, or one is running; {how}")
 
     def build(self, owner: str, replace: bool = False) -> int:
         """Seed a guest, then copy it into a template slot; an old template stays until that worked."""
@@ -229,6 +283,7 @@ class Firewall:
         old = self.templates()
         if old and not replace:
             raise SandboxError(f"there is a firewall template ({old[-1]}); pass --replace to build a new one")
+        self._remove_unfinished()
         self._refuse_leftover(BUILD_GUEST)
         free = [vmid for vmid in self._slot() if vmid not in self._vms()]
         if not free:
@@ -257,6 +312,7 @@ class Firewall:
         image, storage = self.image, self.inner["storage"]
         self.service._check_quota(self.service.guests(), image["memory_mib"], image["disk_gib"])
         vmid = ci.allocate_vmid(self.service.vmids, set(self._vms()))
+        self._record(vmid)
         self._api("POST", "", {
             "vmid": vmid, "name": f"sbx-{BUILD_GUEST}", "pool": self.inner["pool"], "ostype": "other",
             "cores": image["cores"], "memory": image["memory_mib"], "balloon": 0,

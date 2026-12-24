@@ -79,6 +79,8 @@ class FakeService:
         return 6000
 
     def destroy(self, vmid, force=False):
+        if "sandbox" not in ci.parse_tags(self.api.vms[vmid].get("tags")):
+            raise SandboxError(f"no sandbox guest with VMID {vmid}")
         self.api.calls.append(("DELETE", f"/{vmid}", {}))
         del self.api.vms[vmid]
 
@@ -232,6 +234,73 @@ class FirewallTests(unittest.TestCase):
                     firewall.build("wt")
                 self.assertEqual(api.vms, {})
                 self.assertEqual(driver.calls[-1], ("down", "fw-client"))
+
+    def unfinished(self, vmid=6000, **vm):
+        """What a killed build leaves behind: the record, and a VM without tags."""
+        path = self.root / fw.BUILD_RECORD
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"vmid": vmid}))
+        return {"vmid": 6000, "name": "sbx-fw-build", "status": "stopped", **vm}
+
+    def test_the_next_build_removes_an_untagged_guest_of_its_own(self):
+        firewall, api, _ = self.firewall(FakeApi([self.unfinished()]))
+        firewall.build("wt")
+        self.assertEqual(sorted(api.vms), [9040])
+
+    def test_another_untagged_guest_is_left_and_the_advice_works(self):
+        for name, vm, record in (("another number", {}, 6005), ("running", {"status": "running"}, 6000)):
+            with self.subTest(name):
+                firewall, api, _ = self.firewall(FakeApi([self.unfinished(record, **vm)]))
+                with self.assertRaisesRegex(SandboxError, "qm destroy 6000"):
+                    firewall.build("wt")
+                self.assertEqual(sorted(api.vms), [6000])
+
+    def test_an_end_before_the_tags_removes_the_guest(self):
+        firewall, api, _ = self.firewall()
+        real = api.call
+
+        def call(method, node, path, data=None, timeout=None):
+            if path.endswith("/6000/config"):
+                raise KeyboardInterrupt
+            real(method, node, path, data, timeout)
+
+        api.call = call
+        with self.assertRaises(KeyboardInterrupt):
+            firewall.build("wt")
+        self.assertEqual(api.vms, {})
+
+    def test_the_cleanup_waits_for_a_locked_guest(self):
+        firewall, api, _ = self.firewall()
+        real = api.call
+        waits = []
+
+        def call(method, node, path, data=None, timeout=None):
+            real(method, node, path, data, timeout)
+            if method == "POST" and path.endswith("/qemu"):
+                api.vms[6000] = {"vmid": 6000, "lock": "create", "status": "stopped"}  # no name yet
+                raise KeyboardInterrupt
+
+        def finish(seconds):
+            waits.append(seconds)
+            api.vms[6000] = {"vmid": 6000, "name": "sbx-fw-build", "status": "stopped"}
+
+        api.call, firewall.sleep = call, finish
+        with self.assertRaises(KeyboardInterrupt):
+            firewall.build("wt")
+        self.assertEqual((waits, api.vms), ([10], {}))
+
+    def test_the_client_goes_even_when_the_guests_cannot_be_listed(self):
+        firewall, api, driver = self.firewall(fail="script")
+
+        def broken():
+            def get(path, params=None):
+                raise SandboxError("the API is away")
+            api.get = get
+
+        driver.during = broken
+        with self.assertRaisesRegex(SandboxError, "seeding"):
+            firewall.build("wt")
+        self.assertEqual(driver.calls[-1], ("down", "fw-client"))
 
     def test_nothing_starts_without_the_bridge_or_a_verified_image(self):
         firewall, api, driver = self.firewall(FakeApi(bridges=("vmbr10",)))
