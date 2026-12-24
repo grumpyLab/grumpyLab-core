@@ -382,7 +382,7 @@ The implementation **MUST**:
 
 - use a repository-local gitleaks configuration as the single policy source for local and CI scanning
 - enforce local commit-time scanning through pre-commit hooks
-- enforce CI scanning on both `push` and `pull_request` events
+- enforce CI scanning on both `push` and `pull_request` events, except in a [private repository without forks](#one-scan-per-push)
 - run CI scans against full reachable git history before public release readiness checks
 - fail CI on findings and publish SARIF results for security visibility: as a workflow artifact always, and to GitHub code scanning when it is enabled for the repository (public, or private with GitHub Advanced Security); an unavailable code-scanning upload **MUST NOT** mask the scan result
 - keep scan output redacted and avoid printing raw secret values in CI logs
@@ -400,6 +400,15 @@ Operator guidance:
 - remove synthetic test artifacts immediately after validating controls
 
 The controls in place: one policy, [`.gitleaks.toml`](../.gitleaks.toml), for the hook before each commit ([`.pre-commit-config.yaml`](../.pre-commit-config.yaml)) and for CI ([`secret-scan.yml`](../.github/workflows/secret-scan.yml)). It finds API tokens and credentials, private keys and files that usually hold one, kubeconfig, Terraform state and variables, and a committed `.env`.
+
+#### One scan per push
+
+A private repository that allows no forks **MAY** scan on `push` only. Every commit of its pull requests is pushed to the repository itself, so the push has scanned it already, and each further run there is billed as a full minute. Nothing may be checked less:
+
+- The scan **MUST** run on a push to any branch, over the full history of every branch, and fail on a finding.
+- It **MUST** use the branch's own `.gitleaks.toml`, and in a second pass the one of `main` when the two differ. A scan on `pull_request` uses the merged file, so without the second pass an old branch would miss rules that `main` got since.
+- If `main`'s file can't be read, the scan **MUST** fail.
+- A repository that becomes public or allows forks **MUST** scan on both events again before that change.
 
 ### Secrets Manager integration
 
