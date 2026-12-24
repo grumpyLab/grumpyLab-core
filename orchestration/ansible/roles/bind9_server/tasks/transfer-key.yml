@@ -55,10 +55,34 @@
       delegate_to: "{{ bind9_server_transfer_key_from | default(inventory_hostname, true) }}"
       register: bind9_server_transfer_key_read
       failed_when: false
+      ignore_unreachable: true  # a primary that is down doesn't stop its secondaries' converge
       no_log: true
 
+    - name: Look for the key this server has already
+      when: bind9_server_transfer_key_read.unreachable | default(false)
+      ansible.builtin.stat:
+        path: "{{ bind9_server_key_dir }}/transfer.key"
+        get_checksum: false
+      register: bind9_server_transfer_key_kept
+
+    - name: Stop if the primary can't be reached and this server has no key
+      when: bind9_server_transfer_key_read.unreachable | default(false)
+      ansible.builtin.assert:
+        that: bind9_server_transfer_key_kept.stat.exists
+        fail_msg: >-
+          {{ bind9_server_transfer_key_from }} can't be reached, and {{ inventory_hostname }} has no transfer key of its own yet.
+          Bring the primary up, then converge both in one run.
+        quiet: true
+
+    - name: Say that the key was not compared
+      when: bind9_server_transfer_key_read.unreachable | default(false)
+      ansible.builtin.debug:
+        msg: >-
+          KEY KEPT: {{ bind9_server_transfer_key_from }} can't be reached, so {{ inventory_hostname }} keeps the transfer key it has.
+          Converge all DNS VMs once the primary is back; if it was rebuilt, it has a new key.
+
     - name: Stop if the primary has none
-      when: not ansible_check_mode
+      when: not ansible_check_mode and not bind9_server_transfer_key_read.unreachable | default(false)
       ansible.builtin.assert:
         that: bind9_server_transfer_key_read.content | default('') | length > 0
         fail_msg: >-
@@ -67,7 +91,9 @@
         quiet: true
 
     - name: Say that the key was not previewed
-      when: ansible_check_mode and bind9_server_transfer_key_read.content | default('') | length == 0
+      when: >-
+        ansible_check_mode and not bind9_server_transfer_key_read.unreachable | default(false)
+        and bind9_server_transfer_key_read.content | default('') | length == 0
       ansible.builtin.debug:
         msg: >-
           NOT PREVIEWED on {{ inventory_hostname }}: the transfer key. {{ bind9_server_transfer_key_from }}

@@ -2,6 +2,7 @@
 """Zone transfers and NOTIFY between a primary and its own secondaries are signed with a key
 that the primary makes and the converge hands on (bind9_server, dns-server.yaml transfer_key)."""
 
+import datetime
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,14 @@ OUTSIDE = "198.51.100.13"
 # Stands in for BIND's tool, which the toolbox doesn't have: another secret on every call.
 KEYGEN = """#!/bin/sh
 printf 'key "%s" {\\n\\talgorithm %s;\\n\\tsecret "%s";\\n};\\n' "$3" "$2" "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n' | base64)"
+"""
+
+# Answers from files: a signed transfer, this server's own SOA, or the primary's.
+DIG = """case "$*" in
+  *AXFR*) cat axfr;;
+  *@127.0.0.1*) cat mine;;
+  *) cat theirs; ! grep -q "^;;" theirs || exit 9;;
+esac
 """
 
 
@@ -107,12 +116,15 @@ class HandingOnTests(unittest.TestCase):
         import grp
         return grp.getgrgid(os.getgid()).gr_name
 
-    def run_play(self, limit="all", check=False, **settings):
+    def run_play(self, limit="all", check=False, one=None, **settings):
         hosts = {name: {"bind9_server_role": role, "bind9_server_key_dir": str(self.tmp / name)}
                  for name, role in (("one", "primary"), ("two", "secondary"))}
+        # The connection is the host's, not the play's: a variable of "one" can take it away.
+        for name, settings_of in (("one", one or {}), ("two", {})):
+            hosts[name] = {"ansible_connection": "local", **hosts[name], **settings_of}
         (self.tmp / "hosts.yml").write_text(yaml.safe_dump({"all": {"hosts": hosts}}))
         (self.tmp / "play.yml").write_text(yaml.safe_dump([{
-            "hosts": "all", "connection": "local", "gather_facts": False,
+            "hosts": "all", "gather_facts": False,
             "vars": {"ansible_managed": "managed", "bind9_server_transfer_key_from": "one", **self.settings, **settings},
             "tasks": [{"ansible.builtin.include_tasks": str(ROLE / "tasks/transfer-key.yml")}],
             "handlers": [{"name": "Reload named", "ansible.builtin.debug": {"msg": "RELOADED"}}],
@@ -159,6 +171,23 @@ class HandingOnTests(unittest.TestCase):
         self.assertEqual(self.run_play(limit="two").returncode, 0)
         self.assertEqual(self.key("one"), self.key("two"))
 
+    def test_a_primary_that_is_down_leaves_the_key_as_it_is(self):
+        self.run_play()
+        kept = self.key("two")
+        # A port where nothing listens: the host is down as far as Ansible can tell.
+        down = {"ansible_connection": "ssh", "ansible_host": "127.0.0.1", "ansible_port": 1, "ansible_ssh_retries": 0}
+        done = self.run_play(limit="two", one=down)
+        said = " ".join(done.stdout.split())
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("KEY KEPT: one can't be reached", said)
+        self.assertEqual(self.key("two"), kept)
+        self.assertNotIn(self.secret("two"), done.stdout + done.stderr)
+        # Without a key of its own there is nothing to go on with.
+        (self.tmp / "two/transfer.key").unlink()
+        done = self.run_play(limit="two", one=down)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("has no transfer key of its own yet", " ".join(done.stdout.split()))
+
     def test_check_mode_changes_nothing_and_says_what_it_can_not_show(self):
         done = self.run_play(check=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -178,32 +207,98 @@ class HandingOnTests(unittest.TestCase):
         self.assertIn("isn't the key another", done.stdout.replace("\n", " ").replace("  ", " "))
 
 
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
 class CatchUpTests(unittest.TestCase):
     """A running secondary answers with its old copy, so only its serial shows whether it can still transfer."""
 
     def setUp(self):
-        self.tasks = {task["name"]: task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text())}
-        self.names = list(self.tasks)
+        # The role from its reload to its end, in a real play. dig, rndc and the service are stand-ins.
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        start = [task["name"] for task in tasks].index("Apply configuration changes before checking transfers")
+        self.tasks = tasks[start:]
+        [block] = [task["block"] for task in self.tasks if task["name"] == "Make sure that named has read its files"]
+        reload = block[-1].pop("ansible.builtin.systemd_service")
+        self.assertEqual(reload["state"], "reloaded")
+        block[-1]["ansible.builtin.debug"] = {"msg": "RELOADED"}
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("bin", "conf/keys"):
+            (self.tmp / folder).mkdir(parents=True)
+        for name, script in (("dig", DIG), ("rndc", 'case "$1" in status) cat status;; esac\n')):
+            (self.tmp / "bin" / name).write_text(f"#!/bin/sh\ncd {self.tmp}\n{script}")
+            (self.tmp / "bin" / name).chmod(0o755)
+        self.changed = 1_790_000_000  # when the files were written
+        for name in ("named.conf.options", "named.conf.local", "keys/transfer.key"):
+            (self.tmp / "conf" / name).write_text("x")
+            os.utime(self.tmp / "conf" / name, (self.changed, self.changed))
+        self.say(status=self.read_at(60), mine=self.soa(5), theirs=self.soa(5), axfr=self.zone(5))
 
-    def test_it_looks_after_the_reload_and_waits_for_the_primarys_serial(self):
-        order = ["Apply configuration changes before checking transfers", "Wait for each secondary zone's first transfer",
-                 "Let a secondary look for newer zones now", "Read each primary's serial",
-                 "Wait until each zone is as new as its primary's"]
-        self.assertEqual([name for name in self.names if name in order], order)
-        for name in order[2:]:
-            self.assertEqual(self.tasks[name]["when"][:2], ["bind9_server_role == 'secondary'", "not ansible_check_mode"])
+    def say(self, **answers):
+        for name, text in answers.items():
+            (self.tmp / name).write_text(text)
 
-    def test_the_serials_decide(self):
-        env = jinja2.Environment()
-        env.filters["int"] = lambda value: int(value) if str(value).isdigit() else 0
-        until = env.compile_expression(self.tasks["Wait until each zone is as new as its primary's"]["until"])
+    def read_at(self, after):
+        when = datetime.datetime.fromtimestamp(self.changed + after, datetime.timezone.utc)
+        return f"version: BIND 9.20\nboot time: Mon, 01 Jan 2024 00:00:00 GMT\nlast configured: {when:%a, %d %b %Y %H:%M:%S} GMT\n"
 
-        def soa(serial):
-            return f"ns1.lab.example.net. hostmaster.example.net. {serial} 3600 900 1209600 300"
+    def soa(self, serial):
+        return f"ns1.lab.example.net. hostmaster.example.net. {serial} 3600 900 1209600 300\n"
 
-        for mine, theirs, done in ((soa(5), soa(5), True), (soa(6), soa(5), True), (soa(4), soa(5), False), ("", soa(5), False)):
-            with self.subTest(mine=mine, theirs=theirs):
-                self.assertIs(until(bind9_server_caught_up={"stdout": mine}, item={"stdout": theirs}), done)
+    def zone(self, serial):
+        soa = f"lab.example.net.\t300\tIN\tSOA\t{self.soa(serial)}"
+        return f"{soa}www.lab.example.net.\t300\tIN\tA\t192.0.2.80\n{soa}"
+
+    def play(self, **settings):
+        values = {**yaml.safe_load((ROLE / "defaults/main.yml").read_text()), "bind9_server_role": "secondary",
+                  "bind9_server_primaries": ["192.0.2.31"], "bind9_server_zones": [{"name": "lab.example.net"}],
+                  "bind9_server_conf_dir": str(self.tmp / "conf"), "bind9_server_key_dir": str(self.tmp / "conf/keys"),
+                  "bind9_server_transfer_key": KEY, "bind9_server_transfer_retries": 1, **settings}
+        (self.tmp / "play.yml").write_text(yaml.safe_dump([{
+            "hosts": "two", "connection": "local", "gather_facts": False, "vars": values, "tasks": self.tasks}]))
+        (self.tmp / "ansible.cfg").write_text("[defaults]\n")
+        done = subprocess.run(["ansible-playbook", "-i", "two,", "play.yml"], cwd=self.tmp, capture_output=True, text=True,
+                              check=False, env={**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}",
+                                                "ANSIBLE_NOCOLOR": "1", "ANSIBLE_CONFIG": str(self.tmp / "ansible.cfg")})
+        return done.returncode, " ".join(done.stdout.split())
+
+    def test_all_well(self):
+        code, said = self.play()
+        self.assertEqual(code, 0, said)
+        for text in ("RELOADED", "NOT COMPARED", "changed: ["):
+            self.assertNotIn(text, said)
+
+    def test_files_that_named_has_not_read_are_loaded(self):
+        for after, reloads in ((-3600, True), (0, True), (1, False)):  # in the same second it can't be told
+            for role in ("primary", "secondary"):
+                with self.subTest(after=after, role=role):
+                    self.say(status=self.read_at(after))
+                    code, said = self.play(bind9_server_role=role)
+                    self.assertEqual((code, "RELOADED" in said), (0, reloads), said)
+
+    def test_a_zone_that_does_not_arrive_names_the_primary_and_the_cause(self):
+        self.say(theirs=self.soa(6))
+        code, said = self.play()
+        self.assertNotEqual(code, 0)
+        self.assertIn("lab.example.net from 192.0.2.31 (serial 6 there, 5 here)", said)
+        self.assertIn("the primary probably refuses the transfer", said)
+        self.say(mine=self.soa(7))  # a primary that is behind is no reason to stop
+        self.assertEqual(self.play()[0], 0)
+
+    def test_equal_serials_are_no_proof(self):
+        for refused in ("", "; Transfer failed.\n", ";; Couldn't verify signature: expected a TSIG or SIG(0)\n"):
+            with self.subTest(refused):
+                self.say(axfr=refused)
+                code, said = self.play()
+                self.assertNotEqual(code, 0)
+                self.assertIn("The primary 192.0.2.31 refuses a transfer of lab.example.net", said)
+        self.assertEqual(self.play(bind9_server_transfer_key={})[0], 0)  # without a key nothing is asked
+
+    def test_a_primary_that_gives_no_answer_is_said(self):
+        for silence in ("", ";; communications error to 192.0.2.31#53: connection refused\n"):
+            with self.subTest(silence):
+                self.say(theirs=silence, axfr="")
+                code, said = self.play()
+                self.assertEqual(code, 0, said)
+                self.assertIn("NOT COMPARED: the primary 192.0.2.31 gave no answer for lab.example.net", said)
 
 
 class PlaybookTests(unittest.TestCase):

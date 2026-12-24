@@ -85,11 +85,13 @@ Once this is on, a secondary gets the zones only with a key; its address alone n
    ```
 
    The preview says `NOT PREVIEWED` for the secondary's key, because the primary has none yet.
-3. **Check 1, in the converge itself:** the task "Wait until each zone is as new as its primary's" passes on each secondary. Without it you wouldn't notice a secondary that is behind: it looks for changes by itself only once an hour (`refresh`), and until then everything seems fine.
+3. **Check 1, in the converge itself:** each secondary waits until its zones are as new as the primary's, and then transfers one with the key. The output must not say `NOT COMPARED`. Without this you wouldn't notice a secondary that is behind: it looks for changes by itself only once an hour (`refresh`), and until then everything seems fine.
 4. **Check 2:** `make ansible-validate-dns`. It transfers each zone with the key, and checks that the primary refuses it without. A secondary whose transfers fail goes on answering with its old copy for 14 days (`expire`) and only then stops, so lookups that work prove nothing.
 5. `make dns-server-converge` again must report `changed=0`.
 
-**If the run stops halfway,** lookups go on: a secondary keeps answering with the copy it has, for up to 14 days. But it gets no changes, so change no records until it is settled. Correct the cause and run it again over all.
+**If the run stops halfway,** lookups go on: a secondary keeps answering with the copy it has, for up to 14 days. But it gets no changes, so change no records until it is settled. Correct the cause and run it again over all: the converge also reloads a named that hasn't read its new files yet. If it stops with "refuses a transfer" or "doesn't get the newest zone", the message names the primary to look at.
+
+**If the primary is down,** the secondaries can still be converged. The run then says `KEY KEPT` or `NOT COMPARED`: nobody has checked the transfers, so converge all once more when the primary is back.
 
 **One VM at a time** works too, the primary first. Then a secondary gets no changes until its own converge, so keep the time between them short. A secondary before the primary stops with "Converge the primary first", before it changes named's configuration.
 
