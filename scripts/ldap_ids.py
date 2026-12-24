@@ -180,7 +180,10 @@ class Ldap:
         # Said here, not left to the jump host's ldap.conf, which may ask for less. Without
         # verification the session is still encrypted, but not authenticated: an operator's
         # choice, only while the directory's certificate can't be verified.
-        check = (f"export LDAPTLS_REQCERT=demand LDAPTLS_CACERT={shlex.quote(CA_FILE)}; " if self.verify_tls
+        ca = shlex.quote(CA_FILE)
+        # Without that file the LDAP tools say only "Connect error".
+        check = (f"[ -s {ca} ] && [ -r {ca} ] || {{ echo {ca} is missing, empty or not readable on \"$(uname -n)\", so no certificate can be checked >&2; exit 78; }}; "
+                 f"export LDAPTLS_REQCERT=demand LDAPTLS_CACERT={ca}; " if self.verify_tls
                  else "export LDAPTLS_REQCERT=allow; ")
         script = (check + "IFS= read -r pw; exec 3< <(printf %s \"$pw\"); unset pw; exec "
                   + shlex.join([tool, "-x", *tls, "-H", uri, "-D", dn, "-y", "/dev/fd/3", *args]))
@@ -188,7 +191,11 @@ class Ldap:
         result = self.run(argv, password.replace("\n", "") + "\n" + stdin_extra)
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip().replace(password, "***") if password else ""
-            raise LdapError(f"{tool} as {identity} failed (rc {result.returncode}): {detail[-400:]}")
+            # Over ldaps:// the LDAP tools say this for a refused certificate too.
+            hint = (f"\nThe server can't be reached from {self.jump.rsplit('@', 1)[-1]}, or its certificate isn't valid for the "
+                    f"name in LDAP_URI with the CAs in {CA_FILE} there" if self.verify_tls and "Can't contact LDAP server" in detail
+                    else "")
+            raise LdapError(f"{tool} as {identity} failed (rc {result.returncode}): {detail[-400:]}{hint}")
         return result.stdout
 
     def search(self, flt: str, attrs: list[str]) -> list[Entry]:

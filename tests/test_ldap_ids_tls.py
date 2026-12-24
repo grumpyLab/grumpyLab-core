@@ -44,10 +44,11 @@ def make_certificate(folder: Path, name: str, ca: str, subject: str = "IP:127.0.
 
 
 class Server(threading.Thread):
-    """One connection: StartTLS with the given certificate, then "success" to every request."""
+    """One connection with the given certificate, after StartTLS or from the start; then "success" to every request."""
 
-    def __init__(self, folder: Path, name: str):
+    def __init__(self, folder: Path, name: str, from_the_start: bool = False):
         super().__init__(daemon=True)
+        self.from_the_start = from_the_start
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.load_cert_chain(folder / f"{name}.crt", folder / f"{name}.key")
         self.listener = socket.create_server(("127.0.0.1", 0))
@@ -61,6 +62,8 @@ class Server(threading.Thread):
         try:
             connection, _ = self.listener.accept()
             connection.settimeout(20)
+            if self.from_the_start:
+                connection = self.context.wrap_socket(connection, server_side=True)
             while message := connection.recv(65536):
                 self.received += message
                 # SEQUENCE, length, INTEGER of one byte (the message's number), then the request.
@@ -94,11 +97,11 @@ class CertificateTests(unittest.TestCase):
         make_certificate(cls.folder, "expired", "trusted", expired=True)
         make_certificate(cls.folder, "for-another-name", "trusted", subject="DNS:elsewhere.example")
 
-    def search(self, certificate: str, verify: bool = True) -> tuple[Server, str]:
+    def search(self, certificate: str, verify: bool = True, scheme: str = "ldap") -> tuple[Server, str]:
         """The tool's own command, run here instead of on the jump host; what went wrong, or nothing."""
-        server = Server(self.folder, certificate)
+        server = Server(self.folder, certificate, from_the_start=scheme == "ldaps")
         server.start()
-        environ = {"LDAP_URI": f"ldap://127.0.0.1:{server.port}", "LDAP_BASE_DN": "dc=example,dc=com",
+        environ = {"LDAP_URI": f"{scheme}://127.0.0.1:{server.port}", "LDAP_BASE_DN": "dc=example,dc=com",
                    "LDAP_READER_DN": "cn=reader,dc=example,dc=com", "LDAP_READER_PASSWORD": PASSWORD}
 
         def here(argv, stdin):
@@ -130,6 +133,19 @@ class CertificateTests(unittest.TestCase):
                 server, error = self.search(certificate)
                 self.assertIn("ldap_start_tls", error)
                 self.assertRegex(error, reason)
+                self.assertFalse(server.bound)
+                self.assertNotIn(PASSWORD.encode(), server.received)
+
+    def test_ldaps_too(self):
+        server, error = self.search("good", scheme="ldaps")
+        self.assertEqual(error, "")
+        self.assertIn(PASSWORD.encode(), server.received)
+        for certificate in ("from-another-ca", "expired", "for-another-name"):
+            with self.subTest(certificate=certificate):
+                server, error = self.search(certificate, scheme="ldaps")
+                # The LDAP tools say only that the server can't be contacted; the tool adds the other cause.
+                self.assertIn("Can't contact LDAP server", error)
+                self.assertIn("or its certificate isn't valid for the name in LDAP_URI", error)
                 self.assertFalse(server.bound)
                 self.assertNotIn(PASSWORD.encode(), server.received)
 

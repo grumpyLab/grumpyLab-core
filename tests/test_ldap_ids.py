@@ -1,13 +1,17 @@
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import configuration  # noqa: E402  (the configuration the tests are given)
+import ldap_ids  # noqa: E402
 from ldap_ids import Account, Ldap, LdapError, lookup, managed_accounts, parse_ldif, plan_ldif  # noqa: E402
 
 ENV = {"LDAP_URI": "ldap://ldap01.example", "LDAP_BASE_DN": "dc=example,dc=com", "LDAP_BIND_METHOD": "simple",
@@ -84,6 +88,34 @@ class LdapIdsTests(unittest.TestCase):
         self.assertIn("LDAPTLS_REQCERT=allow", run.calls[1][0][-1])
         self.assertNotIn("demand", run.calls[1][0][-1])
         self.assertIn("-ZZ", run.calls[1][0][-1])
+
+    def test_without_the_ca_file_it_says_so_and_connects_to_nothing(self):
+        """The command itself, run here; it ends before the LDAP tool, which this machine may not have."""
+        def here(argv, stdin):
+            return subprocess.run(["sh", "-c", argv[-1]], input=stdin, capture_output=True, text=True, timeout=30)
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.crt"
+            empty.touch()
+            for path in (empty, Path(tmp) / "missing.crt"):
+                with self.subTest(path=path.name), mock.patch.object(ldap_ids, "CA_FILE", str(path)):
+                    with self.assertRaises(LdapError) as raised:
+                        Ldap(ENV, here).search("(uid=x)", [])
+                    self.assertIn(f"{path} is missing, empty or not readable on {os.uname().nodename}", str(raised.exception))
+                    self.assertIn("rc 78", str(raised.exception))
+                    self.assertNotIn("s3cret", str(raised.exception))
+
+    def test_an_unclear_refusal_names_both_causes(self):
+        # Over ldaps:// the LDAP tools report a refused certificate as a server that can't be contacted.
+        def refused(argv, stdin):
+            return subprocess.CompletedProcess(argv, 255, "", "ldap_sasl_bind(SIMPLE): Can't contact LDAP server (-1)")
+        environ = {**ENV, "LDAP_URI": "ldaps://ldap01.example"}
+        with self.assertRaises(LdapError) as raised:
+            Ldap(environ, refused, jump="agent-ro@gate01").search("(uid=x)", [])
+        self.assertIn("can't be reached from gate01, or its certificate isn't valid", str(raised.exception))
+        self.assertIn(ldap_ids.CA_FILE, str(raised.exception))
+        with self.assertRaises(LdapError) as raised:
+            Ldap(environ, refused, jump="agent-ro@gate01", verify_tls=False).search("(uid=x)", [])
+        self.assertNotIn("certificate", str(raised.exception))  # it wasn't checked
 
     def test_modify_uses_the_chosen_identity_and_sends_ldif(self):
         run = FakeRun(["modifying entry\n"])
