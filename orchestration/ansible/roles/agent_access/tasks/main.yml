@@ -17,6 +17,7 @@
       - agent_access_home_base is match('^/')
       - agent_access_public_keys | length in [1, 2]
       - agent_access_public_keys | reject('match', _public_key) | list | length == 0
+      - agent_access_key_sources is not string  # joined, it would become from="1,9,2,…"
       - agent_access_key_sources | length > 0
       - agent_access_key_expiry | length == 0 or agent_access_key_expiry is match('^[0-9]{8}$')
       - agent_access_sudo_hours | string is match('^[0-9]*$')
@@ -192,7 +193,7 @@
 
     - name: Show which keys file sshd uses for the account
       ansible.builtin.command:
-        argv: [/usr/sbin/sshd, -T, -C, "user={{ agent_access_user }},host=check.invalid,addr={{ agent_access_key_sources[0] | default('127.0.0.1') }}"]
+        argv: [/usr/sbin/sshd, -T, -C, "user={{ agent_access_user }},host=check.invalid,addr={{ agent_access_key_sources[0] | default('127.0.0.1') | split('/') | first }}"]
       register: agent_access_sshd_effective
       changed_when: false
       check_mode: false  # read-only

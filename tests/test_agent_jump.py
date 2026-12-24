@@ -4,8 +4,11 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -101,7 +104,7 @@ class ValidateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "metadata/config/private/agent-access.yaml"
             path.parent.mkdir(parents=True)
-            path.write_text(text)
+            path.write_text(text if "agent_access_key_sources" in text else text + "agent_access_key_sources: [192.0.2.20]\n")
             return module.validate_jump_hosts(Path(folder))
 
     def test_one_domain_is_accepted(self):
@@ -123,6 +126,46 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(found, ["agent-access.yaml: agent_access_jump_addresses: gatea.example.test: "
                                  "'gatea' is not an address"])
         self.assertEqual(self.errors(TWO + "agent_access_jump_addresses:\n  gatea.example.test: 192.0.2.10\n"), [])
+
+    KEYS = "agent_access_public_keys:\n  agent-ro:\n    - key: x\n  agent-rw:\n    - key: y\n"
+
+    def test_an_address_that_would_lock_an_account_out_is_refused(self):
+        """sshd refuses a key from everywhere when one entry of its from= is wrong."""
+        lists = "agent_access_jump_host_sources:\n  agent-ro: [192.0.2.10/32]\n"
+        self.assertEqual(self.errors(TWO + self.KEYS + lists + "  agent-rw: [192.0.2.10/32, 198.51.100.0/24]\n"), [])
+        for line, message in (("  agent-rw: 192.0.2.10/32\n", "no list for agent-rw"),
+                              ("  agent-rw: [198.51.100.0/24, 192.0.2.10/24]\n", "'192.0.2.10/24' is not a network"),
+                              ("  agent-rw: [bastion/32]\n", "'bastion/32' is not a network"),
+                              ("  agent-rw: [192.0.2.0/255.255.255.0]\n", "is not a network that sshd takes"),
+                              ("  agent-rw: [192.0.2.0/0.0.0.255]\n", "is not a network that sshd takes"),
+                              ('  agent-rw: ["192.0.2.10/32, 198.51.100.0/24"]\n', "quotes of its own"),
+                              ("  agent-rw: [192.0.2.10]\n", "needs a prefix"), ("", "no list for agent-rw")):
+            with self.subTest(line=line):
+                [error] = self.errors(TWO + self.KEYS + lists + line)
+                self.assertIn(message, error)
+        for value, message in (("192.0.2.20", "must be a list"), ("[]", "must be a list"),
+                               ("[192.0.2.20, 192.0.2.10/24]", "'192.0.2.10/24' is not an address or a network"),
+                               ("[192.0.2.0/255.255.255.0]", "that sshd takes"), ("['192.0.2.20, 192.0.2.21']", "quotes of its own")):
+            with self.subTest(value=value):
+                [error] = self.errors(TWO + f"agent_access_key_sources: {value}\n")
+                self.assertIn(message, error)
+
+    def test_config_check_runs_the_same_check(self):
+        makefile = (ROOT / "Makefile").read_text()
+        recipe = makefile.split("\nconfig-check:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("\tpython3 scripts/agent_access_config.py check\n", recipe)
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config"
+            shutil.copytree(ROOT / "tests/config", config, ignore=shutil.ignore_patterns(".terraform"))
+            access = config / "metadata/config/private/agent-access.yaml"
+            for text, code in ((access.read_text(), 0),
+                               (access.read_text() + "agent_access_jump_host_sources:\n  agent-ro: [192.0.2.10/32]\n"
+                                                     "  agent-rw: 192.0.2.10/32\n", 1)):
+                access.write_text(text)
+                result = subprocess.run([sys.executable, str(ROOT / "scripts/agent_access_config.py"), "check"],
+                                        capture_output=True, text=True, env={**os.environ, "GRUMPYLAB_CONFIG_DIR": str(config)})
+                self.assertEqual(result.returncode, code, result.stderr)
+            self.assertIn("no list for agent-rw", result.stderr)
 
 
 class ProxyTests(unittest.TestCase):

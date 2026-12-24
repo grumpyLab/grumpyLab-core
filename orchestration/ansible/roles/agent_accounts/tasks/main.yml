@@ -5,6 +5,25 @@
     fail_msg: Pass agent_accounts_config, the absolute path of the configuration's metadata/config.
     quiet: true
 
+# For every account before the first key is written: with one wrong entry sshd refuses the
+# key from everywhere, and the agents are locked out.
+- name: Require a list of networks that each account's key is accepted from
+  ansible.builtin.assert:
+    that: _faults | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: {{ item.user }}'s addresses are wrong: {{ _faults | join('; ') }}. They are in
+      metadata/config/private/agent-access.yaml, {{ 'agent_access_jump_host_sources (this is a jump host: the networks
+      that this account logs in from)' if agent_accounts_is_jump_host | bool else 'agent_access_key_sources' }}.
+      Nothing was changed.
+    quiet: true
+  vars:
+    _faults: >-
+      {{ (agent_accounts_private.agent_access_jump_host_sources | default({}, true))[item.user] | default([], true) | network_faults(prefix=true)
+         if agent_accounts_is_jump_host | bool else agent_accounts_key_sources | network_faults }}
+  loop: "{{ agent_accounts_list }}"
+  loop_control:
+    label: "{{ item.user }}"
+
 - name: Apply agent access for each account
   ansible.builtin.include_role:
     name: agent_access
@@ -21,6 +40,8 @@
     agent_access_home_base: "{{ agent_accounts_shared.agent_access_home_base }}"
     agent_access_shell: "{{ agent_accounts_shared.agent_access_shell }}"
     agent_access_public_keys: "{{ agent_accounts_public_keys[agent_accounts_item.user] | map(attribute='key') | list }}"
-    agent_access_key_sources: "{{ agent_accounts_key_sources }}"
+    agent_access_key_sources: >-
+      {{ agent_accounts_private.agent_access_jump_host_sources[agent_accounts_item.user]
+         if agent_accounts_is_jump_host | bool else agent_accounts_key_sources }}
     # agent-ro never has sudo, so anything left over is removed.
     agent_access_sudo_hours: "{{ agent_accounts_sudo_hours if agent_accounts_item.role == 'rw' else 0 }}"

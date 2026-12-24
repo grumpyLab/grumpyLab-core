@@ -53,11 +53,10 @@ def validate_jump_hosts(root: Path | Tree) -> list[str]:
         return []
     try:
         access = agent_access_config.read_mappings(path.read_text())
+        errors = [f"{path.name}: {error}" for error in agent_access_config.errors(access)]
         hosts = agent_access_config.jump_hosts(access)
-        agent_access_config.jump_addresses(access, hosts)
     except ValueError as exc:
         return [f"{path.name}: {exc}"]
-    errors = []
     for host in hosts:
         try:
             ipaddress.ip_address(host)

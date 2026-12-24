@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-24
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/access-specification.md`](../../../../docs/access-specification.md#access) for agent access tiers.
 
@@ -13,7 +13,8 @@ Puts `agent-ro` and `agent-rw` on a host. A group can be left without one of the
 | Variable | Default | Purpose |
 |---|---|---|
 | `agent_accounts_public_keys` | From the repository | Per account, a list of `key` and `expires` |
-| `agent_accounts_key_sources` | From the repository | Addresses the keys are accepted from |
+| `agent_accounts_key_sources` | From the repository | Addresses the keys are accepted from: the jump hosts |
+| `agent_accounts_is_jump_host` | From the repository | On a jump host each account's key is accepted from its own list instead, `agent_access_jump_host_sources` in the private file |
 | `agent_accounts_sudo_hours` | `""` | `agent-rw` sudo. Empty leaves a running grant alone; a number grants that many hours; `0` removes it |
 
 `tasks_from: validate` checks, without changing anything, that the host's accounts match the repository, that it has no withheld one, and that `agent-ro` has no sudo.
