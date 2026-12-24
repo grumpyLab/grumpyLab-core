@@ -10,7 +10,7 @@ The tests never get the operator's Secrets Manager settings, which Make and the
 toolbox pass on, nor an agent host's fetched set: a test that misses a key must
 fail, not fetch the real one.
 
-Usage: scripts/run-tests.py [-j JOBS] [--slowest N] [--changed] [--skip-slow] [PATTERN]
+Usage: tests/run.py [-j JOBS] [--slowest N] [--changed] [--skip-slow] [PATTERN]
 
 --changed runs only the modules related to what changed since the branch left
 origin/main (committed or not): a module that changed itself, or whose text names
@@ -131,7 +131,7 @@ def main() -> int:
             changed = changed_files()
             names = names_for(changed)
         except GitError as exc:
-            print(f"run-tests: --changed needs git to list the changed files, and it couldn't: {exc}. "
+            print(f"tests/run.py: --changed needs git to list the changed files, and it couldn't: {exc}. "
                   "Run `make check` instead.", file=sys.stderr)
             return 2
         modules = [module for module in modules if related(module, changed, names)]

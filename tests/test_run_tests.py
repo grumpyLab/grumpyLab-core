@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("run_tests", ROOT / "scripts/run-tests.py")
+spec = importlib.util.spec_from_file_location("run_tests", ROOT / "tests/run.py")
 run_tests = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_tests)
 
@@ -66,7 +66,7 @@ class SelectionTests(unittest.TestCase):
                 returncode=128, stdout="", stderr="fatal: detected dubious ownership in repository")):
             with self.assertRaisesRegex(run_tests.GitError, "failed \\(128\\): fatal: detected dubious ownership"):
                 run_tests.changed_files()
-            with mock.patch.object(sys, "argv", ["run-tests.py", "--changed"]), \
+            with mock.patch.object(sys, "argv", ["run.py", "--changed"]), \
                     contextlib.redirect_stderr(io.StringIO()) as stderr:
                 self.assertEqual(run_tests.main(), 2)
         self.assertIn("--changed needs git to list the changed files", stderr.getvalue())
@@ -90,7 +90,7 @@ class TargetTests(unittest.TestCase):
         fast = make_variable("CHECK_FAST_PARTS")
         self.assertEqual(EVERY_PART - fast, {"test", "ansible-lint"})
         self.assertIn("test-changed", fast)
-        self.assertIn("python3 scripts/run-tests.py --changed --skip-slow",
+        self.assertIn("python3 tests/run.py --changed --skip-slow",
                       (ROOT / "Makefile").read_text())
 
 

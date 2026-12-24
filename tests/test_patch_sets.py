@@ -1,4 +1,4 @@
-"""The weekly patch test and its records (scripts/sandbox-patch-test, scripts/patch_sets.py)."""
+"""The weekly patch test and its records (scripts/sandbox-patch-trial, scripts/patch_sets.py)."""
 
 import contextlib
 import datetime as dt
@@ -20,9 +20,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import patch_sets  # noqa: E402
 
 sys.dont_write_bytecode = True
-_loader = SourceFileLoader("sandbox_patch_test", str(ROOT / "scripts/sandbox-patch-test"))
-TEST = importlib.util.module_from_spec(importlib.util.spec_from_loader("sandbox_patch_test", _loader))
-sys.modules["sandbox_patch_test"] = TEST
+_loader = SourceFileLoader("sandbox_patch_trial", str(ROOT / "scripts/sandbox-patch-trial"))
+TEST = importlib.util.module_from_spec(importlib.util.spec_from_loader("sandbox_patch_trial", _loader))
+sys.modules["sandbox_patch_trial"] = TEST
 _loader.exec_module(TEST)
 NOW = dt.datetime(2026, 12, 19, 12, 0, tzinfo=dt.timezone.utc)
 LINES = ["ii  pve-manager:all 9.0.2", "ii  zfs-initramfs:all 2.4.1-pve1", "rc  old-kernel:amd64 1.0"]

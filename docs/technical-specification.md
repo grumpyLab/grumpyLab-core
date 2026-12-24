@@ -833,7 +833,7 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 
 | Part | What it checks | Time alone |
 |---|---|---|
-| `test` | every module in `tests/`, four in parallel (`scripts/run-tests.py`) | 250 s |
+| `test` | every module in `tests/`, four in parallel (`tests/run.py`) | 250 s |
 | `ansible-lint` | playbooks and roles | 58 s |
 | `ansible-syntax` | every playbook in one Ansible start | 7 s |
 | `publication-check` | that no file of a configuration is in the core; an installation's values only when run [with its configuration](./data-specification.md#publication-check) | 7 s with one |
@@ -843,9 +843,9 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 | `identity-check` | the [identity](./ai-pdlc-specification.md#identity) of the branch's own commits against `origin/main`, with Git alone | under 1 s |
 | `example-names-check` | the example's names against its list | 1 s |
 
-Times measured on 2026-12-17 on an agent host with four CPUs. Run one after another they took about 330 s. Side by side the whole check takes about 270 s, since the tests and `ansible-lint` share the CPUs. `scripts/run-tests.py --slowest N` lists the slowest modules.
+Times measured on 2026-12-17 on an agent host with four CPUs. Run one after another they took about 330 s. Side by side the whole check takes about 270 s, since the tests and `ansible-lint` share the CPUs. `tests/run.py --slowest N` lists the slowest modules.
 
-**`make check-fast`** gives a quick answer while working, in under a minute (about 25 s with a broad change). It runs the parts that take seconds, side by side: `tf-check`, `ansible-syntax`, `yaml-lint`, `secret-scan`, `identity-check`, `publication-check` and `example-names-check`. For tests it runs only the modules related to what changed since the branch left `origin/main`, committed or not (`run-tests.py --changed --skip-slow`). A module is related when it changed, or names a changed file: by its path, by its file name when that is unique, by a script's module name, or by a role's name.
+**`make check-fast`** gives a quick answer while working, in under a minute (about 25 s with a broad change). It runs the parts that take seconds, side by side: `tf-check`, `ansible-syntax`, `yaml-lint`, `secret-scan`, `identity-check`, `publication-check` and `example-names-check`. For tests it runs only the modules related to what changed since the branch left `origin/main`, committed or not (`tests/run.py --changed --skip-slow`). A module is related when it changed, or names a changed file: by its path, by its file name when that is unique, by a script's module name, or by a role's name.
 
 It leaves out:
 - **`ansible-lint`** (58 s);

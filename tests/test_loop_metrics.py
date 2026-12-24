@@ -89,7 +89,7 @@ class SessionTests(unittest.TestCase):
             say(50, "Shall I go on?"),
             operator(110),
             call(111, "f", "Write"), result(112, "f", ACCEPT),
-            call(113, "g", "Bash", "python3 scripts/run-tests.py"), result(120, "g", ACCEPT),
+            call(113, "g", "Bash", "python3 tests/run.py"), result(120, "g", ACCEPT),
             say(121, "Done."),
             operator(181),
         ])

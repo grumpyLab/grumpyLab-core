@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The weekly Proxmox VE patch test on the sandbox host (docs/runbooks/test-proxmox-patches.md).
 
-  sandbox-patch-test [--urgent]   update the host, check it, and record the versions
-  sandbox-patch-test --steps      list the steps
+  sandbox-patch-trial [--urgent]   update the host, check it, and record the versions
+  sandbox-patch-trial --steps      list the steps
 
 Run it as `make sandbox-host-patch-test`. It refuses while someone uses the host,
 and on a host that is due for its rebuild. The first failure stops it. A failure
@@ -97,14 +97,14 @@ def run_step(step: Step, runner: Callable[[list[str]], tuple[int, str]]) -> bool
         if code:
             return False
     if step.unchanged and changes(output) != 0:
-        print(f"sandbox-patch-test: the second run was not clean (changed: {changes(output)})", file=sys.stderr)
+        print(f"sandbox-patch-trial: the second run was not clean (changed: {changes(output)})", file=sys.stderr)
         return False
     return True
 
 
 def main(argv: list[str], *, runner: Callable[[list[str]], tuple[int, str]] = run, host=None, root: Path = ROOT,
          now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)) -> int:
-    parser = argparse.ArgumentParser(prog="sandbox-patch-test", description=__doc__,
+    parser = argparse.ArgumentParser(prog="sandbox-patch-trial", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--urgent", action="store_true")
     parser.add_argument("--steps", action="store_true")
@@ -117,10 +117,10 @@ def main(argv: list[str], *, runner: Callable[[list[str]], tuple[int, str]] = ru
     try:
         host = host or sandbox_host(Config())
         if host.now() >= host.rebuild_due:
-            print(f"sandbox-patch-test: {host.age_warning()}", file=sys.stderr)
+            print(f"sandbox-patch-trial: {host.age_warning()}", file=sys.stderr)
             return 1
     except (ConfigError, RuntimeError, OSError) as exc:
-        print(f"sandbox-patch-test: {exc}", file=sys.stderr)
+        print(f"sandbox-patch-trial: {exc}", file=sys.stderr)
         return 2
     state_file = root / STATE
     state_file.parent.mkdir(exist_ok=True)
@@ -130,7 +130,7 @@ def main(argv: list[str], *, runner: Callable[[list[str]], tuple[int, str]] = ru
         print(f"\n== {step.name}: {step.what}", flush=True)
         if not run_step(step, runner):
             if step.name == "check":
-                print("sandbox-patch-test: not started; nothing was changed or recorded", file=sys.stderr)
+                print("sandbox-patch-trial: not started; nothing was changed or recorded", file=sys.stderr)
                 return 1
             failed = step.name
             break
@@ -140,7 +140,7 @@ def main(argv: list[str], *, runner: Callable[[list[str]], tuple[int, str]] = ru
     path = patch_sets.write(tree(root), record)
     print(f"\n{record['result']}: {path.relative_to(tree(root).config)}. Commit it in a pull request.")
     if failed:
-        print(f"sandbox-patch-test: {failed} failed. If the update caused it, rebuild the host: "
+        print(f"sandbox-patch-trial: {failed} failed. If the update caused it, rebuild the host: "
               "docs/runbooks/test-proxmox-patches.md#when-it-fails", file=sys.stderr)
         return 1
     print(f"Real nodes may get these versions from {record['production_from']}.")

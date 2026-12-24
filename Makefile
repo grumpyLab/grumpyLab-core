@@ -860,7 +860,7 @@ sandbox-host-rebuild:
 # Updates and reboots the sandbox host; docs/runbooks/test-proxmox-patches.md.
 sandbox-host-patch-test: venv
 	@$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
-	$(PYTHON) scripts/sandbox-patch-test $(PATCH_TEST_ARGS)
+	$(PYTHON) scripts/sandbox-patch-trial $(PATCH_TEST_ARGS)
 
 sandbox-host-converge:
 	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
@@ -936,9 +936,9 @@ tb:
 	@[[ -n "$(CMD)" ]] || { echo "Usage: make tb CMD='<command>'" >&2; exit 1; }
 	@scripts/toolbox $(CMD)
 
-# The unit tests, one module per CPU (scripts/run-tests.py).
+# The unit tests, one module per CPU (tests/run.py).
 test:
-	python3 scripts/run-tests.py
+	python3 tests/run.py
 
 # All playbooks in one Ansible start; an error names its playbook.
 # The certificates playbooks import the collection's, so it must be there, also
@@ -1041,7 +1041,7 @@ check: tf-check
 	@echo "All local validation gates passed."
 
 # While working: the parts that take seconds, and the tests related to what changed
-# since origin/main, slow modules left out (scripts/run-tests.py --changed --skip-slow).
+# since origin/main, slow modules left out (tests/run.py --changed --skip-slow).
 # Not a gate: `make check` runs before every push.
 CHECK_FAST_PARTS := tf-check ansible-syntax yaml-lint secret-scan identity-check publication-check example-names-check test-changed
 check-fast:
@@ -1049,7 +1049,7 @@ check-fast:
 	@echo "Quick checks passed. Before a push: make check."
 
 test-changed:
-	python3 scripts/run-tests.py --changed --skip-slow
+	python3 tests/run.py --changed --skip-slow
 
 bootstrap-order:
 	@cat docs/bootstrap-order.md
