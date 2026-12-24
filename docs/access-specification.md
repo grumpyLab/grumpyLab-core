@@ -382,7 +382,7 @@ The implementation **MUST**:
 
 - use a repository-local gitleaks configuration as the single policy source for local and CI scanning
 - enforce local commit-time scanning through pre-commit hooks
-- enforce CI scanning on both `push` and `pull_request` events
+- enforce CI scanning on both `push` and `pull_request` events, except in a [private repository without forks](#one-scan-per-push)
 - run CI scans against full reachable git history before public release readiness checks
 - fail CI on findings and publish SARIF results for security visibility: as a workflow artifact always, and to GitHub code scanning when it is enabled for the repository (public, or private with GitHub Advanced Security); an unavailable code-scanning upload **MUST NOT** mask the scan result
 - keep scan output redacted and avoid printing raw secret values in CI logs
@@ -400,6 +400,20 @@ Operator guidance:
 - remove synthetic test artifacts immediately after validating controls
 
 The controls in place: one policy, [`.gitleaks.toml`](../.gitleaks.toml), for the hook before each commit ([`.pre-commit-config.yaml`](../.pre-commit-config.yaml)) and for CI ([`secret-scan.yml`](../.github/workflows/secret-scan.yml)). It finds API tokens and credentials, private keys and files that usually hold one, kubeconfig, Terraform state and variables, and a committed `.env`.
+
+#### One scan per push
+
+A private repository that allows no forks **MAY** scan on `push` only. Every commit of its pull requests is pushed to the repository itself, so the push has scanned it already, and each further run there is billed as a full minute. Nothing may be checked less:
+
+- The scan **MUST** run on a push to any branch, over the full history of every branch, and fail on a finding.
+- It **MUST** use the branch's own `.gitleaks.toml`. On every branch but `main`, a second pass in the same job **MUST** follow, run from a checkout of `main`: with `main`'s `.gitleaks.toml` and `.gitleaksignore`, and with `--ignore-gitleaks-allow`. So an old branch is scanned with the rules that `main` got since, and a branch can't pass by accepting its own finding, in the ignore list or in a comment.
+- If `main` can't be checked out, the scan **MUST** fail.
+- <a id="accepting-a-finding"></a>**A finding that is no secret:** the text **SHOULD** be changed in the unmerged branch, with the commit that has it rewritten. Accepting it is the last resort, and goes through `main`'s `.gitleaksignore` in a pull request of its own. A `gitleaks:allow` comment **MUST NOT** be used in such a repository.
+  - The entry **MUST** be `file:rule:line`, without the commit: one with the commit stops counting when the branch is rebased. It accepts whatever that rule finds on that line, in any commit.
+  - **This pull request is the only one that is merged with a red scan,** because `main` doesn't accept the finding yet. The operator **MUST** see three things first: it changes only `.gitleaksignore`, its first pass is green, and its second pass shows only the findings that its new entries name.
+  - The scan covers every branch, so one finding turns all of them red. After the merge every open branch **MUST** be rebased once, and its scan stays red until then.
+- **The workflow comes from the branch too.** On `pull_request`, GitHub runs the merged workflow file; on a push it runs the branch's own. So a pull request **MUST NOT** be merged while its branch's `secret-scan.yml` differs from `main`'s, unless changing that file is what it is for: it is rebased first. When a new version of the workflow is merged, every open branch **MUST** be rebased once.
+- A repository that becomes public or allows forks **MUST** scan on both events again before that change.
 
 ### Secrets Manager integration
 
