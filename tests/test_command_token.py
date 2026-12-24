@@ -4,6 +4,8 @@ Runs against the local stand-in for GitHub's API from test_agent_host_github, wi
 made in the test. No GitHub, no real key, and nothing in the checkout's key folder.
 """
 
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -12,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -37,12 +40,43 @@ with ct.command_token("example-config", ct.READ) as github:
     print("ready", flush=True)
     time.sleep(30)
 """
+# A program that a setting could start: it writes down whether it was given the token.
+SPY = """#!/bin/sh
+if env | grep -q "ghs_"; then echo "$0 has the token" >> {log}; else echo "$0 without" >> {log}; fi
+exit 0
+"""
+
+
+class GitServer:
+    """The Git address of a repository: asks for a login, writes down which one it gets, and gives nothing."""
+
+    def __init__(self):
+        self.seen = seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path.split("?")[0], self.headers.get("Authorization")))
+                self.send_response(403 if self.headers.get("Authorization") else 401)
+                self.send_header("WWW-Authenticate", 'Basic realm="x"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 @unittest.skipIf(rsa is None, "needs cryptography (the toolbox has it)")
 class CommandTokenTests(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         key = new_key()
         (self.folder / "app.pem").write_bytes(pem(key))
         (self.folder / "app.pem").chmod(0o600)
@@ -61,6 +95,21 @@ class CommandTokenTests(unittest.TestCase):
         (self.programs / name).write_text(text)
         (self.programs / name).chmod(0o755)
         self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}"}))
+
+    def checkout(self, name="checkout"):
+        checkout = self.folder / name
+        subprocess.run(["git", "init", "-q", "-b", "main", str(checkout)], check=True)
+        self.commit(checkout, "start")
+        return checkout
+
+    def commit(self, checkout, text):
+        subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.net", "-c", "commit.gpgSign=false",
+                        "commit", "-q", "--allow-empty", "-m", text], cwd=checkout, check=True)
+        return self.head(checkout)
+
+    def head(self, checkout, ref="HEAD"):
+        return subprocess.run(["git", "rev-parse", ref], cwd=checkout, check=True, capture_output=True,
+                              text=True).stdout.strip()
 
     def assert_revoked(self, times=1):
         self.assertEqual(self.github.revoked, [("/installation/token", f"token {TOKEN}")] * times)
@@ -81,7 +130,8 @@ class CommandTokenTests(unittest.TestCase):
                     raise error("x")
         self.assert_revoked(3)
 
-    def test_a_kill_and_a_closed_terminal_revoke_too(self):
+    def test_a_signal_that_reaches_the_command_revokes_too(self):
+        """From inside the container. A closed terminal outside it sends none: then the command runs to its end."""
         script = COMMAND.format(scripts=str(ROOT / "scripts"), url=self.github.url, settings=self.settings,
                                 folder=str(self.folder))
         for count, number in enumerate((signal.SIGTERM, signal.SIGHUP, signal.SIGINT), 1):
@@ -93,6 +143,27 @@ class CommandTokenTests(unittest.TestCase):
                 process.send_signal(number)
                 self.assertNotEqual(process.wait(timeout=20), 0)
                 self.assert_revoked(count)
+
+    def test_a_hanging_command_is_ended_with_all_that_it_started(self):
+        self.program("gh", f"#!/bin/sh\nsleep 60 &\necho $! > {self.folder}/child\nwait\n")
+        with mock.patch.object(ct, "TIME_LIMIT", 1), self.assertRaisesRegex(ct.CoordinatorError, "took more than 1 seconds"):
+            with ct.command_token("example-config", ct.READ) as github:
+                github.gh(["api", "x"])
+        self.assert_revoked()
+        child = int((self.folder / "child").read_text())
+
+        def runs():
+            try:
+                os.kill(child, 0)
+                stat = Path(f"/proc/{child}/stat")
+                return not stat.exists() or stat.read_text().split()[2] != "Z"
+            except (ProcessLookupError, FileNotFoundError):
+                return False
+
+        end = time.monotonic() + 5
+        while runs() and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertFalse(runs(), "what the command started is still running")
 
     def test_a_token_that_can_do_more_is_revoked_and_never_handed_over(self):
         for change, message in (({"repository_selection": "all", "repositories": None}, "isn't for example-config alone"),
@@ -127,53 +198,152 @@ class CommandTokenTests(unittest.TestCase):
         self.assertIn("it ends by itself at 20", errors.getvalue())
         self.assertNotIn(TOKEN, errors.getvalue())
 
-    def test_only_git_and_gh_get_the_token_and_nothing_else_of_the_callers(self):
-        self.program("gh", '#!/bin/sh\nenv > "$OUT"\nls -A "$GH_CONFIG_DIR" > "$OUT.settings"\n'
-                           'tr "\\0" " " < /proc/$$/cmdline > "$OUT.line"\n')
+    def test_gh_gets_the_token_and_nothing_else_of_the_callers(self):
         out = self.folder / "seen"
-        theirs = {"OUT": str(out), "GITHUB_TOKEN": "theirs", "GH_HOST": "example.org", "GH_CONFIG_DIR": "/theirs",
-                  "GIT_TRACE_CURL": "1", "GIT_DIR": "/theirs"}
+        self.program("gh", f'#!/bin/sh\nenv > {out}\nls -A "$HOME" > {out}.home\n'
+                           f'tr "\\0" " " < /proc/$$/cmdline > {out}.line\n'
+                           'echo "says $GH_TOKEN"; echo "fails $GH_TOKEN" >&2; exit 3\n')
+        theirs = {"GITHUB_TOKEN": "theirs", "GH_HOST": "theirs", "GH_CONFIG_DIR": "/theirs", "HOME": "/theirs",
+                  "XDG_CONFIG_HOME": "/theirs", "GIT_TRACE_CURL": "theirs", "GIT_DIR": "/theirs", "SSL_CERT_FILE": "/theirs",
+                  "SOMETHING_ELSE": "theirs"}
         with mock.patch.dict(os.environ, theirs), ct.command_token("example-config", ct.READ) as github:
-            github.run(["gh", "api", "x"], check=True)
-            with self.assertRaisesRegex(ct.CoordinatorError, "only git and gh get the token"):
-                github.run(["env"])
+            result = github.gh(["api", "x"])
             self.assertNotIn(TOKEN, repr(github))
         seen = dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
-        self.assertEqual((seen["GH_TOKEN"], seen["GH_REPO"]), (TOKEN, f"{ORG}/example-config"))
-        for name in ("GITHUB_TOKEN", "GH_HOST", "GIT_TRACE_CURL", "GIT_DIR"):
-            self.assertNotIn(name, seen)
-        self.assertFalse(Path(seen["GH_CONFIG_DIR"]).exists(), "the settings folder outlived the command")
-        self.assertEqual(Path(f"{out}.settings").read_text(), "")
+        self.assertEqual(seen["GH_TOKEN"], TOKEN)
+        self.assertEqual([name for name, value in seen.items() if "theirs" in value], [])
+        self.assertEqual(Path(f"{out}.home").read_text(), "")
+        self.assertFalse(Path(seen["HOME"]).exists(), "the home folder outlived the command")
         if Path("/proc/self/cmdline").exists():
             self.assertNotIn(TOKEN, Path(f"{out}.line").read_text())
         self.assertNotIn("GH_TOKEN", os.environ)
+        # Whatever gh says comes back without it.
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "says [token]\n", "fails [token]\n"))
 
-    def test_git_gets_it_for_this_repository_only_and_runs_no_hook(self):
-        repository = self.folder / "checkout"
-        subprocess.run(["git", "init", "-q", str(repository)], check=True)
-        hook = repository / ".git/hooks/post-checkout"
-        hook.write_text(f"#!/bin/sh\ntouch {self.folder}/hook-ran\n")
-        hook.chmod(0o755)
+    def test_git_sends_this_token_and_no_other_login_whatever_the_settings_say(self):
+        """Settings in the checkout, the caller's home folder and the environment: invented logins, and programs."""
+        server = GitServer()
+        self.addCleanup(server.stop)
+        home, log, checkout = self.folder / "home", self.folder / "log", self.checkout()
+        home.mkdir()
+        spies = {name: self.folder / f"spy-{name}" for name in ("fsmonitor", "gpg", "helper", "askpass", "ssh", "pager")}
+        hooks = checkout / ".git/hooks"
+        hooks.mkdir(exist_ok=True)
+        for path in (*spies.values(), *(hooks / name for name in ("pre-push", "reference-transaction", "pre-auto-gc"))):
+            path.write_text(SPY.format(log=log))
+            path.chmod(0o755)
+        wrong = base64.b64encode(b"somebody:else").decode()
+        settings = f"""
+[http]
+	extraHeader = Authorization: Basic {wrong}
+	sslVerify = false
+	cookieFile = {self.folder}/cookies
+	proxy = http://127.0.0.1:9
+[http "{server.url}/"]
+	extraHeader = Authorization: Basic {wrong}
+[credential]
+	helper = {spies["helper"]}
+[credential "{server.url}"]
+	helper = {spies["helper"]}
+	username = somebody
+[core]
+	fsmonitor = {spies["fsmonitor"]}
+	askPass = {spies["askpass"]}
+	sshCommand = {spies["ssh"]}
+	pager = {spies["pager"]}
+[commit]
+	gpgSign = true
+[push]
+	gpgSign = if-asked
+[gpg]
+	program = {spies["gpg"]}
+"""
+        with (checkout / ".git/config").open("a") as config:
+            config.write(settings)
+        (home / ".gitconfig").write_text(settings)
+        (home / ".netrc").write_text("machine 127.0.0.1 login somebody password else\n")
+        (home / ".netrc").chmod(0o600)
+        environ = {"HOME": str(home), "GIT_ASKPASS": str(spies["askpass"]), "SSH_ASKPASS": str(spies["askpass"]),
+                   "GIT_SSH_COMMAND": str(spies["ssh"]), "GIT_CONFIG_PARAMETERS": f"'http.extraheader=Authorization: Basic {wrong}'",
+                   "GIT_TRACE_CURL": f"{log}.curl", "GIT_TRACE_REDACT": "0", "GIT_TRACE": f"{log}.trace"}
+        right = "Basic " + base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
+        path = f"/{ORG}/example-config.git/info/refs"
+        with mock.patch.dict(os.environ, environ), mock.patch.object(ct, "REMOTE", server.url), \
+                ct.command_token("example-config", ct.READ) as github:
+            for step in (lambda: github.fetch_main(checkout), lambda: github.push_new(checkout, "pins/x")):
+                server.seen.clear()
+                with self.assertRaises(ct.CoordinatorError) as refused:
+                    step()
+                self.assertNotIn(TOKEN, str(refused.exception))
+                self.assertEqual(server.seen, [(path, None), (path, right)])
+            # What Git goes by while it has the token: this command's own repository and settings, and no other file.
+            listed = github._remote_git("config", "--list", "--show-origin", "--null").split("\0")
+            self.assertEqual({origin for origin in listed[::2] if origin}, {"file:config", "command line:"})
+        ran = log.read_text().splitlines() if log.exists() else []
+        self.assertEqual([line for line in ran if "has the token" in line], [])
+        for name in (".curl", ".trace"):
+            trace = Path(f"{log}{name}")
+            self.assertFalse(trace.exists() and TOKEN in trace.read_text())
 
-        def fill(github, address):
-            result = github.run(["git", "credential", "fill"], cwd=repository, input=f"url={address}\n\n",
-                                capture_output=True, text=True)
-            return result.returncode, result.stdout
+    def test_the_spies_would_notice(self):
+        """The same settings, with the token given to Git in the checkout itself: what this design keeps from happening."""
+        checkout, log = self.checkout(), self.folder / "log"
+        spy = self.folder / "spy"
+        spy.write_text(SPY.format(log=log))
+        spy.chmod(0o755)
+        with (checkout / ".git/config").open("a") as config:
+            config.write(f"[core]\n\tfsmonitor = {spy}\n")
+        subprocess.run(["git", "status"], cwd=checkout, env={**os.environ, "GH_TOKEN": TOKEN}, capture_output=True)
+        self.assertIn("has the token", log.read_text())
 
+    def test_fetch_and_push_do_their_work_through_a_repository_of_their_own(self):
+        (self.folder / "github" / ORG).mkdir(parents=True)
+        origin = self.folder / "github" / ORG / "example-config.git"
+        checkout = self.checkout()
+        subprocess.run(["git", "clone", "-q", "--bare", str(checkout), str(origin)], check=True)
+        other = self.folder / "other"
+        subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
+        newer, before = self.commit(other, "on GitHub"), self.head(checkout)
+        subprocess.run(["git", "fetch", "-q", str(other), "main:main"], cwd=origin, check=True)
+        with mock.patch.object(ct, "REMOTE", f"file://{self.folder}/github"), \
+                ct.command_token("example-config", ct.WRITE) as github:
+            self.assertEqual(github.fetch_main(checkout), newer)
+            self.assertEqual((self.head(checkout, "refs/remotes/origin/main"), self.head(checkout)), (newer, before))
+            mine = self.commit(checkout, "mine")
+            github.push_new(checkout, "pins/x")
+            self.assertEqual(self.head(origin, "refs/heads/pins/x"), mine)
+            self.commit(checkout, "more")
+            with self.assertRaisesRegex(ct.CoordinatorError, "git push"):
+                github.push_new(checkout, "pins/x")
+            self.assertEqual(self.head(origin, "refs/heads/pins/x"), mine, "an existing branch was changed")
+            for branch in ("main", "x", "refs/heads/main", "a/b:refs/heads/main", "../main", "a/b/c", "A/b", ""):
+                with self.subTest(branch=branch), self.assertRaisesRegex(ct.CoordinatorError, "no new branch"):
+                    github.push_new(checkout, branch)
+        self.assertEqual(self.head(origin, "refs/heads/main"), newer)
+        self.assertNotIn("command-token", (checkout / ".git/config").read_text())
+
+    def test_git_gets_the_token_for_no_other_address(self):
         with ct.command_token("example-config", ct.READ) as github:
-            code, answer = fill(github, github.url)
-            self.assertEqual(code, 0)
-            self.assertIn(f"username=x-access-token\npassword={TOKEN}\n", answer)
-            for address in (f"https://github.com/{ORG}/other.git", "https://github.com/", "https://example.org/x",
-                            f"https://github.com/{ORG}/example-config-2.git", f"http://github.com/{ORG}/example-config.git"):
-                with self.subTest(address=address):
-                    code, answer = fill(github, address)
-                    self.assertNotEqual(code, 0)
-                    self.assertNotIn(TOKEN, answer)
-            github.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.net", "commit", "-q", "--allow-empty", "-m", "x"],
-                       cwd=repository, check=True)
-            github.run(["git", "checkout", "-q", "-b", "y"], cwd=repository, check=True)
-        self.assertFalse((self.folder / "hook-ran").exists())
+            url = github.url
+        env = ct.environment(self.folder, url, TOKEN)
+
+        def fill(address):
+            out = io.StringIO()
+            protocol, rest = address.split("://")
+            host, _, path = rest.partition("/")
+            with mock.patch("sys.stderr", io.StringIO()):
+                ct.credential(["get"], io.StringIO(f"protocol={protocol}\nhost={host}\npath={path}\n\n"), out, env)
+            return out.getvalue()
+
+        self.assertEqual(url, f"https://github.com/{ORG}/example-config.git")
+        self.assertEqual(fill(url), f"username=x-access-token\npassword={TOKEN}\n")
+        for address in (f"https://github.com/{ORG}/other.git", "https://github.com/", f"https://example.org/{ORG}/example-config.git",
+                        f"https://github.com/{ORG}/example-config-2.git", f"http://github.com/{ORG}/example-config.git"):
+            with self.subTest(address=address):
+                self.assertEqual(fill(address), "quit=1\n")
+        settings = {env[f"GIT_CONFIG_KEY_{n}"]: env[f"GIT_CONFIG_VALUE_{n}"] for n in range(int(env["GIT_CONFIG_COUNT"]))}
+        self.assertEqual((settings["protocol.allow"], settings["protocol.https.allow"], settings["http.followRedirects"]),
+                         ("never", "always", "false"))
 
     def test_nothing_is_written_beside_the_key(self):
         before = sorted(path.name for path in self.folder.iterdir())
@@ -189,11 +359,12 @@ class CommandTokenTests(unittest.TestCase):
         self.assertIn(f"a token for {ORG}/example-config alone was made", output.getvalue())
         self.assertNotIn(TOKEN, output.getvalue())
         self.assert_revoked()
-        self.program("gh", "#!/bin/sh\necho 'HTTP 404' >&2; exit 1\n")
+        self.program("gh", '#!/bin/sh\necho "HTTP 404 $GH_TOKEN" >&2; exit 1\n')
         errors = io.StringIO()
         with mock.patch("sys.stderr", errors):
             self.assertEqual(ct.main(["check", "example-config"]), 1)
-        self.assertIn("gh could not read", errors.getvalue())
+        self.assertIn("HTTP 404 [token]", errors.getvalue())
+        self.assertNotIn(TOKEN, errors.getvalue())
         self.assert_revoked(2)
 
 

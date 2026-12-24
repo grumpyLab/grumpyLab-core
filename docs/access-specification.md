@@ -179,7 +179,12 @@ A command that the operator runs in the toolbox and that needs GitHub gets a tok
 - The token is made for that one command from the coordinator's App key, in the toolbox on the workstation. It **MUST** be for one repository and hold only the rights that the step needs: reading, unless the step pushes. A token that GitHub makes wider is revoked and refused. Only `make github-check` **MAY** read all repositories and the Project.
 - A command with a token that may write **MUST** run its own fixed steps only: push one new branch, open one pull request on hold. It **MUST NOT** take a command, `gh` arguments or a branch name from outside, and **MUST NOT** push to `main` or merge. In a repository without branch rules GitHub would allow both, so nothing but the command prevents it.
 - The token **MUST** be only in the environment of the `git` and `gh` processes that use it: in no file, image, container setting, command line or output. Git gets it for that one repository only.
-- It is revoked when the command ends, also after an error, Ctrl-C or a closed terminal. After a `kill -9` it lives until GitHub ends it, an hour at most.
+- **Those processes MUST NOT read anybody's settings:** not the checkout's, the home folder's, the machine's, or the caller's environment. A setting can send a token elsewhere, use another login instead, or start a program that then has it. So Git doesn't run in a checkout while it has the token, but in a new, empty repository of that command; commits go between the two in a step of their own, on this machine and without the token.
+- Each such process ends after five minutes, with all that it started.
+- It is revoked when the command ends, also after an error or Ctrl-C.
+  - **A closed terminal, a killed Podman client, or Ctrl-C without a terminal doesn't end the command:** they don't reach it inside the container. It runs to its end, so a push still goes through, and only then the token is revoked. Whether a pull request was opened shows on GitHub.
+  - After a `kill -9` inside the container or a power cut nothing revokes the token. It lives until GitHub ends it, an hour at most.
+- On Windows, a key file on a Windows drive may look readable by everyone inside the container, and then the tool refuses it. Nobody has tried that.
 - Its pull request shows the coordinator's App as the author, so the text **MUST** say which command opened it and that the operator ran it.
 - Once per workstation, `make command-token-check REPOSITORY=<name>` shows that the whole way works. It only reads.
 
