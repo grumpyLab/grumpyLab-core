@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- {{ ansible_managed }} (firewalld_firewall role) -->
+<ipset type="hash:net">
+  <option name="family" value="inet"/>
+{% for source in item.sources | map('string') | unique | sort %}
+  <entry>{{ source }}</entry>
+{% endfor %}
+</ipset>

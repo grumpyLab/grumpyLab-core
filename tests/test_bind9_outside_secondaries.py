@@ -19,6 +19,7 @@ def render(template: str, **overrides) -> str:
     env.filters["bool"] = bool
     values = {
         "ansible_managed": "managed",
+        "ansible_facts": {"os_family": "Debian"},
         "bind9_server_update_key": {},
         "bind9_server_transfer_key": {},
         "bind9_server_zones": [{"name": "lab.example.net"}, {"name": "2.0.192.in-addr.arpa"}],

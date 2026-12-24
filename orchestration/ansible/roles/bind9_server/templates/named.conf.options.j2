@@ -36,6 +36,12 @@ acl "grumpylab-outside-secondaries" {
 
 options {
     directory "{{ bind9_server_cache_dir }}";
+{% if ansible_facts.os_family == 'RedHat' %}
+    pid-file "/run/named/named.pid";
+    session-keyfile "/run/named/session.key";
+    // The host's crypto policy decides which DNSSEC algorithms count.
+    include "/etc/crypto-policies/back-ends/bind.config";
+{% endif %}
 
     listen-on { {% for item in bind9_server_listen_on %}{{ item }}; {% endfor %}};
     listen-on-v6 { {% for item in bind9_server_listen_on_v6 %}{{ item }}; {% endfor %}};
@@ -50,7 +56,7 @@ options {
     allow-recursion { grumpylab-query; };
     allow-query-cache { grumpylab-query; };
     max-cache-size {{ bind9_server_max_cache_size }};
-{%   if not bind9_server_query_ipv6 | bool %}
+{%   if not bind9_server_query_ipv6 | bool and ansible_facts.os_family != 'RedHat' %}
     // No IPv6 here: attempts to reach IPv6 servers would use up the query limit.
     query-source-v6 none;
 {%   endif %}

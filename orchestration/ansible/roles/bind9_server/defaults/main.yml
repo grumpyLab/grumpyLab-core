@@ -66,7 +66,7 @@ bind9_server_transfer_key_from: ""
 # beside it, and secondaries transfer the signed zone. named makes the keys in
 # bind9_server_dnssec_key_dir; they never leave the primary (README.md).
 bind9_server_dnssec_policy: none
-bind9_server_dnssec_key_dir: /var/lib/bind/keys
+bind9_server_dnssec_key_dir: "{{ bind9_server_zone_dir }}/keys"
 
 # With recursion on: whether named may ask other name servers over IPv6. Keep it
 # false on a host without working IPv6, or while ufw_ipv6 is false: each failed
@@ -81,14 +81,30 @@ bind9_server_max_cache_size: 512m
 bind9_server_listen_on: [any]
 bind9_server_listen_on_v6: [none]
 
-# Debian layout (the only family the role supports so far).
-bind9_server_packages: [bind9, bind9-utils, bind9-dnsutils]
+# Where each OS family (ansible_facts.os_family) keeps BIND, and what it calls it.
+# named writes in zone_dir and cache_dir: dynamic zones need it for their journals,
+# and on RedHat, SELinux allows it only there.
+bind9_server_family:
+  Debian:
+    packages: [bind9, bind9-utils, bind9-dnsutils]
+    user: bind
+    conf_dir: /etc/bind
+    zone_dir: /var/lib/bind
+    cache_dir: /var/cache/bind
+  RedHat:
+    # 9.18: the family's default, bind, is 9.16.
+    packages: [bind9.18, bind9.18-utils]
+    user: named
+    conf_dir: /etc/named
+    zone_dir: /var/named/dynamic
+    cache_dir: /var/named/slaves
+bind9_server_os: "{{ bind9_server_family[ansible_facts.os_family] }}"
+bind9_server_packages: "{{ bind9_server_os.packages }}"
 bind9_server_service: named
-bind9_server_user: bind
-bind9_server_conf_dir: /etc/bind
-bind9_server_key_dir: /etc/bind/keys
-# Writable by named, as dynamic zones need (journal files live beside them).
-bind9_server_zone_dir: /var/lib/bind
-bind9_server_cache_dir: /var/cache/bind
+bind9_server_user: "{{ bind9_server_os.user }}"
+bind9_server_conf_dir: "{{ bind9_server_os.conf_dir }}"
+bind9_server_key_dir: "{{ bind9_server_conf_dir }}/keys"
+bind9_server_zone_dir: "{{ bind9_server_os.zone_dir }}"
+bind9_server_cache_dir: "{{ bind9_server_os.cache_dir }}"
 # Record types the zone template renders; anything else fails the converge.
 bind9_server_record_types: [A, AAAA, CNAME, MX, NS, PTR, SRV, TXT]

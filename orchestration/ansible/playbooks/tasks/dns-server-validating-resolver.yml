@@ -7,7 +7,9 @@
 # Its files live under named's cache directory, where AppArmor lets named write.
 - name: Run a validating resolver against this server
   vars:
-    dns_server_resolver_dir: /var/cache/bind/grumpylab-validate-resolver
+    dns_server_resolver_dir: >-
+      {{ '/var/named/slaves' if ansible_facts.os_family == 'RedHat' else '/var/cache/bind' }}/grumpylab-validate-resolver
+    dns_server_resolver_user: "{{ 'named' if ansible_facts.os_family == 'RedHat' else 'bind' }}"
     # The keys come from the primary, so a secondary must serve what it signed.
     dns_server_key_source: "{{ dns_server_primaries | first if dns_server_my_role == 'secondary' else '127.0.0.1' }}"
   block:
@@ -24,8 +26,8 @@
       ansible.builtin.file:
         path: "{{ dns_server_resolver_dir }}"
         state: directory
-        owner: bind
-        group: bind
+        owner: "{{ dns_server_resolver_user }}"
+        group: "{{ dns_server_resolver_user }}"
         mode: "0750"
 
     # static-stub sends each zone's queries to this server (port 53) and
@@ -34,7 +36,7 @@
       ansible.builtin.copy:
         dest: "{{ dns_server_resolver_dir }}/named.conf"
         owner: root
-        group: bind
+        group: "{{ dns_server_resolver_user }}"
         mode: "0640"
         content: |
           options {
@@ -71,7 +73,7 @@
       changed_when: false
 
     - name: Start the resolver
-      ansible.builtin.command: named -u bind -c {{ dns_server_resolver_dir }}/named.conf
+      ansible.builtin.command: named -u {{ dns_server_resolver_user }} -c {{ dns_server_resolver_dir }}/named.conf
       changed_when: true
 
     - name: Ask the resolver for each zone's SOA

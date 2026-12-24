@@ -6,7 +6,7 @@
 
 - name: Refuse a host without netplan
   ansible.builtin.assert:
-    that: service_addresses_netplan_dir.stat.isdir | default(false)
+    that: service_addresses_netplan_dir.stat.isdir | default(false) or service_addresses | length == 0
     fail_msg: service_addresses works with netplan (Debian and Ubuntu cloud images); this host has no /etc/netplan.
     quiet: true
 

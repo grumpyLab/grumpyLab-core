@@ -130,7 +130,7 @@ class LayerTests(unittest.TestCase):
         [play] = entries(BASE)
         listed = [r["role"] for r in play["roles"]]
         # agent_accounts applies agent_access; the firewall is not in the base yet.
-        self.assertCountEqual(listed, set(LAYERS["base"]["roles"]) - {"agent_access", "ufw_firewall"})
+        self.assertCountEqual(listed, set(LAYERS["base"]["roles"]) - {"agent_access", "firewalld_firewall", "ufw_firewall"})
         self.assertTrue(all({"baseline", r["role"]} == set(r["tags"]) for r in play["roles"]))
         # agent_accounts comes before anything else that can fail, but after cloud-init is done.
         self.assertEqual(listed[:2], ["cloud_init_base", "agent_accounts"])

@@ -1,0 +1,12 @@
+---
+# The host firewall of RedHat-family hosts, as ufw_firewall is Debian's.
+firewalld_firewall_packages: [firewalld, python3-firewall]
+firewalld_firewall_zone: public
+# The services that everyone may reach. Any other service that the zone allows is closed,
+# such as cockpit, which the distribution opens. Never leave ssh out: it is how Ansible comes in.
+firewalld_firewall_services: [ssh]
+# Ports open to some sources only:
+#   [{name, sources: [IPv4 CIDR], ports: [{port, proto}]}]
+# Each entry's sources are one ipset, written whole on every run, so a source that is taken
+# out loses its access. An entry whose name goes from the list is not removed.
+firewalld_firewall_sources: []

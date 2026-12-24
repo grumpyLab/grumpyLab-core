@@ -16,6 +16,7 @@ def render(**overrides) -> str:
     env.filters["bool"] = bool  # Ansible's filter; the values here are real booleans.
     values = {
         "ansible_managed": "managed",
+        "ansible_facts": {"os_family": "Debian"},
         "bind9_server_query_sources": ["192.0.2.0/24", "203.0.113.0/24"],
         "bind9_server_role": "primary",
         "bind9_server_primaries": [],
@@ -65,6 +66,21 @@ class Bind9RecursionTests(unittest.TestCase):
         self.assertNotIn(setting, render(bind9_server_recursion=False))
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
         self.assertIs(defaults["bind9_server_query_ipv6"], False)
+
+    def test_on_redhat_named_s_own_option_does_it(self):
+        # BIND 9.18 there doesn't know query-source-v6 none, and named would refuse to start.
+        text = render(ansible_facts={"os_family": "RedHat"})
+        self.assertNotIn("query-source-v6", text)
+        self.assertIn('include "/etc/crypto-policies/back-ends/bind.config";', text)
+        self.assertNotIn("crypto-policies", render())
+        [task] = [task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+                  if task["name"] == "Keep named off IPv6 when it recurses (RedHat)"]
+        line = jinja2.Environment()
+        line.filters["bool"] = bool
+        for recursion, ipv6, wanted in ((True, False, 'OPTIONS="-4"'), (True, True, 'OPTIONS=""'), (False, False, 'OPTIONS=""')):
+            self.assertEqual(line.from_string(task["ansible.builtin.lineinfile"]["line"]).render(
+                bind9_server_recursion=recursion, bind9_server_query_ipv6=ipv6), wanted)
+        self.assertEqual(task["notify"], "Restart named")  # a reload doesn't read it
 
     def test_recursion_limits_the_cache(self):
         self.assertIn("max-cache-size 512m;", render())
