@@ -189,6 +189,62 @@ class TemplateServiceTests(unittest.TestCase):
         [again] = self.service.plan(["pve-9"])
         self.assertEqual(again.action, "skip")
 
+    # Disk size ----------------------------------------------------------------
+
+    def disk(self, vmid):
+        return self.api.vms[vmid]["config"]["scsi0"].rpartition("size=")[2]
+
+    def set_disk(self, vmid, size):
+        config = self.api.vms[vmid]["config"]
+        config["scsi0"] = config["scsi0"].rpartition("size=")[0] + f"size={size}"
+
+    def test_every_image_gets_the_same_16_gib_disk(self):
+        sizes = {i: self.config.image(i)["defaults"]["disk_gib"]
+                 for i in ("debian-13", "rocky-9", "pve-9", "ubuntu-24.04")}
+        self.assertEqual(set(sizes.values()), {16}, sizes)
+        self.assertEqual(self.disk(self.build().vmid), "16G")
+
+    def test_a_changed_disk_size_is_built_again_without_force_and_only_once(self):
+        first = self.refresh_all(promote=True)
+        for outcome in first.values():
+            self.set_disk(outcome.vmid, "20G")  # as built before the catalog changed
+        [base] = self.service.plan(["debian-13"])
+        self.assertEqual(base.action, "build")
+        self.assertIn("the disk changes to 16 GiB", base.reason)
+        second = self.refresh_all(promote=True)
+        self.assertEqual({o.result for o in second.values()}, {"promoted"})
+        for image_id, outcome in second.items():
+            self.assertNotEqual(outcome.vmid, first[image_id].vmid)
+            self.assertEqual(self.disk(outcome.vmid), "16G")
+        self.assertEqual(self.service.current("pve-9").base_vmid, second["debian-13"].vmid)
+        third = self.refresh_all(promote=True)
+        self.assertEqual({o.result for o in third.values()}, {"up to date"})
+
+    def test_the_same_size_in_another_unit_is_not_built_again(self):
+        template = self.build()
+        self.set_disk(template.vmid, "16384M")
+        self.assertEqual(self.service.plan(["debian-13"])[0].action, "skip")
+
+    def test_an_unknown_disk_size_counts_as_right(self):
+        template = self.build()
+        self.api.vms[template.vmid]["config"]["scsi0"] = "local:vm-disk"
+        self.assertEqual(self.service.plan(["debian-13"])[0].action, "skip")
+
+    def test_a_derived_image_waits_for_a_base_that_is_not_too_large(self):
+        base = self.build()
+        self.service.test("debian-13")
+        self.set_disk(base.vmid, "20G")
+        [item] = self.service.plan(["pve-9"])
+        self.assertEqual(item.action, "blocked")
+        self.assertIn("rebuild debian-13 first", item.reason)
+
+    def test_an_image_larger_than_the_catalog_size_fails_and_is_destroyed(self):
+        self.config.image("debian-13")["defaults"]["disk_gib"] = 2  # the fake's image has 3 GiB
+        [item] = self.service.plan(["debian-13"])
+        with self.assertRaisesRegex(RuntimeError, "needs 3 GiB, more than the catalog's"):
+            self.service.build(item)
+        self.assertEqual(set(self.api.vms), {100})
+
     # Refresh, batch promote, rollback, prune ---------------------------------
 
     def refresh_all(self, promote=False):

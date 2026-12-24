@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime as dt
 import ipaddress
+import math
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ from checkout_paths import main_checkout
 from proxmox_config import Block, Config, Target
 from pve_api import ApiError
 from pve_guest import read_host_key
+from pve_templates import disk_size_gib
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,40}[a-z0-9]$")
 # How Proxmox refuses a VMID that another clone holds or has just created.
@@ -33,6 +35,8 @@ TAKEN = re.compile(r"can't lock file|already exists", re.IGNORECASE)
 CLOUD_INIT_WAIT = ("cloud-init status --wait >/dev/null 2>&1; rc=$?; "
                    "[ $rc -eq 0 ] || cloud-init status --long; exit $rc")
 EXPIRY = "%Y%m%dt%H%Mz"
+# For an image whose template and catalog entry name no size.
+DEFAULT_DISK_GIB = 16
 
 
 class SandboxError(RuntimeError):
@@ -142,6 +146,16 @@ class SandboxService:
             raise SandboxError(f"expected one current template for {image_id} in the sandbox, found {len(current)}")
         return current[0]
 
+    def _disk_size(self, image_id: str, source: int, asked: int | None, catalog: int | None) -> int:
+        """The guest's root disk in GiB: as asked, or the catalog's size. A clone never
+        gets smaller than its template, which may be older than the catalog's size."""
+        config = self.api.get(f"/nodes/{self.node}/qemu/{source}/config") or {}
+        template = math.ceil(disk_size_gib(config.get("scsi0", "")) or 0)
+        if asked and asked < template:
+            raise SandboxError(f"--disk {asked} is less than the {image_id} template's {template} GiB; "
+                               "a disk never shrinks")
+        return asked or max(template, catalog or 0) or DEFAULT_DISK_GIB
+
     def _login(self, image_id: str, tags: set[str]) -> dict:
         """Cloud-init settings for the guest's login. A template with a login-
         tag creates it as cloud-init's default user, so the guest gets no ciuser
@@ -167,18 +181,18 @@ class SandboxService:
         defaults = image.get("defaults") or {}
         cores = cores or defaults.get("cores", 2)
         memory_mib = memory_mib or defaults.get("memory_mib", 2048)
-        disk_gib = disk_gib or defaults.get("disk_gib", 20)
         ttl = self._ttl(ttl_hours)
         if not NAME.match(name):
             raise SandboxError("name must be lowercase letters, digits, and dashes (2-42 characters)")
         if not public_key.strip():
             raise SandboxError(f"{guest_cfg['public_key_env']} is not set; sandbox guests need the agent public key")
         guests = self.guests()
+        source, source_tags = self.template_for(image_id)
+        disk_gib = self._disk_size(image_id, source, disk_gib, defaults.get("disk_gib"))
         self._check_quota(guests, memory_mib, disk_gib)
         full_name = f"sbx-{name}"
         if any(g.name == full_name for g in guests):
             raise SandboxError(f"a sandbox guest named {full_name} already exists")
-        source, source_tags = self.template_for(image_id)
         login = self._login(image_id, source_tags)
         expires = self.now() + dt.timedelta(hours=ttl)
         tags = ["sandbox", ci.tag_safe(f"img-{image_id}"), expiry_tag(expires)]

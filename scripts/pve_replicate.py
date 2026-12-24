@@ -103,7 +103,8 @@ class Replicator:
             if not base or wanted is None or origin_tag(self.source.node, wanted) not in base.tags:
                 return ReplicaItem(image_id, "blocked", f"{source.name} was built from {self.source.node} base "
                                    f"{wanted}, which is not current here", source)
-        copies = [t for t in self.target.templates(image_id) if t.sha == source.sha and t.lifecycle != "retired"]
+        same = [t for t in self.target.templates(image_id) if t.sha == source.sha and t.lifecycle != "retired"]
+        copies = [t for t in same if self._same_disk(source, t)]
         copy = max(copies, key=lambda t: t.order) if copies else None
         if copy and not force:
             if copy.lifecycle == "current":
@@ -113,8 +114,15 @@ class Replicator:
                                    source, copy, base)
             return ReplicaItem(image_id, "blocked", f"copy {copy.name} ({copy.vmid}) is {copy.lifecycle}; prune it "
                                f"or use --force", source, copy, base)
-        return ReplicaItem(image_id, "replicate", f"{source.name} ({source.vmid}) from {self.source.node}",
+        resized = f"; the disk changes to {self.source.disk_gib(source.vmid):g} GiB" if same and not copies else ""
+        return ReplicaItem(image_id, "replicate", f"{source.name} ({source.vmid}) from {self.source.node}{resized}",
                            source, base=base)
+
+    def _same_disk(self, source: TemplateVm, copy: TemplateVm) -> bool:
+        """The digest doesn't cover the disk size, so a source built again with another size is found here.
+        An unknown size counts as right."""
+        wanted, current = self.source.disk_gib(source.vmid), self.target.disk_gib(copy.vmid)
+        return wanted is None or current is None or current == wanted
 
     # Replicate (Tier 2) --------------------------------------------------------
 

@@ -305,12 +305,14 @@ class TemplateService:
             except ci.ResolveError as exc:
                 items.append(PlanItem(image_id, "blocked", f"resolution failed: {exc}"))
                 continue
-            match = [t for t in existing if t.sha == resolved.digest[:12] and t.lifecycle != "retired"]
+            same = [t for t in existing if t.sha == resolved.digest[:12] and t.lifecycle != "retired"]
+            match = [t for t in same if self._has_catalog_disk(t, image)]
             if match and not force:
                 items.append(PlanItem(image_id, "skip", f"template {match[0].name} ({match[0].vmid}) already built from "
                                       f"this image", resolved, digest=resolved.digest, version=resolved.version))
             else:
-                items.append(PlanItem(image_id, "build", f"{resolved.version} from {resolved.image_url}", resolved,
+                items.append(PlanItem(image_id, "build", f"{resolved.version} from {resolved.image_url}"
+                                      + self._disk_reason(image, same, match), resolved,
                                       digest=resolved.digest, version=resolved.version))
         return items
 
@@ -325,12 +327,31 @@ class TemplateService:
         inputs = [playbook] + sorted(p for p in (ROOT / "orchestration/ansible/roles/pve_host").rglob("*") if p.is_file())
         digest = ci.derived_digest(base.sha or "", inputs)
         version = f"{base.built}-{(base.sha or '')[:6]}"
-        match = [t for t in existing if t.sha == digest[:12] and t.lifecycle != "retired"]
+        same = [t for t in existing if t.sha == digest[:12] and t.lifecycle != "retired"]
+        match = [t for t in same if self._has_catalog_disk(t, image)]
         if match and not force:
             return PlanItem(image["id"], "skip", f"template {match[0].name} already built from base {base.name}",
                             base=base, digest=digest, version=version)
-        return PlanItem(image["id"], "build", f"from base {base.name} ({base.vmid})", base=base, digest=digest,
-                        version=version)
+        size, base_size = _catalog_disk_gib(image), self.disk_gib(base.vmid)
+        if size and base_size and base_size > size:
+            return PlanItem(image["id"], "blocked", f"base {base.name} ({base.vmid}) has a {base_size:g} GiB disk, and "
+                            f"the catalog says {size} GiB; a disk never shrinks, so rebuild {image['base']} first")
+        return PlanItem(image["id"], "build", f"from base {base.name} ({base.vmid})"
+                        + self._disk_reason(image, same, match), base=base, digest=digest, version=version)
+
+    def disk_gib(self, vmid: int) -> float | None:
+        """The size of a VM's root disk, or None when its configuration doesn't say."""
+        config = self.api.get(f"/nodes/{self.node}/qemu/{vmid}/config") or {}
+        return disk_size_gib(config.get("scsi0", ""))
+
+    def _has_catalog_disk(self, template: TemplateVm, image: dict) -> bool:
+        """The digest doesn't cover the disk size, so a changed size is found here. An unknown size counts as right."""
+        size, current = _catalog_disk_gib(image), self.disk_gib(template.vmid)
+        return not size or current is None or current == size
+
+    @staticmethod
+    def _disk_reason(image: dict, same: list[TemplateVm], match: list[TemplateVm]) -> str:
+        return f"; the disk changes to {_catalog_disk_gib(image)} GiB" if same and not match else ""
 
     # Build -------------------------------------------------------------------
 
@@ -482,12 +503,15 @@ class TemplateService:
         return {"ciuser": image["guest"]["default_user"]}
 
     def _resize(self, vmid: int, image: dict) -> None:
-        size = (image.get("defaults") or {}).get("disk_gib")
+        size = _catalog_disk_gib(image)
         if not size:
             return
-        config = self.api.get(f"/nodes/{self.node}/qemu/{vmid}/config") or {}
-        current = _disk_gib(config.get("scsi0", ""))
-        if current is not None and current >= size:
+        current = self.disk_gib(vmid)
+        if current is not None and current > size:
+            # Accepted, it would differ from the catalog and be built again on every refresh.
+            raise RuntimeError(f"{image['id']}: the image needs {current:g} GiB, more than the catalog's disk_gib "
+                               f"({size}); a disk never shrinks, so raise disk_gib")
+        if current == size:
             return
         self.api.call("PUT", self.node, f"/nodes/{self.node}/qemu/{vmid}/resize", {"disk": "scsi0", "size": f"{size}G"})
 
@@ -877,7 +901,12 @@ def _created(meta: str | None) -> float | None:
     return None
 
 
-def _disk_gib(spec: str) -> float | None:
+def _catalog_disk_gib(image: dict) -> int | None:
+    return (image.get("defaults") or {}).get("disk_gib")
+
+
+def disk_size_gib(spec: str) -> float | None:
+    """The size in a Proxmox disk entry, for example `local:vm-1-disk-0,size=16G`, in GiB."""
     for part in spec.split(","):
         if part.startswith("size="):
             value = part[5:]

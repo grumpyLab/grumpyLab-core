@@ -185,6 +185,36 @@ class ReplicateTests(unittest.TestCase):
         self.assertEqual(self.replicator.plan(["debian-13"])[0].action, "blocked")
         self.assertEqual(self.replicator.plan(["debian-13"], force=True)[0].action, "replicate")
 
+    def test_a_source_built_again_with_another_disk_is_copied_once(self):
+        self.add_template(self.source_api, 9101, "current", scsi0="local:vm-disk,size=16G")
+        self.add_template(self.api, 9200, "current", scsi0="local:vm-disk,size=20G")
+        self.boot()
+        [item] = self.replicator.plan(["debian-13"])
+        self.assertEqual(item.action, "replicate")
+        self.assertIn("the disk changes to 16 GiB", item.reason)
+        [first] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(first.result, "promoted")
+        self.assertNotEqual(first.vmid, 9200)
+        self.assertEqual(self.service.disk_gib(first.vmid), 16)
+        self.assertEqual(self.service.current("debian-13").vmid, first.vmid)
+        self.assertIn("retired", self.api.tags(9200))
+        [second] = self.replicator.replicate(["debian-13"])
+        self.assertEqual((second.result, second.vmid), ("up to date", first.vmid))
+
+    def test_an_unfinished_or_failed_copy_with_another_disk_is_not_used(self):
+        self.add_template(self.source_api, 9101, "current", scsi0="local:vm-disk,size=16G")
+        for lifecycle in ("candidate", "tested", "failed"):
+            with self.subTest(lifecycle):
+                self.add_template(self.api, 9200, lifecycle, scsi0="local:vm-disk,size=20G")
+                self.assertEqual(self.replicator.plan(["debian-13"])[0].action, "replicate")
+
+    def test_a_copy_whose_disk_size_is_unknown_counts_as_the_same(self):
+        for mine, theirs in (("size=16G", ""), ("", "size=16G")):
+            with self.subTest(source=mine, copy=theirs):
+                self.add_template(self.source_api, 9101, "current", scsi0=f"local:vm-disk,{mine}")
+                self.add_template(self.api, 9200, "current", scsi0=f"local:vm-disk,{theirs}")
+                self.assertEqual(self.replicator.plan(["debian-13"])[0].action, "skip")
+
     def test_image_not_enabled_on_target_is_blocked(self):
         [item] = self.replicator.plan(["pve-9"])
         self.assertEqual(item.action, "blocked")
