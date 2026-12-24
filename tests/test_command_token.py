@@ -204,7 +204,8 @@ class CommandTokenTests(unittest.TestCase):
         out = self.folder / "seen"
         self.program("gh", f'#!/bin/sh\nenv > {out}\nls -A "$HOME" > {out}.home\n'
                            f'tr "\\0" " " < /proc/$$/cmdline > {out}.line\n'
-                           'echo "says $GH_TOKEN"; echo "fails $GH_TOKEN" >&2; exit 3\n')
+                           'echo "says $GH_TOKEN"; echo "fails $GH_TOKEN" >&2\n'
+                           f'echo "sends {base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()}"; exit 3\n')
         theirs = {"GITHUB_TOKEN": "theirs", "GH_HOST": "theirs", "GH_CONFIG_DIR": "/theirs", "HOME": "/theirs",
                   "XDG_CONFIG_HOME": "/theirs", "GIT_TRACE_CURL": "theirs", "GIT_DIR": "/theirs", "SSL_CERT_FILE": "/theirs",
                   "SOMETHING_ELSE": "theirs"}
@@ -219,8 +220,8 @@ class CommandTokenTests(unittest.TestCase):
         if Path("/proc/self/cmdline").exists():
             self.assertNotIn(TOKEN, Path(f"{out}.line").read_text())
         self.assertNotIn("GH_TOKEN", os.environ)
-        # Whatever gh says comes back without it.
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "says [token]\n", "fails [token]\n"))
+        # Whatever gh says comes back without it, also in the form in which Git sends it.
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "says [token]\nsends [token]\n", "fails [token]\n"))
 
     def test_git_sends_this_token_and_no_other_login_whatever_the_settings_say(self):
         """Settings in the checkout, the caller's home folder and the environment: invented logins, and programs."""
@@ -346,6 +347,62 @@ class CommandTokenTests(unittest.TestCase):
         settings = {env[f"GIT_CONFIG_KEY_{n}"]: env[f"GIT_CONFIG_VALUE_{n}"] for n in range(int(env["GIT_CONFIG_COUNT"]))}
         self.assertEqual((settings["protocol.allow"], settings["protocol.https.allow"], settings["http.followRedirects"]),
                          ("never", "always", "false"))
+        # Neither the machine's settings nor anybody's own, and no maintenance that would detach itself.
+        self.assertEqual((env["GIT_CONFIG_NOSYSTEM"], env["GIT_CONFIG_GLOBAL"], settings["gc.auto"], settings["maintenance.auto"]),
+                         ("1", os.devnull, "0", "false"))
+
+    def test_the_local_step_has_no_token_and_reaches_no_other_machine(self):
+        """It works in the checkout, whose hooks and settings may start programs."""
+        server = GitServer()
+        self.addCleanup(server.stop)
+        (self.folder / "github" / ORG).mkdir(parents=True)
+        origin = self.folder / "github" / ORG / "example-config.git"
+        checkout, log = self.checkout(), self.folder / "log"
+        subprocess.run(["git", "clone", "-q", "--bare", str(checkout), str(origin)], check=True)
+        hook = checkout / ".git/hooks/reference-transaction"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(SPY.format(log=log))
+        hook.chmod(0o755)
+        calls, real = [], ct.run_limited
+
+        def recorded(argv, env, *rest):
+            calls.append((argv, env))
+            return real(argv, env, *rest)
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": TOKEN, "GITHUB_TOKEN": TOKEN}), mock.patch.object(ct, "run_limited", recorded), \
+                mock.patch.object(ct, "REMOTE", f"file://{self.folder}/github"), \
+                ct.command_token("example-config", ct.READ) as github:
+            github.fetch_main(checkout)
+        self.assertTrue(log.read_text(), "the checkout's hook didn't run, so it shows nothing")
+        self.assertNotIn("has the token", log.read_text())
+        # Only the one fetch from GitHub has it.
+        having = [argv for argv, env in calls if TOKEN in " ".join(env.values())]
+        self.assertEqual([argv[1] for argv in having], ["fetch"])
+        self.assertIn(f"file://{self.folder}/github/{ORG}/example-config.git", having[0])
+        local = [argv for argv, env in calls if env.get("GIT_CONFIG_GLOBAL") != os.devnull]
+        self.assertEqual(len(local), 3)
+        for argv in local:
+            self.assertIn("maintenance.auto=false", argv)
+        with self.assertRaises(ct.CoordinatorError):
+            ct.local_git(self.folder, "fetch", f"{server.url}/x.git", cwd=checkout)
+        self.assertEqual(server.seen, [])
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "only root, as in the toolbox, can give a folder away")
+    def test_a_checkout_of_another_user_works(self):
+        """In the toolbox the process is root, and the checkout can belong to somebody else."""
+        (self.folder / "github" / ORG).mkdir(parents=True)
+        origin = self.folder / "github" / ORG / "example-config.git"
+        checkout = self.checkout()
+        subprocess.run(["git", "clone", "-q", "--bare", str(checkout), str(origin)], check=True)
+        head = self.head(checkout)
+        for folder, _, names in os.walk(checkout):
+            for path in (folder, *(os.path.join(folder, name) for name in names)):
+                os.lchown(path, 1234, 1234)
+        with mock.patch.object(ct, "REMOTE", f"file://{self.folder}/github"), \
+                ct.command_token("example-config", ct.WRITE) as github:
+            self.assertEqual(github.fetch_main(checkout), head)
+            github.push_new(checkout, "pins/x")
+        self.assertEqual(self.head(origin, "refs/heads/pins/x"), head)
 
     def test_nothing_is_written_beside_the_key(self):
         before = sorted(path.name for path in self.folder.iterdir())

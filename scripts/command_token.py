@@ -24,7 +24,9 @@ A command's script uses it like this, and does nothing else on GitHub:
   has the token, but in a new, empty repository of this command, with an empty home folder and an
   environment that is made here. Commits go between it and the checkout in a step of their own,
   on this machine and without the token. gh runs in an empty folder in the same way.
-- Each process may take TIME_LIMIT seconds; then it and what it started is ended.
+- Each process may take TIME_LIMIT seconds; then it is ended, with what it started. A program that
+  detaches itself (setsid) isn't: it goes on, with a token that is revoked by then. Git's own
+  background maintenance, which does that, is off.
 - The token is revoked at the end, also after an error or Ctrl-C (a Ctrl-C can act late, but no
   later than the running process's end). A closed terminal, a killed
   Podman client, or a Ctrl-C without a terminal doesn't reach a command inside the toolbox's
@@ -63,12 +65,17 @@ EVERY_REPOSITORY = None  # reading only, for make github-check
 REMOTE = f"https://{coordinator.HOST}"  # the tests put a stand-in here
 URL_VARIABLE = "GRUMPYLAB_COMMAND_URL"
 TIME_LIMIT = 300
+# Git's maintenance goes on by itself after a fetch, in a session of its own, where no time limit reaches it.
+NO_MAINTENANCE = (("gc.auto", "0"), ("maintenance.auto", "false"))
 # All that a process with the token gets from the caller. A proxy only passes TLS on.
 KEPT = ("PATH", "LANG", "LC_ALL", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
 
 
 def run_limited(argv: list[str], env: dict[str, str], cwd: Path, text: str = "") -> subprocess.CompletedProcess:
-    """Run a program to its end or for TIME_LIMIT; on any other way out, end it with all that it started."""
+    """Run a program to its end or for TIME_LIMIT; on any other way out, end it with what it started.
+
+    That is its process group. A program that opens a session of its own isn't in it any more.
+    """
     with subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, start_new_session=True) as process:
         try:
@@ -93,7 +100,7 @@ def environment(folder: Path, url: str = "", token: str = "") -> dict[str, str]:
                 ("credential.useHttpPath", "true"),
                 # Only to the address given here: no other protocol, and no redirect to another host.
                 ("protocol.allow", "never"), (f"protocol.{REMOTE.split(':')[0]}.allow", "always"),
-                ("http.followRedirects", "false"), ("core.hooksPath", os.devnull)]
+                ("http.followRedirects", "false"), ("core.hooksPath", os.devnull), *NO_MAINTENANCE]
     env = {name: os.environ[name] for name in KEPT if name in os.environ}
     env.update({"HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
                 "GIT_CONFIG_COUNT": str(len(settings)), "GH_CONFIG_DIR": str(home / "gh"), "GH_PROMPT_DISABLED": "1",
@@ -104,11 +111,19 @@ def environment(folder: Path, url: str = "", token: str = "") -> dict[str, str]:
 
 
 def local_git(folder: Path, *words: str, cwd: Path) -> str:
-    """Git on this machine only, without the token: it may read a checkout's own settings."""
+    """Git on this machine only, without the token: it may read a checkout's own settings.
+
+    The checkout may belong to another user than this process, which is root in the toolbox. Git
+    starts a second Git for the other side of a local fetch, and that one sees no `-c` option, only
+    a settings file named in the environment. It trusts every folder, because the only repositories
+    in this step are the checkout that the caller names and the command's own.
+    """
+    trust = folder / "local-settings"
+    trust.write_text("[safe]\n\tdirectory = *\n")
     env = {name: value for name, value in os.environ.items() if not name.startswith(("GIT_", "GH_", "GITHUB_"))}
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file")
-    trust = ["-c", f"safe.directory={cwd}", "-c", f"safe.directory={folder}"]
-    result = run_limited(["git", *trust, *words], env, cwd)
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_GLOBAL=str(trust))
+    options = [part for key, value in NO_MAINTENANCE for part in ("-c", f"{key}={value}")]
+    result = run_limited(["git", *options, *words], env, cwd)
     if result.returncode != 0:
         raise CoordinatorError(f"git {words[0]} in {cwd}: {result.stderr.strip()[:300]}")
     return result.stdout.rstrip("\n")
@@ -148,7 +163,7 @@ class Github:
                                  environment(self._folder), self._folder)
             if result.returncode != 0:
                 raise CoordinatorError(f"git init: {result.stderr.strip()[:300]}")
-        local_git(checkout, "fetch", "--quiet", "--no-tags", str(checkout), f"+{commit}:refs/heads/{name}", cwd=self._git)
+        local_git(self._folder, "fetch", "--quiet", "--no-tags", str(checkout), f"+{commit}:refs/heads/{name}", cwd=self._git)
 
     def fetch_main(self, checkout: Path) -> str:
         """The checkout's origin/main as GitHub has it now; no file of the checkout changes."""
@@ -156,8 +171,8 @@ class Github:
         # What the checkout has already isn't loaded again.
         self._own_repository(checkout, "HEAD", "known")
         self._remote_git("fetch", "--quiet", "--no-tags", self.url, "+refs/heads/main:refs/heads/main")
-        local_git(self._git, "fetch", "--quiet", "--no-tags", str(self._git), "+refs/heads/main:refs/remotes/origin/main", cwd=checkout)
-        return local_git(self._git, "rev-parse", "refs/remotes/origin/main", cwd=checkout)
+        local_git(self._folder, "fetch", "--quiet", "--no-tags", str(self._git), "+refs/heads/main:refs/remotes/origin/main", cwd=checkout)
+        return local_git(self._folder, "rev-parse", "refs/remotes/origin/main", cwd=checkout)
 
     def push_new(self, checkout: Path, branch: str) -> None:
         """The checkout's HEAD as a new branch. One that exists is never changed, and main never pushed."""

@@ -202,7 +202,7 @@ A command that the operator runs in the toolbox and that needs GitHub gets a tok
   No command merges. Merging is the operator's, on GitHub.
 - The token **MUST** be only in the environment of the `git` and `gh` processes that use it: in no file, image, container setting, command line or output. Git gets it for that one repository only.
 - **Those processes MUST NOT read anybody's settings:** not the checkout's, the home folder's, the machine's, or the caller's environment. A setting can send a token elsewhere, use another login instead, or start a program that then has it. So Git doesn't run in a checkout while it has the token, but in a new, empty repository of that command; commits go between the two in a step of their own, on this machine and without the token.
-- Each such process ends after five minutes, with all that it started.
+- Each such process ends after five minutes, with what it started. A program that detaches itself goes on, but its token is revoked by then. Git's background maintenance, which detaches itself, **MUST** be off there.
 - The token is revoked when the command ends, also after an error or Ctrl-C.
   - **A closed terminal, a killed Podman client, or Ctrl-C without a terminal doesn't end the command:** they don't reach it inside the container. It runs to its end, so a push still goes through, and only then the token is revoked. Whether a pull request was opened shows on GitHub.
   - After a `kill -9` inside the container or a power cut nothing revokes the token. It lives until GitHub ends it, an hour at most.
