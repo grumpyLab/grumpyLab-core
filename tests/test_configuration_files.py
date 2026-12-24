@@ -23,6 +23,7 @@ import expected_values  # noqa: E402
 DNS = "metadata/config/private/dns-server.yaml"
 SANDBOX = "metadata/config/private/agent-sandbox.yaml"
 AGENTS = "metadata/config/private/agent-hosts.yaml"
+OPERATORS = "metadata/config/private/operators.yaml"
 NODES = "hosts/hypervisors/proxmox-standalone-nodes.yaml"
 MARK = "invented-mark"
 
@@ -34,6 +35,7 @@ class Copy(unittest.TestCase):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.config = self.tmp / "config"
         shutil.copytree(configuration.TEST_DATA, self.config, ignore=shutil.ignore_patterns(".terraform"))
+        (self.config / OPERATORS).write_text("operators: []\n")
         self.outside = self.tmp / "outside.yaml"
         self.outside.write_text(f"{MARK}: {{type: {MARK}}}\n")
 
@@ -120,7 +122,7 @@ class ValidatorTests(Copy):
 
     def test_a_setting_that_is_not_valid_yaml(self):
         for name in (DNS, SANDBOX, NODES, AGENTS, "metadata/config/private/ldap/directory.yaml",
-                     "metadata/config/shared/services.yaml", "metadata/inventory/private/hosts.yml"):
+                     "metadata/config/shared/services.yaml", OPERATORS):
             with self.subTest(name=name):
                 before = (self.config / name).read_text()
                 (self.config / name).write_text(f"a: 1\nb: '{MARK}\n")

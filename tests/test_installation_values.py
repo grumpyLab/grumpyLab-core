@@ -173,7 +173,7 @@ class CheckTests(unittest.TestCase):
         for path in ("../core/Makefile", "/etc/passwd"):
             with self.subTest(path=path):
                 [problem] = self.check({"file": path, "value": 1})
-                self.assertIn("not a path in the configuration", problem)
+                self.assertIn("not the path of a file inside the configuration", problem)
 
     def test_the_file_has_one_key(self):
         for raw in ({"pins": [], "other": 1}, ["a list"], {"pins": "not a list"}):
