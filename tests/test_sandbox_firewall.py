@@ -75,7 +75,7 @@ class FakeApi:
 class FakeService:
     node = "testbed01"
     vmids = range(6000, 7000)
-    inner = {"lan_bridge": "vmbr11", "storage": "local", "pool": "sandbox", "nat": {"bridge": "vmbr10"}}
+    inner = {"test_bridge": "vmbr11", "storage": "local", "pool": "sandbox", "nat": {"bridge": "vmbr10"}}
     target = SimpleNamespace(vmid_block=SimpleNamespace(start=9000, end=9099), template_pool="templates")
 
     def __init__(self, api):
@@ -471,6 +471,20 @@ class FirewallTests(unittest.TestCase):
             firewall.build("wt")
         self.assertEqual(api.vms[6000]["name"], "sbx-fw-build-bbbbbb")
         self.assertNotIn(9040, api.vms)
+
+    def test_the_wan_stays_unplugged_when_the_number_has_another_name(self):
+        firewall, api, _ = self.firewall()
+        real = api.get
+
+        def get(path, params=None):
+            if path.endswith("/config"):
+                return {"name": "sbx-fw-build-bbbbbb", "digest": "d"}
+            return real(path, params)
+
+        api.get = get
+        with self.assertRaisesRegex(SandboxError, "WAN stays unplugged"):
+            firewall.build("wt")
+        self.assertFalse([data for _, _, data in api.calls if "digest" in data])
 
     def test_a_half_made_copy_is_removed_only_while_it_is_this_runs(self):
         newer = {"vmid": 9040, "name": fw.TEMPLATE_NAME, "template": 1,

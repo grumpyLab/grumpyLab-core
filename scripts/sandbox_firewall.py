@@ -3,7 +3,7 @@
 docs/technical-specification.md#sandbox-firewall. `build` makes the template
 from the pre-installed image, `test` starts a guest from it, asks its API and
 removes it. The firewall's LAN is on an isolated bridge of the sandbox host
-(agent-sandbox.yaml inner.lan_bridge), its WAN on the NAT bridge; only a client
+(agent-sandbox.yaml inner.test_bridge), its WAN on the NAT bridge; only a client
 guest on that LAN reaches it.
 
 The unit tests use fakes, so a change here needs a run in the agent sandbox too.
@@ -151,10 +151,10 @@ class Firewall:
         return self.service.node
 
     @property
-    def lan_bridge(self) -> str:
-        bridge = self.inner.get("lan_bridge")
+    def test_bridge(self) -> str:
+        bridge = self.inner.get("test_bridge")
         if not bridge or bridge == self.inner["nat"]["bridge"]:
-            raise SandboxError("agent-sandbox.yaml: inner.lan_bridge must name a bridge other than the NAT bridge")
+            raise SandboxError("agent-sandbox.yaml: inner.test_bridge must name a bridge other than the NAT bridge")
         return bridge
 
     @property
@@ -180,7 +180,7 @@ class Firewall:
         return [vmid for _, vmid in sorted(found)]
 
     def check_bridge(self) -> None:
-        bridge = self.lan_bridge
+        bridge = self.test_bridge
         interfaces = self.service.api.get(f"/nodes/{self.node}/network") or []
         if not any(i.get("iface") == bridge and i.get("type") == "bridge" for i in interfaces):
             raise SandboxError(f"the sandbox host has no bridge {bridge}: the operator converges the host "
@@ -189,7 +189,7 @@ class Firewall:
     def _client(self, claim: Callable[[int], None]) -> Guest:
         """A guest with a second NIC on the firewall's LAN."""
         address = f"{self.image['client_address']}/{self.image['factory']['prefix']}"
-        nic = {"net1": f"virtio,bridge={self.lan_bridge}", "ipconfig1": f"ip={address}"}
+        nic = {"net1": f"virtio,bridge={self.test_bridge}", "ipconfig1": f"ip={address}"}
         return self.driver.create(CLIENT, nic, claim, RUN_HOURS)
 
     def _refuse_client(self, own: int | None = None) -> None:
@@ -263,7 +263,7 @@ class Firewall:
     def _nics(self, wan_up: bool = True) -> dict:
         """The first NIC is the image's LAN, the second its WAN."""
         down = "" if wan_up else ",link_down=1"
-        return {"net0": f"virtio,bridge={self.lan_bridge}",
+        return {"net0": f"virtio,bridge={self.test_bridge}",
                 "net1": f"virtio,bridge={self.inner['nat']['bridge']}{down}"}
 
     def _tags(self, owner: str) -> str:

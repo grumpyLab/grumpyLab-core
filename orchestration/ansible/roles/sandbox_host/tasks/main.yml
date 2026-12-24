@@ -9,6 +9,9 @@
       - sandbox_host_nat.cidr is defined
       - sandbox_host_upstream_dns | length > 0
       - sandbox_host_ca_pin is match('^/')
+      - >-
+        not sandbox_host_test_bridge or
+        (sandbox_host_test_bridge is match('^vmbr[0-9]+$') and sandbox_host_test_bridge != sandbox_host_nat.bridge)
     fail_msg: Pass the sandbox host settings from agent-sandbox.yaml.
 
 # Proxmox VE keeps a static /etc/resolv.conf; on hosts from a pve-9 template
@@ -112,8 +115,30 @@
           post-down iptables -t nat -D POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE
   register: sandbox_host_bridge
 
+# For test setups of their own: a network with no way out, and none to the host.
+# Forwarding is on for the whole host, and a new bridge gets an IPv6 link-local
+# address and takes packets for any of the host's addresses, so each is closed.
+# Without the setting the bridge is removed again.
+- name: Define the isolated test network for sandbox guests
+  ansible.builtin.blockinfile:
+    path: /etc/network/interfaces
+    mode: "0644"
+    marker: "# {mark} grumpyLab sandbox test network"
+    state: "{{ 'present' if sandbox_host_test_bridge else 'absent' }}"
+    block: |
+      auto {{ sandbox_host_test_bridge }}
+      iface {{ sandbox_host_test_bridge }} inet manual
+          bridge-ports none
+          bridge-stp off
+          bridge-fd 0
+          post-up   sysctl -w net.ipv4.conf.{{ sandbox_host_test_bridge }}.forwarding=0
+          post-up   sysctl -w net.ipv6.conf.{{ sandbox_host_test_bridge }}.disable_ipv6=1
+          post-up   iptables -I INPUT -i {{ sandbox_host_test_bridge }} -j DROP
+          post-down iptables -D INPUT -i {{ sandbox_host_test_bridge }} -j DROP
+  register: sandbox_host_test_network
+
 - name: Apply network configuration
-  when: sandbox_host_bridge is changed
+  when: sandbox_host_bridge is changed or sandbox_host_test_network is changed
   ansible.builtin.command: ifreload -a
   changed_when: true
 

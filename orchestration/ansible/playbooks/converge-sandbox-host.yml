@@ -61,6 +61,7 @@
         sandbox_host_fqdn: "{{ outer.fqdn }}"
         sandbox_host_address: "{{ outer.network.address | ansible.utils.ipaddr('address') }}"
         sandbox_host_nat: "{{ inner.nat }}"
+        sandbox_host_test_bridge: "{{ inner.test_bridge | default('') }}"
         sandbox_host_upstream_dns: "{{ outer.network.dns_servers }}"
         sandbox_host_ca_pin: "{{ lookup('grumpylab_path', inner.ca_file) }}"
         sandbox_host_idle: "{{ outer.idle }}"
