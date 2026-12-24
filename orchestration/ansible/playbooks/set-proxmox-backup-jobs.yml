@@ -1,0 +1,115 @@
+---
+# Gives each Proxmox node the backup jobs that the configuration lists for it
+# (metadata/config/private/proxmox/backup-jobs.yaml; docs/technical-specification.md#backup-jobs).
+#   make proxmox-backup-jobs PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1   (reads the node, shows what would change)
+#   make proxmox-backup-jobs PROXMOX_LIMIT=node01                   (Tier 3)
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME set-proxmox-backup-jobs.yml -e proxmox_backup_jobs_file=PATH'
+# It creates and changes jobs, and never removes one. scripts/pve-backup-jobs decides what
+# changes and what is refused. VMs are added first and taken out last, so a run that stops
+# halfway leaves no VM without a job.
+- name: Reach the Proxmox nodes as the agent's read-write account
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+  tasks:
+    - name: Connect through the jump host
+      ansible.builtin.import_tasks: tasks/proxmox-agent-rw-connection.yml
+
+- name: Stop unless each node has that connection
+  ansible.builtin.import_playbook: validate-proxmox-connection.yml
+
+- name: Set the backup jobs
+  hosts: proxmox
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  tasks:
+    # ansible_play_hosts_all holds every host of the play, also with serial: 1.
+    - name: Take one node only
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          Name one node (make proxmox-backup-jobs PROXMOX_LIMIT=node01). This run would cover
+          {{ ansible_play_hosts_all | join(', ') }}
+        quiet: true
+
+    - name: Take another job file only on a sandbox guest
+      ansible.builtin.assert:
+        that: proxmox_backup_jobs_file is not defined or sandbox_guest | default(false) | bool
+        fail_msg: proxmox_backup_jobs_file is for sandbox guests; a real node's jobs come from the configuration
+        quiet: true
+
+    - name: Compare the jobs with the configuration
+      ansible.builtin.include_tasks: tasks/proxmox-backup-jobs-plan.yml
+
+    - name: Show what differs
+      ansible.builtin.debug:
+        msg: "{{ item.why }}"
+      loop: "{{ proxmox_backup_jobs_plan.add + proxmox_backup_jobs_plan.take_out }}"
+      loop_control:
+        label: "{{ item.argv[1] }} {{ item.argv[2] }}"
+
+    - name: Name the jobs that only the node has
+      ansible.builtin.debug:
+        msg: "Left alone, not in the configuration: {{ proxmox_backup_jobs_plan.left | join(', ') }}"
+      when: proxmox_backup_jobs_plan.left | length > 0
+
+    - name: Name the permanent VMs that are in no job
+      ansible.builtin.debug:
+        msg: "In no backup job, and not listed under not_permanent: {{ proxmox_backup_jobs_plan.no_job | join(', ') }}"
+      when: proxmox_backup_jobs_plan.no_job | length > 0
+
+    # Everything is checked before the first change: one that fails halfway would leave the jobs half done.
+    - name: Let Proxmox check each schedule
+      ansible.builtin.command:
+        argv: [pvesh, get, /cluster/jobs/schedule-analyze, --schedule, "{{ item }}", --iterations, "1", --output-format, json]
+      register: _backup_jobs_schedules
+      loop: "{{ proxmox_backup_jobs_plan.schedules }}"
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Stop before any change if something is wrong
+      ansible.builtin.assert:
+        that: _refuse | length == 0
+        fail_msg: "{{ _refuse }}"
+        quiet: true
+      vars:
+        _refuse: >-
+          {{ proxmox_backup_jobs_plan.refuse
+             + (_backup_jobs_schedules.results | selectattr('rc', 'ne', 0) | map(attribute='item')
+                | map('regex_replace', '^', "Proxmox doesn't take this schedule: ") | list) }}
+
+    # Two tasks, not one loop: a loop goes on after a call that failed, and would take a VM out of its
+    # old job although its new one was never made. A failed task ends the play before the second one.
+    - name: Create the jobs and add what they lack
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop: "{{ proxmox_backup_jobs_plan.add }}"
+      loop_control:
+        label: "{{ item.argv[1] }} {{ item.argv[2] }}"
+      changed_when: true
+
+    - name: Take out what belongs elsewhere now
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop: "{{ proxmox_backup_jobs_plan.take_out }}"
+      loop_control:
+        label: "{{ item.argv[1] }} {{ item.argv[2] }}"
+      changed_when: true
+
+    - name: Read the jobs again
+      when: not ansible_check_mode
+      ansible.builtin.include_tasks: tasks/proxmox-backup-jobs-plan.yml
+
+    - name: Stop unless the node now has the configured jobs
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that: (proxmox_backup_jobs_plan.add + proxmox_backup_jobs_plan.take_out) | length == 0
+        fail_msg: >-
+          The node still differs:
+          {{ (proxmox_backup_jobs_plan.add + proxmox_backup_jobs_plan.take_out) | map(attribute='why') | list }}
+        quiet: true

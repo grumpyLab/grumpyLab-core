@@ -293,7 +293,7 @@ else
 export GRUMPYLAB_ENV_ALL := 1
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox ansible-validate-nfs ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs ansible-validate-nfs ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -325,6 +325,7 @@ help:
 	@echo "  make vm-converge [VM_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3 on production VMs)"
 	@echo "  make ansible-check [VM_LIMIT=app01]   (VM and Podman baselines in check mode; Tier 1 live read, not in make check)"
 	@echo "  make proxmox-converge [PROXMOX_LIMIT=node01] [ANSIBLE_CHECK=1] | ansible-validate-proxmox [PROXMOX_LIMIT=...]"
+	@echo "  make proxmox-backup-jobs PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (the node's backup jobs from the configuration)"
 	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
 	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity with a root login)"
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01]"
@@ -524,6 +525,14 @@ ansible-validate-proxmox:
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/validate-proxmox.yml \
 		$(PROXMOX_LIMIT_ARGS)
+
+# The node's backup jobs from the configuration (backup-jobs.yaml). Tier 3, one node at a time,
+# with an elevated-access grant there; run with ANSIBLE_CHECK=1 first.
+proxmox-backup-jobs:
+	@[[ "$(PROXMOX_LIMIT)" =~ ^[A-Za-z0-9-]+$$ ]] || { echo "Usage: make proxmox-backup-jobs PROXMOX_LIMIT=NODE [ANSIBLE_CHECK=1]   (one node)" >&2; exit 1; }
+	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/set-proxmox-backup-jobs.yml \
+		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Read-only NFS checks: the storage hosts' export table against hosts/storage/nfs-server.yaml
 # (configure-synology.yml changes nothing). It logs in with the inventory's login and the

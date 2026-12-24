@@ -3,7 +3,7 @@
 **Kind:** runbook (in review)  
 **Status:** Active runbook  
 **Intended path:** `docs/vm-template-workflow.md`  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-23  
 **Audience:** Operators, maintainers, agents  
 **Scope:** Cloud image templates, Terraform Full Clone provisioning, and Ansible baseline convergence
 
@@ -118,26 +118,28 @@ make dns-apply
 
 ## Phase 5: Add the VM to its node's backup job
 
-Every permanent VM needs this when it is built, moved or removed ([rule](technical-specification.md#backup-jobs)). The job IDs are in the configuration's `metadata/config/private/proxmox/backup-jobs.yaml`.
+Every permanent VM needs this when it is built, moved or removed ([rule](technical-specification.md#backup-jobs)). The example is for `node02`.
 
-Both commands use `agent-rw` with sudo, and each run needs its own [grant](access-specification.md#grants); the second is Tier 3. The example is for `node02`.
-
-1. Read the node's current lists:
-
-   ```bash
-   scripts/agent-ssh agent-rw@node02.lab.example.net 'sudo -n grep -E "^vzdump:|^[[:space:]]+(vmid|schedule|enabled) " /etc/pve/jobs.cfg'
-   ```
-
-2. Set the new list. **`--vmid` replaces the whole list, so name every VM that stays:**
+1. Change the VM's job in the configuration's `metadata/config/private/proxmox/backup-jobs.yaml`, in a pull request, and merge it.
+2. Open an [elevated-access grant](access-specification.md#elevated-access) for `agent-rw` on the node. The preview needs it too, because only root there can read the jobs.
+3. Preview it. This changes nothing. It shows what would change, the jobs that only the node has, and every permanent VM that is in no job:
 
    ```bash
-   scripts/agent-ssh agent-rw@node02.lab.example.net 'sudo -n pvesh set /cluster/backup/<job ID> --vmid <every VMID, comma-separated>'
+   make proxmox-backup-jobs PROXMOX_LIMIT=node02 ANSIBLE_CHECK=1
    ```
 
-3. Read the lists again: only that one may differ. Update the table in the memo.
+4. Set it (Tier 3):
 
-- **Moved VM:** add it on the new node and take it off the old node's list. Otherwise the old job backs up the stopped copy, and retention deletes good backups in its favour.
-- **Removed or replaced VM:** removing a VM can drop it from its job, depending on how it is removed. After a replacement, check that it is still listed.
+   ```bash
+   make proxmox-backup-jobs PROXMOX_LIMIT=node02
+   ```
+
+   If it stops halfway, no VM has lost its job: VMs are added first and taken out last. Settle the error and run it again.
+
+5. Check it: `scripts/toolbox python3 scripts/pve-backup-check node02`. A new VM has no backup until the job's next run, so it is reported until then.
+
+- **Moved VM:** list it in a job of the new node and take it off the old node's, then set both nodes. A stopped copy left on the old node goes under `not_permanent`, with its reason. Otherwise the old job backs up the stopped copy, and retention deletes good backups in its favour.
+- **Removed or replaced VM:** removing a VM can drop it from its job, depending on how it is removed. After a replacement, check that it is still listed. Take a removed VM out of `backup-jobs.yaml` too: the target refuses a job that names a VM which the node doesn't have.
 
 ## Full Clone policy
 
