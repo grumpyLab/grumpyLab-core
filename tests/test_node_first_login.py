@@ -147,6 +147,13 @@ class NodeFirstLoginTests(unittest.TestCase):
         pinned = [line for line in self.pins.read_text().splitlines() if "node01" in line]
         self.assertEqual(pinned, [f"node01.lab.example.net,node01,192.0.2.11 {KEY}"])
 
+    def test_a_key_pinned_under_some_names_gets_the_others_too(self):
+        self.pins.write_text("\n".join([*self.others, f"192.0.2.11 {KEY}"]) + "\n")
+        status, output = self.run_script("yes")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.pins.read_text().splitlines(),
+                         [*self.others, f"192.0.2.11 {KEY}", f"node01.lab.example.net,node01 {KEY}"])
+
     def test_a_failed_playbook_stops_the_run_and_closes_the_connection(self):
         (self.home / "fails-bootstrap-agent-access.yml").touch()
         status, output = self.run_script("yes")

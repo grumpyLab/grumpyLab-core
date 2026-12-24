@@ -110,6 +110,16 @@ def confirm_key(node: str, names: list[str], key: str, pins: Path) -> bool:
     return bool(conflicts)
 
 
+def pin(pins: Path, names: list[str], key: str, replace: bool) -> None:
+    """Pin the key under every name. A key pinned so far under some of them only gets a line for the rest."""
+    apply_known_hosts(pins, names, [key], replace=replace)
+    text = pins.read_text()
+    known = {name for line in text.splitlines() if " ".join(line.split()[1:3]) == key for name in line.split()[0].split(",")}
+    missing = [name for name in names if name not in known]
+    if missing:
+        pins.write_text(f"{text}{'' if text.endswith(chr(10)) else chr(10)}{','.join(missing)} {key}\n")
+
+
 def open_connection(address: str, offered: Path, socket: Path) -> None:
     """One login as root, with the password that ssh itself asks for."""
     result = subprocess.run(
@@ -155,7 +165,7 @@ def first_login(node: str, inventory: Path, hours: int) -> None:
         try:
             open_connection(address, offered, socket)
             pins.parent.mkdir(parents=True, exist_ok=True)
-            apply_known_hosts(pins, names, [key], replace=replace)
+            pin(pins, names, key, replace)
             print(f"Logged in. {node}'s host key is pinned in {pins}.", flush=True)
             for name in PLAYBOOKS:
                 playbook = root / "orchestration/ansible/playbooks" / name
