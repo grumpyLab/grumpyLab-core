@@ -3,6 +3,7 @@
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +91,21 @@ class NeedTests(unittest.TestCase):
         for prose in ("Requests from outside: how they are handled.", "This comes from outside the project."):
             with self.subTest(prose):
                 self.assertEqual(gate(issue(body=prose)), wo.Gate())
+
+    def test_no_text_takes_long(self):
+        # GitHub takes 65,536 characters. Each row is tried alone, before the words and as many lines.
+        size = 65_000
+        for part in ("<>", "<", ">", "<a>", "</a", "<a ", "<!--", " ", "\t", "*", "_", "* ", "> ", "1.", "1", "-", "`", "'", '"', "#", "#1",
+                     "/", ".", "a", "a/", "a-", "a.a/", ":", "from ", "from outside", "from outside ", "from outside*", "_from outside_",
+                     "GH-", "GH-1", "github.com/", "github.com/a/a/", "\n", "\r\n", " \n", "\xa0", "é"):
+            row = part * (size // len(part))
+            for text in (row, row + "From outside", "From outside" + row, row + "\n" + "From outside:"):
+                with self.subTest(part=part, start=text[:20], end=text[-20:]):
+                    start = time.perf_counter()
+                    wo.gate(KEY, issue(body=text), [], OUTSIDE, SETTINGS)
+                    wo.comes_from(text, KEY, SETTINGS)
+                    self.assertLess(time.perf_counter() - start, 2)
+        self.assertIn('a line "From outside:"', gate(issue(body="<>" * 40 + "From outside: x")).missing)
 
     def test_every_way_to_name_an_issue_is_found(self):
         for text in ("#8", "(#8)", "GH-8", "widget-core#8", "Widget-Core#8", f"{OWNER}/widget-core#8",

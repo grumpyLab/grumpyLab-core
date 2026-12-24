@@ -274,8 +274,10 @@ def read_project(settings: Settings, query: Callable[[str, dict], dict] = gh_gra
     outside = outside_issues(issues, settings)
     for item in items:
         content = item.get("content") or {}
-        if content.get("state") == "OPEN" and (blocked_value(item, settings)
-                                               or why_approval(key_of(content), content, outside, settings)):
+        # An outside ticket is for triage only, whatever its text says, so that isn't looked at.
+        if content.get("state") == "OPEN" and (
+                blocked_value(item, settings) or not is_outside(content.get("author"), settings)
+                and why_approval(key_of(content), content, outside, settings)):
             content["comments"] = read_comments(content["id"], query)
     return items, issues
 

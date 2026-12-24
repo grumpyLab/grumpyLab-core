@@ -321,7 +321,8 @@ class OutsideTests(unittest.TestCase):
                 return {"data": {"node": {"comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}
             if text == wn.PROJECT_QUERY:
                 items = [item("widget-core#1", body="#8"), item("widget-core#2", labels=["outside"]),
-                         item("widget-core#3", body="#9"), item("widget-core#4", labels=["outside"], state="CLOSED")]
+                         item("widget-core#3", body="#9"), item("widget-core#4", labels=["outside"], state="CLOSED"),
+                         item("widget-core#5", labels=["outside"], body="From outside: #8", author="stranger")]
                 return {"data": {"organization": {"projectV2": {"items": {"nodes": items,
                                                                           "pageInfo": {"hasNextPage": False}}}}}}
             nodes = [stranger_issue(8, "CLOSED")] if variables["name"] == "widget-core" else []

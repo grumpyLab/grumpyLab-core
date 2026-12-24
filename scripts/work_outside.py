@@ -23,8 +23,11 @@ ISSUE_FIELDS = """author { login __typename } body lastEditedAt labels(first: 10
       timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) { nodes { ... on RenamedTitleEvent { createdAt } } }"""
 
 APPROVED = re.compile(r"(?:i approve|approved)[.!]?", re.I)  # the whole first line
-# Also in bold, in a list, quoted, in a tag or a comment: whatever stands before it but a word.
-FROM = re.compile(r"^(?:<[^>\n]*>|\d+[.)]|[^\w\n]|_)*from[ \t]+outside(?:[^\w\n:：]|_)*[:：](.*)$", re.I | re.M)
+# "From outside:" at the start of a line, also in bold, in a list, quoted, in a tag or a comment:
+# whatever stands before it but a word. Strangers write these texts, so each pattern has one way
+# only to match a character; with two, a row of "<>" doubles the time with each pair.
+TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+FROM = re.compile(r"[\W\d_]*from\s+outside(?:[^\w:：]|_)*[:：](.*)", re.I)
 URL = re.compile(r"github\.com/([\w.-]+)/([\w.-]+)/issues/(\d+)", re.I)
 SHORT = re.compile(r"(?<![\w/.-])(?:(?:([\w.-]+)/)?([\w.-]+))?#(\d+)\b")
 GH = re.compile(r"\bGH-(\d+)\b", re.I)
@@ -60,9 +63,14 @@ def mentioned(text: str, key: str, settings) -> set[str]:
             if (owner or settings.owner).lower() == settings.owner.lower() and name.lower() in names} - {key}
 
 
+def from_lines(text: str) -> list[str]:
+    """What stands after "From outside:" on each such line."""
+    return [match[1] for line in text.splitlines() if (match := FROM.match(TAG.sub(" ", line)))]
+
+
 def comes_from(text: str, key: str, settings) -> set[str]:
     """The outside tickets that this one replaces, by its lines "From outside: REPO#N"."""
-    return {k for line in FROM.findall(text) for k in mentioned(line, key, settings)}
+    return {k for line in from_lines(text) for k in mentioned(line, key, settings)}
 
 
 def why_approval(key: str, issue: dict, outside: Collection[str], settings) -> str | None:
@@ -70,7 +78,7 @@ def why_approval(key: str, issue: dict, outside: Collection[str], settings) -> s
     if any((label or {}).get("name", "").lower() == LABEL for label in (issue.get("labels") or {}).get("nodes") or []):
         return f"it has the label {LABEL}"
     # Whatever the line names, or nothing: a moved or mistyped ticket can't be looked up.
-    if FROM.search(issue.get("body") or ""):
+    if from_lines(issue.get("body") or ""):
         return 'it has a line "From outside:"'
     linked = sorted(mentioned(issue.get("body") or "", key, settings) & set(outside))
     return f"it links {linked[0].split('/', 1)[1]}, which an outside account opened" if linked else None
