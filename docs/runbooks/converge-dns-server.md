@@ -127,7 +127,7 @@ This takes a good day for zones that were signed longer than a few hours, and tw
    dig @<server> +dnssec +short <zone> SOA | grep "SOA "
    ```
 
-5. **Move the keys out** of named's folder. The converge refuses the next step while they are there:
+5. **Move the keys out** of named's key folder, the role's `bind9_server_dnssec_key_dir`. The converge refuses the next step while they are there. On Debian:
 
    ```bash
    sudo install -d -m 0700 /root/old-dnssec-keys
