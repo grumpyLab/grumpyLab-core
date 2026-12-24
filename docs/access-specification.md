@@ -195,9 +195,9 @@ A command that the operator runs in the toolbox and that needs GitHub gets a tok
   | Command | Token | Does with it |
   |---|---|---|
   | `make github-fetch`, `make github-update` | Reads the configuration; the core is public and needs none | Fetches `main`; `github-update` then brings both checkouts forward, and leaves one with local work alone |
-  | `make github-check` | Reads every repository and the Project | Compares |
+  | `make github-check` | Reads every repository and the Project | Compares. GitHub shows a repository's merge settings only to a login that may write, so in the toolbox these are listed as not compared |
   | `make command-token-check` | Reads the one named repository | Shows that the way works |
-  | `make host-key-repin`, `make pins-pr` | Reads the configuration first; then one that writes contents and pull requests there | Pushes one new branch, `host-key/…` or `pins/…`, and opens one draft on hold |
+  | `make host-key-repin`, `make pins-pr` | Reads the configuration first. Then the command shows the change, and only after the operator typed `open` one that writes contents and pull requests there | Pushes one new branch, `host-key/…` or `pins/…`, and opens one draft on hold. A pin is a plain file: a link or a deleted one is refused |
 
   No command merges. Merging is the operator's, on GitHub.
 - The token **MUST** be only in the environment of the `git` and `gh` processes that use it: in no file, image, container setting, command line or output. Git gets it for that one repository only.

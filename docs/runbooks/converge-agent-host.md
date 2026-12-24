@@ -75,7 +75,7 @@ ssh -t agent@workbench01.lab.example.net '~/.local/bin/claude auth login'
 
 `claude auth status --text` shows when it ends. Check it before unattended work: sessions stall once it lapses.
 
-**Copy the repository over.** On the host, `~/src/grumpyLab` is the folder for all repositories of the organization, each under its GitHub name. The host has no GitHub access yet, so the repository travels from your workstation as a bundle. `<configuration>` is the name of your configuration's repository.
+**Copy the repository over.** On the host, `~/src/grumpyLab` is the folder for all repositories of the organization, each under its GitHub name. The host has no GitHub access yet, so the repository travels from your workstation as a bundle. The first command below runs on the workstation, outside the toolbox, and its `git fetch` uses the workstation's own GitHub login. `<configuration>` is the name of your configuration's repository.
 
 **Only on a new host.** Where `~/src/grumpyLab` is still the checkout itself, the second command would put a repository inside it, so that folder moves first.
 

@@ -16,11 +16,13 @@ until the configuration's metadata/config/private/ssh/known_hosts is updated.
    shows the old and new fingerprints, so a reviewer can compare them with the
    console before the merge.
 
-In the operator's toolbox it does step 3 with a token of its own, made for this run
-from the coordinator's App and revoked at its end (scripts/github_steps.py); the commit
-is the App's, and the text says that the operator ran it. On an agent host it runs
-outside the toolbox, with the agent's own App and identity. --dry-run stops before the
-push and shows the change. Nothing is opened when the key is already pinned.
+In the operator's toolbox it shows the change and asks first. Then it does step 3 with a
+token of its own, made for this run from the coordinator's App and revoked at its end
+(scripts/github_steps.py); the commit is the App's, and the text says that the operator
+ran it. On an agent host it runs outside the toolbox, with the agent's own App and
+identity, and asks nothing: an agent's session has nobody at its terminal, and the held
+pull request is where its change is looked at. --dry-run stops before the push and shows
+the change. Nothing is opened when the key is already pinned.
 
 Outside the toolbox it needs the standard library only: it runs with the host's python3.
 """
@@ -146,13 +148,17 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
             git("fetch", "origin", "main", cwd=config)
         worktree = Path(tempfile.mkdtemp(prefix=f"host-key-repin-{short}-"))
         worktree.rmdir()
-        git("worktree", "add", "-b", branch, str(worktree), "origin/main", cwd=config)
+        # In the toolbox the branch is made on GitHub only, so none stays behind here.
+        git("worktree", "add", *(["--detach"] if steps else ["-b", branch]), str(worktree), "origin/main", cwd=config)
+        if steps and steps.linked(worktree, str(KNOWN_HOSTS)):
+            raise RepinError(f"{KNOWN_HOSTS} is a link on GitHub's main, or lies behind one; it has to be a plain file")
 
         plan = apply_known_hosts(worktree / KNOWN_HOSTS, names, keys, replace=True)
         if not plan.add:
             out(f"{args.host}: already pinned, nothing to open")
             git("worktree", "remove", "--force", str(worktree), cwd=config)
-            git("branch", "-D", branch, cwd=config)
+            if not steps:
+                git("branch", "-D", branch, cwd=config)
             worktree = None
             return 0
 
@@ -162,9 +168,11 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
             "-m", f"Read through the guest agent of {data['node']}/{data['vmid']}.", cwd=worktree)
         if args.dry_run:
             out(git("show", "--stat", "--patch", "HEAD", cwd=worktree).rstrip())
-            out(f"dry run: branch {branch} not pushed; remove it with: git -C {config} branch -D {branch}")
+            out("dry run: nothing was pushed" if steps else
+                f"dry run: branch {branch} not pushed; remove it with: git -C {config} branch -D {branch}")
             return 0
         if steps:
+            steps.confirm(git("show", "--no-color", "--format=%s%n%n%b", "HEAD", cwd=worktree).rstrip(), repository)
             out(steps.propose(worktree, repository, branch, title, steps.signed(body, f"make host-key-repin REPIN_HOST={args.host}")))
             return 0
         git("push", "-u", "origin", branch, cwd=worktree)
@@ -182,7 +190,8 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
         return 1
     finally:
         if worktree is not None and worktree.exists():
-            run(["git", "worktree", "remove", "--force", str(worktree)], cwd=config, check=False)
+            trust = ["-c", f"safe.directory={config}"] if steps else []
+            run(["git", *trust, "worktree", "remove", "--force", str(worktree)], cwd=config, check=False)
 
 
 if __name__ == "__main__":

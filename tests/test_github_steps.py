@@ -28,6 +28,7 @@ import configuration  # noqa: E402,F401  (the configuration the tests are given)
 from pve_guest import fingerprint  # noqa: E402
 from test_agent_host_github import FakeGitHub, ORG, PERMISSIONS, TOKEN, rsa  # noqa: E402
 from test_coordinator_github import new_key, pem  # noqa: E402
+from test_github_check import WANTED, github as wanted_github  # noqa: E402
 
 APP = "example-coordinator"
 OLD, NEW = ("ssh-ed25519 " + base64.b64encode(text).decode() for text in (b"old-key", b"new-key"))
@@ -38,6 +39,8 @@ body = None if sys.stdin.isatty() or "--input" not in sys.argv else json.load(sy
 with open("FOLDER/gh-calls", "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "body": body, "token": os.environ.get("GH_TOKEN")}) + "\n")
 if os.path.exists("FOLDER/gh-fails"):
+    sys.exit("HTTP 403")
+if os.path.exists("FOLDER/label-fails") and sys.argv[2].endswith("/labels"):
     sys.exit("HTTP 403")
 if body is None and "/issues/" in sys.argv[2]:
     print(json.dumps({"state": "open"}))
@@ -178,6 +181,127 @@ class StepTests(unittest.TestCase):
         self.assertEqual(git("status", "--porcelain", cwd=self.config), "")
         self.assertEqual((self.config / steps.KNOWN_HOSTS).read_text(), f"app01 {NEW}\n")
 
+    def test_update_keeps_a_pin_that_was_staged_and_merged_meanwhile(self):
+        new, there = f"{steps.CA_FOLDER}/node02.pem", steps.KNOWN_HOSTS
+        self.merge_on_github("example-config", {new: "new ca\n", there: f"app01 {NEW}\n"})
+        (self.config / new).write_text("new ca\n")
+        (self.config / there).write_text(f"app01 {NEW}\n")
+        git("add", "--", new, there, cwd=self.config)
+        code, _, err = self.run_step("update")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(((self.config / new).read_text(), (self.config / there).read_text()), ("new ca\n", f"app01 {NEW}\n"))
+        self.assertEqual(git("status", "--porcelain", cwd=self.config), "")
+
+    def test_update_leaves_a_pin_alone_whose_staged_text_is_another(self):
+        self.merge_on_github("example-config", {steps.KNOWN_HOSTS: f"app01 {NEW}\n"})
+        (self.config / steps.KNOWN_HOSTS).write_text("staged\n")
+        git("add", "--", steps.KNOWN_HOSTS, cwd=self.config)
+        (self.config / steps.KNOWN_HOSTS).write_text(f"app01 {NEW}\n")
+        code, _, err = self.run_step("update")
+        self.assertEqual(code, 1)
+        self.assertIn("has local changes", err)
+        self.assertEqual(git("show", f":{steps.KNOWN_HOSTS}", cwd=self.config), "staged")
+
+    def test_update_goes_on_with_the_other_checkout(self):
+        for name in ("example-core", "example-config"):
+            self.merge_on_github(name, {"new": "x\n"})
+        (self.core / "README.md").write_text("mine\n")
+        code, out, err = self.run_step("update")
+        self.assertEqual(code, 1)
+        self.assertIn(f"core: {self.core} has local changes", err)
+        self.assertIn(f"{self.config}: main at", out)
+        self.assertEqual(((self.core / "new").exists(), (self.config / "new").exists()), (False, True))
+        self.assertEqual((self.core / "README.md").read_text(), "mine\n")
+
+    def test_a_failed_update_puts_the_pins_back(self):
+        new = f"{steps.CA_FOLDER}/node02.pem"
+        # An ignored file in the way: Git looks at it only when it moves main forward.
+        self.merge_on_github("example-config", {new: "new ca\n", "in-the-way": "x\n"})
+        (self.config / ".git/info").mkdir(exist_ok=True)
+        (self.config / "in-the-way").write_text("mine\n")
+        (self.config / new).write_text("new ca\n")
+        code, _, err = self.run_step("update")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(((self.config / new).read_text(), (self.config / "in-the-way").read_text()), ("new ca\n", "mine\n"))
+
+    def test_pins_takes_plain_files_only(self):
+        elsewhere = self.folder / "elsewhere"
+        elsewhere.write_text("not a pin at all\n")
+        pin, other = self.config / steps.KNOWN_HOSTS, self.folder / "ca"
+        other.mkdir()
+        (other / "node02.pem").write_text("not a pin at all\n")
+
+        def refused(message):
+            code, out, err = self.run_step("pins")
+            self.assertEqual(code, 1, out + err)
+            self.assertIn(message, err)
+            self.assertNotIn("Traceback", err)
+            self.assertNotIn("not a pin at all", out + err)
+            self.assertEqual((self.branches(), self.gh_calls(), self.github.requests), (["main"], [], []))
+            git("checkout", "-q", "HEAD", "--", ".", cwd=self.config)
+
+        pin.unlink()
+        refused("is deleted in the checkout")
+        for target in (elsewhere, self.config / steps.IDENTITIES):
+            pin.unlink()
+            pin.symlink_to(target)
+            refused("is a link, or lies behind one")
+        folder = self.config / steps.CA_FOLDER
+        (folder / "node02.pem").symlink_to(elsewhere)
+        refused("is a link, or lies behind one")
+        (folder / "node02.pem").unlink()
+        (folder / "node01.pem").unlink()
+        folder.rmdir()
+        folder.symlink_to(other)
+        code, out, err = self.run_step("pins")
+        self.assertEqual((code, self.branches()), (1, ["main"]), out + err)
+        self.assertNotIn("not a pin at all", out + err)
+
+    def test_a_link_on_githubs_main_is_never_written_through(self):
+        elsewhere = self.folder / "elsewhere"
+        elsewhere.write_text("mine\n")
+        for call in ("pins", "repin"):
+            with self.subTest(call=call):
+                pin = self.config / steps.KNOWN_HOSTS
+                pin.unlink()
+                pin.symlink_to(elsewhere)
+                git("commit", "-qam", "a link", cwd=self.config)
+                git("fetch", "-q", str(self.config), "+main:main", cwd=self.origin("example-config"))
+                if call == "pins":
+                    pin.unlink()
+                    pin.write_text(f"app01 {NEW}\n")
+                    code, _, err = self.run_step("pins")
+                else:
+                    code, _, err = self.repin()
+                self.assertEqual(code, 1, err)
+                self.assertIn("is a link on GitHub's main", err)
+                self.assertEqual(elsewhere.read_text(), "mine\n")
+                git("checkout", "-q", "HEAD", "--", ".", cwd=self.config)
+                pin.unlink()
+                pin.write_text(f"app01 {OLD}\n")
+                git("commit", "-qam", "plain again", cwd=self.config)
+
+    def test_a_draft_without_its_label_is_named(self):
+        (self.config / steps.KNOWN_HOSTS).write_text(f"app01 {NEW}\n")
+        (self.home / "label-fails").touch()
+        code, _, err = self.run_step("pins")
+        self.assertEqual(code, 1)
+        self.assertIn("the draft https://github.com/x/pull/7 is open without its label `hold`", err)
+
+    def repin(self, *more, reads=None):
+        data = {"host": "app01.lab.example.net", "node": "node1", "vmid": 1053, "names": ["app01.lab.example.net", "app01"],
+                "keys": [{"key": NEW, "fingerprint": fingerprint(NEW)}], "pinned": [fingerprint(OLD)]}
+
+        def run(argv, **options):
+            if argv[0] == "make":
+                if reads is not None:
+                    reads.append(argv)
+                return subprocess.CompletedProcess(argv, 0, json.dumps(data) + "\n", "")
+            return subprocess.run(argv, **options)
+
+        return self.run_step(call=lambda: host_key_repin.main(["app01.lab.example.net", *more], run=run, config=self.config,
+                                                              stamp="20261220-000000"))
+
     def test_pins_opens_one_held_draft_with_only_the_pins(self):
         (self.config / steps.KNOWN_HOSTS).write_text(f"app01 {NEW}\n")
         (self.config / f"{steps.CA_FOLDER}/node02.pem").write_text("new ca\n")
@@ -244,47 +368,56 @@ class StepTests(unittest.TestCase):
         self.assertRegex(err, r"branch pins/\S+ is pushed, but GitHub refused")
 
     def test_host_key_repin_in_the_toolbox(self):
-        data = {"host": "app01.lab.example.net", "node": "node1", "vmid": 1053, "names": ["app01.lab.example.net", "app01"],
-                "keys": [{"key": NEW, "fingerprint": fingerprint(NEW)}], "pinned": [fingerprint(OLD)]}
         reads = []
 
-        def run(argv, **options):
-            if argv[0] == "make":
-                reads.append(argv)
-                return subprocess.CompletedProcess(argv, 0, json.dumps(data) + "\n", "")
-            return subprocess.run(argv, **options)
-
         def repin(*more):
-            return self.run_step(call=lambda: host_key_repin.main(["app01.lab.example.net", *more], run=run, config=self.config,
-                                                                  stamp="20261220-000000"))
+            return self.repin(*more, reads=reads)
 
         code, _, err = repin("--branch-prefix", "agent-b/")
         self.assertEqual((code, reads), (2, []), err)
         code, out, err = repin("--dry-run")
         self.assertEqual(code, 0, err)
+        self.assertIn(NEW, out)
+        self.answer = "no"
+        code, out, err = repin()
+        self.assertEqual(code, 1)
+        self.assertIn("nothing was pushed", err)
         self.assertEqual({rights["contents"] for _, rights in self.asked()}, {"read"})
-        git("branch", "-D", "host-key/app01-20261220-000000", cwd=self.config)
+        self.assertEqual((self.branches(), self.gh_calls()), (["main"], []))
+        self.answer = "open"
         code, out, err = repin()
         self.assertEqual(code, 0, err)
-        self.assertEqual(out.strip(), "https://github.com/x/pull/7")
+        # The change is shown before the question.
+        self.assertIn(f"+app01.lab.example.net,app01 {NEW}", out)
+        self.assertEqual(out.strip().splitlines()[-1], "https://github.com/x/pull/7")
+        self.assertEqual(git("branch", "--list", cwd=self.config), "* main", "a branch stayed behind in the checkout")
+        self.assertEqual(git("worktree", "list", cwd=self.config).count("\n"), 0)
         self.assertEqual(reads[-1][:3], ["make", "-s", "pve-host-key"])
         self.assertIn("host-key/app01-20261220-000000", self.branches())
         self.assertIn("Opened by `make host-key-repin REPIN_HOST=app01.lab.example.net`", self.gh_calls()[0]["body"]["body"])
         self.assertEqual(self.asked()[-1], (["example-config"], command_token.WRITE))
 
     def test_the_github_check_reads_every_repository_and_can_write_nowhere(self):
-        seen = []
+        seen, real = [], github_check.read_github
+        # What GitHub answers to a token that may only read: without the merge settings.
+        answers, _ = wanted_github({(f"repos/example-org/{name}",): {
+            key: value for key, value in wanted_github()[0]([f"repos/example-org/{name}"]).items()
+            if not key.startswith(("allow_", "delete_branch"))} for name in ("core", "config")})
+        file = self.folder / "github.yaml"
+        file.write_text(json.dumps(WANTED))
 
         def read(wanted, call):
             seen.append(call(["repos/x"]))
-            return {}
+            return real(wanted, answers)
 
-        with mock.patch.object(github_check, "read_github", read), mock.patch.object(github_check, "compare", lambda *_: []), \
-                mock.patch.object(github_check, "CONFIG", self.config / steps.IDENTITIES), \
+        with mock.patch.object(github_check, "read_github", read), mock.patch.object(github_check, "CONFIG", file), \
                 mock.patch.object(github_check.bootstrap_levels, "ticket_problems",
                                   lambda levels, state: seen.append(state("example-org/core#7")) or []):
-            code, _, err = self.run_step(call=lambda: github_check.main([]))
-        self.assertEqual(code, 0, err)
+            code, out, err = self.run_step(call=lambda: github_check.main([]))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("GitHub matches github.yaml in all that it shows", out)
+        self.assertIn("NOT COMPARED", out)
+        self.assertIn("  repository core: delete_branch_on_merge, merge.auto_merge, merge.merge_commit, merge.rebase, merge.squash", out)
         [(repositories, rights)] = self.asked()
         self.assertIsNone(repositories)
         self.assertEqual(rights, {name: "read" for name in PERMISSIONS})
