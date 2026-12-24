@@ -54,6 +54,8 @@ inner:
   ca_file: metadata/config/private/proxmox/ca/sandbox.pem
   storage: local
   pool: sandbox
+  # The isolated LAN of the test firewall (no address on the host, no uplink).
+  lan_bridge: vmbr11
   vmid_range:
     start: 6000
     end: 6999

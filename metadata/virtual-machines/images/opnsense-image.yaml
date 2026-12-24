@@ -1,0 +1,26 @@
+---
+# The pre-installed OPNsense image of the sandbox's test firewall
+# (docs/technical-specification.md#sandbox-firewall, grumpyLab-core#31). OPNsense
+# publishes no cloud-init image, so this is not in cloud-images.yaml.
+#
+# The digest is the one in the project's checksum file for the release
+# (checksums_url, read 2026-12-23). The sandbox host downloads the image and
+# refuses another digest; nothing is downloaded to the controller. The project
+# also signs the uncompressed image; the signature is not checked (core#31).
+version: "26.7"
+url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-nano-amd64.img.bz2
+checksums_url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-checksums-amd64.sha256
+sha256: 28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d
+# About 468 MB compressed, 3 GB unpacked; it grows to the disk on first boot.
+disk_gib: 8
+memory_mib: 3072
+cores: 2
+# The image's factory settings: the first NIC is the LAN, with this address and
+# login. Both are only used on the sandbox's isolated bridge.
+factory:
+  address: 192.168.1.1
+  prefix: 24
+  user: root
+  password: opnsense
+# The client guest's address on that LAN.
+client_address: 192.168.1.10

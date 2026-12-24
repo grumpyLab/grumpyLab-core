@@ -17,6 +17,9 @@
   sandbox extend VMID --hours H
   sandbox destroy VMID
   sandbox gc [--dry-run]
+  sandbox firewall build [--replace]
+                           (the template of the sandbox's test firewall, OPNsense)
+  sandbox firewall test    (a guest from it starts, answers on its API, and is removed)
   sandbox ssh-config
   sandbox converge sbx-NAME PLAYBOOK [--check] [--group G]... [-e VARS]... [--tags T] [-v]
                            (run orchestration/ansible/playbooks/PLAYBOOK against one
@@ -56,6 +59,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import patch_sets  # noqa: E402
+import sandbox_firewall  # noqa: E402
 from proxmox_config import PATHS, Config, ConfigError, api_for  # noqa: E402
 from pve_guest import GuestError, apply_known_hosts, fingerprint, plan_known_hosts  # noqa: E402
 from sandbox_converge import ConvergeError, plan_converge, run_converge  # noqa: E402
@@ -128,6 +132,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     gc = sub.add_parser("gc")
     gc.add_argument("--dry-run", action="store_true")
     sub.add_parser("ssh-config")
+    firewall = sub.add_parser("firewall").add_subparsers(dest="way", required=True)
+    firewall.add_parser("build").add_argument("--replace", action="store_true", help="replace an existing template")
+    firewall.add_parser("test")
     converge = sub.add_parser("converge")
     converge.add_argument("guest", help="sbx-* guest name from `sandbox ssh-config`")
     converge.add_argument("playbook", help="file name under orchestration/ansible/playbooks")
@@ -169,6 +176,49 @@ def run_on_guest(config: Config, args: argparse.Namespace, command: str) -> int:
     elif plan.stdout:
         print(f"copied to {plan.stdout.relative_to(config.root)}")
     return code
+
+
+class FirewallDriver:
+    """The sandbox tools as sandbox_firewall.Firewall uses them."""
+
+    def __init__(self, config: Config, service: SandboxService, owner: str, public_key: str, write_ssh_config):
+        self.config, self.service, self.owner = config, service, owner
+        self.public_key, self.write_ssh_config = public_key, write_ssh_config
+
+    def _run(self, guest: str, command: str = "", script: str | None = None, timeout: float = DEFAULT_TIMEOUT,
+             quiet: bool = False) -> int:
+        return run_guest(plan_exec(self.config, guest, command, script), root=self.config.root, timeout=timeout,
+                         quiet=quiet)
+
+    def up(self, name: str, extra: dict):
+        guest = self.service.up(name, self.owner, public_key=self.public_key, extra=extra)
+        self.service.wait_ready(guest, self.write_ssh_config,
+                                lambda command, timeout, quiet: self._run(guest.name, command, timeout=timeout,
+                                                                          quiet=quiet), 600)
+        return guest
+
+    def down(self, name: str) -> None:
+        self.service.down(name, self.owner)
+        self.write_ssh_config()
+
+    def script(self, guest: str, script: str, arguments: str, timeout: float) -> int:
+        return self._run(guest, arguments, script=script, timeout=timeout)
+
+    def push(self, guest: str, source: str, remote: str) -> int:
+        return run_guest(plan_push(self.config, guest, source, remote), root=self.config.root,
+                         timeout=DEFAULT_TIMEOUT)
+
+    def pull(self, guest: str, remote: str) -> Path:
+        plan = plan_pull(self.config, guest, remote)
+        if run_guest(plan, root=self.config.root, timeout=DEFAULT_TIMEOUT):
+            raise SandboxError(f"could not copy {remote} from {guest}")
+        return plan.stdout
+
+    def host(self, script: str, arguments: list[str]) -> int:
+        """Run a script as root on the sandbox host."""
+        command = [str(self.config.root / "scripts/agent-ssh"), f"agent-rw@{self.config.sandbox_host_address()}",
+                   "sudo -n bash -s -- " + " ".join(shlex.quote(a) for a in arguments)]
+        return subprocess.run(command, input=script, text=True, timeout=1800, check=False).returncode
 
 
 def explain_unreachable(config: Config) -> None:
@@ -285,7 +335,7 @@ def main(argv: list[str]) -> int:
                 print("no guest runs while it is off; `sandbox up NAME` starts it")
                 return 0
         else:
-            if args.command in ("create", "up"):
+            if args.command in ("create", "up", "firewall"):
                 host.check_new_guest()
             host.ensure_running()
         service = SandboxService(api_for(target), target, config)
@@ -317,6 +367,13 @@ def main(argv: list[str]) -> int:
             if not service.down(args.name, owner):
                 print(f"no guest named {args.name}; nothing to do")
             write_ssh_config()
+        elif args.command == "firewall":
+            driver = FirewallDriver(config, service, owner, public_key, write_ssh_config)
+            firewall = sandbox_firewall.Firewall(service, driver, config.root, sandbox_firewall.load_image())
+            if args.way == "build":
+                firewall.build(replace=args.replace)
+            else:
+                firewall.test(owner)
         elif args.command == "extend":
             expires = service.extend(args.vmid, args.hours, latest=host.latest_expiry())
             print(f"{args.vmid} now expires {expires:%Y-%m-%d %H:%M}Z")

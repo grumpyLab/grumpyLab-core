@@ -683,6 +683,22 @@ make sandbox-destroy SANDBOX_ARGS='6000'
 make sandbox-gc                                     # destroys expired or untagged guests
 ```
 
+<a id="sandbox-firewall"></a>
+#### The sandbox's test firewall
+
+OPNsense publishes no cloud-init image, so the [template pipeline](./vm-template-workflow.md) can't build it. `make sandbox-firewall` makes it from the project's pre-installed nano image, whose version and SHA-256 are pinned in `metadata/virtual-machines/images/opnsense-image.yaml`. It is Tier 2.
+
+```bash
+make sandbox-firewall SANDBOX_ARGS=build              # --replace builds the template again
+make sandbox-firewall SANDBOX_ARGS=test
+```
+
+- **Networks.** The firewall's first NIC, its LAN, is on the isolated bridge `inner.lan_bridge`, which has no uplink and no address on the host. Its second, the WAN, is on the NAT bridge. The commands stop unless the bridge exists.
+- **Image.** The sandbox host downloads it and refuses another digest. Nothing is downloaded to the controller.
+- **Seeding.** A client guest on the LAN logs in once with the image's factory login, takes the configuration, and restores it through the web interface with a new random root password, API key and throwaway CA. The factory login **MUST NOT** be used anywhere but on that isolated bridge, and a firewall that still has it **MUST NOT** get a NIC on any other LAN.
+- **Credentials** of a build are throwaway. They are kept only in `.sandbox/opnsense/` of the checkout that built the template (ignored by Git), so `test` runs from that checkout.
+- **Test.** As for the other templates: a guest from it starts without an operator, answers one API request over TLS verified against the throwaway CA, and is removed again.
+
 <a id="sandbox-host-rules"></a>
 #### The sandbox host's lifetime
 
