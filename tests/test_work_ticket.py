@@ -24,7 +24,7 @@ OWNER = "example-org"
 FIELDS = {"status": "Status", "who": "Who", "priority": "Priority", "deadline": "Deadline", "holder": "Holder",
           "blocked": "Blocked"}
 SETTINGS = wn.Settings(OWNER, 7, ["widget-core", "widget-private"], FIELDS, ["pat", "robot-a[bot]", "robot-b[bot]"],
-                       "pat")
+                       "pat", ["pat"])
 START = dt.datetime(2026, 3, 10, 12, 0, tzinfo=dt.timezone.utc)
 CORE, PRIVATE = "widget-core#1", "widget-private#2"
 
@@ -49,6 +49,7 @@ class GitHub:
     def __init__(self, *tickets, text_fields=("Holder", "Blocked")):
         self.clock, self.count, self.text_fields = START, 0, text_fields
         self.issues, self.writes, self.fail = {}, [], lambda query: False
+        self.listed = []  # the repositories whose issues were listed
         for name in tickets or (CORE, PRIVATE):
             self.issues[name] = {"state": "OPEN", "comments": [], "blocked_by": [],
                                  "values": {"Status": "Todo", "Who": "agent"}, "times": {}}
@@ -80,6 +81,10 @@ class GitHub:
             raise wn.WorkError("no connection")
         if query == wt.TICKET_QUERY:
             return self.ticket(f"{v['name']}#{v['number']}", int(v["after"] or 0))
+        if query == wn.ISSUES_QUERY:
+            self.listed.append(v["name"])
+            stranger = {"number": 8, "state": "CLOSED", "author": {"login": "stranger", "__typename": "User"}}
+            return {"data": {"repository": {"issues": {"nodes": [stranger], "pageInfo": {"hasNextPage": False}}}}}
         self.writes.append(query)
         if query == wt.COMMENT:
             return {"data": {"addComment": {"commentEdge": {"node": self.comment(v["subject"], v["body"], account,
@@ -111,6 +116,8 @@ class GitHub:
         return {"data": {
             "repository": {"issue": {
                 "id": name, "title": name, "state": issue["state"],
+                "author": {"login": "pat", "__typename": "User"}, "body": "", "lastEditedAt": None,
+                "labels": {"nodes": []}, "timelineItems": {"nodes": []}, **issue.get("node", {}),
                 "comments": {"nodes": page, "pageInfo": {"hasNextPage": start + 1 < len(issue["comments"]),
                                                          "endCursor": str(start + 1)}},
                 "blockedBy": {"totalCount": len(blockers), "nodes": blockers},
@@ -230,6 +237,40 @@ class ClaimTests(Case):
         with self.assertRaisesRegex(wt.NotAvailable, "closed"):
             self.desk().claim(CORE)
         self.assertEqual(self.hub.writes, [])
+
+    def test_an_outside_ticket_is_for_triage_only(self):
+        self.hub.issues[CORE]["node"] = {"author": {"login": "stranger", "__typename": "User"}}
+        self.hub.comment(CORE, "Approved")
+        with self.assertRaisesRegex(wt.NotAvailable, "stranger, who is not one of the project's, .*triage only"):
+            self.desk().claim(CORE)
+        self.assertEqual(self.hub.writes, [])
+
+    def test_work_that_comes_from_outside_waits_for_an_approval(self):
+        for node in ({"labels": {"nodes": [{"name": "outside"}]}}, {"body": "From outside: widget-core#8"}):
+            with self.subTest(node):
+                self.hub = GitHub()
+                self.hub.issues[CORE]["node"] = node
+                with self.assertRaisesRegex(wt.NotAvailable, "waits for an approval: .*no approver has approved it"):
+                    self.desk().claim(CORE)
+                self.assertEqual(self.hub.writes, [])
+                self.hub.comment(CORE, "Approved")
+                self.assertIn("is yours", self.desk().claim(CORE))
+
+    def test_an_approval_taken_back_during_the_claim_undoes_it(self):
+        self.hub.issues[CORE]["node"] = {"labels": {"nodes": [{"name": "outside"}]}}
+        self.hub.comment(CORE, "Approved")
+        with self.assertRaisesRegex(wt.NotAvailable, "approval was withdrawn by the approver's own later comment"):
+            self.desk(sleep=lambda _: self.hub.comment(CORE, "Wait.")).claim(CORE)
+        self.assertEqual(self.hub.bodies(CORE), ["Approved", "Wait."])
+        self.assertEqual(self.values(), {"Status": "Todo"})
+
+    def test_issues_are_listed_only_for_a_ticket_that_names_one(self):
+        self.desk().claim(CORE)
+        self.assertEqual(self.hub.listed, [])
+        self.hub.issues[PRIVATE]["node"] = {"body": "See widget-core#8 and widget-core#9."}
+        with self.assertRaisesRegex(wt.NotAvailable, "it links widget-core#8"):
+            self.desk().claim(PRIVATE)
+        self.assertEqual(self.hub.listed, ["widget-core"])
 
     def test_only_the_configured_accounts_count(self):
         self.hub.comment(CORE, "Claimed by: Agent B", account="stranger")

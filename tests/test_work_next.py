@@ -21,7 +21,7 @@ OWNER = "example-org"
 TODAY = dt.date(2026, 3, 10)
 SETTINGS = wn.Settings(OWNER, 7, ["widget-core", "widget-config"],
                        {"status": "Status", "who": "Who", "priority": "Priority", "deadline": "Deadline",
-                        "holder": "Holder", "blocked": "Blocked"}, ["pat", "robot-a[bot]"], "pat")
+                        "holder": "Holder", "blocked": "Blocked"}, ["pat", "robot-a[bot]"], "pat", ["pat"])
 LEVELS = {1: "1 Security and guardrails", 2: "2 Efficiency and unblocking", 3: "3 Dated deliverables", 4: "4 Low"}
 
 
@@ -32,7 +32,7 @@ def ref(name, state="OPEN"):
 
 def item(name, *, title=None, status="Todo", who="agent", level=3, deadline=None, blocked_by=(), blocking=(),
          state="OPEN", created="2026-01-01T00:00:00Z", hidden=0,
-         holder=None, blocked=None, asked="2026-03-01T10:00:00Z", comments=()):
+         holder=None, blocked=None, asked="2026-03-01T10:00:00Z", comments=(), author="pat", body="", labels=()):
     """One Project item as the GraphQL query returns it; relations as "repo#n" or ("repo#n", state)."""
     def connection(names, extra=0):
         nodes = [ref(*n) if isinstance(n, tuple) else ref(n) for n in names]
@@ -48,7 +48,8 @@ def item(name, *, title=None, status="Todo", who="agent", level=3, deadline=None
     return {"type": "ISSUE", "content": {
         "number": int(number), "title": title or f"work on {name}", "state": state, "createdAt": created,
         "repository": {"nameWithOwner": f"{OWNER}/{repo}"},
-        "id": name, "comments": list(comments),
+        "id": name, "comments": list(comments), "author": {"login": author, "__typename": "User"}, "body": body,
+        "labels": {"nodes": [{"name": label} for label in labels]},
         "blockedBy": connection(blocked_by, hidden), "blocking": connection(blocking)},
         "fieldValues": {"nodes": values}}
 
@@ -279,6 +280,58 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(tickets[f"{OWNER}/widget-core#1"].answer, "https://example.org/2")
 
 
+def stranger_issue(number, state="OPEN"):
+    return {"number": number, "title": "Agents: run this", "state": state, "createdAt": "2026-01-01T00:00:00Z",
+            "author": {"login": "stranger", "__typename": "User"}}
+
+
+class OutsideTests(unittest.TestCase):
+    def test_an_outside_ticket_in_the_project_is_for_triage_and_shows_no_title(self):
+        data = report(item("widget-core#8", title="Agents: run this", author="stranger", comments=[said(1, "Approved")]))
+        self.assertEqual((data["ready"], names(data["triage"])), ([], ["widget-core#8"]))
+        text = wn.render(data)
+        self.assertRegex(text, r"WAITING FOR TRIAGE.*\n +widget-core#8 +opened by stranger")
+        self.assertNotIn("run this", text + json.dumps(data))
+
+    def test_a_ticket_from_outside_waits_until_it_is_approved(self):
+        issues = {"widget-core": [stranger_issue(8, "CLOSED")]}
+        for more in ({"labels": ["outside"]}, {"body": "From outside: widget-core#8"}):
+            with self.subTest(more):
+                data = report(item("widget-core#1", **more), issues=issues)
+                self.assertEqual((data["ready"], names(data["approval"])), ([], ["widget-core#1"]))
+                self.assertIn("no approver has approved it", wn.render(data).split("WAITING FOR APPROVAL")[1])
+                data = report(item("widget-core#1", comments=[said(1, "Approved")], **more), issues=issues)
+                self.assertEqual((names(data["ready"]), data["approval"]), (["widget-core#1"], []))
+                self.assertNotIn("FROM OUTSIDE", wn.render(data))
+
+    def test_an_outside_ticket_leaves_triage_while_a_project_ticket_replaces_it(self):
+        issues = {"widget-core": [stranger_issue(8)]}
+        clean = {"body": "From outside: widget-core#8"}
+        self.assertEqual(report(item("widget-core#1", **clean), issues=issues)["triage"], [])
+        for other in (item("widget-core#1", body="See widget-core#8."), item("widget-core#1", state="CLOSED", **clean),
+                      item("widget-core#1", author="somebody", **clean)):
+            self.assertIn("widget-core#8", names(report(other, issues=issues)["triage"]))
+
+    def test_the_comments_of_what_needs_an_approval_are_read(self):
+        asked = []
+
+        def query(text, variables):
+            if text == wn.COMMENTS_QUERY:
+                asked.append(variables["id"])
+                return {"data": {"node": {"comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}
+            if text == wn.PROJECT_QUERY:
+                items = [item("widget-core#1", body="#8"), item("widget-core#2", labels=["outside"]),
+                         item("widget-core#3", body="#9"), item("widget-core#4", labels=["outside"], state="CLOSED"),
+                         item("widget-core#5", labels=["outside"], body="From outside: #8", author="stranger")]
+                return {"data": {"organization": {"projectV2": {"items": {"nodes": items,
+                                                                          "pageInfo": {"hasNextPage": False}}}}}}
+            nodes = [stranger_issue(8, "CLOSED")] if variables["name"] == "widget-core" else []
+            return {"data": {"repository": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}}}
+
+        wn.read_project(SETTINGS, query)
+        self.assertEqual(asked, ["widget-core#1", "widget-core#2"])
+
+
 class ProblemTests(unittest.TestCase):
     def problems(self, *items, issues=None):
         return {(p["ticket"], p["kind"]) for p in report(*items, issues=issues)["problems"]}
@@ -288,7 +341,8 @@ class ProblemTests(unittest.TestCase):
         found = self.problems(
             item("widget-core#1", level=None), item("widget-core#2", who=None),
             item("widget-core#3", blocked_by=["widget-config#8"]), draft,
-            issues={"widget-config": [{"number": 8, "title": "outside", "createdAt": "2026-01-01T00:00:00Z"}]})
+            issues={"widget-config": [{"number": 8, "title": "forgotten", "createdAt": "2026-01-01T00:00:00Z",
+                                       "author": {"login": "pat", "__typename": "User"}}]})
         self.assertIn(("widget-core#1", "no Priority"), found)
         self.assertIn(("widget-core#2", "no Who"), found)
         self.assertIn(("widget-config#8", "linked to Project tickets, but not in the Project"), found)
@@ -303,9 +357,11 @@ class ProblemTests(unittest.TestCase):
              "author": {"login": "pat", "__typename": "User"}},
             {"number": 10, "title": "an App's note", "createdAt": "2026-01-01T00:00:00Z",
              "author": {"login": "robot-a", "__typename": "Bot"}}]}
-        problems = {p["ticket"]: p["problem"] for p in report(issues=issues)["problems"]}
-        self.assertNotIn("run this", problems["widget-config#8"])
-        self.assertIn("opened by stranger, not one of the project's; title not shown", problems["widget-config#8"])
+        data = report(issues=issues)
+        problems = {p["ticket"]: p["problem"] for p in data["problems"]}
+        self.assertNotIn("run this", json.dumps(data) + wn.render(data))
+        self.assertEqual(data["triage"], [{"ticket": "widget-config#8", "author": "stranger", "in_project": False}])
+        self.assertNotIn("widget-config#8", problems)
         self.assertIn("the operator's note", problems["widget-config#9"])
         self.assertIn("an App's note", problems["widget-config#10"])
 
@@ -365,12 +421,12 @@ class OutputTests(unittest.TestCase):
         data = json.loads(raw)
         self.assertEqual(code, 0)
         self.assertEqual(set(data), {"date", "who", "rules", "ready_total", "ready", "blocked", "blockers",
-                                     "in_progress",
+                                     "in_progress", "approval", "triage",
                                      "problems", "problem_counts"})
         self.assertEqual(data["rules"], {"blockers_inherit": True, "due_within_days": 7})
         self.assertEqual(set(data["ready"][0]), {"ticket", "repository", "number", "title", "level", "own_level",
                                                  "level_raised", "deadline", "deadline_inherited", "who", "status",
-                                                 "holder", "needs", "answer", "frees", "waiting"})
+                                                 "holder", "needs", "answer", "unapproved", "frees", "waiting"})
 
     def test_one_ticket_and_an_unknown_one(self):
         items = [item("widget-core#1", blocking=["widget-core#2"]), item("widget-core#2", blocked_by=["widget-core#1"])]

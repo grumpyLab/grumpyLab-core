@@ -50,6 +50,7 @@ from typing import Callable
 
 import work_next as wn
 from work_comments import COMMENT_FIELDS, Comment, Verdict, comment_of, comments_of, judge, open_claims
+from work_outside import ISSUE_FIELDS, gate, mentioned
 from work_next import IN_PROGRESS, TODO, WHO_BOTH, Settings, WorkError, clean
 
 import commit_identity
@@ -71,7 +72,7 @@ TICKET_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $project: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      id title state
+      id title state ISSUE_FIELDS
       comments(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes { COMMENT_FIELDS }
@@ -103,7 +104,7 @@ query($owner: String!, $name: String!, $number: Int!, $project: Int!, $after: St
     }
   }
 }
-""".replace("COMMENT_FIELDS", COMMENT_FIELDS)
+""".replace("COMMENT_FIELDS", COMMENT_FIELDS).replace("ISSUE_FIELDS", ISSUE_FIELDS)
 
 COMMENT = """
 mutation($subject: ID!, $body: String!) {
@@ -177,6 +178,8 @@ class State:
     item: str
     values: dict[str, str]  # by the key in Settings.fields
     fields: dict[str, dict]  # the same keys: id, dataType, options
+    node: dict  # the issue as GitHub returned it
+    everyone: list[Comment]  # every comment, oldest first
 
     @property
     def private(self) -> bool:
@@ -213,6 +216,7 @@ class Desk:
         if not settings.accounts:
             raise WorkError(f"{wn.SETTINGS}: accounts is empty, so no claim would count")
         self.settings, self.me, self.query, self.sleep = settings, me, query, sleep
+        self.outside: dict[str, set[str]] = {}  # by repository: the issues that outside accounts opened
         self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
 
     # ------------------------------------------------------------ reading
@@ -264,7 +268,8 @@ class Desk:
         return State(key, issue["id"], issue["state"] == "OPEN", [c for c in comments if c.account in accounts],
                      open_claims(comments, accounts), judge(comments, accounts, self.settings.operator, blocked_at),
                      blocked_at, blockers, project["id"], item["id"],
-                     {n: clean(found.get(self.settings.fields[n]) or "") for n in fields}, fields)
+                     {n: clean(found.get(self.settings.fields[n]) or "") for n in fields}, fields,
+                     issue, comments)
 
     def short(self, key: str) -> str:
         return wn.short(key, self.settings.owner)
@@ -307,12 +312,26 @@ class Desk:
 
     # ------------------------------------------------------------ commands
 
+    def from_outside(self, state: State) -> str | None:
+        """Why a ticket that comes from outside can't be worked on (docs/ai-pdlc-specification.md#outside-tickets)."""
+        outside: set[str] = set()
+        for name in {k.split("/", 1)[1].split("#")[0] for k in mentioned(state.node.get("body") or "", state.key, self.settings)}:
+            if name not in self.outside:
+                self.outside[name] = wn.outside_issues({name: wn.read_issues(self.settings, name, self.query)}, self.settings)
+            outside |= self.outside[name]
+        found = gate(state.key, state.node, state.everyone, outside, self.settings)
+        if found.triage:
+            return f"{clean(found.triage)}, who is not one of the project's, opened it, so it is for triage only"
+        return f"it waits for an approval: {found.missing}" if found.missing else None
+
     def why_not(self, state: State) -> str | None:
         """Why this ticket can't be claimed, apart from other claims."""
         who = state.values["who"]
         mine = OPERATOR if self.me == OPERATOR else "agent"
         if not state.open:
             return "it is closed"
+        if reason := self.from_outside(state):
+            return reason
         if state.values["blocked"] and not state.verdict.answer:
             problem = f" ({state.verdict.problem})" if state.verdict.problem else ""
             return f"it is blocked{problem}: {state.values['blocked']}"
