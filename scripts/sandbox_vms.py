@@ -31,9 +31,11 @@ from pve_templates import disk_size_gib
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,40}[a-z0-9]$")
 # How Proxmox refuses a VMID that another clone holds or has just created.
 TAKEN = re.compile(r"can't lock file|already exists", re.IGNORECASE)
-# Waits for cloud-init; on a failure, prints what failed.
-CLOUD_INIT_WAIT = ("cloud-init status --wait >/dev/null 2>&1; rc=$?; "
-                   "[ $rc -eq 0 ] || cloud-init status --long; exit $rc")
+# Waits for cloud-init; on a failure, prints what failed. As root: on Red Hat's family an update of
+# systemd during the first boot closes /run/cloud-init to everyone else, and a wait that can't see
+# the state any more never ends.
+CLOUD_INIT_WAIT = ("sudo -n cloud-init status --wait >/dev/null 2>&1; rc=$?; "
+                   "[ $rc -eq 0 ] || sudo -n cloud-init status --long; exit $rc")
 EXPIRY = "%Y%m%dt%H%Mz"
 # For an image whose template and catalog entry name no size.
 DEFAULT_DISK_GIB = 16
