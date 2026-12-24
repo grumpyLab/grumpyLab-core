@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -171,6 +171,17 @@ Each agent, the coordinator included, works on GitHub through an App of its own,
 - Only the operator changes an App's permissions, and the list in the configuration in the same step.
 - **Keys.** An App's private key exists only where it is used: root-only on an agent's host, and the coordinator's with mode `0600` in the workstation's key folder. A lost or exposed key is replaced by a new one on the App's page, never restored ([reissuable secrets](#reissuable-secrets)).
 - **The check:** `gh api apps/<app> --jq .permissions` shows what an App may do, and needs no key; it **MUST** equal the configuration's list for every App. An App's own token can't list the organization's installations (HTTP 403), which is what no administration looks like from inside.
+
+#### GitHub from the toolbox
+
+A command that the operator runs in the toolbox and that needs GitHub gets a token of its own ([`scripts/command_token.py`](../scripts/command_token.py)). Nobody logs in there.
+
+- The token is made for that one command from the coordinator's App key, in the toolbox on the workstation. It **MUST** be for one repository and hold only the rights that the step needs: reading, unless the step pushes. A token that GitHub makes wider is revoked and refused. Only `make github-check` **MAY** read all repositories and the Project.
+- A command with a token that may write **MUST** run its own fixed steps only: push one new branch, open one pull request on hold. It **MUST NOT** take a command, `gh` arguments or a branch name from outside, and **MUST NOT** push to `main` or merge. In a repository without branch rules GitHub would allow both, so nothing but the command prevents it.
+- The token **MUST** be only in the environment of the `git` and `gh` processes that use it: in no file, image, container setting, command line or output. Git gets it for that one repository only.
+- It is revoked when the command ends, also after an error, Ctrl-C or a closed terminal. After a `kill -9` it lives until GitHub ends it, an hour at most.
+- Its pull request shows the coordinator's App as the author, so the text **MUST** say which command opened it and that the operator ran it.
+- Once per workstation, `make command-token-check REPOSITORY=<name>` shows that the whole way works. It only reads.
 
 ---
 
