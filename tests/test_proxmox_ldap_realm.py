@@ -6,7 +6,9 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,6 +78,9 @@ class Node:
             values.update(options)
         elif kind == "group":
             self.groups[name] = options
+        elif kind == "acl" and what == "delete":
+            gone = {"path": name, "roleid": options["roles"], "type": "group", "ugid": options["groups"], "propagate": 1}
+            self.acls.remove(gone)
         elif kind == "acl":
             self.acls.append({"path": name, "roleid": options["roles"], "type": "group", "ugid": options["groups"], "propagate": 1})
         elif what == "add":
@@ -160,6 +165,30 @@ class RealmTests(unittest.TestCase):
                      "root@pam is in the group lab-admins", "is the default on the login page", "also has PVEVMAdmin on /vms"):
             self.assertTrue(any(text in note for note in done["notes"]), (text, done["notes"]))
 
+    def rights(self, group="lab-admins"):
+        return {(acl["path"], acl["roleid"]) for acl in self.node.acls if acl["type"] == "group" and acl["ugid"] == group}
+
+    def test_a_lowered_role_takes_the_old_one_away(self):
+        self.run_main()
+        others = [acl for acl in self.node.acls if acl["ugid"] != "lab-admins"]
+        self.node.acls.append({"path": "/", "roleid": "Administrator", "type": "group", "ugid": "others", "propagate": 1})
+        self.data["role"] = "PVEAuditor"
+        want = ["acl / PVEAuditor -> group lab-admins", "acl / Administrator taken away from group lab-admins"]
+        self.node.commands.clear()
+        self.assertEqual(self.run_main("plan"), (0, {"changes": want, "notes": []}))
+        self.assertEqual((self.node.commands, self.rights()), ([], {("/", "Administrator")}))
+        self.assertEqual(self.run_main(), (0, {"changes": want, "notes": []}))
+        self.assertEqual(self.rights(), {("/", "PVEAuditor")})
+        self.assertEqual(self.rights("others"), {("/", "Administrator")})
+        self.assertEqual([acl for acl in self.node.acls if acl["ugid"] == "agent-ro@pam"], others)
+        self.assertEqual(self.run_main(), (0, {"changes": [], "notes": []}))
+
+    def test_a_second_role_set_by_hand_on_everything_goes_too(self):
+        self.run_main()
+        self.node.acls.append({"path": "/", "roleid": "PVEVMAdmin", "type": "group", "ugid": "lab-admins", "propagate": 1})
+        self.assertEqual(self.run_main()[1], {"changes": ["acl / PVEVMAdmin taken away from group lab-admins"], "notes": []})
+        self.assertEqual(self.rights(), {("/", "Administrator")})
+
     def test_a_changed_setting_is_set_back(self):
         self.run_main()
         self.node.domains["lab"].update(verify="0", mode="ldap")
@@ -209,6 +238,99 @@ class DirectoryTests(unittest.TestCase):
     def test_it_ends_early_only_with_an_error(self):
         code = (ROLE / "files/ldap-group.pl").read_text().split("use strict;")[1]
         self.assertEqual(re.findall(r"\bexit\b[^}]*", code), ["exit 2 "])  # in stop()
+
+
+# Stand-ins for the two Perl modules that Proxmox has and the toolbox doesn't. What the directory answers is in $ANSWER.
+FAKE_LDAP = """package Net::LDAP; use strict; use warnings;
+sub new { my ($class, $url, %how) = @_; return undef if $ENV{ANSWER} eq 'down'; return bless {}, $class }
+sub bind { return Net::LDAP::Reply->new($ENV{ANSWER} eq 'refused' ? 49 : 0) }
+sub search { return Net::LDAP::Reply->new($ENV{ANSWER} eq 'missing' ? 32 : 0, $ENV{ANSWER} eq 'empty' ? 0 : 1) }
+sub unbind { }
+package Net::LDAP::Reply;
+sub new { my ($class, $code, $count) = @_; return bless { code => $code, count => $count }, $class }
+sub code { $_[0]{code} } sub count { $_[0]{count} } sub error_name { "LDAP_CODE_$_[0]{code}" } sub entry { $_[0] }
+sub get_value { return ('grace', 'ada') }
+1;
+"""
+FAKE_JSON = "package JSON; use JSON::PP (); use Exporter 'import'; our @EXPORT = qw(encode_json decode_json);\n" \
+            "sub encode_json { JSON::PP::encode_json($_[0]) } sub decode_json { JSON::PP::decode_json($_[0]) } 1;\n"
+
+
+@unittest.skipUnless(shutil.which("perl"), "needs perl")
+class DirectoryAnswerTests(unittest.TestCase):
+    """ldap-group.pl itself, with a stand-in for the LDAP library."""
+
+    def ask(self, answer):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "Net").mkdir()
+        (folder / "Net/LDAP.pm").write_text(FAKE_LDAP)
+        (folder / "JSON.pm").write_text(FAKE_JSON)
+        question = {"servers": ["ldap01.lab.example.net"], "ca": "/ca.pem", "bind_dn": "cn=service-bind", "password": "a throwaway password",
+                    "group_dn": "cn=lab-admins"}
+        done = subprocess.run(["perl", "-e", (ROLE / "files/ldap-group.pl").read_text()], input=json.dumps(question), text=True,
+                              capture_output=True, check=False, env={**os.environ, "PERL5LIB": str(folder), "ANSWER": answer})
+        self.assertNotIn(question["password"], done.stdout + done.stderr)
+        return done
+
+    def test_the_members_are_given_in_order(self):
+        done = self.ask("good")
+        self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {"server": "ldap01.lab.example.net", "members": ["ada", "grace"]}))
+
+    def test_no_answer_is_never_an_empty_group(self):
+        for answer, said in (("down", "no server can be reached"), ("refused", "refuses the login of cn=service-bind: LDAP_CODE_49"),
+                             ("missing", "has no group cn=lab-admins: LDAP_CODE_32"), ("empty", "has no posixGroup cn=lab-admins")):
+            with self.subTest(answer):
+                done = self.ask(answer)
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertIn(said, done.stderr)
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class RealPlayTests(unittest.TestCase):
+    """The play's own checks, run for real on this machine up to the role, which is left out."""
+
+    REALM = {"name": "lab", "group": "lab-admins", "directory_group": "lab-admins", "role": "Administrator"}
+
+    def play(self, nodes=("node01",), client=True, realm=True, password="a throwaway password"):
+        play = yaml.safe_load(PLAYBOOK.read_text())[2]
+        del play["vars_files"]
+        play.update(become=False, connection="local")
+        self.assertEqual(play["tasks"][-1]["name"], "Set the realm and its admins")
+        play["tasks"][-1] = {"name": "The role's turn", "ansible.builtin.debug": {"msg": "{{ proxmox_access_realm }}"}}
+        play["vars"].update({"pve_access_targets": {name: {"ldap_realm": self.REALM} if realm else {} for name in nodes},
+                             "ldap": {"uris": ["ldaps://ldap01.lab.example.net", "ldaps://ldap02.lab.example.net"], "base_dn": "dc=lab"},
+                             "identity_server": {"bind_dn": "cn=service-bind,dc=lab"}})
+        if client is not False:
+            play["vars"]["identity_client"] = {"bind_password_env": "LDAP_BIND_PASSWORD"} if client is True else client
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "play.yml").write_text(yaml.safe_dump([play], sort_keys=False))
+        (folder / "hosts.json").write_text(json.dumps({"proxmox": {"hosts": dict.fromkeys(nodes, {})}}))
+        done = subprocess.run(["ansible-playbook", "-i", str(folder / "hosts.json"), str(folder / "play.yml")], cwd=ROOT, text=True,
+                              capture_output=True, timeout=300, check=False,
+                              env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"), "ANSIBLE_NOCOLOR": "1",
+                                   "LDAP_BIND_PASSWORD": password})
+        text = " ".join((done.stdout + done.stderr).split())
+        if password:
+            self.assertNotIn(password, text)
+        return done.returncode, text
+
+    def test_complete_settings_reach_the_role(self):
+        code, said = self.play()
+        self.assertEqual(code, 0, said)
+        for text in ("The role's turn", "cn=lab-admins,ou=Groups,dc=lab", "ldap02.lab.example.net"):
+            self.assertIn(text, said)
+
+    def test_what_is_missing_is_said_plainly(self):
+        no_login = "directory.yaml names no variable with the bind account's password"
+        for settings, want in (({"client": False}, no_login), ({"client": None}, no_login), ({"client": {"admin_group": "x"}}, no_login),
+                               ({"realm": False}, "node01 has no ldap_realm in proxmox-access.yaml"),
+                               ({"nodes": ("node01", "node02")}, "Name one node")):
+            with self.subTest(settings):
+                code, said = self.play(**settings)
+                self.assertNotEqual(code, 0)
+                self.assertIn(want, said)
+                self.assertNotIn("The role's turn", said)
+                self.assertNotIn("undefined", said)
 
 
 class PlaybookTests(unittest.TestCase):

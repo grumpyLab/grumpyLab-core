@@ -22,5 +22,5 @@ Used by [`bootstrap-proxmox-access.yml`](../../playbooks/bootstrap-proxmox-acces
 
 - [`files/ldap-group.pl`](files/ldap-group.pl) reads the group's members over LDAPS, on the node, with the Perl library that Proxmox itself uses for LDAP.
 - [`files/ldap-realm.py`](files/ldap-realm.py) compares them and the realm with the node, and makes the changes. Both get the password on standard input.
-- **Unlike the rest of the role it also takes something away:** the group and the login of whoever left the directory group. What was set by hand it leaves alone and names: a login switched off, an extra right of the group, a login that nobody in the group has.
+- **Unlike the rest of the role it also takes something away:** the group and the login of whoever left the directory group, and any other role of the group on `/`. What else was set by hand it leaves alone and names: a login switched off, a right of the group on another path, a login that nobody in the group has.
 - The bind password is in `/etc/pve/priv/realm/<realm>.pw`, where Proxmox keeps it itself.

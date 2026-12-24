@@ -88,16 +88,26 @@ The members of one directory group can log in to the node's web interface as adm
          role: Administrator
    ```
 
-2. With an elevated-access grant for the node, preview it, then set it (Tier 3). `LDAP_BIND_PASSWORD` has to be in the toolbox's environment:
+2. In the same pull request, look at `metadata/config/private/ldap/directory.yaml`. It has to name the variable with the bind account's password, or the run stops:
+
+   ```yaml
+   identity_client:
+     bind_password_env: LDAP_BIND_PASSWORD
+   ```
+
+   The section's other settings are for [directory logins on ordinary hosts](../technical-specification.md#ldap-clients), and can wait.
+3. With an elevated-access grant for the node, preview it, then set it (Tier 3). The password is `LDAP_BIND_PASSWORD` in the operator's `.env`:
 
    ```bash
    make proxmox-ldap-realm PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1
    make proxmox-ldap-realm PROXMOX_LIMIT=node01
    ```
 
-3. Log in to the web interface as one of the admins, with the realm that step 1 names.
+4. Log in to the web interface as one of the admins, with the realm that step 1 names.
 
 **When the group changes, run it again,** at once when somebody leaves: until then they stay admins on the node. The run switches their login off, which also ends their sessions and API tokens there.
+
+**Another role** in the settings replaces the old one with the next run. **For another `name` or `group`, take the old one back first:** the run makes the new one and leaves the old one as it is, with its members' logins and rights.
 
 **To take it back,** remove `ldap_realm` from the node's settings, and the realm, its users and the group on the node's web interface (Datacenter, Permissions). Nothing removes them by itself.
 

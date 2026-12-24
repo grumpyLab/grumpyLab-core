@@ -6,7 +6,7 @@ input, never in an argument:
   realm     {"name": ..., "server1": ..., "server2": ..., "base_dn": ..., "bind_dn": ..., "ca": ...}
   password  of bind_dn
   group     the Proxmox group that gets `role` on /
-  role      its role
+  role      its role, the only one it has there: another role of the group on / is taken away
   members   the user names of the directory group (ldap-group.pl)
 
 Prints {"changes": [...], "notes": [...]} and, with apply, makes the changes. Never the password.
@@ -115,7 +115,11 @@ def plan(data: dict, domains: list, realm: dict, groups: list, users: list, acls
         changes.append((f"acl / {role} -> group {group}",
                         ["pveum", "acl", "modify", "/", "--groups", group, "--roles", role, "--propagate", "1"]))
     for acl in rights:
-        if (acl["path"], acl["roleid"]) != ("/", role):
+        if acl["path"] == "/" and acl["roleid"] != role:
+            # The old role after a change of the setting: with both, a lowered role would lower nothing.
+            changes.append((f"acl / {acl['roleid']} taken away from group {group}",
+                            ["pveum", "acl", "delete", "/", "--groups", group, "--roles", acl["roleid"]]))
+        elif acl["path"] != "/":
             notes.append(f"the group {group} also has {acl['roleid']} on {acl['path']}; that was set by hand and stays")
 
     have = {user["userid"]: user for user in users}

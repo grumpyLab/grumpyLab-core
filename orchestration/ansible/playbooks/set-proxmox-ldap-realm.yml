@@ -51,6 +51,15 @@
             fail_msg: "{{ inventory_hostname }} has no ldap_realm in proxmox-access.yaml, so it gets no directory logins."
             quiet: true
 
+        # identity_client is optional in directory.yaml: without it no host logs people in from the directory.
+        - name: Require the name of the bind password's variable
+          ansible.builtin.assert:
+            that: (identity_client | default({}, true)).bind_password_env | default('', true) | length > 0
+            fail_msg: >-
+              directory.yaml names no variable with the bind account's password. Set
+              identity_client.bind_password_env there first (docs/runbooks/converge-proxmox-node.md, step 6).
+            quiet: true
+
         - name: Put them together with the directory's
           vars:
             _realm: "{{ pve_access_targets[inventory_hostname].ldap_realm }}"
@@ -71,7 +80,7 @@
           no_log: true
 
     # A nested node with a sandbox LDAP server beside it: its throwaway CA and password, and the
-    # invented group sbx1 (or -e proxmox_ldap_group=sbx2).
+    # invented group sbx1 (or -e proxmox_ldap_group=sbx2), as Administrator (or -e proxmox_ldap_role=PVEAuditor).
     - name: Take the sandbox server's settings
       when: sandbox_guest | default(false) | bool
       block:
@@ -104,7 +113,7 @@
             proxmox_access_realm:
               name: sandbox-directory
               group: directory-admins
-              role: Administrator
+              role: "{{ proxmox_ldap_role | default('Administrator') }}"
               servers: ["{{ identity_server_peer.split(':') | first }}.{{ _domain }}"]
               base_dn: "{{ ldap.base_dn }}"
               bind_dn: "{{ identity_server.bind_dn }}"
