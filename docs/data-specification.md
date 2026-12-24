@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Accepted modeling baseline  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -151,7 +151,7 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `hosts/` | Machines, physical and virtual: richer metadata and descriptive manifests |
 | `metadata/virtual-machines/size-classes.yaml` | VM size classes: vCPU, RAM range, root disk, swap (no placement) |
 | `metadata/virtual-machines/images/cloud-images.yaml` | Cloud image catalog: sources, signatures, guest settings, provisioning (no placement) |
-| `metadata/config/private/proxmox-templates.yaml` | Template placement: targets, storage, pools, VMID blocks, build networks |
+| `metadata/config/private/proxmox-templates.yaml` | Template placement: the Linux versions that are kept, targets, storage, pools, VMID blocks, build networks |
 | `metadata/config/private/proxmox-access.yaml` | Proxmox pools, custom roles, identities, ACLs, and token secret names |
 | `metadata/config/private/agent-sandbox.yaml` | Agent sandbox host, firewall, NAT network, guest limits |
 | `metadata/config/private/terraform-private.yaml` | Private Terraform root: provider node and identity |
@@ -211,6 +211,8 @@ size_overrides:
 A `memory_min_mb` override of `0` removes the balloon device; one equal to `memory_mb` fixes the size and keeps the device.
 
 A node's capacity is in its entry in `hosts/hypervisors/` under `capacity`: `cpu_threads` and `memory_mb`, each `null` until read on the node (`DISCOVER`). A VM's sizes are checked against the capacity that is known.
+
+A node's `cpu_level`, beside `capacity`, is the newest of `x86-64-v1` to `x86-64-v4` that its CPU has, or `null` until read on the node (`DISCOVER`). In the node's `/proc/cpuinfo`, `v2` needs the flag `sse4_2`, and `v3` needs `avx2`, `bmi2`, `fma` and `movbe` among others. The [Linux versions](./technical-specification.md#linux-versions) kept as templates are checked against it.
 
 ### VM backup posture
 

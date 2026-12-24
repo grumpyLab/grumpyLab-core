@@ -275,8 +275,12 @@ class InvalidConfigTests(unittest.TestCase):
             self.assertEqual(ident["acls"], [{"path": "/", "role": "PVEAuditor"}])
 
     def test_derived_image_needs_base_on_target(self):
-        self.mutate("placement", lambda d: d["targets"]["node01"].update(images=["pve-9"]))
-        self.assertIn("needs its base debian-13", self.errors())
+        # Without linux_versions, which keeps the base by itself.
+        def edit(data):
+            del data["linux_versions"]
+            data["targets"]["node01"]["images"] = ["pve-9"]
+        self.mutate("placement", edit)
+        self.assertIn("target node01: pve-9 needs its base debian-13", self.errors())
 
 
 if __name__ == "__main__":

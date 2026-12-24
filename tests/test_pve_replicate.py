@@ -154,8 +154,7 @@ class ReplicateTests(unittest.TestCase):
 
     def test_validation_requires_a_building_source_with_the_images(self):
         def edit(targets):
-            targets["node02"]["images"] = ["debian-13", "rocky-9"]
-            targets["node01"]["images"] = ["debian-13"]
+            targets["node01"]["linux_versions"] = {"debian": ["LTS"]}  # and node02 takes all of them
             targets["node03"]["source"] = "node02"
         errors, _ = self.config_with(edit).validate()
         self.assertTrue(any("images not built on source node01: rocky-9" in e for e in errors), errors)

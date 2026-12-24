@@ -5,6 +5,13 @@ defaults:
   retention: 1
   stale_vm_hours: 6
   ssh_user: agent-rw
+# The Linux versions that every target keeps as templates; LTS is the newest
+# long-term release in the core's catalog. A target's own `images` are only
+# those that are no plain Linux.
+linux_versions:
+  debian: [LTS]
+  rocky: ["9"]
+  ubuntu: ["24.04"]
 targets:
   node01:
     kind: hypervisor
@@ -35,10 +42,7 @@ targets:
     ssh_jumps:
     - bastion01.lab.example.net
     images:
-    - debian-13
-    - rocky-9
     - pve-9
-    - ubuntu-24.04
   node02:
     kind: hypervisor
     hypervisor: node02
@@ -52,10 +56,6 @@ targets:
     test_vmid_block:
       start: 8200
       end: 8299
-    images:
-    - debian-13
-    - rocky-9
-    - ubuntu-24.04
   node03:
     kind: hypervisor
     hypervisor: node03
@@ -69,10 +69,6 @@ targets:
     test_vmid_block:
       start: 8300
       end: 8399
-    images:
-    - debian-13
-    - rocky-9
-    - ubuntu-24.04
   sandbox:
     kind: sandbox
     identity: agent
@@ -94,7 +90,4 @@ targets:
     - '{sandbox_host}'
     api_via: bastion01.lab.example.net
     images:
-    - debian-13
-    - rocky-9
-    - ubuntu-24.04
     - pve-9

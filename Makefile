@@ -382,6 +382,7 @@ help:
 	@echo "  make template-pending   (what template-promote would move) | template-promote (Tier 3, the whole batch)"
 	@echo "  make template-rollback TEMPLATE_IMAGE=debian-13 (Tier 3) | template-prune [TEMPLATE_ARGS=--dry-run]"
 	@echo "  make template-plan|template-build|template-test|template-list [TEMPLATE_IMAGE=debian-13] [TEMPLATE_TARGET=node01]"
+	@echo "  make linux-releases   (whether Debian, Ubuntu or Rocky has a newer long-term release than the image catalog)"
 	@echo "  make template-replicate TEMPLATE_TARGET=<node> [TEMPLATE_IMAGE=<id>]   (Tier 2: copy the source's current template, boot-check, promote)"
 	@echo "  make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]   (Tier 3)"
 	@echo "  make sandbox-host-plan | sandbox-host-apply (Tier 3) [SANDBOX_HOST_REBUILD=1] | sandbox-host-converge [SANDBOX_CONNECT_USER=agent-rw]"
@@ -839,6 +840,11 @@ template-test: venv
 
 template-promote: venv
 	$(PYTHON) scripts/pve-template promote $(TEMPLATE_FLAGS)
+
+# Whether a vendor has a newer long-term release than the image catalog; reads their sites only.
+.PHONY: linux-releases
+linux-releases: venv
+	@$(PYTHON) scripts/linux_versions.py releases
 
 template-prune: venv
 	$(PYTHON) scripts/pve-template prune $(TEMPLATE_FLAGS)

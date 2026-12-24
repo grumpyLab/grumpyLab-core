@@ -295,6 +295,9 @@ class TemplateService:
             if image_id not in self.target.images:
                 items.append(PlanItem(image_id, "blocked", f"not enabled on target {self.target.name}"))
                 continue
+            if image_id in self.target.unrunnable:
+                items.append(PlanItem(image_id, "blocked", self.target.unrunnable[image_id]))
+                continue
             image = self.config.image(image_id)
             existing = self.templates(image_id)
             if image.get("base"):
@@ -846,6 +849,15 @@ class TemplateService:
             if not dry_run:
                 self.destroy(template.vmid)
         return [t for t, _ in doomed.values()]
+
+    def not_kept(self) -> dict[str, list[TemplateVm]]:
+        """Templates of images that this target doesn't keep any more: they stay, and are never refreshed."""
+        kept = {ci.tag_safe(image_id) for image_id in self.target.images}
+        found: dict[str, list[TemplateVm]] = {}
+        for template in self.templates():
+            if template.image and template.image not in kept:
+                found.setdefault(template.image, []).append(template)
+        return found
 
     def stale_vms(self) -> list[tuple[int, str]]:
         """Build and test VMs left behind by interrupted runs, older than the target's stale age."""
