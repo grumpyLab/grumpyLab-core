@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who read the rules  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-23  
 **Status:** Accepted  
 **Scope:** Pulling work from the tickets: priority levels, claims, blocking and releasing, and filing a new ticket  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -37,7 +37,7 @@ GitHub's own relation ("blocked by", "blocking"), also across repositories. A cl
 
 1. Run `make work-next WORK_ARGS='--who agent'` (or `operator`; both include tickets for `both`). Agents add `--json`.
 2. An agent **MUST** take the first READY row: open, Status Todo, nothing open blocks it, and its question, if it has one, is answered. The order is effective level, then the earliest deadline, then the most tickets waiting for it ("frees 1, 5 waiting": 1 becomes ready at once, 5 wait in all), then the oldest.
-3. It **MUST** claim it before any work, even before reading into the task: `make work-claim TICKET=REPO#N`. If another agent has it, the command says so, and you take the next one. Once it is yours, read its comments: an earlier holder may have left a branch, the state and an answer. Work under the [AI-PDLC loop](./ai-pdlc-specification.md). Agents **MUST** take work only from the operator's tickets.
+3. It **MUST** claim it before any work, even before reading into the task: `make work-claim TICKET=REPO#N`. If another agent has it, the command says so, and you take the next one. Once it is yours, read its comments: an earlier holder may have left a branch, the state and an answer. Work under the [AI-PDLC loop](./ai-pdlc-specification.md). Agents **MUST** take work only from the project's own tickets ([from outside](#from-outside)).
 4. Stuck, or finished and waiting for a review or a merge? [Block it](#blocked-tickets) and go back to step 1.
 5. Not going on with it for another reason? `make work-release TICKET=REPO#N NOTE_FILE=.ticket-text/note.txt`, with why, and where it stands.
 
@@ -85,6 +85,15 @@ What counts as the operator's comment:
 - It comes from the operator's account (`operator_account` in `work-tracking.yaml`), after the question. Nobody else's comment counts, whatever it says.
 - It has no line that begins with "Written by:", and none of these commands wrote it. A session that writes with the operator's account **MUST** [sign](./ai-pdlc-specification.md#identity) every text it writes. A signature in a quoted line (`>`) doesn't matter, because a quote reply repeats the question's.
 - Nobody else edited it last, and neither the question nor the field Blocked changed after it. Otherwise the ticket stays blocked and is listed under PROBLEMS. A new comment by the operator settles it.
+
+## From outside
+
+Two lists of `make work-next` hold what comes from people outside the project ([rules](./ai-pdlc-specification.md#outside-tickets)). They show only when there is something in them, and nothing in them is ever READY or can be claimed.
+
+- **FROM OUTSIDE, WAITING FOR TRIAGE:** open tickets by an account that isn't the project's, oldest first, also those not in the Project. The list names the account and never shows the title, because anyone can write one. A ticket leaves it when it is closed, or while an open project ticket has the line `From outside: REPO#N` for it.
+- **FROM OUTSIDE, WAITING FOR APPROVAL:** project tickets with the label `outside` or a link to an outside ticket, most urgent first, and why no approval counts: there is none, the approver's newest comment is something else or was edited, or the title or text changed after it. The operator's steps are in [Approve a ticket from outside](./runbooks/approve-an-outside-ticket.md).
+
+The approvers are the logins under `approvers` in `work-tracking.yaml`. Without that list nothing from outside can be claimed. The commands stop if an App or another account that agents use is on it.
 
 ## Filing a ticket
 

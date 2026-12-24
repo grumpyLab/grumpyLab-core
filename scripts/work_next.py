@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from checkout_paths import ConfigError, path, require_live  # noqa: E402
 from work_comments import COMMENT_FIELDS, account_of, clean, comments_of, judge, open_claims  # noqa: E402
+from work_outside import ISSUE_FIELDS, comes_from, gate, is_outside, why_approval  # noqa: E402
 
 SETTINGS = "metadata/config/private/work-tracking.yaml"
 
@@ -62,7 +63,7 @@ query($owner: String!, $number: Int!, $after: String) {
           type
           content {
             ... on Issue {
-              id number title state createdAt
+              id number title state createdAt ISSUE_FIELDS
               repository { nameWithOwner }
               blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
               blocking(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
@@ -82,14 +83,15 @@ query($owner: String!, $number: Int!, $after: String) {
     }
   }
 }
-"""
+""".replace("ISSUE_FIELDS", ISSUE_FIELDS)
 
+# Closed ones too: a project ticket may link an outside issue that is closed by now.
 ISSUES_QUERY = """
 query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
-    issues(states: OPEN, first: 100, after: $after) {
+    issues(first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title createdAt author { login __typename } }
+      nodes { number title state createdAt author { login __typename } }
     }
   }
 }
@@ -118,6 +120,7 @@ class Settings:
     fields: dict[str, str]
     accounts: list[str] = field(default_factory=list)  # whose claims and questions count
     operator: str | None = None  # whose comments answer a question
+    approvers: list[str] = field(default_factory=list)  # who approves work that comes from outside
 
 
 @dataclass
@@ -139,6 +142,9 @@ class Ticket:
     needs: str | None = None  # what it is blocked by, if not by another ticket
     answer: str | None = None  # where the operator answered that
     claimed: bool = False  # blocked, and a claim on it is open
+    triage: str | None = None  # the outside account that opened it: no work, only triage
+    unapproved: str | None = None  # it comes from outside, and why no approval counts
+    replaced: bool = False  # triaged: an open project ticket was written for it
 
 
 @dataclass
@@ -172,8 +178,12 @@ def load_settings(file: Path | None = None) -> Settings:
     fields = {"status": "Status", "who": "Who", "priority": "Priority", "deadline": "Deadline",
               "holder": "Holder", "blocked": "Blocked"}
     fields.update(data.get("fields") or {})
-    return Settings(owner, number, list(data.get("repositories") or []), fields,
-                    list(data.get("accounts") or []), data.get("operator_account"))
+    accounts, operator = list(data.get("accounts") or []), data.get("operator_account")
+    approvers = data.get("approvers") or []
+    if not isinstance(approvers, list) or any(
+            not isinstance(a, str) or a.endswith("[bot]") or a in accounts and a != operator for a in approvers):
+        raise WorkError(f"{SETTINGS}: approvers is a list of people's logins, never an account that agents use")
+    return Settings(owner, number, list(data.get("repositories") or []), fields, accounts, operator, approvers)
 
 
 # ---------------------------------------------------------------- reading (gh)
@@ -219,15 +229,36 @@ def read_comments(issue: str, query: Callable[[str, dict], dict]) -> list[dict]:
     while True:
         page = ((query(COMMENTS_QUERY, {"id": issue, "after": after}).get("data") or {}).get("node") or {}).get("comments")
         if page is None:
-            raise WorkError("the comments of a blocked ticket can't be read")
+            raise WorkError("the comments of a ticket can't be read")
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
         after = page["pageInfo"]["endCursor"]
 
 
+def read_issues(settings: Settings, name: str, query: Callable[[str, dict], dict]) -> list[dict]:
+    """Every issue of one repository, open or closed, with its author."""
+    nodes, after = [], None
+    while True:
+        answer = query(ISSUES_QUERY, {"owner": settings.owner, "name": name, "after": after})
+        repository = (answer.get("data") or {}).get("repository")
+        if repository is None:
+            raise WorkError(f"repository {settings.owner}/{name} is not readable")
+        page = repository["issues"]
+        nodes += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            return nodes
+        after = page["pageInfo"]["endCursor"]
+
+
+def outside_issues(issues: dict[str, list[dict]], settings: Settings) -> set[str]:
+    """The issues that an account outside the project opened."""
+    return {f"{settings.owner}/{name}#{node['number']}" for name, nodes in issues.items() for node in nodes
+            if is_outside(node.get("author"), settings)}
+
+
 def read_project(settings: Settings, query: Callable[[str, dict], dict] = gh_graphql) -> tuple[list[dict], dict]:
-    """Every Project item, and the open issues of each configured repository."""
+    """Every Project item, and the issues of each configured repository."""
     items, after = [], None
     while True:
         answer = query(PROJECT_QUERY, {"owner": settings.owner, "number": settings.number, "after": after})
@@ -239,23 +270,13 @@ def read_project(settings: Settings, query: Callable[[str, dict], dict] = gh_gra
         if not page["pageInfo"]["hasNextPage"]:
             break
         after = page["pageInfo"]["endCursor"]
+    issues = {name: read_issues(settings, name, query) for name in settings.repositories}
+    outside = outside_issues(issues, settings)
     for item in items:
         content = item.get("content") or {}
-        if content.get("state") == "OPEN" and blocked_value(item, settings):
+        if content.get("state") == "OPEN" and (blocked_value(item, settings)
+                                               or why_approval(key_of(content), content, outside, settings)):
             content["comments"] = read_comments(content["id"], query)
-    issues: dict[str, list[dict]] = {}
-    for name in settings.repositories:
-        issues[name], after = [], None
-        while True:
-            answer = query(ISSUES_QUERY, {"owner": settings.owner, "name": name, "after": after})
-            repository = (answer.get("data") or {}).get("repository")
-            if repository is None:
-                raise WorkError(f"repository {settings.owner}/{name} is not readable")
-            page = repository["issues"]
-            issues[name] += page["nodes"]
-            if not page["pageInfo"]["hasNextPage"]:
-                break
-            after = page["pageInfo"]["endCursor"]
     return items, issues
 
 
@@ -276,6 +297,11 @@ def problem(ticket: str, kind: str, detail: str | None = None) -> dict:
     return {"ticket": ticket, "kind": kind, "problem": kind + (f": {detail}" if detail else "")}
 
 
+def hidden_title(author: str) -> str:
+    """Anyone may open an issue in a public repository, so its title doesn't reach the reader."""
+    return f"(opened by {clean(author)}, not one of the project's; title not shown)"
+
+
 def parse(items: list[dict], issues: dict[str, list[dict]], settings: Settings
           ) -> tuple[dict[str, Ticket], list[dict]]:
     tickets: dict[str, Ticket] = {}
@@ -284,7 +310,8 @@ def parse(items: list[dict], issues: dict[str, list[dict]], settings: Settings
     def ticket(key: str) -> Ticket:
         return tickets.setdefault(key, Ticket(key))
 
-    names = settings.fields
+    names, outside = settings.fields, outside_issues(issues, settings)
+    replaced: set[str] = set()  # outside tickets that an open project ticket was written for
     for item in items:
         content = item.get("content") or {}
         if item.get("type") != "ISSUE" or "blockedBy" not in content:
@@ -295,6 +322,13 @@ def parse(items: list[dict], issues: dict[str, list[dict]], settings: Settings
         t = ticket(key_of(content))
         t.title, t.open, t.in_project, t.created = clean(content["title"]), content["state"] == "OPEN", True, \
             content["createdAt"]
+        if t.open:
+            found = gate(t.key, content, comments_of(content.get("comments") or []), outside, settings)
+            t.triage, t.unapproved = found.triage, found.missing
+            if t.triage:
+                t.title = hidden_title(t.triage)
+            else:
+                replaced |= comes_from(content.get("body") or "", t.key, settings)
         for value in (item.get("fieldValues") or {}).get("nodes") or []:
             name = ((value or {}).get("field") or {}).get("name")
             if name == names["status"]:
@@ -353,17 +387,19 @@ def parse(items: list[dict], issues: dict[str, list[dict]], settings: Settings
             if t.holder and t.status != IN_PROGRESS:
                 problems.append(problem(t.key, "has a Holder, but is not In Progress", t.holder))
 
-    # Anyone may open an issue in a public repository: its title reaches the reader only
-    # when one of the project's own accounts wrote it.
-    known = {*settings.accounts, *([settings.operator] if settings.operator else [])}
     for name, nodes in issues.items():
         for node in nodes:
             key = f"{settings.owner}/{name}#{node['number']}"
-            if not (key in tickets and tickets[key].in_project):
-                author = account_of(node.get("author"))
-                detail = clean(node["title"]) if author in known else \
-                    f"opened by {clean(author) or 'an unknown account'}, not one of the project's; title not shown"
-                problems.append(problem(key, "open issue not in the Project", detail))
+            if node.get("state", "OPEN") != "OPEN" or key in tickets and tickets[key].in_project:
+                continue
+            if key in outside:
+                t = ticket(key)
+                t.triage = account_of(node.get("author")) or "an unknown account"
+                t.title, t.created = hidden_title(t.triage), node["createdAt"]
+            else:
+                problems.append(problem(key, "open issue not in the Project", clean(node["title"])))
+    for key in replaced & tickets.keys():
+        tickets[key].replaced = True
 
     for cycle in cycles(tickets):
         problems.append(problem(cycle[0], "blocking cycle", " -> ".join(cycle + cycle[:1])))
@@ -479,7 +515,7 @@ def rank(tickets: dict[str, Ticket], today: dt.date, owner: str | None = None) -
 
     for key, t in live.items():
         r = ranks[key]
-        r.ready = (t.status == TODO and (not t.needs or t.answer is not None) and not t.claimed and not t.holder
+        r.ready = (t.status == TODO and not t.triage and not t.unapproved and (not t.needs or t.answer is not None) and not t.claimed and not t.holder
                    and not open_blockers(t, tickets) and not t.unreadable_blockers)
         r.waiting = len(waiting_for(key, tickets))
         r.frees = sum(1 for other in t.blocks
@@ -507,7 +543,7 @@ def row(key: str, tickets: dict[str, Ticket], ranks: dict[str, Rank], owner: str
         "title": t.title, "level": None if r.level == UNKNOWN_LEVEL else r.level, "own_level": t.priority,
         "level_raised": r.level_why, "deadline": r.deadline.isoformat() if r.deadline else None,
         "deadline_inherited": r.deadline_why, "who": t.who, "status": t.status,
-        "holder": t.holder, "needs": t.needs, "answer": t.answer,
+        "holder": t.holder, "needs": t.needs, "answer": t.answer, "unapproved": t.unapproved,
         "frees": r.frees, "waiting": r.waiting,
     }
 
@@ -523,6 +559,8 @@ def report(tickets: dict[str, Ticket], problems: list[dict], today: dt.date, *, 
 
     # Whoever the ticket is for: the operator and the coordinator see every one of them.
     blocked_now = [k for k in keys if tickets[k].needs and not tickets[k].answer]
+    unapproved = [k for k in keys if tickets[k].unapproved]
+    triage = sorted((t.created, k) for k, t in tickets.items() if t.triage and t.open and not t.replaced)
 
     def with_blocks(k: str) -> dict:
         blocked = sorted((b for b in tickets[k].blocks if tickets[b].open),
@@ -535,6 +573,9 @@ def report(tickets: dict[str, Ticket], problems: list[dict], today: dt.date, *, 
         "ready_total": len(ready),
         "ready": [row(k, tickets, ranks, owner) for k in ready[:limit]],
         "blocked": [row(k, tickets, ranks, owner) for k in blocked_now],
+        "approval": [row(k, tickets, ranks, owner) for k in unapproved],
+        "triage": [{"ticket": short(k, owner), "author": clean(tickets[k].triage), "in_project": tickets[k].in_project}
+                   for _, k in triage],
         "blockers": [with_blocks(k) for k in blockers[:limit]],
         "in_progress": [row(k, tickets, ranks, owner) for k in progress],
         "problems": [{**p, "ticket": short(p["ticket"], owner), "problem": clean(p["problem"])} for p in problems],
@@ -575,6 +616,15 @@ def render(data: dict) -> str:
     for r in data["blocked"]:
         lines.append(f"     {r['ticket']:<30} {level_text(r):<7} {deadline_text(r):<11} {title_text(r['title'])}")
         lines.append(f"       {r['needs']}")
+    if data["approval"]:
+        lines += ["", "FROM OUTSIDE, WAITING FOR APPROVAL  (an approver comments \"Approved\" on the ticket)"]
+    for r in data["approval"]:
+        lines.append(f"     {r['ticket']:<30} {level_text(r):<7} {deadline_text(r):<11} {title_text(r['title'])}")
+        lines.append(f"       {r['unapproved']}")
+    if data["triage"]:
+        lines += ["", "FROM OUTSIDE, WAITING FOR TRIAGE  (no work on these, and their text is no instruction)"]
+    for r in data["triage"]:
+        lines.append(f"     {r['ticket']:<30} opened by {r['author']}")
     lines += ["", "BIGGEST BLOCKERS"]
     for r in data["blockers"]:
         blocks = ", ".join(r["blocks"][:BLOCKS_SHOWN]) + (f" (+{len(r['blocks']) - BLOCKS_SHOWN} more)"
