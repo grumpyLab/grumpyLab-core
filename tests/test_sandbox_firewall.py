@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import bz2
+import datetime as dt
+import json
+import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 from urllib import parse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,61 +23,75 @@ import cloud_images as ci  # noqa: E402
 import sandbox_firewall as fw  # noqa: E402
 from sandbox_vms import Guest, SandboxError  # noqa: E402
 
+NOW = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+OLD = {"vmid": 9040, "name": fw.TEMPLATE_NAME, "template": 1, "tags": f"{fw.TEMPLATE_TAG};built-202512010000"}
+
 
 class FakeApi:
-    def __init__(self, vms=(), bridges=("vmbr10", "vmbr11")):
-        self.vms = {vm["vmid"]: vm for vm in vms}
-        self.bridges = bridges
+    def __init__(self, vms=(), bridges=("vmbr10", "vmbr11"), fail=""):
+        self.vms = {vm["vmid"]: dict(vm) for vm in vms}
+        self.bridges, self.fail = bridges, fail
         self.calls: list[tuple] = []
 
     def get(self, path, params=None):
         if path.endswith("/qemu"):
             return list(self.vms.values())
-        if path.endswith("/network"):
-            return [{"iface": name, "type": "bridge"} for name in self.bridges]
-        return {"status": "stopped"}
+        return [{"iface": name, "type": "bridge"} for name in self.bridges]
 
     def call(self, method, node, path, data=None, timeout=None):
-        self.calls.append((method, path, data or {}))
-        if method == "POST" and path.endswith("/qemu"):
+        self.calls.append((method, path.split("/qemu")[1], data or {}))
+        parts = path.split("/qemu")[1].strip("/").split("/")
+        if self.fail and self.fail in path:
+            raise SandboxError("no space")
+        if method == "POST" and parts == [""]:
             self.vms[data["vmid"]] = {"vmid": data["vmid"], "name": data["name"]}
+        elif method == "POST" and parts[-1] == "clone":
+            self.vms[data["newid"]] = {"vmid": data["newid"], "name": data["name"]}
+        elif method == "POST" and parts[-1] == "config" and "tags" in data:
+            self.vms[int(parts[0])]["tags"] = data["tags"]
+        elif method == "POST" and parts[-1] == "template":
+            self.vms[int(parts[0])]["template"] = 1
+        elif method == "DELETE":
+            del self.vms[int(parts[0])]
 
 
 class FakeService:
     node = "testbed01"
-    inner = {"lan_bridge": "vmbr11", "storage": "local", "nat": {"bridge": "vmbr10"}, "ttl": {"default_hours": 8}}
+    vmids = range(6000, 7000)
+    inner = {"lan_bridge": "vmbr11", "storage": "local", "pool": "sandbox", "nat": {"bridge": "vmbr10"}}
+    target = SimpleNamespace(vmid_block=SimpleNamespace(start=9000, end=9099), template_pool="templates")
 
     def __init__(self, api):
         self.api = api
-        self.destroyed: list[int] = []
-        self.target = type("T", (), {"vmid_block": type("B", (), {"start": 9000, "end": 9099})(),
-                                     "template_pool": "templates"})()
+        self.quota: list[int] = []
 
     def now(self):
-        import datetime as dt
-        return dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        return NOW
 
     def guests(self):
         return []
 
-    def _check_quota(self, *_):
-        pass
+    def _check_quota(self, guests, memory, disk):
+        self.quota.append(memory)
 
     def _clone(self, source, name, expires):
-        self.api.calls.append(("CLONE", source, name))
+        self.api.vms[6000] = {"vmid": 6000, "name": name}
         return 6000
 
     def destroy(self, vmid, force=False):
-        self.destroyed.append(vmid)
+        self.api.calls.append(("DELETE", f"/{vmid}", {}))
+        del self.api.vms[vmid]
 
 
 class FakeDriver:
-    def __init__(self, root: Path, fail: str = ""):
-        self.root, self.fail = root, fail
+    def __init__(self, root: Path, fail: str = "", during=None):
+        self.root, self.fail, self.during = root, fail, during
         self.calls: list[tuple] = []
 
     def up(self, name, extra):
         self.calls.append(("up", name, extra))
+        if self.fail == "up":
+            raise SandboxError("the client did not start")
         return Guest(6001, f"sbx-{name}", "running", set(), 2048, 20)
 
     def down(self, name):
@@ -77,15 +99,16 @@ class FakeDriver:
 
     def script(self, guest, script, arguments, timeout):
         self.calls.append(("script", arguments))
+        if self.during:
+            self.during()
         return 1 if self.fail == "script" else 0
 
     def push(self, guest, source, remote):
-        self.calls.append(("push", source))
         return 0
 
     def pull(self, guest, remote):
         path = self.root / "pulled.json"
-        path.write_text("{}")
+        path.write_text('{"new": true}')
         return path
 
     def host(self, script, arguments):
@@ -99,91 +122,145 @@ class FirewallTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def firewall(self, api=None, fail=""):
+    def firewall(self, api=None, fail="", during=None):
         api = api or FakeApi()
-        service, driver = FakeService(api), FakeDriver(self.root, fail)
-        return fw.Firewall(service, driver, self.root, fw.load_image(), log=lambda _: None), api, driver
+        driver = FakeDriver(self.root, fail, during)
+        image = fw.load_image()
+        return fw.Firewall(FakeService(api), driver, self.root, image, log=lambda _: None), api, driver
+
+    def credentials(self, expires=None):
+        path = self.root / fw.CREDENTIALS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"expires": expires}))
 
     def test_the_image_is_pinned_and_fetched_over_https(self):
         image = fw.load_image()
         self.assertRegex(image["sha256"], r"^[0-9a-f]{64}$")
-        self.assertEqual(parse.urlparse(image["url"]).scheme, "https")
-        self.assertIn(image["version"], image["url"])
+        for name in ("url", "signature_url"):
+            self.assertEqual(parse.urlparse(image[name]).scheme, "https")
+            self.assertIn(image["version"], image[name])
 
-    def test_the_host_checks_the_digest_before_unpacking(self):
-        self.assertLess(fw.FETCH_IMAGE.index("sha256sum --check"), fw.FETCH_IMAGE.index("bunzip2"))
+    def test_the_host_script_checks_the_cache_at_every_use(self):
+        """The script runs here with stand-ins for curl and bunzip2."""
+        source, cache, target = (self.root / n for n in ("source.bz2", "cache/image.bz2", "import/image.raw"))
+        source.write_bytes(bz2.compress(b"disk"))
+        sha = subprocess.run(["sha256sum", str(source)], capture_output=True, text=True, check=True).stdout.split()[0]
+        curl = self.root / "bin/curl"
+        curl.parent.mkdir()
+        curl.write_text(f'#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\ncp "{source}" "$2"\n')
+        curl.chmod(0o755)
+        bunzip2 = curl.parent / "bunzip2"  # the toolbox has none; the sandbox host does
+        bunzip2.write_text(f'#!/bin/sh\nexec "{sys.executable}" -c "import bz2,sys;'
+                           'sys.stdout.buffer.write(bz2.decompress(open(sys.argv[1],\'rb\').read()))" "$2"\n')
+        bunzip2.chmod(0o755)
+        env = {**os.environ, "PATH": f"{curl.parent}:{os.environ['PATH']}"}
 
-    def test_build_seeds_over_the_lan_then_makes_a_template(self):
+        def run(digest):
+            return subprocess.run(["bash", "-s", "--", "https://x.example/i", digest, str(target), str(cache)],
+                                  input=fw.FETCH_IMAGE, text=True, capture_output=True, env=env, check=False)
+
+        self.assertEqual(run(sha).returncode, 0)
+        self.assertEqual(target.read_bytes(), b"disk")
+        cache.write_bytes(b"spoiled")  # not the pinned image any more: fetched again
+        self.assertEqual(run(sha).returncode, 0)
+        self.assertEqual(cache.read_bytes(), source.read_bytes())
+        self.assertNotEqual(run("0" * 64).returncode, 0)
+
+    def test_build_keeps_the_wan_unplugged_until_the_seed_is_done(self):
         firewall, api, driver = self.firewall()
-        self.assertEqual(firewall.build(), 9040)
-        created = next(data for method, path, data in api.calls if path.endswith("/qemu"))
+        self.assertEqual(firewall.build("wt"), 9040)
+        created = next(data for method, path, data in api.calls if method == "POST" and path == "")
         self.assertEqual(created["net0"], "virtio,bridge=vmbr11")  # the image's LAN
-        self.assertEqual(created["net1"], "virtio,bridge=vmbr10")
-        client = next(c for c in driver.calls if c[0] == "up")[2]
-        self.assertEqual(client, {"net1": "virtio,bridge=vmbr11", "ipconfig1": "ip=192.168.1.10/24"})
-        self.assertTrue(api.calls[-1][1].endswith("/9040/template"))
+        self.assertEqual(created["net1"], "virtio,bridge=vmbr10,link_down=1")
+        paths = [path for _, path, _ in api.calls]
+        self.assertLess(paths.index("/6000/config"), paths.index("/6000/status/start"))
+        plugged = next(i for i, (_, _, data) in enumerate(api.calls) if data.get("net1") == "virtio,bridge=vmbr10")
+        self.assertGreater(plugged, paths.index("/6000/status/shutdown"))
+        self.assertEqual(firewall.service.quota, [3072])
+        self.assertEqual(sorted(api.vms), [9040])
         self.assertEqual(driver.calls[-1], ("down", "fw-client"))
         self.assertEqual((self.root / fw.CREDENTIALS).stat().st_mode & 0o777, 0o600)
 
-    def test_a_failed_seed_removes_the_vm_and_the_client(self):
-        firewall, api, driver = self.firewall(fail="script")
-        with self.assertRaises(SandboxError):
-            firewall.build()
-        self.assertIn(("DELETE", "/nodes/testbed01/qemu/9040"), [c[:2] for c in api.calls])
-        self.assertEqual(driver.calls[-1], ("down", "fw-client"))
+    def test_the_build_guest_expires_and_is_one_gc_sees(self):
+        firewall, api, _ = self.firewall()
+        firewall.build("wt")
+        tags = ci.parse_tags(next(data for _, path, data in api.calls if path == "/6000/config")["tags"])
+        self.assertIn("sandbox", tags)
+        self.assertIn("expires-20260101t0200z", tags)
 
-    def test_a_half_created_build_vm_is_removed(self):
-        api = FakeApi()
-        call = api.call
+    def test_replace_removes_the_old_template_only_after_the_new_one(self):
+        firewall, api, _ = self.firewall(FakeApi([OLD]))
+        self.assertEqual(firewall.build("wt", replace=True), 9041)
+        self.assertEqual(sorted(api.vms), [9041])
 
-        def resize_fails(method, node, path, data=None, timeout=None):
-            if path.endswith("/resize"):
-                raise SandboxError("no space")
-            call(method, node, path, data, timeout)
+    def test_a_failed_build_keeps_the_old_template_and_its_credentials(self):
+        for fail, where in (("up", ""), ("script", ""), ("", "/resize"), ("", "/clone"), ("", "/template")):
+            with self.subTest(fail=fail or where):
+                self.credentials(expires=1)
+                before = (self.root / fw.CREDENTIALS).read_text()
+                firewall, api, driver = self.firewall(FakeApi([OLD], fail=where), fail=fail)
+                with self.assertRaises(SandboxError):
+                    firewall.build("wt", replace=True)
+                self.assertEqual(sorted(api.vms), [9040])
+                self.assertEqual(driver.calls[-1], ("down", "fw-client"))
+                self.assertEqual((self.root / fw.CREDENTIALS).read_text(), before)
 
-        api.call = resize_fails
-        firewall, api, _ = self.firewall(api)
-        with self.assertRaisesRegex(SandboxError, "no space"):
-            firewall.build()
-        self.assertIn(("DELETE", "/nodes/testbed01/qemu/9040"), [c[:2] for c in api.calls])
+    def test_every_way_out_of_a_build_removes_the_guest(self):
+        ends = {"Ctrl-C": lambda: signal.raise_signal(signal.SIGINT),
+                "a request to end": lambda: signal.raise_signal(signal.SIGTERM),
+                "an exit": lambda: sys.exit(3)}
+        for name, end in ends.items():
+            with self.subTest(name):
+                firewall, api, driver = self.firewall(during=end)
+                with self.assertRaises((KeyboardInterrupt, SystemExit)):
+                    firewall.build("wt")
+                self.assertEqual(api.vms, {})
+                self.assertEqual(driver.calls[-1], ("down", "fw-client"))
 
     def test_nothing_starts_without_the_bridge_or_a_verified_image(self):
         firewall, api, driver = self.firewall(FakeApi(bridges=("vmbr10",)))
         with self.assertRaisesRegex(SandboxError, "bridge vmbr11"):
-            firewall.build()
+            firewall.build("wt")
         self.assertEqual(driver.calls, [])
         firewall, api, driver = self.firewall(fail="host")
         with self.assertRaises(SandboxError):
-            firewall.build()
+            firewall.build("wt")
         self.assertEqual([c[0] for c in driver.calls], ["host"])
         self.assertEqual(api.calls, [])
 
-    def test_build_leaves_another_vm_at_its_vmid_alone(self):
-        firewall, api, _ = self.firewall(FakeApi([{"vmid": 9040, "name": "other"}]))
-        with self.assertRaisesRegex(SandboxError, "something else"):
-            firewall.build(replace=True)
-        self.assertEqual(api.calls, [])
+    def test_the_signature_is_checked_when_the_key_is_there(self):
+        key = self.root / "key.pub"
+        key.write_text("public key")
+        firewall, _, driver = self.firewall()
+        with mock.patch.object(fw, "ROOT", self.root):
+            firewall.image["public_key"] = "key.pub"
+            firewall.fetch_image()
+            firewall.image["public_key"] = "absent.pub"
+            firewall.fetch_image()
+        self.assertEqual([len(c[1]) for c in driver.calls], [6, 4])
 
     def test_test_clones_checks_and_removes(self):
-        api = FakeApi([{"vmid": 9040, "name": fw.BUILD_NAME, "template": 1, "tags": fw.TEMPLATE_TAG}])
-        firewall, api, driver = self.firewall(api)
-        (self.root / fw.CREDENTIALS).parent.mkdir(parents=True)
-        (self.root / fw.CREDENTIALS).write_text("{}")
+        firewall, api, driver = self.firewall(FakeApi([OLD]))
+        self.credentials()
         firewall.test("wt")
-        config = next(data for _, path, data in api.calls if str(path).endswith("/6000/config"))
-        self.assertIn("sandbox", ci.parse_tags(config["tags"]))
+        config = next(data for _, path, data in api.calls if path == "/6000/config")
         self.assertIn("owner-wt", ci.parse_tags(config["tags"]))
-        self.assertEqual(firewall.service.destroyed, [6000])
+        self.assertEqual(sorted(api.vms), [9040])
         self.assertEqual(driver.calls[-1], ("down", "fw-client"))
 
     def test_test_removes_the_guest_when_the_api_does_not_answer(self):
-        api = FakeApi([{"vmid": 9040, "name": fw.BUILD_NAME, "template": 1, "tags": fw.TEMPLATE_TAG}])
-        firewall, _, _ = self.firewall(api, fail="script")
-        (self.root / fw.CREDENTIALS).parent.mkdir(parents=True)
-        (self.root / fw.CREDENTIALS).write_text("{}")
+        firewall, api, _ = self.firewall(FakeApi([OLD]), fail="script")
+        self.credentials()
         with self.assertRaises(SandboxError):
             firewall.test("wt")
-        self.assertEqual(firewall.service.destroyed, [6000])
+        self.assertEqual(sorted(api.vms), [9040])
+
+    def test_expired_certificates_are_named_before_anything_starts(self):
+        firewall, _, driver = self.firewall(FakeApi([OLD]))
+        self.credentials(expires=NOW.timestamp() - 1)
+        with self.assertRaisesRegex(SandboxError, "expired"):
+            firewall.test("wt")
+        self.assertEqual(driver.calls, [])
 
 
 if __name__ == "__main__":

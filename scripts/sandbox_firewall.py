@@ -11,8 +11,12 @@ The unit tests use fakes, so a change here needs a run in the agent sandbox too.
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import datetime as dt
+import json
 import os
+import signal
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
@@ -29,24 +33,39 @@ CREDENTIALS = Path(".sandbox/opnsense/credentials.json")
 TEMPLATE_TAG = "firewall-template"
 # Image digit 4 of the sandbox's template VMIDs (9NIG), which no cloud image uses.
 TEMPLATE_SLOT = 4
+TEMPLATE_NAME = "tmpl-opnsense"
 CLIENT = "fw-client"
+BUILD_GUEST = "fw-build"
 TEST_GUEST = "fw-test"
-BUILD_NAME = "tmpl-opnsense-build"
+# The firewall guests of a run expire soon: `gc` removes one that a killed run left behind.
+RUN_HOURS = 2
 REMOTE_CREDENTIALS = "opnsense.json"
+IMAGE_CACHE = "/var/cache/grumpylab"
 
-# Run as root on the sandbox host: URL, SHA-256 and target file as arguments.
+# Run as root on the sandbox host: URL, SHA-256, target volume file, cache file and,
+# to check the project's signature, its URL and the public key in base64. The cached
+# download is compared with the pinned digest at every use, and unpacked again.
 FETCH_IMAGE = r"""
 set -euo pipefail
-url=$1 sha=$2 target=$3
-[ -s "$target" ] && { echo "image cached: $target"; exit 0; }
-mkdir -p "$(dirname "$target")"
+url=$1 sha=$2 target=$3 cache=$4 signature_url=${5-} key=${6-}
+mkdir -p "$(dirname "$target")" "$(dirname "$cache")"
 work=$(mktemp -d "$(dirname "$target")/.opnsense.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-curl --fail --silent --show-error --location --proto '=https' --output "$work/image.bz2" "$url"
-echo "$sha  $work/image.bz2" | sha256sum --check --quiet
-bunzip2 "$work/image.bz2"
-mv "$work/image" "$target"
-echo "image unpacked: $target"
+fetch() { curl --fail --silent --show-error --location --proto '=https' --output "$2" "$1"; }
+if ! { [ -s "$cache" ] && echo "$sha  $cache" | sha256sum --check --status; }; then
+    fetch "$url" "$work/image.bz2"
+    echo "$sha  $work/image.bz2" | sha256sum --check --quiet
+    mv "$work/image.bz2" "$cache"
+fi
+bunzip2 --stdout "$cache" >"$work/image.raw"
+if [ -n "$key" ]; then
+    fetch "$signature_url" "$work/image.sig"
+    openssl base64 -d -in "$work/image.sig" -out "$work/image.sig.bin"
+    printf '%s' "$key" | base64 -d >"$work/key.pub"
+    openssl dgst -sha256 -verify "$work/key.pub" -signature "$work/image.sig.bin" "$work/image.raw"
+fi
+mv "$work/image.raw" "$target"
+echo "image ready: $target"
 """
 
 
@@ -68,6 +87,29 @@ class Driver(Protocol):
 
 def load_image(path: Path = IMAGE_FILE) -> dict:
     return yaml.safe_load(path.read_text())
+
+
+@contextlib.contextmanager
+def _signals(handler, *numbers):
+    previous = {number: signal.signal(number, handler) for number in numbers}
+    try:
+        yield
+    finally:
+        for number, old in previous.items():
+            signal.signal(number, old)
+
+
+def interruptible():
+    """A request to end the process runs the cleanup, as Ctrl-C does."""
+    def stop(number, _frame):
+        raise SystemExit(128 + number)
+
+    return _signals(stop, signal.SIGTERM, signal.SIGHUP)
+
+
+def uninterrupted():
+    """A second Ctrl-C does not cut the cleanup short."""
+    return _signals(signal.SIG_IGN, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 @dataclass
@@ -94,24 +136,26 @@ class Firewall:
         return bridge
 
     @property
-    def template_vmid(self) -> int:
-        return ci.image_vmids(self.service.target.vmid_block, TEMPLATE_SLOT)[0]
-
-    @property
     def url(self) -> str:
         return f"https://{self.image['factory']['address']}"
 
-    def _vm(self, vmid: int) -> dict | None:
-        for vm in self.service.api.get(f"/nodes/{self.node}/qemu") or []:
-            if int(vm["vmid"]) == vmid:
-                return vm
-        return None
+    def _api(self, method: str, path: str, data: dict | None = None, **options) -> None:
+        self.service.api.call(method, self.node, f"/nodes/{self.node}/qemu{path}", data, **options)
 
-    def template(self) -> int | None:
-        vm = self._vm(self.template_vmid)
-        if vm and vm.get("template") and TEMPLATE_TAG in ci.parse_tags(vm.get("tags")):
-            return self.template_vmid
-        return None
+    def _vms(self) -> dict[int, dict]:
+        return {int(vm["vmid"]): vm for vm in self.service.api.get(f"/nodes/{self.node}/qemu") or []}
+
+    def _slot(self) -> list[int]:
+        return ci.image_vmids(self.service.target.vmid_block, TEMPLATE_SLOT)
+
+    def templates(self) -> list[int]:
+        """The firewall templates, the newest last."""
+        found = []
+        for vmid, vm in self._vms().items():
+            tags = ci.parse_tags(vm.get("tags"))
+            if vmid in self._slot() and vm.get("template") and TEMPLATE_TAG in tags:
+                found.append((ci.tag_value(tags, "built") or "", vmid))
+        return [vmid for _, vmid in sorted(found)]
 
     def check_bridge(self) -> None:
         bridge = self.lan_bridge
@@ -125,111 +169,160 @@ class Firewall:
         address = f"{self.image['client_address']}/{self.image['factory']['prefix']}"
         return self.driver.up(CLIENT, {"net1": f"virtio,bridge={self.lan_bridge}", "ipconfig1": f"ip={address}"})
 
-    def _nics(self) -> dict:
+    def _nics(self, wan_up: bool = True) -> dict:
         """The first NIC is the image's LAN, the second its WAN."""
+        down = "" if wan_up else ",link_down=1"
         return {"net0": f"virtio,bridge={self.lan_bridge}",
-                "net1": f"virtio,bridge={self.inner['nat']['bridge']}"}
+                "net1": f"virtio,bridge={self.inner['nat']['bridge']}{down}"}
+
+    def _tags(self, owner: str) -> str:
+        expires = self.service.now() + dt.timedelta(hours=RUN_HOURS)
+        return ci.tags_value(["sandbox", "img-opnsense", expiry_tag(expires), f"owner-{owner}"])
 
     def fetch_image(self) -> str:
         """Have the sandbox host download, verify and unpack the image; return its volume."""
         storage = self.inner["storage"]
         if storage != "local":
             raise SandboxError("the firewall image needs the sandbox's storage `local`")
-        name = f"opnsense-{self.image['sha256'][:16]}.raw"
-        if self.driver.host(FETCH_IMAGE, [self.image["url"], self.image["sha256"], f"/var/lib/vz/import/{name}"]):
+        sha = self.image["sha256"]
+        name = f"opnsense-{sha[:16]}.raw"
+        arguments = [self.image["url"], sha, f"/var/lib/vz/import/{name}", f"{IMAGE_CACHE}/opnsense-{sha[:16]}.bz2"]
+        key = ROOT / self.image["public_key"]
+        if key.is_file():
+            arguments += [self.image["signature_url"], base64.b64encode(key.read_bytes()).decode()]
+        else:
+            self.log(f"warning: {self.image['public_key']} is not there, so the signature is not checked")
+        if self.driver.host(FETCH_IMAGE, arguments):
             raise SandboxError("the sandbox host could not fetch and verify the image")
         return f"{storage}:import/{name}"
 
-    def _destroy_vm(self, vmid: int) -> None:
-        status = self.service.api.get(f"/nodes/{self.node}/qemu/{vmid}/status/current") or {}
-        if status.get("status") == "running":
-            self.service.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/status/stop")
-        self.service.api.call("DELETE", self.node, f"/nodes/{self.node}/qemu/{vmid}",
-                              {"purge": True, "destroy-unreferenced-disks": True})
+    def _destroy_template(self, vmid: int) -> None:
+        self._api("DELETE", f"/{vmid}", {"purge": True, "destroy-unreferenced-disks": True})
 
-    def _create_build_vm(self, vmid: int, volume: str) -> None:
-        storage, api = self.inner["storage"], self.service.api
-        api.call("POST", self.node, f"/nodes/{self.node}/qemu", {
-            "vmid": vmid, "name": BUILD_NAME, "pool": self.service.target.template_pool, "ostype": "other",
-            "cores": self.image["cores"], "memory": self.image["memory_mib"], "balloon": 0,
+    def _left(self, name: str, before: set[int], owner: str | None = None) -> list[int]:
+        """Sandbox guests of that name; with `owner`, those this run made, also half-made ones."""
+        found = []
+        for vmid, vm in self._vms().items():
+            if vmid not in self.service.vmids or vmid in before or vm.get("name") != f"sbx-{name}":
+                continue
+            if owner and ci.tag_value(ci.parse_tags(vm.get("tags")), "owner") not in (None, owner):
+                continue  # another session's
+            found.append(vmid)
+        return found
+
+    def _clean_up(self, name: str, before: set[int], owner: str, half_template: int | None = None) -> None:
+        """Remove what a run made: each step is tried, whatever happened before."""
+        steps = [lambda vmid=vmid: self.service.destroy(vmid, force=True) for vmid in self._left(name, before, owner)]
+        if half_template is not None and half_template in self._vms():
+            steps.append(lambda: self._destroy_template(half_template))
+        steps.append(lambda: self.driver.down(CLIENT))
+        for step in steps:
+            try:
+                step()
+            except RuntimeError as exc:  # SandboxError and ApiError are both RuntimeErrors
+                self.log(f"warning: cleanup: {exc}")
+
+    def _refuse_leftover(self, name: str) -> None:
+        for vmid in self._left(name, set()):
+            raise SandboxError(f"sbx-{name} ({vmid}) exists: an earlier run left it, or one is running; "
+                               f"`sandbox destroy {vmid}` if it is yours")
+
+    def build(self, owner: str, replace: bool = False) -> int:
+        """Seed a guest, then copy it into a template slot; an old template stays until that worked."""
+        self.check_bridge()
+        old = self.templates()
+        if old and not replace:
+            raise SandboxError(f"there is a firewall template ({old[-1]}); pass --replace to build a new one")
+        self._refuse_leftover(BUILD_GUEST)
+        free = [vmid for vmid in self._slot() if vmid not in self._vms()]
+        if not free:
+            raise SandboxError("no free VMID for the firewall template")
+        template = free[0]
+        volume = self.fetch_image()
+        before = set(self._vms())
+        with interruptible():
+            done, copies = False, []  # copies: the template VMID once the copy into it was made
+            try:
+                client = self._client()
+                self._seed_and_copy(client.name, volume, template, owner, copies)
+                done = True
+            finally:
+                with uninterrupted():
+                    self._clean_up(BUILD_GUEST, before, owner, None if done or not copies else template)
+        # The new template is there: the old ones, and what an interrupted copy left, can go.
+        for vmid, vm in self._vms().items():
+            if vmid != template and vmid in self._slot() and (
+                    vm.get("name") == TEMPLATE_NAME or TEMPLATE_TAG in ci.parse_tags(vm.get("tags"))):
+                self._destroy_template(vmid)
+        self.log(f"built the firewall template ({template})")
+        return template
+
+    def _seed_and_copy(self, client: str, volume: str, template: int, owner: str, copies: list[int]) -> None:
+        image, storage = self.image, self.inner["storage"]
+        self.service._check_quota(self.service.guests(), image["memory_mib"], image["disk_gib"])
+        vmid = ci.allocate_vmid(self.service.vmids, set(self._vms()))
+        self._api("POST", "", {
+            "vmid": vmid, "name": f"sbx-{BUILD_GUEST}", "pool": self.inner["pool"], "ostype": "other",
+            "cores": image["cores"], "memory": image["memory_mib"], "balloon": 0,
             "cpu": "x86-64-v2-AES", "scsihw": "virtio-scsi-single",
             "scsi0": f"{storage}:0,import-from={volume}", "boot": "order=scsi0",
-            "serial0": "socket", **self._nics(),
+            # The WAN stays unplugged while the factory login works.
+            "serial0": "socket", **self._nics(wan_up=False),
         }, timeout=1800)
-        api.call("PUT", self.node, f"/nodes/{self.node}/qemu/{vmid}/resize",
-                 {"disk": "scsi0", "size": f"{self.image['disk_gib']}G"})
-
-    def build(self, replace: bool = False) -> int:
-        self.check_bridge()
-        vmid = self.template_vmid
-        existing = self._vm(vmid)
-        if existing:
-            tags = ci.parse_tags(existing.get("tags"))
-            if existing.get("name") != BUILD_NAME and TEMPLATE_TAG not in tags:
-                raise SandboxError(f"VMID {vmid} holds something else ({existing.get('name')}); leaving it alone")
-            if not replace:
-                raise SandboxError(f"VMID {vmid} exists ({existing.get('name')}); pass --replace to build it again")
-        volume = self.fetch_image()
-        if existing:
-            self._destroy_vm(vmid)
-        client = self._client()
-        try:
-            self._create_build_vm(vmid, volume)
-            api = self.service.api
-            api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/status/start")
-            factory = self.image["factory"]
-            arguments = f"seed {self.url} {factory['user']} {factory['password']} {REMOTE_CREDENTIALS}"
-            if self.driver.script(client.name, SEED_SCRIPT, arguments, 2400):
-                raise SandboxError("seeding the firewall failed (above)")
-            self._keep_credentials(self.driver.pull(client.name, REMOTE_CREDENTIALS))
-            api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/status/shutdown", {"timeout": 300},
-                     timeout=600)
-            api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {
-                "tags": ci.tags_value([TEMPLATE_TAG, ci.tag_safe(f"ver-{self.image['version']}")])})
-            api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/template")
-        except Exception:
-            if self._vm(vmid):  # also a VM whose creation only half succeeded
-                self._destroy_vm(vmid)
-            raise
-        finally:
-            self.driver.down(CLIENT)
-        self.log(f"built the firewall template ({vmid})")
-        return vmid
-
-    def _keep_credentials(self, pulled: Path) -> None:
-        """Keep the throwaway credentials, readable by this user only."""
+        # Tags only after the VM is in its pool; it is not started without them.
+        self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner)})
+        self._api("PUT", f"/{vmid}/resize", {"disk": "scsi0", "size": f"{image['disk_gib']}G"})
+        self._api("POST", f"/{vmid}/status/start")
+        factory = image["factory"]
+        arguments = f"seed {self.url} {factory['user']} {factory['password']} {REMOTE_CREDENTIALS}"
+        if self.driver.script(client, SEED_SCRIPT, arguments, 2400):
+            raise SandboxError("seeding the firewall failed (above)")
+        pulled = self.driver.pull(client, REMOTE_CREDENTIALS)
+        os.chmod(pulled, 0o600)
+        self._api("POST", f"/{vmid}/status/shutdown", {"timeout": 300}, timeout=600)
+        self._api("POST", f"/{vmid}/config", self._nics())
+        self._api("POST", f"/{vmid}/clone", {"newid": template, "name": TEMPLATE_NAME, "full": True,
+                                             "pool": self.service.target.template_pool, "storage": storage},
+                  timeout=1800)
+        copies.append(template)
+        built = f"built-{self.service.now():%Y%m%d%H%M}"
+        self._api("POST", f"/{template}/config", {
+            "tags": ci.tags_value([TEMPLATE_TAG, ci.tag_safe(f"ver-{image['version']}"), built])})
+        self._api("POST", f"/{template}/template")
         target = self.root / CREDENTIALS
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(pulled, 0o600)
         os.replace(pulled, target)
+
+    def _check_credentials(self) -> None:
+        path = self.root / CREDENTIALS
+        if not path.is_file():
+            raise SandboxError(f"{CREDENTIALS} is missing in this checkout: build the template again with --replace")
+        expires = json.loads(path.read_text()).get("expires")
+        if expires and expires <= self.service.now().timestamp():
+            raise SandboxError("the template's test certificates have expired: build it again with --replace")
 
     def test(self, owner: str) -> None:
         """A guest from the template starts, answers on its API, and is removed."""
         self.check_bridge()
-        source = self.template()
-        if source is None:
+        templates = self.templates()
+        if not templates:
             raise SandboxError("there is no firewall template: run `sandbox firewall build`")
-        if not (self.root / CREDENTIALS).is_file():
-            raise SandboxError(f"{CREDENTIALS} is missing in this checkout: build the template again with --replace")
-        client = self._client()
-        vmid = None
-        try:
-            self.service._check_quota(self.service.guests(), self.image["memory_mib"], self.image["disk_gib"])
-            expires = self.service.now() + dt.timedelta(hours=self.inner["ttl"]["default_hours"])
-            vmid = self.service._clone(source, f"sbx-{TEST_GUEST}", expires)
-            api = self.service.api
-            api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {
-                "tags": ci.tags_value(["sandbox", "img-opnsense", expiry_tag(expires), f"owner-{owner}"]),
-                **self._nics(),
-            })
-            api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/status/start")
-            if self.driver.push(client.name, str(CREDENTIALS), REMOTE_CREDENTIALS):
-                raise SandboxError("could not copy the credentials to the client guest")
-            if self.driver.script(client.name, SEED_SCRIPT,
-                                  f"check {self.url} {REMOTE_CREDENTIALS}", 1200):
-                raise SandboxError("the firewall's API did not answer (above)")
-            self.log(f"the guest from template {source} answers on its API")
-        finally:
-            if vmid is not None:
-                self.service.destroy(vmid, force=True)
-            self.driver.down(CLIENT)
+        self._check_credentials()
+        self._refuse_leftover(TEST_GUEST)
+        source, before = templates[-1], set(self._vms())
+        with interruptible():
+            try:
+                client = self._client()
+                self.service._check_quota(self.service.guests(), self.image["memory_mib"], self.image["disk_gib"])
+                vmid = self.service._clone(source, f"sbx-{TEST_GUEST}",
+                                           self.service.now() + dt.timedelta(hours=RUN_HOURS))
+                self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner), **self._nics()})
+                self._api("POST", f"/{vmid}/status/start")
+                if self.driver.push(client.name, str(CREDENTIALS), REMOTE_CREDENTIALS):
+                    raise SandboxError("could not copy the credentials to the client guest")
+                if self.driver.script(client.name, SEED_SCRIPT, f"check {self.url} {REMOTE_CREDENTIALS}", 1200):
+                    raise SandboxError("the firewall's API did not answer (above)")
+                self.log(f"the guest from template {source} answers on its API")
+            finally:
+                with uninterrupted():
+                    self._clean_up(TEST_GUEST, before, owner)

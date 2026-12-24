@@ -64,11 +64,32 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(webgui.findtext("ssl-certref"), tree.findtext("cert/refid"))
         self.assertEqual(tree.findtext("cert/caref"), tree.findtext("ca/refid"))
 
+    def test_the_factory_login_must_be_refused(self):
+        def gui(accepts):
+            class Fake:
+                def __init__(self, url):
+                    pass
+
+                def login(self, user, password):
+                    if password not in accepts:
+                        raise seed.SeedError("refused")
+            return Fake
+
+        seed.confirm_login("https://192.0.2.1", "root", "factory", "new", gui=gui({"new"}))
+        with self.assertRaisesRegex(seed.SeedError, "still works"):
+            seed.confirm_login("https://192.0.2.1", "root", "factory", "new", gui=gui({"new", "factory"}))
+        with self.assertRaisesRegex(seed.SeedError, "refused"):
+            seed.confirm_login("https://192.0.2.1", "root", "factory", "new", gui=gui(set()))
+
+    def test_expired_certificates_are_named(self):
+        with self.assertRaisesRegex(seed.SeedError, "expired"):
+            seed.wait_api("https://192.0.2.1", {"expires": 1})
+
     def test_waiting_for_the_api_gives_up(self):
         clock = iter(range(0, 1000, 100))
-        with self.assertRaisesRegex(seed.SeedError, "did not answer"):
+        with self.assertRaisesRegex(seed.SeedError, "did not answer within 300s; last: refused"):
             seed.wait_api("https://192.0.2.1", {"key": "k", "secret": "s", "ca": ""}, timeout=300,
-                          answers=lambda *_: False, sleep=lambda _: None, clock=lambda: next(clock))
+                          answers=lambda *_: "refused", sleep=lambda _: None, clock=lambda: next(clock))
 
     def test_the_api_request_carries_the_key(self):
         class Response(io.BytesIO):
@@ -76,7 +97,7 @@ class SeedTests(unittest.TestCase):
 
         opener = Opener()
         opener.open = lambda req, timeout=None: (opener.requests.append(req), Response(b"{}"))[1]
-        self.assertTrue(seed.api_answers("https://192.0.2.1", "k", "s", "", opener=opener))
+        self.assertIsNone(seed.api_answers("https://192.0.2.1", "k", "s", "", opener=opener))
         self.assertEqual(opener.requests[0].get_header("Authorization"), "Basic azpz")
 
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")

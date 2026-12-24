@@ -5,12 +5,15 @@
 #
 # The digest is the one in the project's checksum file for the release
 # (checksums_url, read 2026-12-23). The sandbox host downloads the image and
-# refuses another digest; nothing is downloaded to the controller. The project
-# also signs the uncompressed image; the signature is not checked (core#31).
+# compares its download with it at every use; nothing is downloaded to the
+# controller. The project also signs the unpacked image: with the release's public
+# key in public_key, the host checks that too. The key is not in the repository yet.
 version: "26.7"
 url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-nano-amd64.img.bz2
 checksums_url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-checksums-amd64.sha256
 sha256: 28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d
+signature_url: https://pkg.opnsense.org/releases/26.7/OPNsense-26.7-nano-amd64.img.sig
+public_key: metadata/virtual-machines/images/keys/opnsense-26.7.pub
 # About 468 MB compressed, 3 GB unpacked; it grows to the disk on first boot.
 disk_gib: 8
 memory_mib: 3072

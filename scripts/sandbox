@@ -371,7 +371,7 @@ def main(argv: list[str]) -> int:
             driver = FirewallDriver(config, service, owner, public_key, write_ssh_config)
             firewall = sandbox_firewall.Firewall(service, driver, config.root, sandbox_firewall.load_image())
             if args.way == "build":
-                firewall.build(replace=args.replace)
+                firewall.build(owner, replace=args.replace)
             else:
                 firewall.test(owner)
         elif args.command == "extend":

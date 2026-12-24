@@ -37,6 +37,7 @@ from urllib import error, parse, request
 API_PATH = "/api/core/firmware/status"
 SETTLE_SECONDS = 30
 TIMEOUT = 900
+CERT_DAYS = 30
 
 
 class SeedError(RuntimeError):
@@ -136,7 +137,7 @@ def certificates(address: str) -> dict[str, str]:
     """A throwaway CA and a server certificate for `address`, as PEM."""
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
-        _openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=sandbox test CA",
+        _openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", str(CERT_DAYS), "-subj", "/CN=sandbox test CA",
                   "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign",
                   "-keyout", str(d / "ca.key"), "-out", str(d / "ca.crt")])
         _openssl(["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=sandbox-firewall",
@@ -145,7 +146,7 @@ def certificates(address: str) -> dict[str, str]:
                                "extendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n"
                                "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
         _openssl(["x509", "-req", "-in", str(d / "server.csr"), "-CA", str(d / "ca.crt"), "-CAkey", str(d / "ca.key"),
-                  "-CAcreateserial", "-days", "30", "-extfile", str(d / "ext"), "-out", str(d / "server.crt")])
+                  "-CAcreateserial", "-days", str(CERT_DAYS), "-extfile", str(d / "ext"), "-out", str(d / "server.crt")])
         return {name: (d / name).read_text() for name in ("ca.crt", "ca.key", "server.crt", "server.key")}
 
 
@@ -192,8 +193,8 @@ def seeded_config(config: bytes, root_hash: str, key: str, secret_hash: str, pem
     return ET.tostring(tree, encoding="utf-8", xml_declaration=True)
 
 
-def api_answers(url: str, key: str, secret: str, ca_pem: str, opener=None) -> bool:
-    """One verified request with the API key; False while the firewall is not there yet."""
+def api_answers(url: str, key: str, secret: str, ca_pem: str, opener=None) -> str | None:
+    """One verified request with the API key: None when it answers, otherwise why not."""
     if opener is None:
         context = ssl.create_default_context(cadata=ca_pem)
         opener = request.build_opener(request.ProxyHandler({}), request.HTTPSHandler(context=context))
@@ -201,18 +202,36 @@ def api_answers(url: str, key: str, secret: str, ca_pem: str, opener=None) -> bo
     req = request.Request(url.rstrip("/") + API_PATH, headers={"Authorization": f"Basic {token}"})
     try:
         with opener.open(req, timeout=20) as response:
-            return response.status == 200 and isinstance(json.loads(response.read()), dict)
-    except (error.URLError, OSError, ValueError):
-        return False
+            if response.status == 200 and isinstance(json.loads(response.read()), dict):
+                return None
+            return f"unexpected answer (HTTP {response.status})"
+    except (error.URLError, OSError, ValueError) as exc:
+        return str(exc)
 
 
 def wait_api(url: str, credentials: dict, timeout: float = TIMEOUT, answers=api_answers,
              sleep=time.sleep, clock=time.monotonic) -> None:
+    expires = credentials.get("expires")
+    if expires and expires <= time.time():
+        raise SeedError("the test certificates have expired: build the template again with --replace")
     deadline = clock() + timeout
-    while not answers(url, credentials["key"], credentials["secret"], credentials["ca"]):
+    while True:
+        why = answers(url, credentials["key"], credentials["secret"], credentials["ca"])
+        if why is None:
+            return
         if clock() >= deadline:
-            raise SeedError(f"the API did not answer within {timeout:.0f}s")
+            raise SeedError(f"the API did not answer within {timeout:.0f}s; last: {why}")
         sleep(10)
+
+
+def confirm_login(url: str, user: str, factory: str, password: str, gui=Gui) -> None:
+    """The new root password logs in, and the factory login no longer does (one attempt)."""
+    gui(url).login("root", password)
+    try:
+        gui(url).login(user, factory)
+    except SeedError:
+        return
+    raise SeedError("the factory login still works after the restore")
 
 
 def wait_gui(gui: Gui, timeout: float = TIMEOUT, sleep=time.sleep, clock=time.monotonic) -> None:
@@ -239,6 +258,7 @@ def seed(url: str, user: str, password: str, out: Path) -> None:
         "key": base64.b64encode(secrets.token_bytes(60)).decode(),
         "secret": base64.b64encode(secrets.token_bytes(60)).decode(),
         "ca": pems["ca.crt"],
+        "expires": int(time.time()) + CERT_DAYS * 86400,
     }
     gui.restore_config(seeded_config(config, password_hash(credentials["root_password"]), credentials["key"],
                                      password_hash(credentials["secret"]), pems))
@@ -247,6 +267,7 @@ def seed(url: str, user: str, password: str, out: Path) -> None:
         json.dump(credentials, handle)
     time.sleep(SETTLE_SECONDS)
     wait_api(url, credentials)
+    confirm_login(url, user, password, credentials["root_password"])
 
 
 def main(argv: list[str]) -> int:
