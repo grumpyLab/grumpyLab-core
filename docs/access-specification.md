@@ -406,8 +406,10 @@ The controls in place: one policy, [`.gitleaks.toml`](../.gitleaks.toml), for th
 A private repository that allows no forks **MAY** scan on `push` only. Every commit of its pull requests is pushed to the repository itself, so the push has scanned it already, and each further run there is billed as a full minute. Nothing may be checked less:
 
 - The scan **MUST** run on a push to any branch, over the full history of every branch, and fail on a finding.
-- It **MUST** use the branch's own `.gitleaks.toml`, and in a second pass the one of `main` when the two differ. A scan on `pull_request` uses the merged file, so without the second pass an old branch would miss rules that `main` got since.
-- If `main`'s file can't be read, the scan **MUST** fail.
+- It **MUST** use the branch's own `.gitleaks.toml`. On every branch but `main`, a second pass in the same job **MUST** follow, run from a checkout of `main`: with `main`'s `.gitleaks.toml` and `.gitleaksignore`, and with `--ignore-gitleaks-allow`. So an old branch is scanned with the rules that `main` got since, and a branch can't pass by accepting its own finding, in the ignore list or in a comment.
+- If `main` can't be checked out, the scan **MUST** fail.
+- A finding that is to be accepted **MUST** go into `main`'s `.gitleaksignore` first, in a pull request of its own. That one's second pass still fails on the finding, because `main` doesn't accept it yet; the operator merges it after making sure that it is the only one. A `gitleaks:allow` comment **MUST NOT** be used in such a repository.
+- **The workflow comes from the branch too.** On `pull_request`, GitHub runs the merged workflow file; on a push it runs the branch's own. So a pull request **MUST NOT** be merged while its branch's `secret-scan.yml` differs from `main`'s, unless changing that file is what it is for: it is rebased first. When a new version of the workflow is merged, every open branch **MUST** be rebased once.
 - A repository that becomes public or allows forks **MUST** scan on both events again before that change.
 
 ### Secrets Manager integration
