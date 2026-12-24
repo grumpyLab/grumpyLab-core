@@ -263,7 +263,7 @@ class CatchUpTests(unittest.TestCase):
     def test_all_well(self):
         code, said = self.play()
         self.assertEqual(code, 0, said)
-        for text in ("RELOADED", "NOT COMPARED", "changed: ["):
+        for text in ("RELOADED", "NOT COMPARED", "SERIAL TOO HIGH", "changed: ["):
             self.assertNotIn(text, said)
 
     def test_files_that_named_has_not_read_are_loaded(self):
@@ -280,8 +280,14 @@ class CatchUpTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("lab.example.net from 192.0.2.31 (serial 6 there, 5 here)", said)
         self.assertIn("the primary probably refuses the transfer", said)
-        self.say(mine=self.soa(7))  # a primary that is behind is no reason to stop
-        self.assertEqual(self.play()[0], 0)
+        self.assertIn("If that doesn't help, reload named on the primary (rndc reload).", said)
+
+    def test_a_primary_that_is_behind_is_said_and_no_reason_to_stop(self):
+        self.say(theirs=self.soa(6), mine=self.soa(7))
+        code, said = self.play()
+        self.assertEqual(code, 0, said)
+        self.assertIn("SERIAL TOO HIGH: two has lab.example.net with the serial 7, and its primary 192.0.2.31 has 6.", said)
+        self.assertIn("rndc retransfer lab.example.net", said)
 
     def test_equal_serials_are_no_proof(self):
         for refused in ("", "; Transfer failed.\n", ";; Couldn't verify signature: expected a TSIG or SIG(0)\n"):
@@ -290,6 +296,7 @@ class CatchUpTests(unittest.TestCase):
                 code, said = self.play()
                 self.assertNotEqual(code, 0)
                 self.assertIn("The primary 192.0.2.31 refuses a transfer of lab.example.net", said)
+                self.assertIn("If that doesn't help, reload named on the primary (rndc reload).", said)
         self.assertEqual(self.play(bind9_server_transfer_key={})[0], 0)  # without a key nothing is asked
 
     def test_a_primary_that_gives_no_answer_is_said(self):

@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, signing the zone transfers, and rolling back
 
@@ -91,6 +91,8 @@ Once this is on, a secondary gets the zones only with a key; its address alone n
 
 **If the run stops halfway,** lookups go on: a secondary keeps answering with the copy it has, for up to 14 days. But it gets no changes, so change no records until it is settled. Correct the cause and run it again over all: the converge also reloads a named that hasn't read its new files yet. If it stops with "refuses a transfer" or "doesn't get the newest zone", the message names the primary to look at.
 
+**If converging the primary doesn't help,** however often, reload named there (Tier 3): `sudo rndc reload`. That happens when its clock was set back after named's last look at its files: a file that changed since then seems older than that look, so the converge doesn't reload. Without a transfer key nothing reports it: the converge passes, and the server goes on with its old settings.
+
 **If the primary is down,** the secondaries can still be converged. The run then says `KEY KEPT` or `NOT COMPARED`: nobody has checked the transfers, so converge all once more when the primary is back.
 
 **One VM at a time** works too, the primary first. Then a secondary gets no changes until its own converge, so keep the time between them short. A secondary before the primary stops with "Converge the primary first", before it changes named's configuration.
@@ -99,7 +101,52 @@ Once this is on, a secondary gets the zones only with a key; its address alone n
 
 **Take it back:** remove `transfer_key` from `dns-server.yaml` and converge all DNS VMs in one run, then validate. Transfers are limited by address again. The key files stay behind, unused.
 
-## 8. Roll back
+## 8. Stop signing the zones
+
+This takes a good day for zones that were signed longer than a few hours, and two if there is a DS record. Most of it is waiting. All of it is Tier 3. `<zone>` is each zone of `dns-server.yaml`, reverse zones included; the `rndc` commands run on the primary unless a step says otherwise.
+
+1. **Remove the trust first:** every DS record in a parent zone, and every trust anchor in a resolver. Then wait until the old DS record is out of all caches, which is its TTL (often a day). Skip this step if there never was any.
+2. **Take the signatures away.** Set `dnssec_policy: insecure` in the production profile of `dns-server.yaml`, converge, and look at a zone:
+
+   ```bash
+   make dns-server-converge
+   sudo rndc dnssec -status <zone>
+   ```
+
+3. **Tell named that there is no DS record, for each zone,** also if there never was one. Until then a zone stays signed, without an end and without a message. `<id>` is the number after `key:` of the key whose `published` says `yes`:
+
+   ```bash
+   sudo rndc dnssec -checkds -key <id> withdrawn <zone>
+   ```
+
+   A zone in which no key is published any more is unsigned already. That is so when it had been signed only for a short time.
+4. **Wait 25 hours.** named takes the keys and signatures out by itself: a day for old DS records, and an hour for safety. Then every zone must be unsigned, on the primary and on each secondary. Both commands must print nothing:
+
+   ```bash
+   dig @<server> +short <zone> DNSKEY
+   dig @<server> +dnssec +short <zone> SOA | grep "SOA "
+   ```
+
+5. **Move the keys out** of named's folder. The converge refuses the next step while they are there:
+
+   ```bash
+   sudo install -d -m 0700 /root/old-dnssec-keys
+   sudo sh -c 'mv /var/lib/bind/keys/K* /root/old-dnssec-keys/'
+   ```
+
+6. **Switch it off:** set `dnssec_policy: none`, and converge.
+7. **Fetch every zone again on each secondary.** With `none` the primary goes back to the lower serial of its own unsigned file, so a secondary would keep its copy and take no more changes. The converge names such a zone with `SERIAL TOO HIGH`:
+
+   ```bash
+   sudo rndc retransfer <zone>
+   ```
+
+   An outside secondary needs the same, in its own way.
+8. **Check:** `make ansible-validate-dns` passes. It compares the serials of all DNS VMs. Compare an outside secondary's yourself: `dig @<server> +short <zone> SOA`.
+
+**Changed your mind?** Until step 6, set `default` again and converge. A zone that has lost its signatures gets a new key, so a DS record or trust anchor from before no longer fits.
+
+## 9. Roll back
 
 - **Records:** [undo the change](./change-a-dns-zone.md#undo-a-change).
 - **octoDNS target:** revert the cut-over commit so the private zone targets `private_yaml` again. The server keeps the records it last received.

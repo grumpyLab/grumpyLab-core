@@ -418,7 +418,24 @@
           {% endfor %}
           the primary probably refuses the transfer. Either it has not loaded the transfer key that this server
           has, or it doesn't know this server's address, or a firewall closes TCP 53 to it. Its named log says which.
-          Converge the primary, or all DNS VMs in one run.
+          Converge the primary, or all DNS VMs in one run. If that doesn't help, reload named on the primary (rndc reload).
+
+# A primary's serial goes back when its zone is no longer signed: named then serves its own
+# unsigned file, which counted on its own.
+- name: Say which zones are ahead of their primary
+  when:
+    - item.item is defined and item.item.stdout is defined and item.stdout is defined
+    - item.stdout.split() | length == 7
+    - item.stdout.split()[2] | int > item.item.stdout.split()[2] | int
+  ansible.builtin.debug:
+    msg: >-
+      SERIAL TOO HIGH: {{ inventory_hostname }} has {{ item.item.item.0 }} with the serial {{ item.stdout.split()[2] }},
+      and its primary {{ item.item.item.1 }} has {{ item.item.stdout.split()[2] }}. It takes no change from there until the
+      primary's serial is higher. If the primary has the right zone, run on {{ inventory_hostname }}:
+      rndc retransfer {{ item.item.item.0 }}
+  loop: "{{ bind9_server_caught_up.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.item.0 | default('') }} @{{ item.item.item.1 | default('') }}"
 
 # Equal serials don't show it: until a record changes, a server that can't transfer looks the same.
 - name: Prove that each primary accepts this server's key
@@ -446,7 +463,7 @@
         fail_msg: >-
           The primary {{ item.item.item.1 }} refuses a transfer of {{ item.item.item.0 }} that is signed with
           {{ inventory_hostname }}'s transfer key: it has another key, or has not loaded the one it has.
-          Converge the primary, or all DNS VMs in one run.
+          Converge the primary, or all DNS VMs in one run. If that doesn't help, reload named on the primary (rndc reload).
         quiet: true
       loop: "{{ bind9_server_signed.results | default([]) }}"
       loop_control:
