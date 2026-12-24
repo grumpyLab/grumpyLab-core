@@ -321,7 +321,7 @@ class TemplateService:
         base = max(bases, key=lambda t: t.order) if bases else None
         if not base:
             return PlanItem(image["id"], "blocked", f"base image {image['base']} has no tested or current template")
-        playbook = ROOT / image["build_playbook"]
+        playbook = self.config.build_playbook(image)
         inputs = [playbook] + sorted(p for p in (ROOT / "orchestration/ansible/roles/pve_host").rglob("*") if p.is_file())
         digest = ci.derived_digest(base.sha or "", inputs)
         version = f"{base.built}-{(base.sha or '')[:6]}"
@@ -367,7 +367,7 @@ class TemplateService:
                 self.log(f"host key read: {host_key.split()[0]}; provisioning with Ansible")
                 playbooks = []
                 if image.get("build_playbook"):
-                    playbooks.append(ROOT / image["build_playbook"])
+                    playbooks.append(self.config.build_playbook(image))
                 playbooks.append(PROVISION_PLAYBOOK)
                 user = image["guest"]["default_user"]
                 self.provisioner.provision(address, user, host_key, private_key, self._provision_vars(image, user),

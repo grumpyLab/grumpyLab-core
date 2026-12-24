@@ -118,40 +118,61 @@ def inside(base: Path, value: object, suffixes: tuple[str, ...] = ()) -> Path:
     """The file in the folder `base` that a setting names.
 
     A setting names a file by its path from `base`. A path from the root, one with `..`, one
-    into the key folder, one with another ending than `suffixes` and one whose links lead out
-    of `base` are refused, so a check reads only what it is there to check. The ValueError
-    says which rule was broken, and holds nothing from the file.
+    into the key folder and one with another ending than `suffixes` are refused, so a check
+    reads only what it is there to check. The rules hold for the path as written and for the
+    file it leads to, links followed. The ValueError says which rule was broken, and holds
+    nothing from the file.
     """
     path = PurePosixPath(value) if isinstance(value, str) and value.strip() else None
     if path is None or path.is_absolute() or ".." in path.parts:
         raise ValueError(f"{value!r} is not the path of a file inside the configuration")
-    if PurePosixPath(str(path).casefold()).is_relative_to(PurePosixPath(RUNTIME)):
-        raise ValueError(f"{value!r} is in the key folder")
-    if suffixes and path.suffix not in suffixes:
-        raise ValueError(f"{value!r} must end in {' or '.join(suffixes)}")
     found = Path(base) / path
-    if not found.resolve().is_relative_to(Path(base).resolve()):
+    target = link_target(base, found)
+    if target is None:
         raise ValueError(f"{value!r} leads out of the configuration through a link")
+    for step in (path, target):
+        if PurePosixPath(str(step).casefold()).is_relative_to(PurePosixPath(RUNTIME)):
+            raise ValueError(f"{value!r} is in the key folder")
+        if suffixes and step.suffix not in suffixes:
+            raise ValueError(f"{value!r} must end in {' or '.join(suffixes)}")
     return found
+
+
+def link_target(base: Path, path: Path) -> PurePosixPath | None:
+    """Where `path` leads, links followed, from the folder `base`; None when that is outside it."""
+    resolved, top = Path(path).resolve(), Path(base).resolve()
+    return PurePosixPath(resolved.relative_to(top)) if resolved.is_relative_to(top) else None
+
+
+def of_the_configuration(path: str | os.PathLike) -> bool:
+    """Whether a path from the top of the tree is one of the configuration's (CONFIG_PATHS)."""
+    try:
+        return side(path) == "config"
+    except ValueError:  # a folder that holds files of both sides
+        return False
 
 
 def named_file(root: Path | Tree, value: object, suffixes: tuple[str, ...] = ()) -> Path:
     """`inside` for a file that must be one of the configuration's own (CONFIG_PATHS)."""
-    found = inside(root.config if isinstance(root, Tree) else root, value, suffixes)
-    if side(str(value)) != "config":
+    base = root.config if isinstance(root, Tree) else root
+    found = inside(base, value, suffixes)
+    if not all(of_the_configuration(step) for step in (str(value), link_target(base, found))):
         raise ValueError(f"{value!r} is not one of the configuration's files")
     return found
 
 
 def outside_links(config: Path) -> list[str]:
-    """Links in the configuration's folders that lead out of it: a check must not follow them.
+    """Links in the configuration's folders that a check must not follow.
 
-    Terraform's own `.terraform` folders are left out; no check reads them.
+    A link may lead to another of the configuration's files (CONFIG_PATHS) with the same
+    ending, and nowhere else. Terraform's own `.terraform` folders are left out; no check
+    reads them.
     """
-    base = Path(config).resolve()
-
     def leads_out(path: Path) -> bool:
-        return path.is_symlink() and not path.resolve().is_relative_to(base)
+        if not path.is_symlink():
+            return False
+        target = link_target(config, path)
+        return target is None or not of_the_configuration(target) or target.suffix != path.suffix
 
     found: set[Path] = set()
     for prefix in CONFIG_PATHS:

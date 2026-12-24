@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import checkout_paths  # noqa: E402
 import example_names  # noqa: E402
 import expected_values  # noqa: E402
+import proxmox_config  # noqa: E402
 
 DNS = "metadata/config/private/dns-server.yaml"
 SANDBOX = "metadata/config/private/agent-sandbox.yaml"
@@ -74,6 +75,27 @@ class PathTests(Copy):
             with self.subTest(refused=value), self.assertRaisesRegex(ValueError, text):
                 named(self.config, value, (".yaml",))
 
+    def test_the_rules_hold_for_where_a_link_leads(self):
+        key = self.config / checkout_paths.RUNTIME / "x.yaml"
+        for target in (key, self.config / ".env", self.config / "iac/terraform/environments/private/terraform.tfvars",
+                       self.config / "docs/x.yaml"):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"{MARK}: {{type: {MARK}}}\n")
+        for name, target, text in (("key.yaml", key, "key folder"), ("env.yaml", self.config / ".env", "must end in .yaml"),
+                                   ("vars.yaml", self.config / "iac/terraform/environments/private/terraform.tfvars", "must end in .yaml"),
+                                   ("docs.yaml", self.config / "docs/x.yaml", "not one of the configuration's files"),
+                                   ("folder/x.yaml", key.parent, "key folder")):
+            link = self.config / "hosts" / name.partition("/")[0]
+            link.symlink_to(target)
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, text):
+                    checkout_paths.named_file(self.config, f"hosts/{name}", (".yaml",))
+                self.assertEqual(checkout_paths.outside_links(self.config), [f"hosts/{link.name}"])
+                self.edit(DNS, lambda data, name=name: data["zones"][0].update(source=f"hosts/{name}"))
+                for script in ("validate-config.py", "config_check.py"):
+                    self.refused(f"hosts/{link.name} is a link", script=script)
+            link.unlink()
+
     def test_links_that_lead_out_are_found(self):
         self.assertEqual(checkout_paths.outside_links(self.config), [])
         (self.config / "hosts/inner.yaml").symlink_to(self.config / DNS)
@@ -105,7 +127,7 @@ class ValidatorTests(Copy):
         zone = "services/dns/zones/lab.example.net.yaml"
         self.edit(DNS, source(zone))
         (self.config / zone).write_text(f"a: 1\nb: '{MARK}\n")
-        self.refused(f"zone lab.example.net: source '{zone}' is not valid YAML (line")
+        self.refused(f"{zone} is not valid YAML (line")
 
     def test_the_other_files_that_settings_name(self):
         for name, change, where in (
@@ -122,11 +144,15 @@ class ValidatorTests(Copy):
 
     def test_a_setting_that_is_not_valid_yaml(self):
         for name in (DNS, SANDBOX, NODES, AGENTS, "metadata/config/private/ldap/directory.yaml",
-                     "metadata/config/shared/services.yaml", OPERATORS):
+                     "metadata/config/shared/services.yaml", OPERATORS, "metadata/config/private/agent-access.yaml",
+                     "metadata/inventory/private/hosts.yml"):
             with self.subTest(name=name):
                 before = (self.config / name).read_text()
                 (self.config / name).write_text(f"a: 1\nb: '{MARK}\n")
-                self.refused("not valid YAML (line")
+                for script in ("validate-config.py", "config_check.py"):
+                    self.refused(f"{name} is not valid YAML (line", script=script)
+                if name == OPERATORS:  # config-check's second step, also when it runs alone
+                    self.refused("not valid YAML (line", script="operators_config.py")
                 (self.config / name).write_text(before)
 
     def test_a_link_stops_both_checks_before_they_read_it(self):
@@ -134,7 +160,17 @@ class ValidatorTests(Copy):
         (self.config / DNS).symlink_to(self.outside)
         for script in ("validate-config.py", "config_check.py"):
             with self.subTest(script=script):
-                self.refused(f"{DNS} is a link that leads out of the configuration", script=script)
+                self.refused(f"{DNS} is a link that doesn't lead to one of the configuration's files", script=script)
+
+    def test_the_playbook_of_a_derived_image(self):
+        config = proxmox_config.Config(ROOT, self.config)
+        [image] = [image for image in config.images().values() if image.get("base")][:1]
+        self.assertTrue(config.build_playbook(image).is_file())
+        for value in (str(self.outside), "../outside.yaml", "scripts/pve-template"):
+            with self.subTest(value=value):
+                image["build_playbook"] = value
+                self.assertRaisesRegex(proxmox_config.ConfigError, "build_playbook", config.build_playbook, image)
+                self.assertTrue(any("build_playbook" in error for error in config.validate()[0]))
 
 
 class ListTests(Copy):

@@ -7,9 +7,10 @@ import sys
 
 import yaml
 from secrets_manager_catalog import catalog_keys
-from checkout_paths import Tree, named_file, outside_links, tree, yaml_problem
+from checkout_paths import Tree, named_file, tree, yaml_problem
 from proxmox_config import Config, ConfigError
 import agent_access_config
+import config_check
 import dns_server_config
 import identity_server_config
 import operators_config
@@ -108,10 +109,10 @@ def validate_operational_fields(services: dict) -> list[str]:
 
 def main() -> int:
     root = tree()  # the configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout
-    if links := outside_links(root.config):  # before anything is read through one
+    if unreadable := config_check.unreadable(root.config):  # before anything else is read
         print("Configuration validation failed:", file=sys.stderr)
-        for link in links:
-            print(f" - {link} is a link that leads out of the configuration", file=sys.stderr)
+        for error in unreadable:
+            print(f" - {error}", file=sys.stderr)
         return 1
     defaults = load_yaml(root / "metadata/config/shared/defaults/services.yaml").get("defaults", {})
     services = load_yaml(root / "metadata/config/shared/services.yaml").get("services", {})

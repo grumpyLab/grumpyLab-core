@@ -4,11 +4,12 @@
   make config-check                     the tree in GRUMPYLAB_CONFIG_DIR, or this checkout's
   scripts/config_check.py [FOLDER]      another tree
 
-Refuses a link that leads out of the configuration, before anything is read through
-it, a required path that is missing, and a file that matches no line of the
-list (unknown). Only the configuration's side is looked at (scripts/checkout_paths.py
+Refuses a link that doesn't lead to another of the configuration's files, before
+anything is read through it, a YAML file that isn't valid, a required path that is
+missing, and a file that matches no line of the list (unknown). Only the configuration's side is looked at (scripts/checkout_paths.py
 CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
-every file when the tree is not a Git checkout. Standard library only.
+every file when the tree is not a Git checkout. The YAML is read here first, so that
+no later step prints a line of a file it can't read.
 """
 
 from __future__ import annotations
@@ -18,7 +19,9 @@ import re
 import subprocess
 import sys
 
-from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links
+import yaml
+
+from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
 
@@ -58,9 +61,25 @@ def tree_files(folder: Path) -> list[str]:
                   if not any(name == e or name.startswith(e + "/") for e in CORE_EXCEPTIONS))
 
 
-def check(folder: Path, layout: list | None = None) -> list[str]:
+def unreadable(folder: Path) -> list[str]:
+    """What no check may read: links that lead elsewhere, or else YAML files that aren't valid."""
     if links := outside_links(folder):
-        return [f"{link} is a link that leads out of the configuration" for link in links]
+        return [f"{link} is a link that doesn't lead to one of the configuration's files" for link in links]
+    errors = []
+    for name in tree_files(folder):
+        if name.endswith((".yaml", ".yml")) and (folder / name).is_file():
+            try:
+                list(yaml.safe_load_all((folder / name).read_text()))
+            except yaml.YAMLError as error:
+                errors.append(f"{name} is {yaml_problem(error)}")
+            except ValueError:  # a date that doesn't exist, or text that isn't UTF-8
+                errors.append(f"{name} is not valid YAML")
+    return errors
+
+
+def check(folder: Path, layout: list | None = None) -> list[str]:
+    if errors := unreadable(folder):
+        return errors
     layout = read_layout() if layout is None else layout
     files = tree_files(folder)
     errors = [f"missing required path: {name}" for name, required, regex in layout

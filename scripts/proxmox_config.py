@@ -26,7 +26,7 @@ from urllib import parse
 
 import yaml
 
-from checkout_paths import (agent_keys_dir, named_file, require_live, secrets_dir, tree,  # noqa: F401 (secrets_dir: tests)
+from checkout_paths import (agent_keys_dir, inside, named_file, require_live, secrets_dir, tree,  # noqa: F401 (secrets_dir: tests)
                             yaml_problem)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -230,6 +230,13 @@ class Config:
             return named_file(self.tree, value)
         except ValueError as exc:
             raise ConfigError(f"{where}: {exc}") from None
+
+    def build_playbook(self, image: dict) -> Path:
+        """The core's playbook that a derived image names; a path outside the core is refused."""
+        try:
+            return inside(self.root, image["build_playbook"], (".yml", ".yaml"))
+        except ValueError as exc:
+            raise ConfigError(f"cloud-images.yaml image {image.get('id')}: build_playbook {exc}") from None
 
     def hypervisor_names(self) -> list[str]:
         return [entry["name"] for entry in self.hypervisors.get("hypervisors") or []]
@@ -462,8 +469,12 @@ class Config:
                     errors.append(f"{where}: a derived image has a base, not a source")
                 if not image.get("build_playbook"):
                     errors.append(f"{where}: a derived image needs build_playbook")
-                elif not (self.tree / image["build_playbook"]).exists():
-                    errors.append(f"{where}: build_playbook {image['build_playbook']} does not exist")
+                else:
+                    try:
+                        if not self.build_playbook(image).is_file():
+                            errors.append(f"{where}: build_playbook {image['build_playbook']} does not exist")
+                    except ConfigError as exc:
+                        errors.append(str(exc))
                 continue
             source = image.get("source") or {}
             for key in ("index_url", "match", "version_fields", "image_path", "checksums_path", "checksum_algorithm", "image_format"):
