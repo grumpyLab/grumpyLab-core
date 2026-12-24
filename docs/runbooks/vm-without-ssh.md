@@ -18,7 +18,9 @@ Works while the VM runs and its agent answers, also without SSH and without the 
 qm guest exec <VMID> -- /bin/bash -c 'systemctl status ssh --no-pager; ip -br addr'
 ```
 
-The answer holds the exit code and the output. Each call is one command as `root`; there is no shell that stays open.
+The answer holds the exit code and the output. Each call is one command as `root`; there is no shell that stays open. Reading a file with the agent's own `file-read` is blocked on a converged VM: use `cat` in such a command.
+
+**Not on Rocky:** its agent runs no commands. Go on with the disk.
 
 ## 2. The disk on another VM
 

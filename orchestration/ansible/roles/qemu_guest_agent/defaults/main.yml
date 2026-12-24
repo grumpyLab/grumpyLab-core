@@ -1,0 +1,4 @@
+---
+# Whether the hypervisor's guest agent may still read files in this VM. A new VM needs it until its
+# SSH host key is pinned; Ansible refuses a VM whose key isn't, so the converge can end it.
+qemu_guest_agent_block_file_reads: true

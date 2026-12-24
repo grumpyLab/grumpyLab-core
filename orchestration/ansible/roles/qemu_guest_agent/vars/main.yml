@@ -1,0 +1,6 @@
+---
+# Without guest-file-open nothing gets a handle; guest-file-read is there to be plain about it.
+qemu_guest_agent_file_rpcs: [guest-file-open, guest-file-read]
+# What the RedHat family blocks in any case, as in the template's vendor data. The Debian family
+# keeps guest-exec, the way into a VM without SSH (docs/runbooks/vm-without-ssh.md).
+qemu_guest_agent_redhat_rpcs: [guest-exec, guest-exec-status, guest-file-write, guest-set-user-password]

@@ -166,6 +166,20 @@ class CliTests(unittest.TestCase):
     def test_json_refuses_write(self):
         self.assertEqual(self.run_cli("infra01.example", "--json", "--write"), 2)
 
+    def test_blocked_file_reads_are_said_plainly(self):
+        real = self.apis["node1"].get
+
+        def get(path, *args):
+            if path.endswith("/agent/file-read"):
+                raise RuntimeError("500 Agent error: Command guest-file-open has been disabled: the command is not allowed")
+            return real(path, *args)
+
+        self.apis["node1"].get = get
+        self.known.write_text(f"infra01.example,infra01 {OTHER}\n")
+        self.assertEqual(self.run_cli("infra01.example", "--write", "--replace"), 1)
+        self.assertIn("node1/1053: file reads through the guest agent are blocked", self.err[-1])
+        self.assertEqual((self.out, self.known.read_text()), ([], f"infra01.example,infra01 {OTHER}\n"))
+
     def test_missing_key_type_fails(self):
         self.assertEqual(self.run_cli("infra01.example", "--type", "rsa"), 1)
 
