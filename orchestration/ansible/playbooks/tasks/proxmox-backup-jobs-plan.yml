@@ -15,12 +15,21 @@
   changed_when: false
   check_mode: false
 
+- name: Read the node's storages
+  ansible.builtin.command:
+    argv: [pvesh, get, "/nodes/{{ inventory_hostname }}/storage", --output-format, json]
+  register: _backup_jobs_storages
+  changed_when: false
+  check_mode: false
+
 - name: Compare them with the configuration
   ansible.builtin.command:
     argv: >-
       {{ [ansible_playbook_python, lookup('grumpylab_path', 'scripts/pve-backup-jobs'), inventory_hostname]
          + (['--file', lookup('grumpylab_path', proxmox_backup_jobs_file)] if proxmox_backup_jobs_file is defined else []) }}
-    stdin: "{{ {'jobs': _backup_jobs_live.stdout | from_json, 'vms': _backup_jobs_vms.stdout | from_json} | to_json }}"
+    stdin: >-
+      {{ {'jobs': _backup_jobs_live.stdout | from_json, 'vms': _backup_jobs_vms.stdout | from_json,
+          'storages': _backup_jobs_storages.stdout | from_json} | to_json }}
   register: _backup_jobs_plan
   delegate_to: localhost
   become: false

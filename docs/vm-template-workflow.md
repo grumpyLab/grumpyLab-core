@@ -121,19 +121,22 @@ make dns-apply
 Every permanent VM needs this when it is built, moved or removed ([rule](technical-specification.md#backup-jobs)). The example is for `node02`.
 
 1. Change the VM's job in the configuration's `metadata/config/private/proxmox/backup-jobs.yaml`, in a pull request, and merge it.
-2. Preview it. This reads the node and shows what would change:
+2. Open an [elevated-access grant](access-specification.md#elevated-access) for `agent-rw` on the node. The preview needs it too, because only root there can read the jobs.
+3. Preview it. This changes nothing. It shows what would change, the jobs that only the node has, and every permanent VM that is in no job:
 
    ```bash
    make proxmox-backup-jobs PROXMOX_LIMIT=node02 ANSIBLE_CHECK=1
    ```
 
-3. Set it (Tier 3, with an [elevated-access grant](access-specification.md#elevated-access) for `agent-rw` on the node):
+4. Set it (Tier 3):
 
    ```bash
    make proxmox-backup-jobs PROXMOX_LIMIT=node02
    ```
 
-4. Check it: `scripts/toolbox python3 scripts/pve-backup-check node02`. A new VM has no backup until the job's next run, so it is reported until then.
+   If it stops halfway, no VM has lost its job: VMs are added first and taken out last. Settle the error and run it again.
+
+5. Check it: `scripts/toolbox python3 scripts/pve-backup-check node02`. A new VM has no backup until the job's next run, so it is reported until then.
 
 - **Moved VM:** list it in a job of the new node and take it off the old node's, then set both nodes. A stopped copy left on the old node goes under `not_permanent`, with its reason. Otherwise the old job backs up the stopped copy, and retention deletes good backups in its favour.
 - **Removed or replaced VM:** removing a VM can drop it from its job, depending on how it is removed. After a replacement, check that it is still listed. Take a removed VM out of `backup-jobs.yaml` too: the target refuses a job that names a VM which the node doesn't have.
