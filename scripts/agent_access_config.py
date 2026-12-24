@@ -129,12 +129,45 @@ def jump_host_sources(access: dict, account: str) -> list[str]:
     return networks
 
 
-USAGE = "usage: agent_access_config.py jump-host | jump-address | node-addresses | jump-sources ACCOUNT"
+def key_sources(access: dict) -> list[str]:
+    """Where every other host accepts the agents' keys from: the jump hosts (agent_access_key_sources)."""
+    import ipaddress
+
+    sources = access.get("agent_access_key_sources")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("agent_access_key_sources must be a list of addresses, such as [192.0.2.20]")
+    for source in sources:
+        try:
+            ipaddress.ip_network(source)
+        except ValueError:
+            raise ValueError(f"agent_access_key_sources: {source!r} is not an address or a network") from None
+    return sources
+
+
+def errors(access: dict) -> list[str]:
+    """What in the settings would break the agents' logins. One wrong address makes sshd refuse the key from everywhere."""
+    checks = [lambda: jump_addresses(access, jump_hosts(access)), lambda: key_sources(access)]
+    # Only a jump host that Ansible converges needs these, but a wrong one must not wait for that.
+    if "agent_access_jump_host_sources" in access:
+        accounts = access.get("agent_access_public_keys")
+        checks += [lambda account=account: jump_host_sources(access, account)
+                   for account in (accounts if isinstance(accounts, dict) else {})]
+    found = []
+    for check in checks:
+        try:
+            check()
+        except ValueError as exc:
+            found.append(str(exc))
+    return found
+
+
+USAGE = "usage: agent_access_config.py check | jump-host | jump-address | node-addresses | jump-sources ACCOUNT"
 
 
 def main(argv: list[str]) -> int:
     """The Makefile's defaults for seeding the agent access, read from the configuration tree.
 
+      check            the settings that a login depends on (make config-check)
       jump-host        the first agent jump host
       jump-address     that jump host's address (agent_access_jump_addresses)
       node-addresses   every standalone Proxmox node's ansible_endpoint, space separated
@@ -144,7 +177,7 @@ def main(argv: list[str]) -> int:
 
     from checkout_paths import path
 
-    if not ((len(argv) == 1 and argv[0] in ("jump-host", "jump-address", "node-addresses"))
+    if not ((len(argv) == 1 and argv[0] in ("check", "jump-host", "jump-address", "node-addresses"))
             or (len(argv) == 2 and argv[0] == "jump-sources")):
         print(USAGE, file=sys.stderr)
         return 2
@@ -163,6 +196,13 @@ def main(argv: list[str]) -> int:
             print(" ".join(addresses))
             return 0
         access = read_mappings(path("metadata/config/private/agent-access.yaml").read_text())
+        if argv[0] == "check":
+            found = errors(access)
+            for error in found:
+                print(f"agent-access.yaml: {error}", file=sys.stderr)
+            if not found:
+                print("agent-access.yaml: the addresses that agents log in from are networks")
+            return 1 if found else 0
         if argv[0] == "jump-sources":
             print(",".join(jump_host_sources(access, argv[1])))
             return 0

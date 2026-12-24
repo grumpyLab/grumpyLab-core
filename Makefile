@@ -1115,6 +1115,7 @@ config-check:
 	python3 scripts/config_check.py
 	python3 scripts/operators_config.py
 	python3 scripts/bootstrap_levels.py
+	python3 scripts/agent_access_config.py check
 	python3 scripts/publication_check.py check --allow-example --config-dir "$(GRUMPYLAB_CONFIG_DIR)"
 	python3 tests/configuration.py real-checks
 	@python3 scripts/agent-key-expiry

@@ -5,18 +5,24 @@
     fail_msg: Pass agent_accounts_config, the absolute path of the configuration's metadata/config.
     quiet: true
 
-- name: Require each account's sources on a jump host
+# For every account before the first key is written: with one wrong entry sshd refuses the
+# key from everywhere, and the agents are locked out.
+- name: Require a list of networks that each account's key is accepted from
   ansible.builtin.assert:
-    that: >-
-      agent_accounts_private.agent_access_jump_host_sources[item.user] | default([], true) | length > 0
+    that: _faults | length == 0
     fail_msg: >-
-      {{ inventory_hostname }} is a jump host: list the networks that {{ item.user }} logs in from
-      in agent_access_jump_host_sources (metadata/config/private/agent-access.yaml).
+      {{ inventory_hostname }}: {{ item.user }}'s addresses are wrong: {{ _faults | join('; ') }}. They are in
+      metadata/config/private/agent-access.yaml, {{ 'agent_access_jump_host_sources (this is a jump host: the networks
+      that this account logs in from)' if agent_accounts_is_jump_host | bool else 'agent_access_key_sources' }}.
+      Nothing was changed.
     quiet: true
+  vars:
+    _faults: >-
+      {{ (agent_accounts_private.agent_access_jump_host_sources | default({}, true))[item.user] | default([], true) | network_faults(prefix=true)
+         if agent_accounts_is_jump_host | bool else agent_accounts_key_sources | network_faults }}
   loop: "{{ agent_accounts_list }}"
   loop_control:
     label: "{{ item.user }}"
-  when: agent_accounts_is_jump_host | bool
 
 - name: Apply agent access for each account
   ansible.builtin.include_role:
