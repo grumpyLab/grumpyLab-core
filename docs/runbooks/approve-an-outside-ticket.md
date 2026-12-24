@@ -26,13 +26,22 @@ Comment on the project ticket, from your own account, in the browser or on the p
 
 > Approved
 
-"I approve" works too. Nothing else may be on that line. Conditions or an answer to a question go below it, in the same comment.
+"I approve" works too. Nothing else may be on that line. Conditions go below it, in the same comment.
+
+**Your answers take the approval back, unless they start with "Approved".** Only your newest comment on the ticket counts. So when an agent asks a question on a ticket you have approved, and you still want the work done, answer like this:
+
+> Approved
+>
+> B, the short form.
+
+A plain "B" answers the question, but the ticket then waits for your approval again.
 
 `make work-next` then offers the ticket. If it doesn't, it says why:
 
 | It says | Do |
 |---|---|
-| The approver's newest comment is no approval | Comment "Approved" again: a later comment of yours took it back |
+| The approval was withdrawn by the approver's own later comment or answer | Comment "Approved" if the work should go on |
+| The approver's newest comment is no approval | You haven't approved it yet, or the first line held more than "Approved" |
 | The comment was edited | Write a new one instead |
 | The title or text changed after the approval | Read it again, then approve again |
 

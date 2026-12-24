@@ -97,7 +97,10 @@ class ApprovalTests(unittest.TestCase):
                 self.assertIn(why, self.missing(*comments))
 
     def test_a_later_comment_takes_it_back_and_a_new_approval_gives_it_again(self):
-        self.assertIn(wo.OTHER_WORDS, self.missing(said(1, "Approved"), said(2, "Wait.")))
+        self.assertIn(wo.WITHDRAWN, self.missing(said(1, "Approved"), said(2, "Wait.")))
+        # An answer to a question does so too, unless it approves again.
+        self.assertIn(wo.WITHDRAWN, self.missing(said(1, "Approved"), said(2, "B")))
+        self.assertIsNone(self.missing(said(1, "Approved"), said(2, "Approved\n\nB")))
         self.assertIsNone(self.missing(said(1, "Approved"), said(2, "Wait."), said(3, "Approved")))
         # Others can't take it back.
         self.assertIsNone(self.missing(said(1, "Approved"), said(2, "Wait.", "stranger"),

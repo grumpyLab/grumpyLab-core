@@ -259,7 +259,7 @@ class ClaimTests(Case):
     def test_an_approval_taken_back_during_the_claim_undoes_it(self):
         self.hub.issues[CORE]["node"] = {"labels": {"nodes": [{"name": "outside"}]}}
         self.hub.comment(CORE, "Approved")
-        with self.assertRaisesRegex(wt.NotAvailable, "newest comment is no approval"):
+        with self.assertRaisesRegex(wt.NotAvailable, "approval was withdrawn by the approver's own later comment"):
             self.desk(sleep=lambda _: self.hub.comment(CORE, "Wait.")).claim(CORE)
         self.assertEqual(self.hub.bodies(CORE), ["Approved", "Wait."])
         self.assertEqual(self.values(), {"Status": "Todo"})

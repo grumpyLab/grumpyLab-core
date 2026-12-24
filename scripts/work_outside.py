@@ -30,6 +30,8 @@ GH = re.compile(r"\bGH-(\d+)\b", re.I)
 
 NO_APPROVAL = "no approver has approved it"
 OTHER_WORDS = "the approver's newest comment is no approval"
+WITHDRAWN = ("the approval was withdrawn by the approver's own later comment or answer; "
+             'one that starts with the line "Approved" gives it again')
 EDITED = "the approver's newest comment was edited, so it doesn't count"
 CHANGED = "its title or text changed after the approval"
 
@@ -90,7 +92,7 @@ def approval_problem(comments: list[Comment], approvers: Collection[str], change
     if newest.edited:
         return EDITED
     if not APPROVED.fullmatch(newest.first):
-        return OTHER_WORDS
+        return WITHDRAWN if any(APPROVED.fullmatch(c.first) and not c.edited for c in own) else OTHER_WORDS
     # The same second doesn't tell which came first.
     return CHANGED if newest.order[0] <= changed else None
 
