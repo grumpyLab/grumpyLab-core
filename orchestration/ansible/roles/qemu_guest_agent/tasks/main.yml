@@ -1,13 +1,83 @@
 ---
-- name: Install QEMU guest agent when running inside KVM/QEMU
-  ansible.builtin.package:
-    name: qemu-guest-agent
-    state: present
-  when: ansible_facts.virtualization_type in ['kvm', 'qemu']
+- name: Install and set up the guest agent on a KVM/QEMU guest
+  # A hypervisor on bare metal is of the type kvm too, but its role is host.
+  when:
+    - ansible_facts.virtualization_type in ['kvm', 'qemu']
+    - ansible_facts.virtualization_role == 'guest'
+  block:
+    - name: Install QEMU guest agent when running inside KVM/QEMU
+      ansible.builtin.package:
+        name: qemu-guest-agent
+        state: present
 
-- name: Enable QEMU guest agent service
-  ansible.builtin.service:
-    name: qemu-guest-agent
-    state: started
-    enabled: true
-  when: ansible_facts.virtualization_type in ['kvm', 'qemu']
+    # Debian's service has no arguments, so the agent reads its default configuration file.
+    - name: Block or allow file reads (Debian family)
+      when: ansible_facts.os_family == 'Debian'
+      block:
+        - name: Create the agent's configuration folder
+          ansible.builtin.file:
+            path: /etc/qemu
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Write the agent's configuration
+          ansible.builtin.copy:
+            dest: /etc/qemu/qemu-ga.conf
+            content: |
+              # Written by Ansible (role qemu_guest_agent).
+              [general]
+              {% if qemu_guest_agent_block_file_reads | bool %}
+              block-rpcs={{ qemu_guest_agent_file_rpcs | join(',') }}
+              {% endif %}
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Restart the guest agent
+
+    # The RedHat family's service takes its list from FILTER_RPC_ARGS. The distribution's own list
+    # allows and ours blocks, and the agent takes only one kind, so ours replaces it. The template's
+    # vendor data writes the same two files (template-vendor.yaml).
+    - name: Block or allow file reads (RedHat family)
+      when: ansible_facts.os_family == 'RedHat'
+      block:
+        - name: Create the folders of the agent's settings
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          loop: [/etc/qemu-ga, /etc/systemd/system/qemu-guest-agent.service.d]
+
+        - name: Let our list replace the distribution's
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/qemu-guest-agent.service.d/grumpylab-rpcs.conf
+            content: |
+              [Service]
+              EnvironmentFile=-/etc/qemu-ga/grumpylab-rpcs.env
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Restart the guest agent
+
+        - name: Write our list
+          ansible.builtin.copy:
+            dest: /etc/qemu-ga/grumpylab-rpcs.env
+            content: |
+              FILTER_RPC_ARGS="--block-rpcs={{ (qemu_guest_agent_redhat_rpcs
+                + (qemu_guest_agent_file_rpcs if qemu_guest_agent_block_file_reads | bool else [])) | join(',') }}"
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Restart the guest agent
+
+    - name: Enable QEMU guest agent service
+      ansible.builtin.service:
+        name: qemu-guest-agent
+        state: started
+        enabled: true
+
+    - name: Restart it now, if its settings changed
+      ansible.builtin.meta: flush_handlers

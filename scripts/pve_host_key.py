@@ -6,7 +6,8 @@ HOST is the name to pin (an FQDN or short name); the VM is found by the first
 label of HOST (or --vmid) on the configured hypervisors, using each node's
 host-key-reader token from metadata/config/private/proxmox-access.yaml. The
 keys come from the guest agent through the TLS-pinned API, never from the
-network. IPv4 addresses HOST resolves to are pinned too, but only those the
+network. The first converge after the pin ends such reads in the VM (role
+qemu_guest_agent), until it is rebuilt. IPv4 addresses HOST resolves to are pinned too, but only those the
 guest agent reports on the VM.
 
 Without --write the known_hosts lines are printed for review. --write adds them
@@ -88,7 +89,13 @@ def main(argv: list[str], config: Config | None = None, api_factory: Callable | 
 
         keys = []
         for key_type in args.types or ["ed25519"]:
-            key = read_host_key(api, node, vmid, key_type)
+            reasons: list[str] = []
+            key = read_host_key(api, node, vmid, key_type, reasons)
+            if not key and any("has been disabled" in reason for reason in reasons):
+                err(f"{node}/{vmid}: file reads through the guest agent are blocked in this VM. The converge does that "
+                    "once the VM's key is pinned. A VM rebuilt from its template can be read again; otherwise compare the "
+                    "key on the VM's console: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+                return 1
             if not key:
                 err(f"{node}/{vmid}: no {key_type} host key readable through the guest agent "
                     "(is qemu-guest-agent running, and does the token have VM.GuestAgent.FileRead?)")

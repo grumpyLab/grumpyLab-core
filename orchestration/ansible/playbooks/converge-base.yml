@@ -70,3 +70,6 @@
         {{ base_operators | operators_for_host(inventory_hostname, group_names) if base_operators_file is exists else none }}
     - role: qemu_guest_agent  # does nothing on a physical host
       tags: [baseline, qemu_guest_agent]
+      # The sandbox's tools read every guest's key again each time, and its guests hold no secret.
+      # Try it there with -e qemu_guest_agent_block_file_reads=true.
+      qemu_guest_agent_block_file_reads: "{{ not (sandbox_guest | default(false) | bool) }}"
