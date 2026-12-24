@@ -91,13 +91,15 @@ def plan(data: dict, domains: list, realm: dict, groups: list, users: list, acls
     if kind not in (None, "ldap"):
         raise RealmError(f"the realm {name} exists and is of the type {kind}")
 
-    # The password first: without it the realm would exist and refuse everybody.
-    if password != data["password"]:
-        changes.append((f"password of the realm {name}", None))
+    store = (f"password of the realm {name}", None)
     if kind is None:
         changes.append((f"realm add {name}: {want['server1']} {want.get('server2', '')}".rstrip(),
                         ["pveum", "realm", "add", name, "--type", "ldap", *options]))
+        # After it, also when the file is there already: Proxmox removes it when it adds a realm.
+        changes.append(store)
     else:
+        if password != data["password"]:
+            changes.append(store)
         differ = sorted(key for key, value in want.items() if str(realm.get(key, "")) != value)
         gone = ["server2"] if realm.get("server2") and "server2" not in want else []
         if differ or gone:

@@ -34,7 +34,8 @@ INPUT = {"realm": {"name": "lab", "server1": "ldap01.lab.example.net", "server2"
 class Node:
     """A Proxmox node as pvesh and pveum show and change it."""
 
-    def __init__(self):
+    def __init__(self, passwords):
+        self.passwords = passwords
         self.domains = {"pam": {"type": "pam"}, "pve": {"type": "pve"}}
         self.groups = {}
         self.users = {"root@pam": {"enable": 1, "groups": ""}, "agent-ro@pam": {"enable": 1, "groups": ""},
@@ -67,6 +68,8 @@ class Node:
         options = dict(zip([key[2:] for key in rest[::2]], rest[1::2]))
         assert len(rest) % 2 == 0, argv
         if kind == "realm":
+            if what == "add":  # Proxmox then removes a stored password, unless it is given one
+                (self.passwords / f"{name}.pw").unlink(missing_ok=True)
             values = self.domains.setdefault(name, {})
             for key in options.pop("delete", "").split(","):
                 values.pop(key, None)
@@ -88,8 +91,8 @@ class Node:
 
 class RealmTests(unittest.TestCase):
     def setUp(self):
-        self.node, self.data = Node(), copy.deepcopy(INPUT)
         self.passwords = Path(self.enterContext(tempfile.TemporaryDirectory())) / "realm"
+        self.node, self.data = Node(self.passwords), copy.deepcopy(INPUT)
         self.enterContext(mock.patch.object(lr.subprocess, "run", self.node.run))
 
     def run_main(self, mode="apply"):
@@ -124,7 +127,7 @@ class RealmTests(unittest.TestCase):
         code, shown = self.run_main("plan")
         self.assertEqual((code, self.node.commands, self.passwords.exists()), (0, [], False))
         self.assertIn("user add ada@lab", shown["changes"])
-        self.assertIn("password of the realm lab", shown["changes"][0])
+        self.assertIn("password of the realm lab", shown["changes"][:2])
 
     def test_no_command_holds_the_password(self):
         self.run_main()
