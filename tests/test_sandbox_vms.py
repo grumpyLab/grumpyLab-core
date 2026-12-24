@@ -76,18 +76,43 @@ class SandboxTests(unittest.TestCase):
         with self.assertRaises(SandboxError):
             self.service.create("big", memory_mib=quotas["max_memory_mib"] + 1, public_key=KEY)
         for i in range(quotas["max_vms"]):
-            self.service.create(f"vm{i}", memory_mib=512, disk_gib=1, public_key=KEY)
+            self.service.create(f"vm{i}", memory_mib=512, disk_gib=3, public_key=KEY)
         with self.assertRaises(SandboxError):
             self.service.create("one-more", memory_mib=512, public_key=KEY)
 
     def test_quota_on_disk(self):
         # The fake reports 20 GiB for each existing guest.
         self.inner["quotas"]["max_disk_gib"] = 50
-        self.service.create("aa", disk_gib=1, public_key=KEY)
-        self.service.create("bb", disk_gib=1, public_key=KEY)
+        self.service.create("aa", disk_gib=3, public_key=KEY)
+        self.service.create("bb", disk_gib=3, public_key=KEY)
         with self.assertRaises(SandboxError):
             self.service.create("too-big", disk_gib=20, public_key=KEY)
         self.service.create("fits", disk_gib=5, public_key=KEY)
+
+    def test_the_disk_is_the_catalogs_or_the_larger_templates(self):
+        def size(guest):
+            return self.api.vms[guest.vmid]["config"]["scsi0"].rpartition("size=")[2]
+
+        self.inner["quotas"]["max_disk_gib"] = 10_000
+        catalog = self.config.image("debian-13")["defaults"]["disk_gib"]
+        self.assertEqual(size(self.service.create("aa", public_key=KEY)), f"{catalog}G")
+        # A template from before the catalog's size went down.
+        self.api.vms[9000]["config"]["scsi0"] = "local:vm-disk,size=20G"
+        guest = self.service.create("bb", public_key=KEY)
+        self.assertEqual((size(guest), guest.disk_gib), ("20G", 20))
+        self.assertEqual(size(self.service.create("cc", disk_gib=32, public_key=KEY)), "32G")
+
+    def test_less_than_the_template_is_refused_before_cloning(self):
+        self.api.vms[9000]["config"]["scsi0"] = "local:vm-disk,size=20G"
+        with self.assertRaisesRegex(SandboxError, "less than the debian-13 template's 20 GiB"):
+            self.service.create("web", disk_gib=16, public_key=KEY)
+        self.assertEqual(self.service.guests(), [])
+
+    def test_the_quota_counts_the_templates_larger_disk(self):
+        self.api.vms[9000]["config"]["scsi0"] = "local:vm-disk,size=20G"
+        self.inner["quotas"]["max_disk_gib"] = 18
+        with self.assertRaisesRegex(SandboxError, "total guest disk"):
+            self.service.create("web", public_key=KEY)
 
     def test_gc_destroys_expired_and_untagged(self):
         keep = self.service.create("keep", ttl_hours=10, public_key=KEY)

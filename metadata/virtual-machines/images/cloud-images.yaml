@@ -62,7 +62,7 @@ images:
     defaults:
       cores: 2
       memory_mib: 2048
-      disk_gib: 20
+      disk_gib: 16
 
   - id: rocky-9
     vmid_slot: 1
@@ -104,7 +104,7 @@ images:
     defaults:
       cores: 2
       memory_mib: 2048
-      disk_gib: 20
+      disk_gib: 16
 
   # Derived image: cloned from the base image's `current` template, then
   # converted by `build_playbook`. Used for the nested agent sandbox host.
@@ -132,7 +132,7 @@ images:
     defaults:
       cores: 4
       memory_mib: 4096
-      disk_gib: 64
+      disk_gib: 16
 
   # Kept for a planned Podman VM (iac/terraform/environments/private);
   # disabled until a target enables it in proxmox-templates.yaml.
@@ -175,4 +175,4 @@ images:
     defaults:
       cores: 2
       memory_mib: 2048
-      disk_gib: 20
+      disk_gib: 16
