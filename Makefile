@@ -387,7 +387,7 @@ help:
 	@echo "  make sandbox-list | sandbox-create SANDBOX_ARGS='NAME [--ttl H]' | sandbox-extend | sandbox-destroy | sandbox-gc"
 	@echo "  make ldap-ids-plan | ldap-ids-apply LDAP_IDS_ARGS='--yes [--as admin]'   (match LDAP placeholder UIDs/GIDs to managed accounts)"
 	@echo "  make pve-host-key HOST_KEY_ARGS='app01.lab.example.net [--write]'   (pin a VM's SSH host key via the guest agent)"
-	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild, on the host: pin the new key and open its PR)"
+	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild: pin the new key and open its held PR; an agent runs it on its host)"
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
 	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"

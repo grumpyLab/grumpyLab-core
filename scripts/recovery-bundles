@@ -8,7 +8,7 @@
 
 Recovery copies (docs/bootstrap-order.md#recovery-copies): a rebuild without GitHub
 starts from these. `create` bundles `origin/main` of the configuration and the core as
-last fetched (fetch both on the host first: the toolbox has no GitHub login), and
+last fetched (`make github-fetch` first), and
 clones the collection from the URL in the requirements file in effect (the
 configuration's certificates-collection.yaml, else the core's requirements.yml),
 at the version given there. DIR must be outside every checkout, or a folder that Git

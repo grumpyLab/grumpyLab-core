@@ -10,11 +10,10 @@ What has to exist outside GitHub, and what the bundles hold, is in the [bootstra
 
 ## 1. Make the bundles
 
-1. On the host, fetch `main` of both clones. The toolbox has no GitHub login.
+1. Fetch `main` of both clones ([how it gets its token](../access-specification.md#github-from-the-toolbox)):
 
    ```bash
-   git -C <core> fetch origin main
-   git -C <configuration> fetch origin main
+   scripts/toolbox make github-fetch
    ```
 
 2. If `recovery-bundles/` exists in the core from the last time, move it away: the folder has to be new or empty. Then write the bundles, and check them:

@@ -4,7 +4,7 @@
 **Audience:** Operator, and people who set up a grumpyLab working folder  
 **Last updated:** 2026-12-24  
 **Status:** Active runbook  
-**Scope:** Preparing a macOS or Linux machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
+**Scope:** Preparing a macOS, Linux or Windows machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
 
 What the toolbox is for: [technical specification](../technical-specification.md#operator-toolbox-prerequisites). Where everything in it lives, how `scripts/toolbox` works, and its repair: [toolbox structure](../toolbox-structure.md). Run every command from the core's checkout. `<configuration>` is the absolute path of the configuration's main checkout.
 
@@ -63,6 +63,16 @@ make bootstrap-preflight
 
 `make bootstrap-preflight` checks Podman, the compose provider and the env template; on Linux it looks for no machine. On an agent host the role has done steps 1 to 4, and the toolbox reads the host's fetched secrets set ([`no-agent-secrets/`](../../services/containers/bootstrap/podman-compose/no-agent-secrets/README.md) when there is none).
 
+## Prepare a Windows machine
+
+**Nobody has tried this yet;** it is what is expected to work ([what was tried](../technical-specification.md#operator-toolbox-prerequisites)). The scripts need a Linux shell, so everything runs in WSL 2:
+
+1. In PowerShell as administrator: `wsl --install -d Debian`, then start Debian from the Start menu. Podman Desktop and a Podman machine on the Windows side aren't used.
+2. In that Linux shell, follow [Prepare a Linux machine](#prepare-a-linux-machine). If `podman info` complains about systemd, set `systemd=true` under `[boot]` in `/etc/wsl.conf`, then run `wsl --shutdown` in PowerShell and start Debian again.
+3. Clone both repositories into WSL's own file system, such as `~/src`, never under `/mnt/c`: a file there doesn't show by default who may read it, and the tools refuse such a key.
+
+Whoever tries it first writes down what differed.
+
 ## Create the toolbox
 
 1. Build and start it. This checks the machine, creates `.env` from the example if there is none, and starts the container:
@@ -78,6 +88,16 @@ make bootstrap-preflight
 4. Check that it works: `scripts/toolbox make check`.
 
 To work in it with VS Code, use **Dev Containers: Reopen in Container**, or **Dev Containers: Attach to Running Container...** and pick `grumpylab-bootstrap-toolbox`.
+
+## Bring both checkouts up to date
+
+The first clone is made with the workstation's own Git. After that, in the toolbox:
+
+```bash
+scripts/toolbox make github-update
+```
+
+It fetches `main` of both from GitHub and brings the checkouts forward. A checkout with local changes, with commits that aren't on GitHub, or on another branch is left alone and named. It needs the [coordinator's App](../bootstrap-order.md#path-1-build-from-scratch) (step 4); until then, `git pull --ff-only` on the workstation. `scripts/toolbox make command-token-check REPOSITORY=<configuration repository>` shows once that the App's key works for this.
 
 ## Recreate it
 
