@@ -79,9 +79,11 @@ echo "image ready: $target"
 class Driver(Protocol):
     """What the firewall needs from the sandbox tools (scripts/sandbox)."""
 
-    def up(self, name: str, extra: dict) -> Guest: ...
+    def create(self, name: str, extra: dict, claim: Callable[[int], None]) -> Guest: ...
 
-    def down(self, name: str) -> None: ...
+    def wait(self, guest: Guest) -> None: ...
+
+    def removed(self) -> None: ...
 
     def script(self, guest: str, script: str, arguments: str, timeout: float) -> int: ...
 
@@ -173,10 +175,53 @@ class Firewall:
             raise SandboxError(f"the sandbox host has no bridge {bridge}: the operator converges the host "
                                "(make sandbox-host-converge)")
 
-    def _client(self, name: str) -> Guest:
+    def _client(self, claim: Callable[[int], None]) -> Guest:
         """A guest with a second NIC on the firewall's LAN."""
         address = f"{self.image['client_address']}/{self.image['factory']['prefix']}"
-        return self.driver.up(name, {"net1": f"virtio,bridge={self.lan_bridge}", "ipconfig1": f"ip={address}"})
+        nic = {"net1": f"virtio,bridge={self.lan_bridge}", "ipconfig1": f"ip={address}"}
+        return self.driver.create(CLIENT, nic, claim)
+
+    def _refuse_client(self, own: int | None = None) -> None:
+        """One firewall run at a time: the client's fixed name is the lock on the one LAN."""
+        for vmid, vm in self._vms().items():
+            if vmid == own or vmid not in self.service.vmids or vm.get("name") != f"sbx-{CLIENT}":
+                continue
+            tags = ci.parse_tags(vm.get("tags"))
+            how = (f"it belongs to {ci.tag_value(tags, 'owner') or 'an unknown session'}; if that run is over, "
+                   f"`sandbox down {CLIENT}` there removes it" if "sandbox" in tags else
+                   f"it has no tags: if no run is going, `qm destroy {vmid} --purge` on the sandbox host")
+            raise SandboxError(f"a firewall run is going, or one was killed: sbx-{CLIENT} ({vmid}); {how}")
+
+    @contextlib.contextmanager
+    def _alone(self, owner: str):
+        """Hold the lock, clear what an earlier run of this checkout left, and yield the client."""
+        self._refuse_client()
+        claimed: list[int] = []
+        try:
+            try:
+                client = self._client(claimed.append)
+            except Exception:
+                claimed.clear()  # a create that fails removes its own guest; the number may be another's
+                raise
+            self._refuse_client(own=client.vmid)  # again, now that ours can be seen
+            unclear = [kind for kind in ("build", "test") if not self._remove_recorded(kind, owner)]
+            for kind in ("build", "test"):
+                self._refuse_leftover(kind)
+            if unclear:
+                vmid, name = self._recorded(unclear[0])
+                raise SandboxError(f"VM {vmid} may still be {name} of an earlier run: try again later, "
+                                   f"or remove it on the sandbox host (`qm destroy {vmid} --purge`)")
+            self.driver.wait(client)
+            yield client
+        finally:
+            if claimed:
+                with uninterrupted():
+                    try:
+                        self._remove(claimed[-1], f"sbx-{CLIENT}", owner, own_run=True)
+                        self.driver.removed()
+                    except Exception as exc:
+                        self.log(f"warning: cleanup: {type(exc).__name__}: {exc}; sbx-{CLIENT} ({claimed[-1]}) "
+                                 f"may be left: `sandbox down {CLIENT}`")
 
     def _nics(self, wan_up: bool = True) -> dict:
         """The first NIC is the image's LAN, the second its WAN."""
@@ -228,42 +273,54 @@ class Firewall:
         while self._vms().get(vmid, {}).get("lock") and self.clock() < deadline:
             self.sleep(10)
 
-    def _remove_recorded(self, kind: str, owner: str, own_run: bool = False) -> None:
-        """Remove the guest on record, only if number and name match and nobody else owns it.
+    def _remove(self, vmid: int, name: str, owner: str, own_run: bool) -> bool:
+        """Remove that guest, only if number and name match and nobody else owns it.
 
         A tagged guest only as `own_run`: an earlier record's may be a parallel run's,
-        and `sandbox destroy` and `gc` know it.
+        and `sandbox destroy` and `gc` know it. False: it may still be there.
         """
-        record = self._recorded(kind)
-        if record is None or record[0] not in self.service.vmids:
-            return
-        vmid, name = record
         self._settle(vmid)
         vm = self._vms().get(vmid)  # listed again, just before removing
-        if vm and vm.get("name") == name:
-            tags = ci.parse_tags(vm.get("tags"))
-            whose = ci.tag_value(tags, "owner")
-            if own_run and "sandbox" in tags and whose == owner:
-                self.service.destroy(vmid, expect=self.service.guest(vmid))
-            elif "sandbox" not in tags and whose is None and vm.get("status") == "stopped" and not vm.get("template"):
-                # Not tagged yet, so never started, and unknown to the sandbox's own destroy.
-                self._api("DELETE", f"/{vmid}", {"purge": True, "destroy-unreferenced-disks": True})
-                self.log(f"removed the untagged VM {vmid} ({name})")
-            else:
-                self.log(f"left VM {vmid} ({name}) alone: it is {vm.get('status')}, owned by {whose or 'nobody'}")
-                return
-        elif vm and not vm.get("name"):
-            self.log(f"left VM {vmid} alone: it has no name, so it may not be {name}")
-            return
-        (self.root / RECORDS / f"{kind}.json").unlink(missing_ok=True)
+        if vm is None:
+            return True
+        if vm.get("name") in (None, "", f"VM {vmid}"):  # how Proxmox lists a VM without a name
+            self.log(f"left VM {vmid} alone: it has no name yet, so it may not be {name}")
+            return False
+        if vm["name"] != name:
+            return True
+        tags = ci.parse_tags(vm.get("tags"))
+        whose = ci.tag_value(tags, "owner")
+        if whose not in (None, owner):
+            self.log(f"left VM {vmid} ({name}) alone: it belongs to {whose}")
+            return True
+        if own_run and "sandbox" in tags and whose == owner:
+            self.service.destroy(vmid, expect=self.service.guest(vmid))
+            return True
+        if "sandbox" not in tags and whose is None and vm.get("status") == "stopped" and not vm.get("template"):
+            # Not tagged yet, so never started, and unknown to the sandbox's own destroy.
+            self._api("DELETE", f"/{vmid}", {"purge": True, "destroy-unreferenced-disks": True})
+            self.log(f"removed the untagged VM {vmid} ({name})")
+            return True
+        self.log(f"left VM {vmid} ({name}) alone: it is {vm.get('status')}, owned by {whose or 'nobody'}")
+        return False
 
-    def _clean_up(self, kind: str, client: str, owner: str, half_template: int | None = None) -> None:
+    def _remove_recorded(self, kind: str, owner: str, own_run: bool = False) -> bool:
+        """Remove the guest on record; the record stays while its number may still be that guest."""
+        record = self._recorded(kind)
+        if record is None or record[0] not in self.service.vmids:
+            return True
+        if not self._remove(*record, owner, own_run):
+            return False
+        (self.root / RECORDS / f"{kind}.json").unlink(missing_ok=True)
+        return True
+
+    def _clean_up(self, kind: str, owner: str, half_template: int | None = None) -> None:
         """Remove what this run made: each step is tried, whatever happens to another."""
         def template() -> None:
             if half_template is not None and half_template in self._vms():
                 self._destroy_template(half_template)
 
-        for step in (lambda: self._remove_recorded(kind, owner, own_run=True), template, lambda: self.driver.down(client)):
+        for step in (lambda: self._remove_recorded(kind, owner, own_run=True), template):
             try:
                 step()
             except Exception as exc:  # the network fails in more ways than the API's errors
@@ -280,42 +337,30 @@ class Firewall:
                    f"it has no tags: if no run is going, `qm destroy {vmid} --purge` on the sandbox host")
             raise SandboxError(f"{vm['name']} ({vmid}) exists: an earlier run left it, or one is running; {how}")
 
-    def _note_clients(self, owner: str) -> None:
-        """A killed run leaves its client, which counts against the quota until it expires."""
-        for guest in self.service.guests():
-            if guest.name.startswith("sbx-fw-client") and guest.owner == owner:
-                self.log(f"note: {guest.name} exists; if no run of yours is going, "
-                         f"`sandbox down {guest.name.removeprefix('sbx-')}` removes it")
-
     def build(self, owner: str, replace: bool = False) -> int:
         """Seed a guest, then copy it into a template slot; an old template stays until that worked."""
         self.check_bridge()
         old = self.templates()
         if old and not replace:
             raise SandboxError(f"there is a firewall template ({old[-1]}); pass --replace to build a new one")
-        self._remove_recorded("build", owner)
-        self._refuse_leftover("build")
-        self._note_clients(owner)
-        free = [vmid for vmid in self._slot() if vmid not in self._vms()]
-        if not free:
-            raise SandboxError("no free VMID for the firewall template")
-        template = free[0]
-        volume = self.fetch_image()
         mark = secrets.token_hex(3)
-        client_name = f"{CLIENT}-{mark}"
-        with interruptible():
+        with interruptible(), self._alone(owner) as client:
+            old = self.templates()  # what this build replaces, and nothing else
+            if old and not replace:
+                raise SandboxError(f"there is a firewall template ({old[-1]}); pass --replace to build a new one")
+            free = [vmid for vmid in self._slot() if vmid not in self._vms()]
+            if not free:
+                raise SandboxError("no free VMID for the firewall template")
+            template = free[0]
+            volume = self.fetch_image()
             done, copies = False, []  # copies: the template VMID once the copy into it was made
             try:
-                client = self._client(client_name)
                 self._seed_and_copy(client.name, mark, volume, template, owner, copies)
                 done = True
             finally:
                 with uninterrupted():
-                    self._clean_up("build", client_name, owner, None if done or not copies else template)
-        # The new template is there: the old ones, and what an interrupted copy left, can go.
-        for vmid, vm in self._vms().items():
-            if vmid != template and vmid in self._slot() and (
-                    vm.get("name") == TEMPLATE_NAME or TEMPLATE_TAG in ci.parse_tags(vm.get("tags"))):
+                    self._clean_up("build", owner, None if done or not copies else template)
+            for vmid in old:
                 self._destroy_template(vmid)
         self.log(f"built the firewall template ({template})")
         return template
@@ -373,14 +418,11 @@ class Firewall:
         if not templates:
             raise SandboxError("there is no firewall template: run `sandbox firewall build`")
         self._check_credentials()
-        self._remove_recorded("test", owner)
-        self._refuse_leftover("test")
-        self._note_clients(owner)
-        source, mark = templates[-1], secrets.token_hex(3)
-        client_name, name = f"{CLIENT}-{mark}", f"sbx-{TEST_GUEST}-{mark}"
-        with interruptible():
+        mark = secrets.token_hex(3)
+        name = f"sbx-{TEST_GUEST}-{mark}"
+        with interruptible(), self._alone(owner) as client:
+            source = self.templates()[-1]
             try:
-                client = self._client(client_name)
                 self.service._check_quota(self.service.guests(), self.image["memory_mib"], self.image["disk_gib"])
                 vmid = self.service._clone(source, name, self.service.now() + dt.timedelta(hours=RUN_HOURS),
                                            claim=lambda number: self._record("test", number, name))
@@ -393,4 +435,4 @@ class Firewall:
                 self.log(f"the guest from template {source} answers on its API")
             finally:
                 with uninterrupted():
-                    self._clean_up("test", client_name, owner)
+                    self._clean_up("test", owner)

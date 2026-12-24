@@ -96,18 +96,29 @@ class FakeService:
 
 
 class FakeDriver:
-    def __init__(self, root: Path, fail: str = "", during=None):
-        self.root, self.fail, self.during = root, fail, during
+    def __init__(self, root: Path, api: FakeApi, fail: str = "", during=None):
+        self.root, self.api, self.fail, self.during = root, api, fail, during
+        self.on_create = self.on_host = None
         self.calls: list[tuple] = []
 
-    def up(self, name, extra):
-        self.calls.append(("up", name, extra))
-        if self.fail == "up":
+    def create(self, name, extra, claim):
+        self.calls.append(("create", name, extra))
+        if self.fail == "create":
             raise SandboxError("the client did not start")
-        return Guest(6001, f"sbx-{name}", "running", set(), 2048, 20)
+        vmid = next(n for n in range(6001, 7000) if n not in self.api.vms)
+        claim(vmid)
+        self.api.vms[vmid] = {"vmid": vmid, "name": f"sbx-{name}", "status": "running", "tags": "sandbox;owner-wt"}
+        if self.on_create:
+            self.on_create()
+        return Guest(vmid, f"sbx-{name}", "running", set(), 2048, 20)
 
-    def down(self, name):
-        self.calls.append(("down", name))
+    def wait(self, guest):
+        self.calls.append(("wait", guest.name))
+        if self.fail == "wait":
+            raise SandboxError("the client did not answer")
+
+    def removed(self):
+        self.calls.append(("removed",))
 
     def script(self, guest, script, arguments, timeout):
         self.calls.append(("script", arguments))
@@ -125,6 +136,8 @@ class FakeDriver:
 
     def host(self, script, arguments):
         self.calls.append(("host", arguments))
+        if self.on_host:
+            self.on_host()
         return 1 if self.fail == "host" else 0
 
 
@@ -136,13 +149,9 @@ class FirewallTests(unittest.TestCase):
 
     def firewall(self, api=None, fail="", during=None):
         api = api or FakeApi()
-        driver = FakeDriver(self.root, fail, during)
+        driver = FakeDriver(self.root, api, fail, during)
         image = fw.load_image()
         return fw.Firewall(FakeService(api), driver, self.root, image, log=lambda _: None), api, driver
-
-    @staticmethod
-    def client(driver):
-        return next(c[1] for c in driver.calls if c[0] == "up")
 
     def credentials(self, expires=None):
         path = self.root / fw.CREDENTIALS
@@ -217,7 +226,7 @@ class FirewallTests(unittest.TestCase):
         self.assertGreater(plugged, paths.index("/6000/status/shutdown"))
         self.assertEqual(firewall.service.quota, [3072])
         self.assertEqual(sorted(api.vms), [9040])
-        self.assertEqual(driver.calls[-1], ("down", self.client(driver)))
+        self.assertEqual(driver.calls[-1], ("removed",))
         self.assertEqual((self.root / fw.CREDENTIALS).stat().st_mode & 0o777, 0o600)
 
     def test_the_build_guest_expires_and_is_one_gc_sees(self):
@@ -233,7 +242,7 @@ class FirewallTests(unittest.TestCase):
         self.assertEqual(sorted(api.vms), [9041])
 
     def test_a_failed_build_keeps_the_old_template_and_its_credentials(self):
-        for fail, where in (("up", ""), ("script", ""), ("", "/resize"), ("", "/clone"), ("", "/template")):
+        for fail, where in (("create", ""), ("wait", ""), ("script", ""), ("", "/resize"), ("", "/clone"), ("", "/template")):
             with self.subTest(fail=fail or where):
                 self.credentials(expires=1)
                 before = (self.root / fw.CREDENTIALS).read_text()
@@ -241,7 +250,6 @@ class FirewallTests(unittest.TestCase):
                 with self.assertRaises(SandboxError):
                     firewall.build("wt", replace=True)
                 self.assertEqual(sorted(api.vms), [9040])
-                self.assertEqual(driver.calls[-1], ("down", self.client(driver)))
                 self.assertEqual((self.root / fw.CREDENTIALS).read_text(), before)
 
     def test_every_way_out_of_a_build_removes_the_guest(self):
@@ -254,7 +262,6 @@ class FirewallTests(unittest.TestCase):
                 with self.assertRaises((KeyboardInterrupt, SystemExit)):
                     firewall.build("wt")
                 self.assertEqual(api.vms, {})
-                self.assertEqual(driver.calls[-1], ("down", self.client(driver)))
 
     OWN = "sbx-fw-build-aaaaaa"
 
@@ -282,7 +289,7 @@ class FirewallTests(unittest.TestCase):
                 with self.assertRaisesRegex(SandboxError, r"\(6000\) exists"):
                     firewall.build("wt")
                 self.assertEqual(sorted(api.vms), [6000])
-                self.assertEqual(driver.calls, [])
+                self.assertNotIn("host", [c[0] for c in driver.calls])
 
     def test_a_cleanup_leaves_the_guest_of_another_run(self):
         firewall, api, _ = self.firewall()
@@ -342,20 +349,70 @@ class FirewallTests(unittest.TestCase):
         self.assertEqual((waits, api.vms), ([10], {}))
         self.assertIn("locks VM 6000", " ".join(said))
 
-    def test_the_client_goes_even_when_the_network_fails(self):
+    def test_the_client_goes_even_when_the_network_fails_once(self):
         for failure in (URLError("away"), TimeoutError(), ConnectionResetError(), KeyError("gone")):
             with self.subTest(type(failure).__name__):
                 firewall, api, driver = self.firewall(fail="script")
+                real = api.get
 
                 def broken():
                     def get(path, params=None):
+                        api.get = real
                         raise failure
                     api.get = get
 
                 driver.during = broken
                 with self.assertRaisesRegex(SandboxError, "seeding"):
                     firewall.build("wt")
-                self.assertEqual(driver.calls[-1], ("down", self.client(driver)))
+                self.assertNotIn(6001, api.vms)
+
+    def second_run(self, api, command):
+        """What another run does on the same host while the first is at work."""
+        firewall, _, driver = self.firewall(api)
+        before = sorted(api.vms)
+        with self.assertRaisesRegex(SandboxError, "a firewall run is going"):
+            firewall.build("wt", replace=True) if command == "build" else firewall.test("wt")
+        self.assertEqual((sorted(api.vms), driver.calls), (before, []))
+
+    def test_one_firewall_run_at_a_time(self):
+        for first, hook, second in (("test", "during", "build"), ("build", "during", "test"),
+                                    ("build", "on_host", "build")):
+            with self.subTest(f"a {second} during a {first}"):
+                self.credentials()
+                api = FakeApi([OLD])
+                firewall, _, driver = self.firewall(api)
+                setattr(driver, hook, lambda: self.second_run(api, second))
+                firewall.build("wt", replace=True) if first == "build" else firewall.test("wt")
+                self.assertEqual(len(api.vms), 1)
+
+    def test_a_run_that_started_at_the_same_time_is_seen_once_ours_exists(self):
+        firewall, api, driver = self.firewall()
+        other = {"vmid": 6500, "name": "sbx-fw-client", "status": "running", "tags": "sandbox;owner-wt"}
+        driver.on_create = lambda: api.vms.update({6500: other})
+        with self.assertRaisesRegex(SandboxError, "a firewall run is going"):
+            firewall.build("wt")
+        self.assertEqual(sorted(api.vms), [6500])  # only our own client went
+        self.assertEqual([c[0] for c in driver.calls], ["create", "removed"])
+
+    def test_an_interrupted_create_removes_the_client_it_made(self):
+        firewall, api, driver = self.firewall()
+        driver.on_create = lambda: signal.raise_signal(signal.SIGINT)
+        with self.assertRaises(KeyboardInterrupt):
+            firewall.build("wt")
+        self.assertEqual(api.vms, {})
+
+    def test_a_build_removes_only_the_template_it_replaces(self):
+        copy = {"vmid": 9042, "name": fw.TEMPLATE_NAME}
+        firewall, api, _ = self.firewall(FakeApi([OLD, copy]))
+        firewall.build("wt", replace=True)
+        self.assertEqual(sorted(api.vms), [9041, 9042])
+
+    def test_a_guest_listed_without_a_name_stays_on_record(self):
+        firewall, api, _ = self.firewall(FakeApi([self.unfinished(name="VM 6000")]))
+        with self.assertRaisesRegex(SandboxError, "may still be"):
+            firewall.build("wt")
+        self.assertEqual(sorted(api.vms), [6000])
+        self.assertTrue((self.root / fw.RECORDS / "build.json").exists())
 
     def test_nothing_starts_without_the_bridge_or_a_verified_image(self):
         firewall, api, driver = self.firewall(FakeApi(bridges=("vmbr10",)))
@@ -365,14 +422,14 @@ class FirewallTests(unittest.TestCase):
         firewall, api, driver = self.firewall(fail="host")
         with self.assertRaises(SandboxError):
             firewall.build("wt")
-        self.assertEqual([c[0] for c in driver.calls], ["host"])
-        self.assertEqual(api.calls, [])
+        self.assertEqual(api.vms, {})
+        self.assertNotIn("script", [c[0] for c in driver.calls])
 
     def test_the_releases_public_key_goes_to_the_host(self):
         firewall, _, driver = self.firewall()
         self.assertIn(firewall.image["version"], firewall.image["public_key"])
         firewall.fetch_image()
-        sent = base64.b64decode(driver.calls[0][1][5])
+        sent = base64.b64decode(next(c for c in driver.calls if c[0] == "host")[1][5])
         self.assertTrue(sent.startswith(b"-----BEGIN PUBLIC KEY-----"))
 
     def test_test_clones_checks_and_removes(self):
@@ -383,7 +440,6 @@ class FirewallTests(unittest.TestCase):
         self.assertIn("owner-wt", ci.parse_tags(config["tags"]))
         self.assertFalse((self.root / fw.RECORDS / "test.json").exists())
         self.assertEqual(sorted(api.vms), [9040])
-        self.assertEqual(driver.calls[-1], ("down", self.client(driver)))
 
     def test_test_removes_the_guest_when_the_api_does_not_answer(self):
         firewall, api, _ = self.firewall(FakeApi([OLD]), fail="script")

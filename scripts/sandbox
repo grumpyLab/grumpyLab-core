@@ -190,15 +190,15 @@ class FirewallDriver:
         return run_guest(plan_exec(self.config, guest, command, script), root=self.config.root, timeout=timeout,
                          quiet=quiet)
 
-    def up(self, name: str, extra: dict):
-        guest = self.service.up(name, self.owner, public_key=self.public_key, extra=extra)
+    def create(self, name: str, extra: dict, claim):
+        return self.service.up(name, self.owner, public_key=self.public_key, extra=extra, claim=claim)
+
+    def wait(self, guest) -> None:
         self.service.wait_ready(guest, self.write_ssh_config,
                                 lambda command, timeout, quiet: self._run(guest.name, command, timeout=timeout,
                                                                           quiet=quiet), 600)
-        return guest
 
-    def down(self, name: str) -> None:
-        self.service.down(name, self.owner)
+    def removed(self) -> None:
         self.write_ssh_config()
 
     def script(self, guest: str, script: str, arguments: str, timeout: float) -> int:

@@ -176,8 +176,9 @@ class SandboxService:
 
     def create(self, name: str, image_id: str | None = None, ttl_hours: int | None = None, cores: int | None = None,
                memory_mib: int | None = None, disk_gib: int | None = None, public_key: str = "",
-               owner: str | None = None, extra: dict | None = None) -> Guest:
-        """`extra` is more VM settings, such as a second network card."""
+               owner: str | None = None, extra: dict | None = None,
+               claim: Callable[[int], None] | None = None) -> Guest:
+        """`extra` is more VM settings, such as a second network card; `claim` as in `_clone`."""
         guest_cfg = self.inner["guest"]
         image_id = image_id or guest_cfg["default_image"]
         image = self.config.image(image_id)
@@ -201,7 +202,7 @@ class SandboxService:
         tags = ["sandbox", ci.tag_safe(f"img-{image_id}"), expiry_tag(expires)]
         if owner:
             tags.append(f"owner-{owner}")
-        vmid = self._clone(source, full_name, expires)
+        vmid = self._clone(source, full_name, expires, claim)
         try:
             self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {
                 "cores": cores,
