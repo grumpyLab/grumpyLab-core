@@ -13,7 +13,8 @@ clones the collection from the URL in the requirements file in effect (the
 configuration's certificates-collection.yaml, else the core's requirements.yml),
 at the version given there. DIR must be outside every checkout, or a folder that Git
 ignores there, such as the core's recovery-bundles/ (the default of `make
-recovery-bundles`): the configuration's bundle holds the installation's private
+recovery-bundles`). In the toolbox only the second is possible, because the host sees
+nothing else that is written there; another DIR is refused. The configuration's bundle holds the installation's private
 facts. The files are the owner's only (mode 0600, the folder 0700). MANIFEST lists
 each bundle's ref and commit, and SHA256SUMS their checksums. Storing DIR offline is the operator's.
 """
@@ -34,6 +35,7 @@ CORE_REF = "core.ref"
 REQUIREMENTS = "metadata/config/private/certificates-collection.yaml"  # the configuration's; else the core's
 CORE_REQUIREMENTS = "orchestration/ansible/requirements.yml"
 COLLECTION = "grumpyLab-ansible-cert_get_put"
+CONTAINER_MARKERS = ("/run/.containerenv", "/.dockerenv")  # Podman's and Docker's
 
 
 class BundleError(Exception):
@@ -73,6 +75,18 @@ def ignored(checkout: Path, path: Path) -> bool:
     probe = path / "probe.bundle"
     return subprocess.run(["git", "check-ignore", "--quiet", "--no-index", str(probe)], cwd=checkout,
                           capture_output=True).returncode == 0
+
+
+def mount_of(path: Path) -> Path:
+    path = path.resolve()
+    return next(p for p in (path, *path.parents) if os.path.ismount(p))
+
+
+def stays_in_container(out: Path, core: Path, config: Path, markers: tuple[str, ...] = CONTAINER_MARKERS) -> bool:
+    """Whether a folder exists only inside the toolbox: its container sees the host's two checkouts and nothing else."""
+    if not any(Path(marker).exists() for marker in markers):
+        return False
+    return mount_of(out) not in {mount for mount in (mount_of(core), mount_of(config)) if mount != Path("/")}
 
 
 def private_dir(path: Path) -> Path:
@@ -185,6 +199,10 @@ def main(argv: list[str] | None = None) -> int:
     core = Path(__file__).resolve().parents[1]
     config = Path(os.environ.get("GRUMPYLAB_CONFIG_DIR") or core).resolve()
     try:
+        if stays_in_container(args.dir, core, config):
+            raise BundleError(f"{args.dir} would be inside the toolbox's container, where the host never sees it: "
+                              "leave BUNDLE_DIR out, or name a folder in the core's checkout that Git ignores, "
+                              "and copy it to where you want it on the host")
         if args.command == "create":
             for line in create(core, config, args.dir):
                 print(line)

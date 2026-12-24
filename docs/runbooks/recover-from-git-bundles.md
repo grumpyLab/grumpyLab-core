@@ -2,11 +2,11 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Active runbook  
 **Scope:** Copies of the Git repositories for a rebuild without GitHub or the internet
 
-What has to exist outside GitHub, and what the bundles hold, is in the [bootstrap order](../bootstrap-order.md#recovery-copies).
+What has to exist outside GitHub, and what the bundles hold, is in the [bootstrap order](../bootstrap-order.md#recovery-copies). `<core>` and `<configuration>` are the two checkouts; the commands run in `<core>`.
 
 ## 1. Make the bundles
 
@@ -17,17 +17,19 @@ What has to exist outside GitHub, and what the bundles hold, is in the [bootstra
    git -C <configuration> fetch origin main
    ```
 
-2. Write the bundles into a new or empty folder, and check them:
+2. If `recovery-bundles/` exists in the core from the last time, move it away: the folder has to be new or empty. Then write the bundles, and check them:
 
    ```bash
-   scripts/toolbox make recovery-bundles BUNDLE_DIR=<folder>
-   scripts/toolbox make recovery-bundles-check BUNDLE_DIR=<folder>
+   scripts/toolbox make recovery-bundles
+   scripts/toolbox make recovery-bundles-check
    ```
 
-   Without `BUNDLE_DIR` they go into `recovery-bundles/` in the core, which Git ignores.
+   They go into `<core>/recovery-bundles/`, which Git ignores. **Don't name a folder elsewhere:** the toolbox sees only the two checkouts, so the script refuses it.
 3. Copy the folder to your offline media. **It holds the private configuration:** keep it like the configuration, and publish it nowhere.
 
 ## 2. Start from them instead of GitHub
+
+`<folder>` is the copy from your offline media.
 
 1. Clone the configuration and the core, at the commit that the configuration names:
 
@@ -37,16 +39,34 @@ What has to exist outside GitHub, and what the bundles hold, is in the [bootstra
    git -C <core> checkout "$(cat <configuration>/core.ref)"
    ```
 
-2. Unpack the certificates collection into a folder that Git ignores inside the core's checkout, such as `recovery-bundles/`, so that the toolbox sees it. Git can't clone a bundle through a `file://` URL, so this is a bare clone:
+2. Create the toolbox ([steps](./set-up-the-toolbox.md#create-the-toolbox)). Without the internet this works only with the image that is on the workstation already.
+3. Put the certificates collection where the toolbox sees it, in the core's `recovery-bundles/`, which Git ignores. Git can't clone a bundle through a `file://` URL, so this is a bare clone:
 
    ```bash
-   git clone --bare <folder>/grumpyLab-ansible-cert_get_put.bundle <collection>.git
+   mkdir -p recovery-bundles
+   git clone --bare <folder>/grumpyLab-ansible-cert_get_put.bundle recovery-bundles/collection.git
    ```
 
-3. Beside it, write a requirements file that names `git+file://<collection>.git` at version `main`, with its path as the toolbox sees it. Install from that:
+4. Beside it, write the file `recovery-bundles/requirements.yml`, with the path as the toolbox sees it:
+
+   ```yaml
+   collections:
+     - name: file:///workspace/grumpyLab/recovery-bundles/collection.git
+       type: git
+       version: main
+   ```
+
+5. Install the collection from there:
 
    ```bash
-   make -C <core> CERTIFICATES_REQUIREMENTS=<file> certificates-collection
+   scripts/toolbox make certificates-collection CERTIFICATES_REQUIREMENTS=recovery-bundles/requirements.yml
    ```
 
-4. Go on with [step 3 of the build](../bootstrap-order.md#path-1-build-from-scratch).
+6. **As long as GitHub can't be reached,** give the same setting to `certificates-get`, `certificates-put`, `certificates-bootstrap` and `certificates-check` too, for example:
+
+   ```bash
+   scripts/toolbox make certificates-check CERTIFICATES_REQUIREMENTS=recovery-bundles/requirements.yml
+   ```
+
+   Each of them installs the collection again, and without the setting it asks GitHub.
+7. Go on with [step 3 of the build](../bootstrap-order.md#path-1-build-from-scratch).
