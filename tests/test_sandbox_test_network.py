@@ -28,8 +28,20 @@ class TestNetworkTests(unittest.TestCase):
     def test_it_reaches_neither_the_host_nor_another_network(self):
         for closed in ("net.ipv4.conf.{{ sandbox_host_test_bridge }}.forwarding=0",
                        "net.ipv6.conf.{{ sandbox_host_test_bridge }}.disable_ipv6=1",
-                       "iptables -I INPUT -i {{ sandbox_host_test_bridge }} -j DROP"):
+                       "|| iptables -I INPUT -i {{ sandbox_host_test_bridge }} -j DROP"):
             self.assertIn(closed, self.block["block"])
+
+    def test_the_hosts_own_bridges_are_refused(self):
+        that = " ".join(self.tasks["Validate sandbox host inputs"]["ansible.builtin.assert"]["that"])
+        for bridge in ("sandbox_host_nat.bridge", "ansible_facts.default_ipv4.interface"):
+            self.assertIn(f"sandbox_host_test_bridge != {bridge}", that)
+
+    def test_a_reload_adds_no_second_drop_rule_and_all_go_with_the_bridge(self):
+        rule = "INPUT -i {{ sandbox_host_test_bridge }} -j DROP"
+        lines = [line.strip() for line in self.block["block"].splitlines() if "iptables" in line]
+        self.assertEqual(lines, [
+            f"post-up   iptables -C {rule} 2>/dev/null || iptables -I {rule}",
+            f"post-down while iptables -D {rule} 2>/dev/null; do :; done"])
 
     def test_it_has_its_own_marker_and_goes_with_the_setting(self):
         nat = self.tasks["Define the NAT bridge for sandbox guests"]["ansible.builtin.blockinfile"]

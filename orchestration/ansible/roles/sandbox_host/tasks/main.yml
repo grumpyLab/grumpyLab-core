@@ -11,7 +11,9 @@
       - sandbox_host_ca_pin is match('^/')
       - >-
         not sandbox_host_test_bridge or
-        (sandbox_host_test_bridge is match('^vmbr[0-9]+$') and sandbox_host_test_bridge != sandbox_host_nat.bridge)
+        (sandbox_host_test_bridge is match('^vmbr[0-9]+$') and
+        sandbox_host_test_bridge != sandbox_host_nat.bridge and
+        sandbox_host_test_bridge != ansible_facts.default_ipv4.interface)
     fail_msg: Pass the sandbox host settings from agent-sandbox.yaml.
 
 # Proxmox VE keeps a static /etc/resolv.conf; on hosts from a pve-9 template
@@ -133,8 +135,8 @@
           bridge-fd 0
           post-up   sysctl -w net.ipv4.conf.{{ sandbox_host_test_bridge }}.forwarding=0
           post-up   sysctl -w net.ipv6.conf.{{ sandbox_host_test_bridge }}.disable_ipv6=1
-          post-up   iptables -I INPUT -i {{ sandbox_host_test_bridge }} -j DROP
-          post-down iptables -D INPUT -i {{ sandbox_host_test_bridge }} -j DROP
+          post-up   iptables -C INPUT -i {{ sandbox_host_test_bridge }} -j DROP 2>/dev/null || iptables -I INPUT -i {{ sandbox_host_test_bridge }} -j DROP
+          post-down while iptables -D INPUT -i {{ sandbox_host_test_bridge }} -j DROP 2>/dev/null; do :; done
   register: sandbox_host_test_network
 
 - name: Apply network configuration
