@@ -187,12 +187,23 @@ Each agent, the coordinator included, works on GitHub through an App of its own,
 
 A command that the operator runs in the toolbox and that needs GitHub gets a token of its own ([`scripts/command_token.py`](../scripts/command_token.py)). Nobody logs in there.
 
-- The token is made for that one command from the coordinator's App key, in the toolbox on the workstation. It **MUST** be for one repository and hold only the rights that the step needs: reading, unless the step pushes. A token that GitHub makes wider is revoked and refused. Only `make github-check` **MAY** read all repositories and the Project.
-- A command with a token that may write **MUST** run its own fixed steps only: push one new branch, open one pull request on hold. It **MUST NOT** take a command, `gh` arguments or a branch name from outside, and **MUST NOT** push to `main` or merge. In a repository without branch rules GitHub would allow both, so nothing but the command prevents it.
+- **The key:** the coordinator's App key is a file in the workstation's key folder, the configuration's `secrets/runtime/`, under the name that `coordinator_github_app.key_file` in `agent-hosts.yaml` gives. Only its owner **MAY** read it (mode `0600`; the tools refuse it otherwise), so the operator, and whatever runs as the operator there. It **MUST NOT** be on an agent host: agents there use their own App.
+- The token is made for that one command from this key, in the toolbox on the workstation. It **MUST** be for one repository and hold only the rights that the step needs: reading, unless the step pushes. A token that GitHub makes wider is revoked and refused. Only `make github-check` **MAY** read all repositories and the Project.
+- A command with a token that may write **MUST** run its own fixed steps only: push one new branch, open one pull request on hold. It **MUST NOT** take a command, `gh` arguments or a branch name from outside, and **MUST NOT** push to `main` or merge. In a repository without branch rules, such as a private one on the Free plan, GitHub would allow the token both, so nothing but the command prevents it. An installation records that as an accepted risk.
+- **Which commands ask for what:**
+
+  | Command | Token | Does with it |
+  |---|---|---|
+  | `make github-fetch`, `make github-update` | Reads the configuration; the core is public and needs none | Fetches `main`; `github-update` then brings both checkouts forward, and leaves one with local work alone |
+  | `make github-check` | Reads every repository and the Project | Compares. GitHub shows a repository's merge settings only to a login that may write, so in the toolbox these are listed as not compared |
+  | `make command-token-check` | Reads the one named repository | Shows that the way works |
+  | `make host-key-repin`, `make pins-pr` | Reads the configuration first. Then the command shows the change, and only after the operator typed `open` one that writes contents and pull requests there | Pushes one new branch, `host-key/…` or `pins/…`, and opens one draft on hold. A pin is a plain file: a link or a deleted one is refused |
+
+  No command merges. Merging is the operator's, on GitHub.
 - The token **MUST** be only in the environment of the `git` and `gh` processes that use it: in no file, image, container setting, command line or output. Git gets it for that one repository only.
 - **Those processes MUST NOT read anybody's settings:** not the checkout's, the home folder's, the machine's, or the caller's environment. A setting can send a token elsewhere, use another login instead, or start a program that then has it. So Git doesn't run in a checkout while it has the token, but in a new, empty repository of that command; commits go between the two in a step of their own, on this machine and without the token.
-- Each such process ends after five minutes, with all that it started.
-- It is revoked when the command ends, also after an error or Ctrl-C.
+- Each such process ends after five minutes, with what it started. A program that detaches itself goes on, but its token is revoked by then. Git's background maintenance, which detaches itself, **MUST** be off there.
+- The token is revoked when the command ends, also after an error or Ctrl-C.
   - **A closed terminal, a killed Podman client, or Ctrl-C without a terminal doesn't end the command:** they don't reach it inside the container. It runs to its end, so a push still goes through, and only then the token is revoked. Whether a pull request was opened shows on GitHub.
   - After a `kill -9` inside the container or a power cut nothing revokes the token. It lives until GitHub ends it, an hour at most.
 - On Windows, a key file on a Windows drive may look readable by everyone inside the container, and then the tool refuses it. Nobody has tried that.

@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-24
 
-The container that every repository command runs in, on macOS or Linux with Podman. It is for the command line and for bootstrap, not for hosting the platform.
+The container that every repository command runs in, on macOS, Windows (in WSL 2), and Linux or another Unix, with Podman ([what each needs, and what was tried](../../../../docs/technical-specification.md#operator-toolbox-prerequisites)). It is for the command line and for bootstrap, not for hosting the platform.
 
 | Here | What |
 |---|---|

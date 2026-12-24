@@ -16,11 +16,15 @@ until the configuration's metadata/config/private/ssh/known_hosts is updated.
    shows the old and new fingerprints, so a reviewer can compare them with the
    console before the merge.
 
-It runs on the host, not in the toolbox: it pushes and calls gh, and the
-toolbox has neither credential. --dry-run stops before the push and shows the
-change. Nothing is opened when the key is already pinned.
+In the operator's toolbox it shows the change and asks first. Then it does step 3 with a
+token of its own, made for this run from the coordinator's App and revoked at its end
+(scripts/github_steps.py); the commit is the App's, and the text says that the operator
+ran it. On an agent host it runs outside the toolbox, with the agent's own App and
+identity, and asks nothing: an agent's session has nobody at its terminal, and the held
+pull request is where its change is looked at. --dry-run stops before the push and shows
+the change. Nothing is opened when the key is already pinned.
 
-Standard library only: it runs with the host's python3.
+Outside the toolbox it needs the standard library only: it runs with the host's python3.
 """
 
 from __future__ import annotations
@@ -103,12 +107,19 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
          core: Path = CORE, environ=os.environ, out=print, err=None, stamp: str | None = None) -> int:
     err = err or (lambda message: print(message, file=sys.stderr))
     args = parse_args(argv)
+    steps = None
     if environ.get("GRUMPYLAB_TOOLBOX") == "1":
-        err("host-key-repin runs on the host: it pushes and opens a pull request, which the toolbox can't")
-        return 2
+        import github_steps as steps
+
+        if args.branch_prefix != "host-key/":
+            err("in the toolbox the branch is always host-key/...; --branch-prefix is for an agent's own run")
+            return 2
+    author: dict[str, str] = {}
 
     def git(*words: str, cwd: Path | None = None) -> str:
-        result = run(["git", *words], cwd=cwd, capture_output=True, text=True, check=False)
+        trust = ["-c", f"safe.directory={cwd}"] if steps else []
+        options = {"env": {**environ, **author}} if author else {}
+        result = run(["git", *trust, *words], cwd=cwd, capture_output=True, text=True, check=False, **options)
         if result.returncode != 0:
             raise RepinError(f"git {' '.join(words)} failed: {result.stderr.strip()}")
         return result.stdout
@@ -116,7 +127,10 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
     worktree = None
     try:
         config = config or require_live()
-        read = run([str(core / "scripts/toolbox"), "make", "-s", "pve-host-key",
+        if steps:
+            repository = steps.repository_of(config, steps.coordinator.app_settings()["org"])
+            author = steps.identity()
+        read = run([*([] if steps else [str(core / "scripts/toolbox")]), "make", "-s", "pve-host-key",
                     f"HOST_KEY_ARGS={read_args(args)}"],
                    cwd=core, capture_output=True, text=True, check=False)
         if read.stderr:
@@ -126,18 +140,25 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
         data = parse_read(read.stdout)
         names, keys = data["names"], [item["key"] for item in data["keys"]]
 
-        short = args.host.split(".")[0]
+        short = args.host.split(".")[0].lower()
         branch = f"{args.branch_prefix}{short}-{stamp or time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
-        git("fetch", "origin", "main", cwd=config)
+        if steps:
+            steps.fetch_configuration(config)
+        else:
+            git("fetch", "origin", "main", cwd=config)
         worktree = Path(tempfile.mkdtemp(prefix=f"host-key-repin-{short}-"))
         worktree.rmdir()
-        git("worktree", "add", "-b", branch, str(worktree), "origin/main", cwd=config)
+        # In the toolbox the branch is made on GitHub only, so none stays behind here.
+        git("worktree", "add", *(["--detach"] if steps else ["-b", branch]), str(worktree), "origin/main", cwd=config)
+        if steps and steps.linked(worktree, str(KNOWN_HOSTS)):
+            raise RepinError(f"{KNOWN_HOSTS} is a link on GitHub's main, or lies behind one; it has to be a plain file")
 
         plan = apply_known_hosts(worktree / KNOWN_HOSTS, names, keys, replace=True)
         if not plan.add:
             out(f"{args.host}: already pinned, nothing to open")
             git("worktree", "remove", "--force", str(worktree), cwd=config)
-            git("branch", "-D", branch, cwd=config)
+            if not steps:
+                git("branch", "-D", branch, cwd=config)
             worktree = None
             return 0
 
@@ -147,7 +168,12 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
             "-m", f"Read through the guest agent of {data['node']}/{data['vmid']}.", cwd=worktree)
         if args.dry_run:
             out(git("show", "--stat", "--patch", "HEAD", cwd=worktree).rstrip())
-            out(f"dry run: branch {branch} not pushed; remove it with: git -C {config} branch -D {branch}")
+            out("dry run: nothing was pushed" if steps else
+                f"dry run: branch {branch} not pushed; remove it with: git -C {config} branch -D {branch}")
+            return 0
+        if steps:
+            steps.confirm(git("show", "--no-color", "--format=%s%n%n%b", "HEAD", cwd=worktree).rstrip(), repository)
+            out(steps.propose(worktree, repository, branch, title, steps.signed(body, f"make host-key-repin REPIN_HOST={args.host}")))
             return 0
         git("push", "-u", "origin", branch, cwd=worktree)
         opened = run(["gh", "pr", "create", "--draft", "--label", "hold", "--base", "main", "--head", branch,
@@ -156,7 +182,7 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
             raise RepinError(f"branch {branch} is pushed, but gh pr create failed: {opened.stderr.strip()}")
         out(opened.stdout.strip())
         return 0
-    except RepinError as exc:
+    except (RepinError, *([steps.CoordinatorError] if steps else [])) as exc:
         err(str(exc))
         return 1
     except SystemExit as exc:  # checkout_paths' ConfigError
@@ -164,7 +190,8 @@ def main(argv: list[str], run: Callable = subprocess.run, config: Path | None = 
         return 1
     finally:
         if worktree is not None and worktree.exists():
-            run(["git", "worktree", "remove", "--force", str(worktree)], cwd=config, check=False)
+            trust = ["-c", f"safe.directory={config}"] if steps else []
+            run(["git", *trust, "worktree", "remove", "--force", str(worktree)], cwd=config, check=False)
 
 
 if __name__ == "__main__":

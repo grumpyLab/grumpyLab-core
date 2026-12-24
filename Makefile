@@ -362,6 +362,8 @@ help:
 	@echo "  make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem | agent-github-key-remove AGENT_VM=NAME   (operator)"
 	@echo "  make agent-secrets-token AGENT_VM=NAME   (operator; asks for the Bitwarden token)"
 	@echo "  make coordinator-github-check | coordinator-github-token   (the coordinator's GitHub App: its key works; a new token)"
+	@echo "  make github-fetch | github-update   (GitHub's main of the core and the configuration; update also brings both checkouts forward)"
+	@echo "  make pins-pr               (a held pull request with the configuration's changed SSH host keys and API CAs; asks first)"
 	@echo "  make command-token-check REPOSITORY=NAME   (a command's own GitHub token once, read-only: made, used, revoked)"
 	@echo "  make agent-access-seed     (temporary root key on hypervisors via the jump host)"
 	@echo "  make node-first-login NODE=node01   (the operator's: root's password on a new node; agent accounts, access model and pins)"
@@ -385,7 +387,7 @@ help:
 	@echo "  make sandbox-list | sandbox-create SANDBOX_ARGS='NAME [--ttl H]' | sandbox-extend | sandbox-destroy | sandbox-gc"
 	@echo "  make ldap-ids-plan | ldap-ids-apply LDAP_IDS_ARGS='--yes [--as admin]'   (match LDAP placeholder UIDs/GIDs to managed accounts)"
 	@echo "  make pve-host-key HOST_KEY_ARGS='app01.lab.example.net [--write]'   (pin a VM's SSH host key via the guest agent)"
-	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild, on the host: pin the new key and open its PR)"
+	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild: pin the new key and open its held PR; an agent runs it on its host)"
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
 	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"
@@ -713,10 +715,21 @@ coordinator-github-check:
 
 # The whole way of a command's own token once, reading only: made for one repository,
 # used by gh, revoked (docs/access-specification.md#github-from-the-toolbox).
-.PHONY: command-token-check
+.PHONY: command-token-check github-fetch github-update pins-pr
 command-token-check:
 	@[[ -n "$(REPOSITORY)" ]] || { echo "Usage: make command-token-check REPOSITORY=NAME" >&2; exit 1; }
 	@python3 scripts/command_token.py check "$(REPOSITORY)"
+
+# The operator's GitHub steps in the toolbox (scripts/github_steps.py): GitHub's main of both
+# checkouts, bringing them forward to it, and a held PR for changed pins.
+github-fetch:
+	@python3 scripts/github_steps.py fetch
+
+github-update:
+	@python3 scripts/github_steps.py update
+
+pins-pr:
+	@python3 scripts/github_steps.py pins
 
 agent-access-seed:
 	bash scripts/seed-agent-root-key.sh --key "$(AGENT_RW_SSH_PRIVATE_KEY_FILE)" --jump "$(AGENT_ACCESS_JUMP)" \
@@ -823,8 +836,8 @@ ldap-ids-plan: venv
 ldap-ids-apply: venv
 	$(PYTHON) scripts/ldap-ids apply $(LDAP_IDS_TLS) $(LDAP_IDS_ARGS)
 
-# After a rebuild, on the host (it pushes and opens a PR): the key is read in the
-# toolbox through the guest agent, then pinned on a branch of the configuration.
+# After a rebuild: the key is read through the guest agent, then pinned on a branch of the
+# configuration, with a held PR. The operator runs it in the toolbox, an agent on its host.
 host-key-repin:
 	@[[ -n "$(REPIN_HOST)" ]] || { echo "Usage: make host-key-repin REPIN_HOST=HOST [REPIN_ARGS='--node NODE --dry-run'] (see scripts/host-key-repin --help)" >&2; exit 1; }
 	python3 scripts/host-key-repin $(REPIN_HOST) $(REPIN_ARGS)
@@ -1037,7 +1050,7 @@ work-next: venv
 	@$(PYTHON) scripts/work_next.py $(WORK_ARGS)
 
 # Compare the GitHub setup recorded in metadata/config/private/github.yaml with GitHub
-# (docs/technical-specification.md#the-github-organization). Read-only, on the host.
+# (docs/technical-specification.md#the-github-organization). Read-only.
 github-check: venv
 	@$(PYTHON) scripts/github_check.py
 

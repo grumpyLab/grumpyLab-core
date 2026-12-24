@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-19  
+**Last updated:** 2026-12-24  
 **Status:** Active runbook  
 **Scope:** Converging and validating the VMs that Claude Code sessions run on (in the [example lab](../example-lab.yaml), `workbench01` and `workbench02`), signing them in, and using them
 
@@ -10,18 +10,19 @@ How the hosts work, what the converge refuses and what the validation checks: [t
 
 ## 1. Before the first converge
 
-1. The VM exists and its SSH host key is pinned ([`vm-template-workflow.md`](../vm-template-workflow.md)). After a rebuild the VM has a new key: on the host (not in the toolbox), `make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's. It needs no converge of its own first: this one starts with the [base](../technical-specification.md#base-configuration).
+1. The VM exists and its SSH host key is pinned ([`vm-template-workflow.md`](../vm-template-workflow.md)). After a rebuild the VM has a new key: `scripts/toolbox make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's. It needs no converge of its own first: this one starts with the [base](../technical-specification.md#base-configuration).
 2. Set `agent_host_authorized_keys` and commit the managed settings file. `make config-validate` lists what is pending.
 3. The checkout is an up-to-date `main`.
 
 ## 2. Converge (Tier 3)
 
-From your workstation, in the core's checkout, `workbench01` first. The toolbox has no GitHub credential, so read both commits on main on the host first. With a configuration beside the core, set `GRUMPYLAB_CONFIG_DIR` to its checkout before; without one, the second line reads the core's main again, and the converge doesn't use it:
+From your workstation, in the core's checkout, `workbench01` first. First read both commits on main:
 
 ```bash
-CORE_MAIN="$(git ls-remote origin refs/heads/main | cut -f1)"
-CONFIG_MAIN="$(git -C "${GRUMPYLAB_CONFIG_DIR:-.}" ls-remote origin refs/heads/main | cut -f1)"
+scripts/toolbox make -s github-fetch
 ```
+
+It prints two lines, `CORE_MAIN=…` and `CONFIG_MAIN=…`. Paste both into the shell; the next commands use them.
 
 ```bash
 scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN" ANSIBLE_CHECK=1
@@ -74,7 +75,7 @@ ssh -t agent@workbench01.lab.example.net '~/.local/bin/claude auth login'
 
 `claude auth status --text` shows when it ends. Check it before unattended work: sessions stall once it lapses.
 
-**Copy the repository over.** On the host, `~/src/grumpyLab` is the folder for all repositories of the organization, each under its GitHub name. The host has no GitHub access yet, so the repository travels from your workstation as a bundle. `<configuration>` is the name of your configuration's repository.
+**Copy the repository over.** On the host, `~/src/grumpyLab` is the folder for all repositories of the organization, each under its GitHub name. The host has no GitHub access yet, so the repository travels from your workstation as a bundle. The first command below runs on the workstation, outside the toolbox, and its `git fetch` uses the workstation's own GitHub login. `<configuration>` is the name of your configuration's repository.
 
 **Only on a new host.** Where `~/src/grumpyLab` is still the checkout itself, the second command would put a repository inside it, so that folder moves first.
 

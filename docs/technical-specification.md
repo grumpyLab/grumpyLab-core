@@ -64,7 +64,7 @@ The core holds the code and the rules; a configuration holds one installation's 
 
 ### The GitHub organization
 
-The repositories, the tickets and the agents' identities live in one GitHub organization. An installation records its own setup in its configuration (`metadata/config/private/github.yaml`): what an App can read there, and what it can't, marked as such. `make github-check` compares that record with GitHub, on the host and read-only, and lists each difference; what is marked `unread` is not compared. A change on GitHub **MUST** be recorded there, so that the check stays quiet. Changes on GitHub are the operator's; administration rights **MUST NOT** be given to an App or an agent.
+The repositories, the tickets and the agents' identities live in one GitHub organization. An installation records its own setup in its configuration (`metadata/config/private/github.yaml`): what an App can read there, and what it can't, marked as such. `make github-check` compares that record with GitHub, read-only, and lists each difference; what is marked `unread` is not compared. A change on GitHub **MUST** be recorded there, so that the check stays quiet. Changes on GitHub are the operator's; administration rights **MUST NOT** be given to an App or an agent.
 
 - **Repositories:** the core and the example configuration are public, an installation's configuration is private ([repositories](./architecture-specification.md#repositories)). The organization's `.github` repository holds its public profile, and `.github-private` the start page for its members ([naming](../metadata/naming/standards.md#repository-names)). Each repository's default branch is `main`. Auto-merge **MUST** stay off: only the operator merges ([pull requests](./ai-pdlc-specification.md#pull-requests)).
 - **Protection of `main`:** on a public repository, a ruleset on the default branch **MUST** refuse updates other than through a pull request merged by the maintainer, deletion and force pushes, and no App may bypass it. GitHub offers no ruleset or branch protection for a private repository on the Free plan, so there only the agent guard stands in the way; an installation records that as an accepted risk.
@@ -826,9 +826,20 @@ Bootstrap ordering has one home: the dependency layers (L0 toolbox through L9 da
 
 ### Operator toolbox prerequisites
 
-**Bootstrap runs from the toolbox.** In the operator's words: "all bootstrap must run from toolbox to ensure portability". Every command of a bootstrap step **MUST** run in the toolbox, and a bootstrap step **MUST NOT** depend on a tool or a file outside it, except Podman (below) and the checkouts it mounts. What only a person can do (accounts at a provider, hardware, a console) runs no command and is outside the rule. Where a step still runs outside the toolbox, it is listed in [core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) until it moves. Where each thing lives in the toolbox is in the [toolbox structure](./toolbox-structure.md).
+**Bootstrap runs from the toolbox.** In the operator's words: "all bootstrap must run from toolbox to ensure portability". Every command of a bootstrap step **MUST** run in the toolbox, and a bootstrap step **MUST NOT** depend on a tool or a file outside it, except Podman (below), the checkouts it mounts, and Git for their **first clone**: the toolbox comes from that clone, so the workstation makes it. Everything else on GitHub runs in the toolbox ([how it gets its token](./access-specification.md#github-from-the-toolbox)). What only a person can do (accounts at a provider, hardware, a console) runs no command and is outside the rule. Where a step still runs outside the toolbox, it is listed in [core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) until it moves. Where each thing lives in the toolbox is in the [toolbox structure](./toolbox-structure.md).
 
-The bootstrap toolbox **MUST** stay workstation-agnostic; its only host dependency is Podman:
+**It is made for macOS, Windows, and Linux or another Unix.** A step **MUST NOT** need one of them. What a workstation needs, and what was tried:
+
+| Workstation | Needs | Tried |
+|---|---|---|
+| macOS | Podman with a Podman machine, a compose provider, Git | Yes, in daily use, on Apple silicon |
+| Linux | Rootless Podman, a compose provider, Git | Yes, Debian 13 (the agent hosts). Other distributions: not tried |
+| Windows | WSL 2 with a Linux distribution, and in it the same as on Linux. The checkouts **MUST** lie in WSL's own file system, not on a Windows drive: there a key file doesn't show by default who may read it, and the tools refuse it | **No, by nobody yet.** Expected to work, because it is Linux inside |
+| Another Unix | Podman that runs Linux containers, a compose provider, Git, bash | No |
+
+Some code is for one system only, and does nothing on the others: `scripts/toolbox` sets the clock of the Podman machine on macOS, and `make bootstrap-preflight` looks for a Podman machine there.
+
+The bootstrap toolbox **MUST** stay workstation-agnostic; its only host dependency, after the first clone, is Podman:
 
 1. Podman must be installed and running (on macOS, an initialized and started `podman machine`).
 2. `podman compose` must have a discoverable compose provider on `PATH` (for example `podman-compose` or a Docker Compose plugin).
