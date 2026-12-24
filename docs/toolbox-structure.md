@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents and contributors who change the toolbox or what runs in it  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-24  
 **Status:** Proposed. The certificate store's place is decided ([below](#first-case-the-certificate-store))  
 **Scope:** The operator's toolbox container: where each thing in it lives, who owns it, what survives a recreate, the rule for placing new things, the settings that move a location, and the checks for break-glass, repair and cleanup  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -30,8 +30,8 @@ The container runs as `root`, so `HOME` is `/root`. Its working directory is `/w
 
 ```text
 /
-├── usr/local/bin/                    IMAGE   pinned tools: terraform, argocd, gitleaks, bws; pip's ansible, ansible-lint, certbot
-├── usr/bin/                          IMAGE   Debian packages: git, make, ssh, curl, jq, rsync, dig
+├── usr/local/bin/                    IMAGE   pinned tools: terraform, argocd, kustomize, gitleaks, bws; pip's ansible, ansible-lint, certbot
+├── usr/bin/                          IMAGE   Debian packages: git, make, ssh, curl, jq, rsync, dig, ldapsearch; and gh, pinned, from its own release
 ├── usr/local/lib/python3.13/         IMAGE   pip packages from requirements.txt
 ├── workspace/
 │   ├── grumpyLab/                    BIND    the core checkout, rw (worktrees under .claude/worktrees/)

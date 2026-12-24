@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-24
 
 The container that every repository command runs in, on macOS or Linux with Podman. It is for the command line and for bootstrap, not for hosting the platform.
 
@@ -25,13 +25,18 @@ Versions are pinned in the [`Containerfile`](Containerfile) and [`requirements.t
 - `ansible` 15.0.0 community package (`ansible-core` 2.22 plus bundled collections such as `community.general`), installed only from pip
 - `ansible-lint`, `yamllint`
 - `argocd` CLI v3.6.2
+- `kustomize` 5.8.3 (checksum verified), the version Argo CD v3.6.2 builds with, so a manifest that builds here builds there
 - `gitleaks` 8.30.1 (checksum verified)
+- `gh` 2.108.0 (checksum verified), the agent hosts' version. The image holds no GitHub token
+- `ldapsearch`, `ldapmodify` and the other LDAP clients (Debian's `ldap-utils`), for the directory
 - `dig`, `host` and `nslookup` (Debian's `bind9-dnsutils`), for reading DNS: `scripts/toolbox dig +short <name> @<server>`
 - `bws` (Bitwarden Secrets Manager CLI, pinned to 1.0.0, checksum verified) and the Bitwarden Python SDK
 - Python-based repo/script dependencies, including OctoDNS
 - `certbot` 5.12.1 with its Cloudflare DNS plugin, for issuing certificates from the toolbox at bootstrap and as the failsafe ([certificates](../../../../docs/technical-specification.md#certificates)). The build fails if the plugin is missing
 
 The Rundeck CLI (`rd`) is not included; the PyPI package named `rd` is an unrelated tool. Add the Rundeck CLI when Rundeck workflows become active.
+
+`kubectl` is not included either: it has to fit the cluster's version, and no cluster is described yet ([core#309](https://github.com/grumpyLab/grumpyLab-core/issues/309)).
 
 ## Quick start (Make targets)
 

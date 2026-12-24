@@ -383,6 +383,18 @@ class ToolboxImageCertbotTests(unittest.TestCase):
         install = next(line for line in containerfile.splitlines() if "apt-get install" in line)
         self.assertRegex(install, r"\sbind9-dnsutils\s.*&& dig -v")
 
+    def test_the_ldap_tools_are_in_the_image_and_the_build_runs_one(self):
+        containerfile = (self.BUILD / "Containerfile").read_text().replace("\\\n", " ")
+        install = next(line for line in containerfile.splitlines() if "apt-get install" in line)
+        self.assertRegex(install, r"\sldap-utils\s.*&& ldapsearch -VV")
+
+    def test_gh_is_the_agent_hosts_release(self):
+        containerfile = (self.BUILD / "Containerfile").read_text()
+        defaults = yaml.safe_load((ROOT / "orchestration/ansible/roles/agent_host/defaults/main.yml").read_text())
+        self.assertIn(f"ARG GH_VERSION={defaults['agent_host_gh_version']}\n", containerfile)
+        for arch, checksum in defaults["agent_host_gh_sha256"].items():
+            self.assertIn(f"{arch}) gh_sha256={checksum};", containerfile)
+
     def test_every_download_is_checked_against_a_hash_in_the_file(self):
         containerfile = (self.BUILD / "Containerfile").read_text().replace("\\\n", " ")
         downloads = 0
@@ -393,7 +405,7 @@ class ToolboxImageCertbotTests(unittest.TestCase):
             # One hash for each download on both architectures, and a version they belong to.
             self.assertEqual(len(re.findall(r"_sha256=[0-9a-f]{64}\b", step)), 2 * fetched, step[:90])
             self.assertEqual(len(re.findall(r'test "\$[A-Z]+_VERSION" = ', step)), fetched, step[:90])
-        self.assertEqual(downloads, 4)  # terraform, argocd, gitleaks, bws
+        self.assertEqual(downloads, 6)  # terraform, argocd, gitleaks, bws, gh, kustomize
         self.assertNotIn("SHA256SUMS", containerfile)
         self.assertNotIn("checksums.txt", containerfile)
 
