@@ -6,6 +6,7 @@ Bitwarden, no real token.
 
 import base64
 import contextlib
+import datetime
 import grp
 import importlib.machinery
 import importlib.util
@@ -252,11 +253,47 @@ class TokenPlaybookTests(unittest.TestCase):
         self.assertTrue(self.play["tasks"][0]["no_log"])
 
     def test_the_candidate_is_tried_before_it_replaces_the_token(self):
-        [install] = [t for t in self.play["tasks"] if "block" in t]
+        [install] = [t for t in self.play["tasks"] if t["name"] == "Install the token"]
         names = [step["name"] for step in install["block"]]
         self.assertLess(names.index("Fetch with the candidate before it replaces the token in use"),
                         names.index("Put the candidate in use"))
         self.assertIn("token.new", json.dumps(install["rescue"]))
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
+    def test_an_expiry_date_that_is_not_to_come_stops_it_before_anything_is_written(self):
+        # The playbook's own tasks up to the first one that looks at the host, then a stand-in for the rest.
+        names = [task["name"] for task in self.play["tasks"]]
+        checks = self.play["tasks"][:names.index("Require the fetch service from the agent host converge")]
+        self.assertNotIn("copy", json.dumps(checks))
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / "ansible.cfg").write_text("[defaults]\n")
+        (tmp / "play.yml").write_text(yaml.safe_dump([{
+            "hosts": "one", "connection": "local", "gather_facts": False,
+            "tasks": [*checks, {"name": "Go on", "ansible.builtin.debug": {"msg": "WOULD WRITE"}}]}]))
+
+        def run(date):
+            done = subprocess.run(
+                ["ansible-playbook", "-i", "one,", "play.yml", "-e",
+                 json.dumps({"secrets_token": "invented-token", "secrets_token_expires": date})],
+                cwd=tmp, capture_output=True, text=True, check=False,
+                env={**os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_CONFIG": str(tmp / "ansible.cfg")})
+            return done.returncode, " ".join((done.stdout + done.stderr).split())
+
+        today = datetime.date.today()
+        for date in ("", " ", str(today + datetime.timedelta(days=2)), f" {today.year + 1}-03-01 "):
+            with self.subTest(accepted=date):
+                code, said = run(date)
+                self.assertEqual(code, 0, said)
+                self.assertIn("WOULD WRITE", said)
+        for date in (str(today), str(today - datetime.timedelta(days=1)), f"{today.year + 1}-02-30", f"{today.year + 1}-3-1",
+                     f"01.03.{today.year + 1}", "none", "0.invented-token:pasted-here"):
+            with self.subTest(refused=date):
+                code, said = run(date)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("WOULD WRITE", said)
+                self.assertIn("The expiry date was refused, and nothing was written.", said)
+                self.assertNotIn("pasted-here", said)
+                self.assertNotIn("invented-token", said)
 
     def test_make_target_runs_it_for_one_host(self):
         makefile = (ROOT / "Makefile").read_text()
