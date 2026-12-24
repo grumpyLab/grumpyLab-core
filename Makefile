@@ -290,7 +290,7 @@ $(SANDBOX_TOKEN_TARGETS): private export GRUMPYLAB_SECRETS = SANDBOX_TOKEN_SECRE
 	AGENT_RO_TOKEN_SECRET_* TERRAFORM_TOKEN_SECRET_* BWS_ACCESS_TOKEN
 # The proxmox_access role keeps each identity's stored token (proxmox-access.yaml).
 # proxmox-converge doesn't include it, so it declares none.
-proxmox-access-bootstrap: private export GRUMPYLAB_SECRETS = $(PROXMOX_TOKEN_PREFIXES) BWS_ACCESS_TOKEN
+proxmox-access-bootstrap node-first-login: private export GRUMPYLAB_SECRETS = $(PROXMOX_TOKEN_PREFIXES) BWS_ACCESS_TOKEN
 # Container secrets come from Secrets Manager (the podman_bitwarden_secrets role).
 podman-deploy: private export GRUMPYLAB_SECRETS = BWS_ACCESS_TOKEN
 else
@@ -364,6 +364,7 @@ help:
 	@echo "  make coordinator-github-check | coordinator-github-token   (the coordinator's GitHub App: its key works; a new token)"
 	@echo "  make command-token-check REPOSITORY=NAME   (a command's own GitHub token once, read-only: made, used, revoked)"
 	@echo "  make agent-access-seed     (temporary root key on hypervisors via the jump host)"
+	@echo "  make node-first-login NODE=node01   (the operator's: root's password on a new node; agent accounts, access model and pins)"
 	@echo "  make agent-access-bootstrap [AGENT_ACCESS_LIMIT=node01] [AGENT_ACCESS_CONNECT_USER=agent-rw]"
 	@echo "  make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the agent accounts, on running VMs)"
 	@echo "  make agent-access-unseed   (remove the temporary root key)"
@@ -835,6 +836,14 @@ pve-host-key: venv
 pve-read: venv
 	@[[ -n "$(PVE_READ_ARGS)" ]] || { echo "Usage: make pve-read PVE_READ_ARGS='NODE /api/path [--param K=V]' (see scripts/pve-read --help)" >&2; exit 1; }
 	$(PYTHON) scripts/pve-read $(PVE_READ_ARGS)
+
+# The first login on a freshly installed node, as root with its password: the agent
+# accounts, the access model and the pins, with no jump host. The operator's, in a terminal.
+.PHONY: node-first-login
+node-first-login:
+	@[[ -n "$(NODE)" ]] || { echo "Usage: make node-first-login NODE=node01 [AGENT_SUDO_HOURS=8]" >&2; exit 1; }
+	@$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
+	python3 scripts/node-first-login "$(NODE)" --inventory "$(abspath $(PRIVATE_INVENTORY))" --sudo-hours "$(AGENT_SUDO_HOURS)"
 
 proxmox-access-bootstrap:
 	@[[ -n "$(PROXMOX_ACCESS_LIMIT)" ]] || { echo "Usage: make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]" >&2; exit 1; }

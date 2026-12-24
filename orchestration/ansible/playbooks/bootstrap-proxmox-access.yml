@@ -6,7 +6,8 @@
 #
 #   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01 [ANSIBLE_CHECK=1]
 #
-# Connects as agent-rw (time-boxed sudo) through the jump host with strict host-key
+# On a new node `make node-first-login` runs this over its login as root. Otherwise it
+# connects as agent-rw (time-boxed sudo) through the jump host with strict host-key
 # checking, like bootstrap-agent-access.yml. Run with --check first: reads run,
 # changes are only reported. New token secrets are written only to
 # secrets/runtime/proxmox-tokens/ on the controller (0600); store them in

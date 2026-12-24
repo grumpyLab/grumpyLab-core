@@ -1,0 +1,186 @@
+"""scripts/node-first-login: the order of its steps, and what a refusal leaves behind.
+
+ssh and the playbook program are stand-ins that write down how they were called; the
+script runs in a pseudo-terminal, because it answers only a person. No host is reached.
+"""
+
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import sys
+import time
+import unittest
+
+import configuration
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "node-first-login"
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN0GrumpyLabFirstLoginTestKeyNotReal00000000"
+
+SSH = r'''#!/bin/sh
+echo "ssh $*" >> "$HOME/calls"
+env | cut -d= -f1 | sort | tr '\n' ' ' >> "$HOME/ssh-environment"
+for word in "$@"; do
+  case "$word" in
+    UserKnownHostsFile=*) known=${word#*=} ;;
+    ControlPath=*) socket=${word#*=} ;;
+  esac
+done
+case "$*" in
+  *PreferredAuthentications=none*) [ -e "$HOME/no-answer" ] || echo "192.0.2.11 $(cat "$HOME/key")" > "$known"; exit 255 ;;
+  *"-O exit"*) rm -f "$socket" ;;
+  *) [ ! -e "$HOME/wrong-password" ] || exit 255; : > "$socket" ;;
+esac
+'''
+
+PLAYBOOK = r'''#!/bin/sh
+for word in "$@"; do last=$word; done
+echo "playbook $(basename "$last")" >> "$HOME/calls"
+printf '%s\n' "$@" > "$HOME/arguments-$(basename "$last")"
+[ ! -e "$HOME/fails-$(basename "$last")" ] || exit 2
+'''
+
+
+@unittest.skipIf(configuration.OWN, "writes pins, so it runs only on a copy of the test data")
+class NodeFirstLoginTests(unittest.TestCase):
+    def setUp(self):
+        self.config = configuration.live_copy(self, {"ssh": SSH, "ansible-playbook": PLAYBOOK})
+        self.home = self.config.parent / "home"
+        self.home.mkdir()
+        (self.home / "key").write_text(KEY + "\n")
+        self.pins = self.config / "metadata/config/private/ssh/known_hosts"
+        # A new node: nothing is pinned for it yet.
+        self.others = [line for line in self.pins.read_text().splitlines() if "node01" not in line]
+        self.old = next(line for line in self.pins.read_text().splitlines() if "node01" in line)
+        self.pins.write_text("\n".join(self.others) + "\n")
+
+    def run_script(self, answer, *arguments, node="node01"):
+        """The exit code and the output, with `answer` typed once the question is there."""
+        main, side = pty.openpty()
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), node, "--inventory", "inventory.yml", *arguments],
+            stdin=side, stdout=side, stderr=side, start_new_session=True,
+            env={**os.environ, "HOME": str(self.home), "TERM": "dumb", "SOME_TOKEN_SECRET_NODE01": "invented"})
+        os.close(side)
+        output, typed, end = "", False, time.monotonic() + 30
+        while time.monotonic() < end:
+            if select.select([main], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(main, 4096).decode()
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            if not typed and "Type '" in output:
+                os.write(main, (answer + "\n").encode())
+                typed = True
+        os.close(main)
+        return process.wait(timeout=10), output
+
+    def calls(self):
+        log = self.home / "calls"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def assert_nothing_changed(self):
+        self.assertEqual(self.pins.read_text().splitlines(), self.others)
+        self.assertEqual([call for call in self.calls() if call.startswith("playbook")], [])
+
+    def test_the_right_answers_give_the_accounts_the_access_model_and_the_pin(self):
+        status, output = self.run_script("yes", "--sudo-hours", "3")
+        self.assertEqual(status, 0, output)
+        self.assertIn("SHA256:", output)
+        self.assertIn("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", output)
+        calls = self.calls()
+        self.assertEqual([call for call in calls if call.startswith("playbook")],
+                         ["playbook bootstrap-agent-access.yml", "playbook bootstrap-proxmox-access.yml"])
+        self.assertIn("-O exit", calls[-1])
+        self.assertIn(f"node01.lab.example.net,node01,192.0.2.11 {KEY}", self.pins.read_text().splitlines())
+        for line in self.others:
+            self.assertIn(line, self.pins.read_text().splitlines())
+        arguments = (self.home / "arguments-bootstrap-agent-access.yml").read_text().splitlines()
+        self.assertEqual(arguments[arguments.index("--limit") + 1], "node01")
+        variables = json.loads(arguments[arguments.index("-e") + 1])
+        self.assertEqual((variables["ansible_user"], variables["ansible_become"], variables["agent_sudo_hours"]),
+                         ("root", False, 3))
+        for option in ("ControlPath=", "BatchMode=yes", "StrictHostKeyChecking=yes", f"UserKnownHostsFile={self.pins}"):
+            self.assertIn(option, variables["ansible_ssh_common_args"])
+
+    def test_the_login_checks_the_key_that_was_confirmed_and_offers_no_key_of_its_own(self):
+        self.run_script("yes")
+        login = next(call for call in self.calls() if " -M " in call)
+        for option in ("StrictHostKeyChecking=yes", "PubkeyAuthentication=no", "ForwardAgent=no", "-F /dev/null"):
+            self.assertIn(option, login)
+        self.assertNotIn(str(self.pins), login)
+
+    def test_no_secret_of_make_reaches_ssh(self):
+        self.run_script("yes")
+        self.assertNotIn("TOKEN", (self.home / "ssh-environment").read_text())
+
+    def test_another_answer_changes_nothing_and_no_password_is_asked(self):
+        for answer in ("no", "", "YES!"):
+            with self.subTest(answer=answer):
+                status, output = self.run_script(answer)
+                self.assertEqual(status, 1, output)
+                self.assertIn("nothing was changed", output)
+                self.assertFalse([call for call in self.calls() if " -M " in call])
+                self.assert_nothing_changed()
+
+    def test_a_wrong_password_changes_nothing(self):
+        (self.home / "wrong-password").touch()
+        status, output = self.run_script("yes")
+        self.assertEqual(status, 1, output)
+        self.assertIn("no login as root; nothing was changed", output)
+        self.assert_nothing_changed()
+
+    def test_a_node_that_was_installed_again_needs_its_own_word(self):
+        self.pins.write_text("\n".join([*self.others, self.old]) + "\n")
+        status, output = self.run_script("yes")
+        self.assertEqual(status, 1, output)
+        self.assertIn("Another key is pinned", output)
+        self.assertIn(self.old, self.pins.read_text().splitlines())
+        status, output = self.run_script("reinstalled")
+        self.assertEqual(status, 0, output)
+        pinned = [line for line in self.pins.read_text().splitlines() if "node01" in line]
+        self.assertEqual(pinned, [f"node01.lab.example.net,node01,192.0.2.11 {KEY}"])
+
+    def test_a_failed_playbook_stops_the_run_and_closes_the_connection(self):
+        (self.home / "fails-bootstrap-agent-access.yml").touch()
+        status, output = self.run_script("yes")
+        self.assertEqual(status, 1, output)
+        self.assertIn("bootstrap-agent-access.yml failed (exit 2)", output)
+        self.assertNotIn("playbook bootstrap-proxmox-access.yml", self.calls())
+        self.assertIn("-O exit", self.calls()[-1])
+
+    def test_a_node_that_does_not_answer_or_is_not_listed(self):
+        (self.home / "no-answer").touch()
+        status, output = self.run_script("yes")
+        self.assertEqual(status, 1, output)
+        self.assertIn("no host key from 192.0.2.11", output)
+        status, output = self.run_script("yes", node="app01")
+        self.assertEqual(status, 1, output)
+        self.assertIn("'app01' is not in the inventory's proxmox group", output)
+        self.assert_nothing_changed()
+
+    def test_without_a_terminal_it_stops(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), "node01", "--inventory", "inventory.yml"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("run this in a terminal", result.stderr)
+        self.assert_nothing_changed()
+
+    def test_an_example_configuration_is_refused(self):
+        marker = self.config / "grumpylab-config.yaml"
+        marker.write_text(marker.read_text().replace("example: false", "example: true"))
+        status, output = self.run_script("yes")
+        self.assertNotEqual(status, 0)
+        self.assertIn("is an example", output)
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

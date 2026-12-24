@@ -69,6 +69,17 @@ Ansible's login has one name on every host (`deploy` in the example lab; the inv
 - the automation hosts (`automation01` and `automation02`), which run Rundeck and Ansible's scheduled runs, **MUST** be protected like the directory servers, and **MUST NOT** be the general-purpose Podman VM. Two of them give redundancy, as for the directory servers. They are not needed at bootstrap: until they are up, the toolbox runs Ansible ([bootstrap order](./bootstrap-order.md#services))
 - an automation host's key for Ansible's login **MUST** be made on that host and **MUST NOT** leave it, nor be stored in the secrets manager; a rebuilt host makes a new one. Hosts **MUST** accept it only from that host's address (`from=` in `authorized_keys`), and its public key reaches the configuration through a pull request (unchecked)
 
+### First login on a node
+
+A freshly installed Proxmox node has only `root`, with the password that a person chose in the installer. `make node-first-login NODE=node01` ([`scripts/node-first-login`](../scripts/node-first-login)) is the one way in, from the toolbox, with no jump host and no key on the node.
+
+- The operator **MUST** compare the SSH host key's fingerprint with the one at the node's own console before the password is typed. The key is pinned only after the login worked, and a wrong fingerprint or password changes nothing on either side.
+- `ssh` itself asks for the password, once. No script, variable, file or repository **MAY** hold it, and the node's `root` password **MUST NOT** be the same as another host's (the second half is unchecked).
+- That one connection creates the agent accounts, with [time-limited sudo](#elevated-access) for `agent-rw`, applies the node's [access model](#proxmox-api-identities) and pins its API CA. It is closed at the end, also after a failure.
+- Only a person runs it, in a terminal. It is Tier 3, and an agent **MUST NOT** be given the password.
+- `root` on a node is for this first login, for sudo grants and for repair, not for daily work (unchecked). Ansible's login **MUST NOT** be on a node (unchecked); Ansible reaches it as `agent-rw`.
+- After a reinstall the same command replaces the old pins. The operator types another word for that, because another key is pinned.
+
 ### The directory (LDAP)
 
 For the directory servers (`infra01` and `infra02`). Who may connect is in the configuration's `metadata/config/private/ldap/directory.yaml`, its only home.
