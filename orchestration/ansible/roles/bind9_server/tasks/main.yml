@@ -2,7 +2,7 @@
 - name: Validate DNS server inputs
   ansible.builtin.assert:
     that:
-      - ansible_facts.os_family == 'Debian'
+      - ansible_facts.os_family in bind9_server_family
       - bind9_server_zones | length > 0
       - bind9_server_zones | rejectattr('records', 'defined') | list | length == 0
       - bind9_server_soa.mname | default('') is match('^\S+\.$')
@@ -25,7 +25,7 @@
       dns-server.yaml; forwarders need recursion, and recursion needs RFC 1918 query
       sources only (no open resolver); a secondary needs its primaries and
       takes no update key or DNSSEC policy (it serves what it transfers); the
-      policy is none, default or insecure. Only Debian-family hosts are supported.
+      policy is none, default or insecure. Only Debian- and RedHat-family hosts are supported.
 
 - name: Validate the update key
   when: bind9_server_update_key | length > 0
@@ -53,12 +53,17 @@
       {{ ((zone_entries | select('mapping') | list) + (zone_entries | reject('mapping') | flatten(levels=1)))
          | map(attribute='type') | unique | list }}
 
-- name: Install BIND
+- name: Refresh the package lists (Debian)
+  when: ansible_facts.os_family == 'Debian'
   ansible.builtin.apt:
-    name: "{{ bind9_server_packages }}"
-    state: present
     update_cache: true
     cache_valid_time: 3600
+  changed_when: false  # newer lists are no change of the server
+
+- name: Install BIND
+  ansible.builtin.package:
+    name: "{{ bind9_server_packages }}"
+    state: present
 
 # Check mode only pretends to install the packages, and most tasks below need
 # their directories, users, tools and units. A real run never ends here.
@@ -69,7 +74,7 @@
 - name: End the preview here if BIND is not installed yet
   when:
     - ansible_check_mode
-    - "'bind9' not in ansible_facts.packages"
+    - "['bind9', 'bind9.18'] | intersect(ansible_facts.packages) | length == 0"
   block:
     - name: Say what was not previewed
       ansible.builtin.debug:
@@ -80,6 +85,17 @@
 
     - name: End the role
       ansible.builtin.meta: end_role
+
+# octoDNS, the rotation and the validation find the update key at /etc/bind/keys on every host.
+- name: Give the configuration folder its Debian name too (RedHat)
+  when: ansible_facts.os_family == 'RedHat'
+  ansible.builtin.file:
+    src: "{{ bind9_server_conf_dir }}"
+    dest: /etc/bind
+    state: link
+    follow: false  # the link's own owner, not the folder's
+    owner: root
+    group: root
 
 - name: Create the key directory
   ansible.builtin.file:
@@ -173,6 +189,29 @@
 - name: Give this server the key for signed transfers
   when: bind9_server_transfer_key | length > 0
   ansible.builtin.import_tasks: transfer-key.yml
+
+# On Debian the package's own named.conf includes the two files below.
+- name: Include them in named.conf (RedHat)
+  when: ansible_facts.os_family == 'RedHat'
+  ansible.builtin.template:
+    src: named.conf.j2
+    dest: /etc/named.conf
+    owner: root
+    group: "{{ bind9_server_user }}"
+    mode: "0640"
+  notify: Reload named
+
+# query-source-v6 none (named.conf.options.j2) needs BIND 9.20.5; named -4 does the same on 9.18.
+- name: Keep named off IPv6 when it recurses (RedHat)
+  when: ansible_facts.os_family == 'RedHat'
+  ansible.builtin.lineinfile:
+    path: /etc/sysconfig/named
+    regexp: ^OPTIONS=
+    line: OPTIONS="{{ '-4' if bind9_server_recursion | bool and not bind9_server_query_ipv6 | bool else '' }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart named
 
 - name: Configure server options
   ansible.builtin.template:
@@ -319,11 +358,29 @@
         - "{{ bind9_server_conf_dir }}/named.conf.local"
         - "{{ bind9_server_key_dir }}/update.key"
         - "{{ bind9_server_key_dir }}/transfer.key"
+        - /etc/named.conf  # RedHat only
 
     - name: Ask named when it last read them
       ansible.builtin.command: rndc status
       register: bind9_server_status
       changed_when: false
+
+    - name: Read when named's own options last changed (RedHat only)
+      ansible.builtin.stat:
+        path: /etc/sysconfig/named
+        get_checksum: false
+      register: bind9_server_sysconfig
+
+    # It takes those only when it starts.
+    - name: Restart named if they are newer
+      vars:
+        _booted: "{{ bind9_server_status.stdout | regex_search('boot time: \\w+, (.+) GMT', '\\1') | first }}"
+        _started_at: >-
+          {{ ((_booted | to_datetime('%d %b %Y %H:%M:%S')) - ('1970-01-01 00:00:00' | to_datetime)).total_seconds() | int }}
+      when: bind9_server_sysconfig.stat.exists and bind9_server_sysconfig.stat.mtime | int >= _started_at | int
+      ansible.builtin.systemd_service:
+        name: "{{ bind9_server_service }}"
+        state: restarted
 
     # In the same second it may have read them before the change, so that counts as not read.
     - name: Reload named if a file is newer

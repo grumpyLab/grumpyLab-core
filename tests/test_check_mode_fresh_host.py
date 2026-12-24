@@ -15,7 +15,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ROOT / "orchestration/ansible/roles"
 # Roles that end after the package step, and the package they need to go on.
-ENDS_EARLY = {"bind9_server": "bind9", "openldap_server": "slapd", "ufw_firewall": "ufw"}
+ENDS_EARLY = {"bind9_server": "bind9", "firewalld_firewall": "firewalld", "openldap_server": "slapd", "ufw_firewall": "ufw"}
 ANSIBLE = shutil.which("ansible-playbook")
 
 
@@ -85,7 +85,9 @@ class FreshHostCheckModeTests(unittest.TestCase):
             self.assertEqual(items[position - 1]["when"], "ansible_check_mode")
             self.assertIn("ansible.builtin.package_facts", items[position - 1])
             defaults = yaml.safe_load((ROLES / role / "defaults/main.yml").read_text())
-            self.assertIn(package, defaults["ufw_packages" if role == "ufw_firewall" else f"{role}_packages"])
+            packages = (defaults["bind9_server_family"]["Debian"]["packages"] if role == "bind9_server"
+                        else defaults["ufw_packages" if role == "ufw_firewall" else f"{role}_packages"])
+            self.assertIn(package, packages)
             rest = {"ansible.builtin.debug": {"msg": "REST OF THE ROLE"}}
             after = [{"ansible.builtin.debug": {"msg": "NEEDS THE SERVER"},
                       "when": f"not {role}_preview_ended | default(false)"}]

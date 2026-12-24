@@ -144,6 +144,7 @@
   roles:
     # Role parameters override the example UFW rules in legacy-baseline.yaml.
     - role: ufw_firewall
+      when: ansible_facts.os_family == 'Debian'
       tags: [firewall]
       ufw_application_rules:
         - name: OpenSSH
@@ -151,6 +152,14 @@
       ufw_rules: "{{ dns_server_ufw_rules }}"
       # Changed query sources or peers remove their old rules.
       ufw_prune_comment: DNS (dns-server.yaml)
+    # The same rules on RedHat-family hosts, which have firewalld.
+    - role: firewalld_firewall
+      when: ansible_facts.os_family == 'RedHat'
+      tags: [firewall]
+      firewalld_firewall_sources:
+        - name: dns
+          sources: "{{ dns_server_ufw_rules | map(attribute='from_ip') | unique | list }}"
+          ports: [{port: 53, proto: tcp}, {port: 53, proto: udp}]
     # ns1's and ns2's addresses when the VM serves them (service_addresses in
     # infra-vms.yaml); named listens on every address.
     - role: service_addresses

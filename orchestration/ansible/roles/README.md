@@ -16,7 +16,8 @@
 - `package_updates/`
 - `qemu_guest_agent/`
 - `local_users/`
-- `ufw_firewall/`
+- `ufw_firewall/` — the host firewall on Debian-family hosts
+- `firewalld_firewall/` — the host firewall on RedHat-family hosts
 - `service_addresses/` — extra IPv4 addresses a VM carries for a service, such as `ns1`'s
 - `autofs_client/`
 - `udhcpd_server/`

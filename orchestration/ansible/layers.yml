@@ -4,7 +4,7 @@
 # enforces them.
 layers:
   base:
-    roles: [agent_access, agent_accounts, cloud_init_base, common_baseline, local_users, qemu_guest_agent, ufw_firewall]
+    roles: [agent_access, agent_accounts, cloud_init_base, common_baseline, firewalld_firewall, local_users, qemu_guest_agent, ufw_firewall]
     playbooks: [converge-base.yml]
   platform:
     roles: [agent_host, autofs_client, ldap_client, podman_runtime, proxmox_access, sandbox_host]
@@ -68,7 +68,7 @@ outside:
 # Playbooks that apply base roles themselves, or do not import the base.
 exceptions:
   converge-dns-server.yml:
-    roles: [ufw_firewall]
+    roles: [firewalld_firewall, ufw_firewall]
     reason: The base has no host firewall yet; until it has, these playbooks add it
   converge-identity-server.yml:
     roles: [ufw_firewall]

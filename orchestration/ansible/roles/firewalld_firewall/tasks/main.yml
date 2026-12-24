@@ -1,0 +1,152 @@
+---
+- name: Check the settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'RedHat'
+      - "'ssh' in firewalld_firewall_services"
+      - firewalld_firewall_sources | map(attribute='name') | reject('match', '^[a-z][a-z0-9-]{0,30}$') | list | length == 0
+      - >-
+        firewalld_firewall_sources | map(attribute='sources') | flatten
+        | reject('match', '^([0-9]{1,3}[.]){3}[0-9]{1,3}(/[0-9]{1,2})?$') | list | length == 0
+    fail_msg: >-
+      This role is for RedHat-family hosts, keeps ssh open, and takes IPv4 sources in sets with plain lower-case names.
+    quiet: true
+
+- name: Install firewalld
+  ansible.builtin.package:
+    name: "{{ firewalld_firewall_packages }}"
+    state: present
+
+# Check mode only pretends to install firewalld, and every task below needs its
+# directory or its command. A real run never ends here.
+- name: Read the installed packages (check mode)
+  when: ansible_check_mode
+  ansible.builtin.package_facts:
+
+- name: End the preview here if firewalld is not installed yet
+  when:
+    - ansible_check_mode
+    - "'firewalld' not in ansible_facts.packages"
+  block:
+    - name: Say what was not previewed
+      ansible.builtin.debug:
+        msg: >-
+          NOT PREVIEWED on {{ inventory_hostname }}: everything the firewalld_firewall role does
+          after installing its packages (services, sources, turning the firewall on).
+          Check mode cannot show them before firewalld is installed. A full sandbox run covers them.
+
+    - name: End the role
+      ansible.builtin.meta: end_role
+
+- name: See whether firewalld runs
+  ansible.builtin.command: firewall-cmd --state
+  register: firewalld_firewall_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Before the firewall starts, so that it never starts without ssh.
+- name: Keep the open services open
+  ansible.posix.firewalld:
+    zone: "{{ firewalld_firewall_zone }}"
+    service: "{{ item }}"
+    state: enabled
+    permanent: true
+    offline: true
+    immediate: "{{ firewalld_firewall_state.rc == 0 }}"
+  loop: "{{ firewalld_firewall_services }}"
+
+- name: Write each set of sources
+  ansible.builtin.template:
+    src: ipset.xml.j2
+    dest: "/etc/firewalld/ipsets/grumpylab-{{ item.name }}.xml"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ firewalld_firewall_sources }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Reload firewalld
+
+- name: Start firewalld, now and at every boot
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+
+# A rule can name a set only once firewalld has read its file.
+- name: Read the sets before the rules name them
+  ansible.builtin.meta: flush_handlers
+
+# A run that stopped after writing a set and before the reload leaves nothing to change for the
+# next one, so no handler runs: a new set would be unknown, and a source that was taken out
+# would keep its access. So the running firewall itself is asked.
+- name: Ask the running firewall for each set
+  when: not ansible_check_mode
+  ansible.builtin.command: firewall-cmd --ipset=grumpylab-{{ item.name }} --get-entries
+  register: firewalld_firewall_running_sets
+  changed_when: false
+  failed_when: false  # a set it doesn't know
+  loop: "{{ firewalld_firewall_sources }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Reload firewalld if it has not read a set as written
+  when:
+    - not ansible_check_mode
+    - >-
+      item.rc != 0 or item.stdout_lines | sort != item.item.sources | map('string') | unique | sort
+  ansible.builtin.command: firewall-cmd --reload
+  changed_when: true
+  loop: "{{ firewalld_firewall_running_sets.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Read the default zone
+  when: not ansible_check_mode or firewalld_firewall_state.rc == 0
+  ansible.builtin.command: firewall-cmd --get-default-zone
+  register: firewalld_firewall_default_zone
+  changed_when: false
+  check_mode: false
+
+# Interfaces are in the default zone unless somebody moved them: rules elsewhere would do nothing.
+- name: Stop if the rules would go into another zone
+  when: firewalld_firewall_default_zone is not skipped
+  ansible.builtin.assert:
+    that: firewalld_firewall_default_zone.stdout == firewalld_firewall_zone
+    fail_msg: >-
+      This role sets the zone {{ firewalld_firewall_zone }}, but the default zone of {{ inventory_hostname }}
+      is {{ firewalld_firewall_default_zone.stdout }}. Set firewalld_firewall_zone, or the host's default zone.
+    quiet: true
+
+- name: Open each port to its sources
+  ansible.posix.firewalld:
+    zone: "{{ firewalld_firewall_zone }}"
+    rich_rule: >-
+      rule family="ipv4" source ipset="grumpylab-{{ item.0.name }}"
+      port port="{{ item.1.port }}" protocol="{{ item.1.proto }}" accept
+    state: enabled
+    permanent: true
+    immediate: true
+  loop: "{{ firewalld_firewall_sources | subelements('ports') }}"
+  loop_control:
+    label: "{{ item.0.name }} {{ item.1.proto }}/{{ item.1.port }}"
+  # In check mode, a firewalld that doesn't run yet wasn't started above and can't be asked.
+  when: not ansible_check_mode or firewalld_firewall_state.rc == 0
+
+- name: Read the services that the zone allows
+  ansible.builtin.command: firewall-cmd --permanent --zone={{ firewalld_firewall_zone }} --list-services
+  register: firewalld_firewall_allowed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Close every other service
+  ansible.posix.firewalld:
+    zone: "{{ firewalld_firewall_zone }}"
+    service: "{{ item }}"
+    state: disabled
+    permanent: true
+    immediate: true
+  loop: "{{ firewalld_firewall_allowed.stdout.split() | difference(firewalld_firewall_services) }}"
+  when: not ansible_check_mode or firewalld_firewall_state.rc == 0

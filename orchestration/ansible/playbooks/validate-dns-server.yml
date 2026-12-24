@@ -408,13 +408,25 @@
           - dns_server_target is ansible.utils.ipv4_address
         fail_msg: Pass -e dns_server_validate_address=<server IPv4> (sandbox) or set the production address.
 
-    - name: Install dig on sandbox clients
+    - name: Read the sandbox client's OS family
       when: dns_server_profile_name == 'sandbox'
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Install dig on sandbox clients (Debian)
+      when: dns_server_profile_name == 'sandbox' and ansible_facts.os_family == 'Debian'
       ansible.builtin.apt:
         name: bind9-dnsutils
         state: present
         update_cache: true
         cache_valid_time: 3600
+
+    # A guest that is a DNS server too has dig already, from the same family of packages.
+    - name: Install dig on sandbox clients (RedHat)
+      when: dns_server_profile_name == 'sandbox' and ansible_facts.os_family == 'RedHat'
+      ansible.builtin.package:
+        name: bind9.18-utils
+        state: present
 
     - name: Query the zone SOA over UDP and TCP
       ansible.builtin.command: dig @{{ dns_server_target }} {{ item }} +short {{ dns_server_zone }} SOA

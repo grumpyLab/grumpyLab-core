@@ -1,0 +1,3 @@
+// {{ ansible_managed }} (bind9_server role, metadata/config/private/dns-server.yaml)
+include "{{ bind9_server_conf_dir }}/named.conf.options";
+include "{{ bind9_server_conf_dir }}/named.conf.local";
