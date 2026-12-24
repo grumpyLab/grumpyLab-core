@@ -26,7 +26,7 @@ from typing import Callable, Protocol
 import yaml
 
 import cloud_images as ci
-from sandbox_vms import Guest, SandboxError, SandboxService, expiry_tag
+from sandbox_vms import Guest, SandboxError, SandboxService, expiry_tag, parse_expiry
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_FILE = ROOT / "metadata/virtual-machines/images/opnsense-image.yaml"
@@ -46,7 +46,10 @@ CLIENT = "fw-client"
 BUILD_GUEST = "fw-build"
 TEST_GUEST = "fw-test"
 # The firewall guests of a run expire soon: `gc` removes one that a killed run left behind.
-RUN_HOURS = 2
+RUN_HOURS = 3
+# A run ends this long before its client, the lock, expires: time for its cleanup, which
+# may wait LOCK_WAIT for a task and then removes the guests, and some to spare.
+CLEANUP_MARGIN = dt.timedelta(minutes=30)
 REMOTE_CREDENTIALS = "opnsense.json"
 IMAGE_CACHE = "/var/cache/grumpylab"
 
@@ -76,22 +79,30 @@ echo "image ready: $target"
 """
 
 
+@dataclass
+class Run:
+    """The run that holds the lock."""
+    client: Guest
+    end: dt.datetime
+    guest: tuple[int, str] | None = None  # the number and name of its firewall guest
+
+
 class Driver(Protocol):
     """What the firewall needs from the sandbox tools (scripts/sandbox)."""
 
     def create(self, name: str, extra: dict, claim: Callable[[int], None], ttl_hours: int) -> Guest: ...
 
-    def wait(self, guest: Guest) -> None: ...
+    def wait(self, guest: Guest, timeout: float) -> None: ...
 
     def removed(self) -> None: ...
 
     def script(self, guest: str, script: str, arguments: str, timeout: float) -> int: ...
 
-    def push(self, guest: str, source: str, remote: str) -> int: ...
+    def push(self, guest: str, source: str, remote: str, timeout: float) -> int: ...
 
-    def pull(self, guest: str, remote: str) -> Path: ...
+    def pull(self, guest: str, remote: str, timeout: float) -> Path: ...
 
-    def host(self, script: str, arguments: list[str]) -> int: ...
+    def host(self, script: str, arguments: list[str], timeout: float) -> int: ...
 
 
 def load_image(path: Path = IMAGE_FILE) -> dict:
@@ -193,12 +204,31 @@ class Firewall:
                    f"it has no tags: if no run is going, `qm destroy {vmid} --purge` on the sandbox host")
             raise SandboxError(f"a firewall run is going, or one was killed: sbx-{CLIENT} ({vmid}); {how}")
 
+    def _step(self, run: Run, cap: float = 300) -> int:
+        """Before each step that changes something: the run is still the one on the LAN.
+
+        Its time is not over, and its client and its firewall guest are still its
+        own. Returns the step's timeout, no longer than the time that is left.
+        """
+        left = int((run.end - self.service.now()).total_seconds())
+        if left <= 0:
+            raise SandboxError("the run's time is over (it took too long, or the computer slept): run it again")
+        vms = self._vms()
+        client = vms.get(run.client.vmid) or {}
+        # Every run's client has the same name, so the tags tell them apart.
+        if client.get("name") != run.client.name or ci.parse_tags(client.get("tags")) != run.client.tags:
+            raise SandboxError(f"VM {run.client.vmid} is no longer this run's client, so the lock is lost")
+        if run.guest and vms.get(run.guest[0], {}).get("name") != run.guest[1]:
+            raise SandboxError(f"VM {run.guest[0]} is no longer {run.guest[1]}; leaving it alone")
+        return min(int(cap), left)
+
     @contextlib.contextmanager
     def _alone(self, owner: str):
-        """Hold the lock, clear what an earlier run of this checkout left, and yield the client."""
+        """Hold the lock, clear what an earlier run of this checkout left, and yield the run."""
         self.service.reap_expired()  # an expired client is no lock
         self._refuse_client()
         claimed: list[int] = []
+        client = None
         try:
             try:
                 client = self._client(claimed.append)
@@ -213,13 +243,18 @@ class Firewall:
                 vmid, name = self._recorded(unclear[0])
                 raise SandboxError(f"VM {vmid} may still be {name} of an earlier run: try again later, "
                                    f"or remove it on the sandbox host (`qm destroy {vmid} --purge`)")
-            self.driver.wait(client)
-            yield client
+            expires = parse_expiry(client.tags)
+            if not expires:
+                raise SandboxError(f"{client.name} has no expiry, so the run would have no end")
+            run = Run(client, expires - CLEANUP_MARGIN)
+            self.driver.wait(client, self._step(run, 600))
+            yield run
         finally:
             if claimed:
                 with uninterrupted():
                     try:
-                        self._remove(claimed[-1], f"sbx-{CLIENT}", owner, own_run=True)
+                        self._remove(claimed[-1], f"sbx-{CLIENT}", owner, own_run=True,
+                                     expect=client)
                         self.driver.removed()
                     except Exception as exc:
                         self.log(f"warning: cleanup: {type(exc).__name__}: {exc}; sbx-{CLIENT} ({claimed[-1]}) "
@@ -235,7 +270,7 @@ class Firewall:
         expires = self.service.now() + dt.timedelta(hours=RUN_HOURS)
         return ci.tags_value(["sandbox", "img-opnsense", expiry_tag(expires), f"owner-{owner}"])
 
-    def fetch_image(self) -> str:
+    def fetch_image(self, timeout: float = 1800) -> str:
         """Have the sandbox host download, verify and unpack the image; return its volume."""
         storage = self.inner["storage"]
         if storage != "local":
@@ -245,12 +280,12 @@ class Firewall:
         key = (ROOT / self.image["public_key"]).read_bytes()
         arguments = [self.image["url"], sha, f"/var/lib/vz/import/{name}", f"{IMAGE_CACHE}/opnsense-{sha[:16]}.bz2",
                      self.image["signature_url"], base64.b64encode(key).decode()]
-        if self.driver.host(FETCH_IMAGE, arguments):
+        if self.driver.host(FETCH_IMAGE, arguments, timeout):
             raise SandboxError("the sandbox host could not fetch and verify the image")
         return f"{storage}:import/{name}"
 
-    def _destroy_template(self, vmid: int) -> None:
-        self._api("DELETE", f"/{vmid}", {"purge": True, "destroy-unreferenced-disks": True})
+    def _destroy_template(self, vmid: int, **options) -> None:
+        self._api("DELETE", f"/{vmid}", {"purge": True, "destroy-unreferenced-disks": True}, **options)
 
     def _record(self, kind: str, vmid: int, name: str) -> None:
         path = self.root / RECORDS / f"{kind}.json"
@@ -275,7 +310,7 @@ class Firewall:
         while self._vms().get(vmid, {}).get("lock") and self.clock() < deadline:
             self.sleep(10)
 
-    def _remove(self, vmid: int, name: str, owner: str, own_run: bool) -> bool:
+    def _remove(self, vmid: int, name: str, owner: str, own_run: bool, expect: Guest | None = None) -> bool:
         """Remove that guest, only if number and name match and nobody else owns it.
 
         A tagged guest only as `own_run`: an earlier record's may be a parallel run's,
@@ -292,6 +327,9 @@ class Firewall:
             return True
         tags = ci.parse_tags(vm.get("tags"))
         whose = ci.tag_value(tags, "owner")
+        if expect and "sandbox" in tags and tags != expect.tags:
+            self.log(f"left VM {vmid} ({name}) alone: its tags are not this run's")
+            return True
         if whose not in (None, owner):
             self.log(f"left VM {vmid} ({name}) alone: it belongs to {whose}")
             return True
@@ -346,7 +384,7 @@ class Firewall:
         if old and not replace:
             raise SandboxError(f"there is a firewall template ({old[-1]}); pass --replace to build a new one")
         mark = secrets.token_hex(3)
-        with interruptible(), self._alone(owner) as client:
+        with interruptible(), self._alone(owner) as run:
             old = self.templates()  # what this build replaces, and nothing else
             if old and not replace:
                 raise SandboxError(f"there is a firewall template ({old[-1]}); pass --replace to build a new one")
@@ -359,24 +397,32 @@ class Firewall:
                                    "was killed while copying leaves one that `gc` does not see: if no run is going, "
                                    "`qm destroy VMID --purge` on the sandbox host")
             template = free[0]
-            volume = self.fetch_image()
+            seen = {vmid: self._vms()[vmid].get("tags") for vmid in old}
+            volume = self.fetch_image(self._step(run, 1800))
             done, copies = False, []  # copies: the template VMID once the copy into it was made
             try:
-                self._seed_and_copy(client.name, mark, volume, template, owner, copies)
+                self._seed_and_copy(run, mark, volume, template, owner, copies)
                 done = True
             finally:
                 with uninterrupted():
                     self._clean_up("build", owner, None if done or not copies else template)
+            run.guest = None  # removed by the cleanup
             for vmid in old:
-                self._destroy_template(vmid)
+                timeout = self._step(run)
+                vm = self._vms().get(vmid) or {}
+                if vm.get("template") and vm.get("tags") == seen[vmid]:  # still the one this build replaces
+                    self._destroy_template(vmid, timeout=timeout)
         self.log(f"built the firewall template ({template})")
         return template
 
-    def _seed_and_copy(self, client: str, mark: str, volume: str, template: int, owner: str, copies: list[int]) -> None:
+    def _seed_and_copy(self, run: Run, mark: str, volume: str, template: int, owner: str,
+                       copies: list[int]) -> None:
         image, storage = self.image, self.inner["storage"]
+        client = run.client.name
         self.service._check_quota(self.service.guests(), image["memory_mib"], image["disk_gib"])
         vmid = ci.allocate_vmid(self.service.vmids, set(self._vms()))
         name = f"sbx-{BUILD_GUEST}-{mark}"
+        timeout = self._step(run, 1800)
         self._record("build", vmid, name)
         self._api("POST", "", {
             "vmid": vmid, "name": name, "pool": self.inner["pool"], "ostype": "other",
@@ -385,27 +431,37 @@ class Firewall:
             "scsi0": f"{storage}:0,import-from={volume}", "boot": "order=scsi0",
             # The WAN stays unplugged while the factory login works.
             "serial0": "socket", **self._nics(wan_up=False),
-        }, timeout=1800)
+        }, timeout=timeout)
+        run.guest = (vmid, name)
         # Tags only after the VM is in its pool; it is not started without them.
-        self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner)})
-        self._api("PUT", f"/{vmid}/resize", {"disk": "scsi0", "size": f"{image['disk_gib']}G"})
-        self._api("POST", f"/{vmid}/status/start")
+        timeout = self._step(run)
+        self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner)}, timeout=timeout)
+        timeout = self._step(run)
+        self._api("PUT", f"/{vmid}/resize", {"disk": "scsi0", "size": f"{image['disk_gib']}G"}, timeout=timeout)
+        timeout = self._step(run)
+        self._api("POST", f"/{vmid}/status/start", timeout=timeout)
         factory = image["factory"]
         arguments = f"seed {self.url} {factory['user']} {factory['password']} {REMOTE_CREDENTIALS}"
-        if self.driver.script(client, SEED_SCRIPT, arguments, 2400):
+        if self.driver.script(client, SEED_SCRIPT, arguments, self._step(run, 2400)):
             raise SandboxError("seeding the firewall failed (above)")
-        pulled = self.driver.pull(client, REMOTE_CREDENTIALS)
+        pulled = self.driver.pull(client, REMOTE_CREDENTIALS, self._step(run))
         os.chmod(pulled, 0o600)
-        self._api("POST", f"/{vmid}/status/shutdown", {"timeout": 300}, timeout=600)
-        self._api("POST", f"/{vmid}/config", self._nics())
+        timeout = self._step(run, 600)
+        self._api("POST", f"/{vmid}/status/shutdown", {"timeout": min(300, timeout)}, timeout=timeout)
+        timeout = self._step(run)
+        self._api("POST", f"/{vmid}/config", self._nics(), timeout=timeout)  # plugs the WAN in
+        timeout = self._step(run, 1800)
         self._api("POST", f"/{vmid}/clone", {"newid": template, "name": TEMPLATE_NAME, "full": True,
                                              "pool": self.service.target.template_pool, "storage": storage},
-                  timeout=1800)
+                  timeout=timeout)
         copies.append(template)
         built = f"built-{self.service.now():%Y%m%d%H%M}"
+        timeout = self._step(run)
         self._api("POST", f"/{template}/config", {
-            "tags": ci.tags_value([TEMPLATE_TAG, ci.tag_safe(f"ver-{image['version']}"), built])})
-        self._api("POST", f"/{template}/template")
+            "tags": ci.tags_value([TEMPLATE_TAG, ci.tag_safe(f"ver-{image['version']}"), built])}, timeout=timeout)
+        timeout = self._step(run)
+        self._api("POST", f"/{template}/template", timeout=timeout)
+        self._step(run)
         target = self.root / CREDENTIALS
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(pulled, target)
@@ -427,17 +483,27 @@ class Firewall:
         self._check_credentials()
         mark = secrets.token_hex(3)
         name = f"sbx-{TEST_GUEST}-{mark}"
-        with interruptible(), self._alone(owner) as client:
+        with interruptible(), self._alone(owner) as run:
+            client = run.client.name
             source = self.templates()[-1]
             try:
                 self.service._check_quota(self.service.guests(), self.image["memory_mib"], self.image["disk_gib"])
+
+                def claim(number: int) -> None:
+                    self._step(run)
+                    self._record("test", number, name)
+
                 vmid = self.service._clone(source, name, self.service.now() + dt.timedelta(hours=RUN_HOURS),
-                                           claim=lambda number: self._record("test", number, name))
-                self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner), **self._nics()})
-                self._api("POST", f"/{vmid}/status/start")
-                if self.driver.push(client.name, str(CREDENTIALS), REMOTE_CREDENTIALS):
+                                           claim=claim, timeout=self._step(run, 1800))
+                run.guest = (vmid, name)
+                timeout = self._step(run)
+                self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner), **self._nics()}, timeout=timeout)
+                timeout = self._step(run)
+                self._api("POST", f"/{vmid}/status/start", timeout=timeout)
+                if self.driver.push(client, str(CREDENTIALS), REMOTE_CREDENTIALS, self._step(run)):
                     raise SandboxError("could not copy the credentials to the client guest")
-                if self.driver.script(client.name, SEED_SCRIPT, f"check {self.url} {REMOTE_CREDENTIALS}", 1200):
+                check = f"check {self.url} {REMOTE_CREDENTIALS}"
+                if self.driver.script(client, SEED_SCRIPT, check, self._step(run, 1200)):
                     raise SandboxError("the firewall's API did not answer (above)")
                 self.log(f"the guest from template {source} answers on its API")
             finally:

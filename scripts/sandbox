@@ -194,10 +194,10 @@ class FirewallDriver:
         return self.service.up(name, self.owner, public_key=self.public_key, extra=extra, claim=claim,
                                ttl_hours=ttl_hours)
 
-    def wait(self, guest) -> None:
+    def wait(self, guest, timeout: float) -> None:
         self.service.wait_ready(guest, self.write_ssh_config,
                                 lambda command, timeout, quiet: self._run(guest.name, command, timeout=timeout,
-                                                                          quiet=quiet), 600)
+                                                                          quiet=quiet), timeout)
 
     def removed(self) -> None:
         self.write_ssh_config()
@@ -205,21 +205,21 @@ class FirewallDriver:
     def script(self, guest: str, script: str, arguments: str, timeout: float) -> int:
         return self._run(guest, arguments, script=script, timeout=timeout)
 
-    def push(self, guest: str, source: str, remote: str) -> int:
+    def push(self, guest: str, source: str, remote: str, timeout: float) -> int:
         return run_guest(plan_push(self.config, guest, source, remote), root=self.config.root,
-                         timeout=DEFAULT_TIMEOUT)
+                         timeout=timeout)
 
-    def pull(self, guest: str, remote: str) -> Path:
+    def pull(self, guest: str, remote: str, timeout: float) -> Path:
         plan = plan_pull(self.config, guest, remote)
-        if run_guest(plan, root=self.config.root, timeout=DEFAULT_TIMEOUT):
+        if run_guest(plan, root=self.config.root, timeout=timeout):
             raise SandboxError(f"could not copy {remote} from {guest}")
         return plan.stdout
 
-    def host(self, script: str, arguments: list[str]) -> int:
+    def host(self, script: str, arguments: list[str], timeout: float) -> int:
         """Run a script as root on the sandbox host."""
         command = [str(self.config.root / "scripts/agent-ssh"), f"agent-rw@{self.config.sandbox_host_address()}",
                    "sudo -n bash -s -- " + " ".join(shlex.quote(a) for a in arguments)]
-        return subprocess.run(command, input=script, text=True, timeout=1800, check=False).returncode
+        return subprocess.run(command, input=script, text=True, timeout=timeout, check=False).returncode
 
 
 def explain_unreachable(config: Config) -> None:

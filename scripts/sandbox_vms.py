@@ -228,7 +228,7 @@ class SandboxService:
         return {int(vm["vmid"]): vm.get("name", "") for vm in self.api.get(f"/nodes/{self.node}/qemu") or []}
 
     def _clone(self, source: int, full_name: str, expires: dt.datetime,
-               claim: Callable[[int], None] | None = None) -> int:
+               claim: Callable[[int], None] | None = None, timeout: float = 1800) -> int:
         """Clone to the lowest free VMID; take the next one if another session got there first.
 
         Taken means another VM is listed there, or Proxmox refused the VMID as
@@ -246,7 +246,7 @@ class SandboxService:
                 self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{source}/clone", {
                     "newid": vmid, "name": full_name, "pool": self.inner["pool"], "full": True,
                     "storage": self.inner["storage"],
-                }, timeout=1800)
+                }, timeout=timeout)
                 return vmid
             except ApiError as exc:
                 taken = TAKEN.search(exc.message) or self._names().get(vmid, full_name) != full_name

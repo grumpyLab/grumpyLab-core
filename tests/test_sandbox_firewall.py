@@ -64,10 +64,11 @@ class FakeService:
 
     def __init__(self, api):
         self.api = api
+        self.time = NOW
         self.quota: list[int] = []
 
     def now(self):
-        return NOW
+        return self.time
 
     def reap_expired(self):
         for vmid, vm in list(self.api.vms.items()):
@@ -88,7 +89,7 @@ class FakeService:
     def guest(self, vmid):
         return next(g for g in self.guests() if g.vmid == vmid)
 
-    def _clone(self, source, name, expires, claim=None):
+    def _clone(self, source, name, expires, claim=None, timeout=1800):
         claim(6000)
         self.api.vms[6000] = {"vmid": 6000, "name": name, "status": "stopped", "tags": fw.TEMPLATE_TAG}
         return 6000
@@ -104,6 +105,7 @@ class FakeDriver:
     def __init__(self, root: Path, api: FakeApi, fail: str = "", during=None):
         self.root, self.api, self.fail, self.during = root, api, fail, during
         self.on_create = self.on_host = None
+        self.timeouts: list[float] = []
         self.calls: list[tuple] = []
 
     def create(self, name, extra, claim, ttl_hours):
@@ -113,12 +115,13 @@ class FakeDriver:
             raise SandboxError("the client did not start")
         vmid = next(n for n in range(6001, 7000) if n not in self.api.vms)
         claim(vmid)
-        self.api.vms[vmid] = {"vmid": vmid, "name": f"sbx-{name}", "status": "running", "tags": "sandbox;owner-wt"}
+        tags = {"sandbox", fw.expiry_tag(NOW + dt.timedelta(hours=ttl_hours)), "owner-wt"}
+        self.api.vms[vmid] = {"vmid": vmid, "name": f"sbx-{name}", "status": "running", "tags": ci.tags_value(tags)}
         if self.on_create:
             self.on_create()
-        return Guest(vmid, f"sbx-{name}", "running", set(), 2048, 20)
+        return Guest(vmid, f"sbx-{name}", "running", tags, 2048, 20)
 
-    def wait(self, guest):
+    def wait(self, guest, timeout):
         self.calls.append(("wait", guest.name))
         if self.fail == "wait":
             raise SandboxError("the client did not answer")
@@ -128,19 +131,20 @@ class FakeDriver:
 
     def script(self, guest, script, arguments, timeout):
         self.calls.append(("script", arguments))
+        self.timeouts.append(timeout)
         if self.during:
             self.during()
         return 1 if self.fail == "script" else 0
 
-    def push(self, guest, source, remote):
+    def push(self, guest, source, remote, timeout):
         return 0
 
-    def pull(self, guest, remote):
+    def pull(self, guest, remote, timeout):
         path = self.root / "pulled.json"
         path.write_text('{"new": true}')
         return path
 
-    def host(self, script, arguments):
+    def host(self, script, arguments, timeout):
         self.calls.append(("host", arguments))
         if self.on_host:
             self.on_host()
@@ -240,7 +244,7 @@ class FirewallTests(unittest.TestCase):
         firewall.build("wt")
         tags = ci.parse_tags(next(data for _, path, data in api.calls if path == "/6000/config")["tags"])
         self.assertIn("sandbox", tags)
-        self.assertIn("expires-20260101t0200z", tags)
+        self.assertIn("expires-20260101t0300z", tags)
 
     def test_replace_removes_the_old_template_only_after_the_new_one(self):
         firewall, api, _ = self.firewall(FakeApi([OLD]))
@@ -399,6 +403,50 @@ class FirewallTests(unittest.TestCase):
             firewall.build("wt")
         self.assertEqual(sorted(api.vms), [6500])  # only our own client went
         self.assertEqual([c[0] for c in driver.calls], ["create", "removed"])
+
+    def stopped_at_the_seed(self, change):
+        """A build in which `change` happens while the firewall is being seeded."""
+        firewall, api, driver = self.firewall(FakeApi([OLD]))
+        made = []
+
+        def during():
+            made.append(len(api.calls))
+            change(firewall, api)
+
+        driver.during = during
+        return firewall, api, driver, made
+
+    def test_a_run_that_wakes_after_its_end_changes_nothing_more(self):
+        def sleep(firewall, api):
+            firewall.service.time = NOW + dt.timedelta(hours=fw.RUN_HOURS)
+
+        firewall, api, driver, made = self.stopped_at_the_seed(sleep)
+        with self.assertRaisesRegex(SandboxError, "time is over"):
+            firewall.build("wt", replace=True)
+        after = [(method, path) for method, path, _ in api.calls[made[0]:]]
+        self.assertEqual(after, [("DELETE", "/6000"), ("DELETE", "/6001")])  # its own guests only
+        self.assertEqual(sorted(api.vms), [9040])
+
+    def test_a_number_that_is_now_another_runs_is_not_touched(self):
+        theirs = {"vmid": 6000, "name": "sbx-fw-build-bbbbbb", "status": "running", "tags": "sandbox;owner-wt"}
+        client = {"vmid": 6001, "name": "sbx-fw-client", "status": "running",
+                  "tags": "sandbox;expires-20260101t0600z;owner-wt"}
+        for case, vm in (("the firewall", theirs), ("the client", client)):
+            with self.subTest(case):
+                firewall, api, _, made = self.stopped_at_the_seed(lambda _, api, vm=vm: api.vms.update({vm["vmid"]: vm}))
+                with self.assertRaisesRegex(SandboxError, "no longer"):
+                    firewall.build("wt", replace=True)
+                self.assertNotIn(f"/{vm['vmid']}", [path.rsplit("/status", 1)[0].rsplit("/config", 1)[0]
+                                                    for _, path, _ in api.calls[made[0]:]])
+                self.assertIn(vm["vmid"], api.vms)
+                self.assertIn(9040, api.vms)  # the old template stays
+
+    def test_no_step_gets_longer_than_the_time_left(self):
+        end = dt.timedelta(hours=fw.RUN_HOURS) - fw.CLEANUP_MARGIN
+        firewall, _, driver = self.firewall()
+        driver.on_host = lambda: setattr(firewall.service, "time", NOW + end - dt.timedelta(seconds=90))
+        firewall.build("wt")
+        self.assertEqual(driver.timeouts, [90])
 
     def test_an_expired_client_is_no_lock(self):
         old = {"vmid": 6500, "name": "sbx-fw-client", "status": "running", "tags": "sandbox;owner-other;expired"}
