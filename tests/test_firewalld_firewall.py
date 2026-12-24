@@ -1,6 +1,10 @@
 """The host firewall of RedHat-family hosts (firewalld_firewall), and the DNS playbook's choice between it and UFW."""
 
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -54,9 +58,67 @@ class RoleTests(unittest.TestCase):
         self.assertIn("difference(firewalld_firewall_services)", loop)
 
 
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
+class RunningFirewallTests(unittest.TestCase):
+    """The tasks between the start and the rules, in a real play; firewall-cmd is a stand-in that notes its reloads."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.tmp / "firewall-cmd").write_text(
+            f'#!/bin/sh\ncd {self.tmp}\ncase "$*" in\n  --reload) echo reload >> reloads;;\n'
+            "  --get-default-zone) cat zone;;\n  *--get-entries) test -e entries || exit 1; cat entries;;\nesac\n")
+        (self.tmp / "firewall-cmd").chmod(0o755)
+        (self.tmp / "zone").write_text("public\n")
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [task["name"] for task in tasks]
+        self.tasks = tasks[names.index("Read the sets before the rules name them"):names.index("Open each port to its sources")]
+
+    def play(self, sources=("192.0.2.0/24", "198.51.100.7", "192.0.2.0/24"), zone="public"):
+        (self.tmp / "play.yml").write_text(yaml.safe_dump([{
+            "hosts": "two", "connection": "local", "gather_facts": False, "tasks": self.tasks,
+            "vars": {"firewalld_firewall_zone": zone, "firewalld_firewall_state": {"rc": 0},
+                     "firewalld_firewall_sources": [{"name": "dns", "sources": list(sources), "ports": []}]}}]))
+        (self.tmp / "ansible.cfg").write_text("[defaults]\n")
+        done = subprocess.run(["ansible-playbook", "-i", "two,", "play.yml"], cwd=self.tmp, capture_output=True, text=True, check=False,
+                              env={**os.environ, "PATH": f"{self.tmp}:{os.environ['PATH']}", "ANSIBLE_NOCOLOR": "1",
+                                   "ANSIBLE_CONFIG": str(self.tmp / "ansible.cfg")})
+        reloads = self.tmp / "reloads"
+        return done.returncode, " ".join(done.stdout.split()), len(reloads.read_text().split()) if reloads.exists() else 0
+
+    def test_a_set_that_runs_as_written_needs_no_reload(self):
+        (self.tmp / "entries").write_text("198.51.100.7\n192.0.2.0/24\n")
+        code, said, reloads = self.play()
+        self.assertEqual((code, reloads), (0, 0), said)
+        self.assertIn("changed=0", said)
+
+    def test_a_set_that_firewalld_has_not_read_is_loaded(self):
+        # Unknown, with a source too many (it would keep its access), and with one too few.
+        for running in (None, "192.0.2.0/24\n198.51.100.7\n203.0.113.9\n", "192.0.2.0/24\n", ""):
+            with self.subTest(running=running):
+                (self.tmp / "reloads").unlink(missing_ok=True)
+                (self.tmp / "entries").unlink(missing_ok=True)
+                if running is not None:
+                    (self.tmp / "entries").write_text(running)
+                code, said, reloads = self.play()
+                self.assertEqual((code, reloads), (0, 1), said)
+
+    def test_another_default_zone_stops_it(self):
+        (self.tmp / "entries").write_text("192.0.2.0/24\n198.51.100.7\n")
+        (self.tmp / "zone").write_text("internal\n")
+        code, said, _ = self.play()
+        self.assertNotEqual(code, 0)
+        self.assertIn("the default zone of two is internal", said)
+        self.assertEqual(self.play(zone="internal")[0], 0)
+
+
 class DnsPlaybookTests(unittest.TestCase):
     def setUp(self):
         self.roles = {role["role"]: role for role in yaml.safe_load(CONVERGE.read_text())[-1]["roles"]}
+
+    def test_newer_package_lists_are_no_change(self):
+        tasks = yaml.safe_load((ROOT / "orchestration/ansible/roles/bind9_server/tasks/main.yml").read_text())
+        [task] = [task for task in tasks if task["name"] == "Refresh the package lists (Debian)"]
+        self.assertIs(task["changed_when"], False)
 
     def test_each_family_gets_its_own_firewall(self):
         self.assertEqual(self.roles["ufw_firewall"]["when"], "ansible_facts.os_family == 'Debian'")

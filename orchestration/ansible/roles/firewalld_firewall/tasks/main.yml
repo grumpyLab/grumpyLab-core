@@ -78,6 +78,47 @@
 - name: Read the sets before the rules name them
   ansible.builtin.meta: flush_handlers
 
+# A run that stopped after writing a set and before the reload leaves nothing to change for the
+# next one, so no handler runs: a new set would be unknown, and a source that was taken out
+# would keep its access. So the running firewall itself is asked.
+- name: Ask the running firewall for each set
+  when: not ansible_check_mode
+  ansible.builtin.command: firewall-cmd --ipset=grumpylab-{{ item.name }} --get-entries
+  register: firewalld_firewall_running_sets
+  changed_when: false
+  failed_when: false  # a set it doesn't know
+  loop: "{{ firewalld_firewall_sources }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Reload firewalld if it has not read a set as written
+  when:
+    - not ansible_check_mode
+    - >-
+      item.rc != 0 or item.stdout_lines | sort != item.item.sources | map('string') | unique | sort
+  ansible.builtin.command: firewall-cmd --reload
+  changed_when: true
+  loop: "{{ firewalld_firewall_running_sets.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Read the default zone
+  when: not ansible_check_mode or firewalld_firewall_state.rc == 0
+  ansible.builtin.command: firewall-cmd --get-default-zone
+  register: firewalld_firewall_default_zone
+  changed_when: false
+  check_mode: false
+
+# Interfaces are in the default zone unless somebody moved them: rules elsewhere would do nothing.
+- name: Stop if the rules would go into another zone
+  when: firewalld_firewall_default_zone is not skipped
+  ansible.builtin.assert:
+    that: firewalld_firewall_default_zone.stdout == firewalld_firewall_zone
+    fail_msg: >-
+      This role sets the zone {{ firewalld_firewall_zone }}, but the default zone of {{ inventory_hostname }}
+      is {{ firewalld_firewall_default_zone.stdout }}. Set firewalld_firewall_zone, or the host's default zone.
+    quiet: true
+
 - name: Open each port to its sources
   ansible.posix.firewalld:
     zone: "{{ firewalld_firewall_zone }}"

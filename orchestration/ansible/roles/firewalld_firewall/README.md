@@ -10,8 +10,10 @@ The host firewall of RedHat-family hosts, with firewalld:
 
 - installs firewalld, and starts it now and at every boot;
 - opens the services in `firewalld_firewall_services` to everyone, before the firewall starts. `ssh` has to be one of them, because Ansible comes in that way;
-- opens the ports in `firewalld_firewall_sources` to the listed IPv4 sources only. Each entry's sources are one set (ipset), written whole on every run, so a source that is taken out loses its access;
+- opens the ports in `firewalld_firewall_sources` to the listed IPv4 sources only. Each entry's sources are one set (ipset), written whole on every run, so a source that is taken out loses its access. The role compares the running firewall with it and reloads if they differ, also when an earlier run stopped halfway;
 - closes every other service that the zone allows, such as cockpit, which the distribution opens.
+
+It sets one zone, `public`, and stops if that isn't the host's default zone, because rules elsewhere would do nothing.
 
 **What it leaves alone:** ports and rules that something else added to the zone, and the rule of an entry whose name is no longer in the list.
 
