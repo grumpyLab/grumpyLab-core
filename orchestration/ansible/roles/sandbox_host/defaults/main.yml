@@ -8,6 +8,8 @@ sandbox_host_fqdn: ""
 sandbox_host_address: ""
 # inner.nat from agent-sandbox.yaml.
 sandbox_host_nat: {}
+# inner.test_bridge: the bridge of the isolated test network; empty for none.
+sandbox_host_test_bridge: ""
 # Upstream resolvers for guests (outer.network.dns_servers).
 sandbox_host_upstream_dns: []
 # Public name that must resolve before package installs (the Debian mirror).

@@ -176,7 +176,9 @@ class SandboxService:
 
     def create(self, name: str, image_id: str | None = None, ttl_hours: int | None = None, cores: int | None = None,
                memory_mib: int | None = None, disk_gib: int | None = None, public_key: str = "",
-               owner: str | None = None) -> Guest:
+               owner: str | None = None, extra: dict | None = None,
+               claim: Callable[[int], None] | None = None) -> Guest:
+        """`extra` is more VM settings, such as a second network card; `claim` as in `_clone`."""
         guest_cfg = self.inner["guest"]
         image_id = image_id or guest_cfg["default_image"]
         image = self.config.image(image_id)
@@ -200,7 +202,7 @@ class SandboxService:
         tags = ["sandbox", ci.tag_safe(f"img-{image_id}"), expiry_tag(expires)]
         if owner:
             tags.append(f"owner-{owner}")
-        vmid = self._clone(source, full_name, expires)
+        vmid = self._clone(source, full_name, expires, claim)
         try:
             self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {
                 "cores": cores,
@@ -211,6 +213,7 @@ class SandboxService:
                 "sshkeys": parse.quote(public_key.strip() + "\n", safe=""),
                 "tags": ci.tags_value(tags),
                 "description": f"Agent sandbox guest; expires {expires.isoformat()}",
+                **(extra or {}),
             })
             self.api.call("PUT", self.node, f"/nodes/{self.node}/qemu/{vmid}/resize",
                           {"disk": "scsi0", "size": f"{disk_gib}G"})
@@ -224,22 +227,26 @@ class SandboxService:
         """VMID to name of every VM on the node, including ones still being cloned."""
         return {int(vm["vmid"]): vm.get("name", "") for vm in self.api.get(f"/nodes/{self.node}/qemu") or []}
 
-    def _clone(self, source: int, full_name: str, expires: dt.datetime) -> int:
+    def _clone(self, source: int, full_name: str, expires: dt.datetime,
+               claim: Callable[[int], None] | None = None, timeout: float = 1800) -> int:
         """Clone to the lowest free VMID; take the next one if another session got there first.
 
         Taken means another VM is listed there, or Proxmox refused the VMID as
         locked or existing: a clone still running elsewhere may not be listed yet.
+        `claim` is told each VMID before it is asked for.
         """
         tried: set[int] = set()
         for attempt in range(3):
             vmid = ci.allocate_vmid(self.vmids, set(self._names()) | tried)
             tried.add(vmid)
+            if claim:
+                claim(vmid)
             self.log(f"creating {full_name} ({vmid}) from template {source}, expires {expires:%Y-%m-%d %H:%M}Z")
             try:
                 self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{source}/clone", {
                     "newid": vmid, "name": full_name, "pool": self.inner["pool"], "full": True,
                     "storage": self.inner["storage"],
-                }, timeout=1800)
+                }, timeout=timeout)
                 return vmid
             except ApiError as exc:
                 taken = TAKEN.search(exc.message) or self._names().get(vmid, full_name) != full_name

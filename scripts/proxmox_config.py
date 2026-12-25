@@ -18,6 +18,7 @@ import ipaddress
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import time
@@ -705,6 +706,10 @@ def api_for(target: Target, environ: dict | None = None, **kwargs):
                   ca_file=target.ca_file, verify_hostname=verify_hostname, **kwargs)
 
 
+def _ignore_interrupt() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 class ApiTunnel:
     """SSH local forward to a target's API through its jump host, closed at exit."""
 
@@ -716,8 +721,11 @@ class ApiTunnel:
         self.command = ["ssh", "-F", str(ssh_config), "-N", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes",
                         "-L", f"127.0.0.1:{self.local_port}:{host}:{port}", f"{user}@{jump}"]
         env = ssh_env()
+        # Ctrl-C reaches the whole process group, and the caller's cleanup still needs the
+        # tunnel: ssh leaves a signal it finds ignored alone, and close() ends it.
         self._runner = runner or (lambda cmd: subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
-                                                               stderr=subprocess.PIPE, env=env))
+                                                               stderr=subprocess.PIPE, env=env,
+                                                               preexec_fn=_ignore_interrupt))
         self._connect = connect or (lambda p: socket.create_connection(("127.0.0.1", p), timeout=1).close())
         self._clock, self._sleep = clock, sleep
         self.process = None

@@ -636,10 +636,12 @@ outer node (outer.target)
         out: DNS to the configured resolvers; NTP/HTTP(S) to the internet; private ranges dropped
       nested Proxmox VE (agent-owned)
         NAT bridge inner.nat.bridge (inner.nat.cidr) with dnsmasq DHCP/DNS
+        isolated test network on inner.test_bridge (where set)
         pool templates: debian-13, rocky-9, ubuntu-24.04, pve-9 (built by pve-template, target `sandbox`)
         pool sandbox: guests in inner.vmid_range, each with an expiry tag
 ```
 
+- <a id="sandbox-test-network"></a>**The isolated test network** is for test setups that need a network of their own. Where `inner.test_bridge` is set, the host's converge **MUST** keep a bridge of that name with no physical port and no address, DHCP or NAT on the host, with IPv4 forwarding and IPv6 off on it and incoming packets from it dropped, so that a guest on it reaches neither the host nor another network through it. A guest with a second NIC elsewhere can still route between the two. The bridge **MUST** be there after a reboot. The converge removes it when the setting is gone, and **MUST** refuse the NAT bridge and the host's own as its name. A reload of the network **MUST NOT** add the drop rule a second time. The sandbox's `agent` token needs no new right to put a NIC on it: it has `PVESDNUser` on the local network zone.
 - **Reach.** Agents reach the sandbox host through an agent jump host as `agent-ro` or `agent-rw`, and guests through the sandbox host with the targets below. Guest host keys are read through the guest agent, never trusted on first use.
 - **Capacity.** The host's memory and the guest quotas are sized for its node.
 
@@ -682,6 +684,23 @@ make sandbox-extend SANDBOX_ARGS='6000 --hours 24'
 make sandbox-destroy SANDBOX_ARGS='6000'
 make sandbox-gc                                     # destroys expired or untagged guests
 ```
+
+<a id="sandbox-firewall"></a>
+#### The sandbox's test firewall
+
+OPNsense publishes no cloud-init image, so the [template pipeline](./vm-template-workflow.md) can't build it. `make sandbox-firewall` makes it from the project's pre-installed nano image, whose version and SHA-256 are pinned in `metadata/virtual-machines/images/opnsense-image.yaml`. It is Tier 2.
+
+```bash
+make sandbox-firewall SANDBOX_ARGS=build              # --replace builds the template again
+make sandbox-firewall SANDBOX_ARGS=test
+```
+
+- **Networks.** The firewall's first NIC, its LAN, is on the [isolated test network](#sandbox-test-network). Its second, the WAN, is on the NAT bridge. The network is isolated, the LAN of a running firewall is not: by default it routes its LAN to the NAT network, so a guest on the LAN reaches what that network reaches. The commands stop unless the bridge exists, and the `clean-baseline` snapshot **MUST** hold it, or a reset removes it.
+- **Image.** The sandbox host downloads it and compares it with the pinned digest at every use. It **MUST** also check the project's signature of the unpacked image, with the release's public key in the repository ([vendor signing keys](../metadata/virtual-machines/images/keys/README.md)). Nothing is downloaded to the controller.
+- **The build** runs the firewall as a sandbox guest, which counts against the quotas and expires after three hours, so `sandbox gc` removes one that a killed run left. There is one LAN with fixed addresses, so there **MUST** be one firewall run at a time on the sandbox host, `build` or `test`. The client's fixed name is the lock: a run first removes expired guests, stops when a guest of that name exists, and looks again once its own does. The client expires after three hours, as the other firewall guests do. A run **MUST** end before its lock expires: it takes its end from the client's expiry, less the time for its cleanup, and before each step that changes something it checks that, and that its client and firewall guest are still its own. A build removes only the templates it replaces. A run records the number and name of its firewall guest before creating it, and the name ends in a mark of that run. It **MUST** remove a guest only when both match and no other session owns it, and in doubt leaves it and names it. A run killed before the guest got its tags leaves a stopped, untagged one that `gc` does not see: the next run of that command in the same checkout removes it. Its WAN stays unplugged until the new login is confirmed and the factory login refused. The guest is then copied into the template slot; an older template is removed only after that.
+- **Seeding.** A client guest on the LAN logs in once with the image's factory login, takes the configuration, and restores it through the web interface with a new random root password, API key and throwaway CA. The factory login **MUST NOT** be used anywhere but on that isolated bridge, and a firewall that still has it **MUST NOT** get a NIC on any other LAN.
+- **Credentials** of a build are throwaway. They are kept only in `.sandbox/opnsense/` of the checkout that built the template (ignored by Git), so `test` runs from that checkout.
+- **Test.** As for the other templates: a guest from it starts without an operator, answers one API request over TLS verified against the throwaway CA, and is removed again.
 
 <a id="sandbox-host-rules"></a>
 #### The sandbox host's lifetime
