@@ -258,7 +258,7 @@ Every service definition **SHOULD** describe its operational posture, including:
 
 This requirement helps keep operational readiness visible in the same ecosystem as deployment and inventory data.
 
-A service that has a `runtime` in `metadata/config/shared/services.yaml` **MUST** name each of `owner`, `fqdn`, `health_check`, `logging`, `metrics`, `backup` and `runbook`, none empty; `make config-validate` refuses it otherwise.
+A service that has a `runtime` in `metadata/config/shared/services.yaml` **MUST** name each of `owner`, `fqdn`, `health_check`, `logging`, `metrics`, `backup` and `runbook`, none empty. A `runbook`, of a service or of a host, **MUST** be the path of a document that exists in the core or in the configuration, for example `docs/runbooks/converge-dns-server.md`. `make config-validate` refuses it otherwise.
 
 ---
 
