@@ -219,7 +219,8 @@ images:
       disk_gib: 16
 
   - id: ubuntu-26.04
-    vmid_slot: 4
+    # 4 is left free for the sandbox's firewall template (#368), which is no image of this list.
+    vmid_slot: 5
     enabled: true
     description: Ubuntu 26.04 LTS (resolute) server cloud image
     distribution: ubuntu
