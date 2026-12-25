@@ -127,6 +127,22 @@ class ValidatorTests(Case):
         self.assertIn("the inventory has no group nothing", errors)
         self.assertIn("hosts.ports: gone01", errors)
 
+    def test_ansibles_own_kinds_of_values_are_fine(self):
+        # Ansible marks each value with where it comes from; the marked ones are subclasses.
+        def marked(value):
+            if isinstance(value, dict):
+                return type("Dict", (dict,), {})({marked(key): marked(item) for key, item in value.items()})
+            if isinstance(value, list):
+                return type("List", (list,), {})(map(marked, value))
+            return value if value is None or isinstance(value, bool) else type("Marked", (type(value),), {})(value)
+
+        self.watcher["port"] = 8443
+        self.add(type="tls", port=636, server_name="a.example.net", days=5)
+        plain = self.gatus()
+        self.watcher = marked(self.watcher)
+        self.assertEqual(self.errors(), "")
+        self.assertEqual(self.gatus(), plain)
+
     def test_certificates_cant_be_ignored(self):
         self.add(type="https", server_name="a.example.net", insecure=True)
         self.refused("unknown for https: insecure")
@@ -336,7 +352,11 @@ class RoleTests(Case):
 
     def test_the_sandboxs_settings_are_valid(self):
         tasks = yaml.safe_load((PLAYBOOKS / "tasks/watcher-settings.yml").read_text())
-        watcher = next(task["ansible.builtin.set_fact"]["watcher"] for task in tasks if "sandbox" in str(task.get("when")))
+        real, sandbox = (next(task for task in tasks if task.get("when") == when) for when in (
+            "not (sandbox_guest | default(false) | bool)", "sandbox_guest | default(false) | bool"))
+        self.assertEqual(set(real["ansible.builtin.set_fact"]), set(sandbox["ansible.builtin.set_fact"]))
+        self.assertNotIn("lookup", str(sandbox))
+        watcher = sandbox["ansible.builtin.set_fact"]["watcher"]
         watcher["metrics"] = {"enabled": False}
         for check in watcher["checks"]:
             check["address"] = "192.0.2.80"

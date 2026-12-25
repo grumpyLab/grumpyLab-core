@@ -31,6 +31,11 @@ LOCAL_PORT = 8087
 FIREWALL_COMMENT = "lab watcher (watcher.yaml)"
 
 
+def _whole(value, most: int = 65535) -> bool:
+    """A whole number from 1. Ansible's own numbers are a kind of int, so `type(value) is int` would refuse them."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= most
+
+
 def _address(value) -> bool:
     try:
         ipaddress.IPv4Address(str(value))
@@ -110,12 +115,11 @@ def _check_errors(check, seen: set) -> list[str]:
         errors.append(f"{where}: unknown for {kind}: {', '.join(sorted(map(str, unknown)))}")
     if not _address(check.get("address")):
         errors.append(f"{where}: address must be an IPv4 address, so that the check doesn't need DNS")
-    if "port" in CHECK_FIELDS[kind] and not (type(check.get("port", 443)) is int and 0 < check.get("port", 443) < 65536
-                                             and (kind == "https" or "port" in check)):
+    if "port" in CHECK_FIELDS[kind] and not (_whole(check.get("port", 443)) and (kind == "https" or "port" in check)):
         errors.append(f"{where}: port must be a port number")
     if "server_name" in CHECK_FIELDS[kind] and not DNS_NAME.fullmatch(str(check.get("server_name"))):
         errors.append(f"{where}: server_name must be the name on the certificate")
-    if not (type(check.get("days", DAYS)) is int and check.get("days", DAYS) > 0):
+    if not _whole(check.get("days", DAYS)):
         errors.append(f"{where}: days must be a positive whole number")
     if not re.fullmatch(r"/[A-Za-z0-9/_.-]*", str(check.get("path", "/"))):
         errors.append(f"{where}: path must be a plain path; it is on the page, so it never holds a token")
@@ -177,7 +181,7 @@ def watcher_errors(watcher, inventory: dict, vms: list, outside_dns: list) -> li
     errors = []
     if not DNS_NAME.fullmatch(str(watcher.get("name"))):
         errors.append("name: must be the page's full name, which its certificate has")
-    if not (type(watcher.get("port", 443)) is int and 0 < watcher.get("port", 443) < 65536):
+    if not _whole(watcher.get("port", 443)):
         errors.append("port: must be a port number")
     certificate = watcher.get("certificate")
     if not isinstance(certificate, dict) or set(certificate) != {"chain", "key"} or not all(FILE.fullmatch(str(v)) for v in certificate.values()):
@@ -196,7 +200,7 @@ def watcher_errors(watcher, inventory: dict, vms: list, outside_dns: list) -> li
     known = {host for members in inventory.values() for host in members}
     errors += [f"hosts.groups: the inventory has no group {group}" for group in groups if group not in inventory]
     errors += [f"hosts.ports: {host} must be a watched host with a port number" for host, port in ports.items()
-               if host not in _hosts(watcher, inventory) or type(port) is not int or not 0 < port < 65536]
+               if host not in _hosts(watcher, inventory) or not _whole(port)]
     errors += [f"not_watched.{host}: " + ("the inventory has no such host" if host not in known else "say why")
                for host, reason in left_out.items() if host not in known or not str(reason or "").strip()]
     watched = _hosts(watcher, inventory)

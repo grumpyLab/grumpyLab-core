@@ -1,6 +1,7 @@
 ---
 # Shared by converge-watcher.yml and validate-watcher.yml: the settings, checked, and every check.
 - name: Read the settings and the servers
+  when: not (sandbox_guest | default(false) | bool)
   ansible.builtin.set_fact:
     watcher: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/watcher.yaml')) | from_yaml).watcher }}"
     watcher_vms: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml')) | from_yaml).infra_vms | default([], true) }}"
@@ -9,6 +10,7 @@
          | default([], true) }}
     watcher_inventory: "{{ groups | watcher_inventory(hostvars) }}"
 
+# A guest never reads the real settings, so the sandbox works before they exist.
 - name: Take the sandbox's settings instead
   when: sandbox_guest | default(false) | bool
   ansible.builtin.set_fact:

@@ -28,6 +28,7 @@
         argv: [openssl, req, -x509, -newkey, "rsa:2048", -nodes, -days, "30", -subj, "/CN={{ watcher.name }}",
                -addext, "subjectAltName=DNS:{{ watcher.name }}", -keyout, "{{ watcher.certificate.key }}", -out, "{{ watcher.certificate.chain }}"]
         creates: "{{ watcher.certificate.chain }}"
+      check_mode: false  # a real host has its certificate before the preview, so the guest gets one too
   roles:
     # The first of two layers in front of the page, which has no login; nginx is the second.
     # Role parameters override the example rules in legacy-baseline.yaml.
