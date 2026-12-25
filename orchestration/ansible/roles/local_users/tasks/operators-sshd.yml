@@ -1,84 +1,139 @@
 ---
 # sshd's settings for the operators: one file, shared by all of them. When sshd refuses its
-# settings as a whole, wherever the fault is, the file goes back to what it was before this
-# run, so that nobody who could log in loses that at sshd's next start.
+# settings as a whole, wherever the fault is, the file goes back to what it was before the
+# change, so that nobody who could log in loses that at sshd's next start.
 #
-# The earlier file may still name somebody who leaves in this run. That lets nobody in: their
-# key is gone, their account has expired, and the file itself refuses every other way for them.
+# From before the first change until sshd has taken the new settings, what the file held is kept
+# in local_users_sshd_earlier (empty: there was no file). A run that finds that one follows a run
+# that was broken off, or whose reload failed. It takes the kept text as the earlier one, not the
+# file that nobody has tested, and tests and reloads also when it has nothing to change.
+#
+# The earlier file may still name somebody who has left since. That lets nobody in: every run
+# takes away the keys of those who left, and expires their accounts, before it comes here, and
+# the file itself refuses every other way for them.
 - name: Read the operators' sshd settings as they are
   ansible.builtin.slurp:
     src: "{{ local_users_sshd_file }}"
-  register: local_users_sshd_before
+  register: local_users_sshd_now
   failed_when: false
 
-- name: Set up sshd for the operators, or put it back as it was
+- name: Read what an unfinished run kept
+  ansible.builtin.slurp:
+    src: "{{ local_users_sshd_earlier }}"
+  register: local_users_sshd_kept
+  failed_when: false
+
+# SSH passwords stay off for the operators on every host: the password is for sudo only.
+- name: Work out what the file should hold, and whether sshd has something to take in
+  ansible.builtin.set_fact:
+    local_users_sshd_wanted: "{{ _wanted }}"
+    local_users_sshd_before: "{{ local_users_sshd_kept.content | b64decode if _unfinished else _now }}"
+    local_users_sshd_due: "{{ _unfinished or _wanted != _now }}"
+  vars:
+    _now: "{{ local_users_sshd_now.content | default('') | b64decode }}"
+    _unfinished: "{{ local_users_sshd_kept.content is defined }}"
+    _lines:
+      - "# Managed by Ansible (local_users): the operators' keys are root's to change."
+      - "Match User {{ local_users_operators_present | join(',') }}"
+      - "    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u"
+      - "    AuthenticationMethods publickey"
+    _wanted: "{{ (_lines | join('\n')) ~ '\n' if local_users_operators_present | length > 0 else '' }}"
+
+- name: Change sshd's settings for the operators, and let sshd take them in
+  when: local_users_sshd_due | bool
   block:
-    # SSH passwords stay off for them on every host: the password is for sudo only.
-    - name: Let sshd read the operators' keys only from there, and never take a password
-      when: local_users_operators_present | length > 0
-      ansible.builtin.copy:
-        dest: "{{ local_users_sshd_file }}"
+    - name: Create the folder for what is kept
+      ansible.builtin.file:
+        path: "{{ local_users_sshd_earlier | dirname }}"
+        state: directory
         owner: root
         group: root
-        mode: "0644"
-        content: |
-          # Managed by Ansible (local_users): the operators' keys are root's to change.
-          Match User {{ local_users_operators_present | join(',') }}
-              AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
-              AuthenticationMethods publickey
-        validate: "{{ local_users_sshd_program }} -t -f %s"
-      register: local_users_sshd_dropin
+        mode: "0755"
 
-    - name: Remove the operators' sshd settings when there is none
-      when: local_users_operators_present | length == 0
-      ansible.builtin.file:
-        path: "{{ local_users_sshd_file }}"
-        state: absent
-      register: local_users_sshd_removed
-
-    - name: Test the whole SSH server configuration
-      when: local_users_sshd_dropin is changed or local_users_sshd_removed is changed
-      ansible.builtin.command:
-        argv: ["{{ local_users_sshd_program }}", -t]
-      changed_when: false
-      check_mode: false  # read-only
-  rescue:
-    - name: Put the earlier sshd settings back
-      when: local_users_sshd_before.content is defined
+    - name: Keep the earlier settings until sshd has taken the new ones
       ansible.builtin.copy:
-        dest: "{{ local_users_sshd_file }}"
-        content: "{{ local_users_sshd_before.content | b64decode }}"
+        dest: "{{ local_users_sshd_earlier }}"
+        content: "{{ local_users_sshd_before }}"
         owner: root
         group: root
-        mode: "0644"
+        mode: "0600"
 
-    - name: Remove the new sshd settings, because there were none
-      when: local_users_sshd_before.content is not defined
-      ansible.builtin.file:
-        path: "{{ local_users_sshd_file }}"
-        state: absent
+    - name: Write them and test the whole, or put the earlier ones back
+      block:
+        - name: Let sshd read the operators' keys only from there, and never take a password
+          when: local_users_sshd_wanted | length > 0
+          ansible.builtin.copy:
+            dest: "{{ local_users_sshd_file }}"
+            owner: root
+            group: root
+            mode: "0644"
+            content: "{{ local_users_sshd_wanted }}"
+            validate: "{{ local_users_sshd_program }} -t -f %s"
 
-    - name: Stop here
-      ansible.builtin.fail:
-        msg: >-
-          sshd on {{ inventory_hostname }} refuses its settings: {{ (ansible_failed_result.stderr | default(ansible_failed_result.msg, true)) | default('no reason given', true) }}
-          {{ 'The earlier file for the operators is back' if local_users_sshd_before.content is defined else 'There was no file for the operators before, and there is none now' }},
-          and sshd was not reloaded. Accounts, groups and keys may be changed already: who left the list is out, and who is new
-          can't log in yet. Repair sshd's settings (sshd -t names the fault), then run this again.
+        - name: Remove the operators' sshd settings when there is none
+          when: local_users_sshd_wanted | length == 0
+          ansible.builtin.file:
+            path: "{{ local_users_sshd_file }}"
+            state: absent
 
-# After the block: a reload that fails is no reason to take good settings away.
-- name: Reload the SSH server when its settings changed
-  when: local_users_sshd_dropin is changed or local_users_sshd_removed is changed
-  block:
-    # The unit is ssh.service on Debian and sshd.service on Red Hat.
-    - name: Find the SSH server's unit
-      ansible.builtin.command:
-        argv: [systemctl, list-unit-files, --no-legend, ssh.service, sshd.service]
-      register: local_users_sshd_units
-      changed_when: false
-      check_mode: false  # read-only
+        - name: Test the whole SSH server configuration
+          ansible.builtin.command:
+            argv: ["{{ local_users_sshd_program }}", -t]
+          changed_when: false
+          check_mode: false  # read-only
+      rescue:
+        - name: Put the earlier sshd settings back
+          when: local_users_sshd_before | length > 0
+          ansible.builtin.copy:
+            dest: "{{ local_users_sshd_file }}"
+            content: "{{ local_users_sshd_before }}"
+            owner: root
+            group: root
+            mode: "0644"
 
+        - name: Remove the new sshd settings, because there were none
+          when: local_users_sshd_before | length == 0
+          ansible.builtin.file:
+            path: "{{ local_users_sshd_file }}"
+            state: absent
+
+        - name: Forget what was kept, because it is back in its place
+          ansible.builtin.file:
+            path: "{{ local_users_sshd_earlier }}"
+            state: absent
+
+        - name: Stop here
+          ansible.builtin.fail:
+            msg: >-
+              sshd on {{ inventory_hostname }} refuses its settings: {{ (ansible_failed_result.stderr | default(ansible_failed_result.msg, true)) | default('no reason given', true) }}
+              {{ 'The earlier file for the operators is back' if local_users_sshd_before | length > 0 else 'There was no file for the operators before, and there is none now' }},
+              and sshd was not reloaded. Accounts, groups and keys may be changed already: who left the list is out, and who is new
+              can't log in yet. Repair sshd's settings (sshd -t names the fault), then run this again.
+
+    # The settings are good now, so a reload that fails is no reason to take them away.
     - name: Reload the SSH server
-      ansible.builtin.systemd_service:
-        name: "{{ local_users_sshd_units.stdout_lines | map('split') | map('first') | first }}"
-        state: reloaded
+      block:
+        # The unit is ssh.service on Debian and sshd.service on Red Hat.
+        - name: Find the SSH server's unit
+          ansible.builtin.command:
+            argv: [systemctl, list-unit-files, --no-legend, ssh.service, sshd.service]
+          register: local_users_sshd_units
+          changed_when: false
+          check_mode: false  # read-only
+
+        - name: Reload it
+          ansible.builtin.systemd_service:
+            name: "{{ local_users_sshd_units.stdout_lines | map('split') | map('first') | first }}"
+            state: reloaded
+      rescue:
+        - name: Say what a failed reload leaves
+          ansible.builtin.fail:
+            msg: >-
+              sshd on {{ inventory_hostname }} was not reloaded: {{ ansible_failed_result.msg | default('no reason given', true) }}
+              Its new settings are in place and pass its test, but the running sshd still has the old ones, so a new operator can't log in yet.
+              Run this again once the SSH server's unit is well; it reloads then, also when nothing else changes.
+
+    - name: Forget what was kept, because sshd has the new settings
+      ansible.builtin.file:
+        path: "{{ local_users_sshd_earlier }}"
+        state: absent

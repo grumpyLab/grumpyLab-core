@@ -1,0 +1,24 @@
+# One list of test-operators.yml that the role must stop at, after accounts and keys have
+# changed: apply `rehearsal_operators` and require every text of `rehearsal_reasons` in what it says.
+- name: "Apply the list and keep why it stops: {{ round }}"
+  block:
+    - name: "Apply the list: {{ round }}"
+      ansible.builtin.include_role:
+        name: local_users
+      vars:
+        managed_local_users: []
+        local_users_operators: "{{ rehearsal_operators }}"
+
+    - name: "Say that it did not stop: {{ round }}"
+      ansible.builtin.set_fact:
+        rehearsal_why: it did not stop
+  rescue:
+    - name: "Keep why it stopped: {{ round }}"
+      ansible.builtin.set_fact:
+        rehearsal_why: "{{ ansible_failed_result.msg }}"
+
+- name: "Require the stop and its reason: {{ round }}"
+  ansible.builtin.assert:
+    that: item in rehearsal_why
+    fail_msg: "{{ rehearsal_why }}"
+  loop: "{{ rehearsal_reasons }}"
