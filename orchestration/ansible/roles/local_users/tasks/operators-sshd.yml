@@ -6,7 +6,9 @@
 # From before the first change until sshd has taken the new settings, what the file held is kept
 # in local_users_sshd_earlier (empty: there was no file). A run that finds that one follows a run
 # that was broken off, or whose reload failed. It takes the kept text as the earlier one, not the
-# file that nobody has tested, and tests and reloads also when it has nothing to change.
+# file that nobody has tested, and tests and reloads also when it has nothing to change. The kept
+# one stays until a reload has worked, also when sshd refuses again: the broken-off run may have
+# reloaded sshd already, so the running one may have other settings than the file that comes back.
 #
 # The earlier file may still name somebody who has left since. That lets nobody in: every run
 # takes away the keys of those who left, and expires their accounts, before it comes here, and
@@ -28,6 +30,7 @@
   ansible.builtin.set_fact:
     local_users_sshd_wanted: "{{ _wanted }}"
     local_users_sshd_before: "{{ local_users_sshd_kept.content | b64decode if _unfinished else _now }}"
+    local_users_sshd_unfinished: "{{ _unfinished }}"
     local_users_sshd_due: "{{ _unfinished or _wanted != _now }}"
   vars:
     _now: "{{ local_users_sshd_now.content | default('') | b64decode }}"
@@ -38,6 +41,18 @@
       - "    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u"
       - "    AuthenticationMethods publickey"
     _wanted: "{{ (_lines | join('\n')) ~ '\n' if local_users_operators_present | length > 0 else '' }}"
+
+# Whoever owns the file could change who gets in. The tasks below set this when they write it.
+- name: Keep the settings root's when they need no change
+  when:
+    - not local_users_sshd_due | bool
+    - local_users_sshd_wanted | length > 0
+  ansible.builtin.file:
+    path: "{{ local_users_sshd_file }}"
+    state: file
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Change sshd's settings for the operators, and let sshd take them in
   when: local_users_sshd_due | bool
@@ -97,7 +112,8 @@
             path: "{{ local_users_sshd_file }}"
             state: absent
 
-        - name: Forget what was kept, because it is back in its place
+        - name: Forget what this run kept, because it is back in its place
+          when: not local_users_sshd_unfinished | bool
           ansible.builtin.file:
             path: "{{ local_users_sshd_earlier }}"
             state: absent

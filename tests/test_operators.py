@@ -269,6 +269,40 @@ class SshdFileTests(unittest.TestCase):
         code, said, reloaded = self.run_role("opone", "optwo")  # the same list: nothing to change in the file
         self.assertEqual((code, reloaded, self.kept.exists()), (0, True, False), said)
 
+    def test_a_list_that_goes_back_after_a_killed_run_still_reloads(self):
+        self.assertEqual(self.run_role("opone")[0], 0)
+        earlier = self.file.read_text()
+        self.assertEqual(self.run_role("opone", "optwo")[0], 0)
+        self.kept.write_text(earlier)  # killed after its reload, before it deleted this
+        self.state("whole-bad")
+        self.assertNotEqual(self.run_role("opone")[0], 0)
+        self.assertEqual((self.file.read_text(), self.kept.read_text()), (earlier, earlier))
+        self.state()
+        code, said, reloaded = self.run_role("opone")  # the file is right already, the running sshd isn't
+        self.assertEqual((code, reloaded, self.kept.exists()), (0, True, False), said)
+
+    def assert_roots(self):
+        now = self.file.stat()
+        self.assertEqual((now.st_uid, now.st_gid, now.st_mode & 0o777), (0, 0, 0o644))
+
+    @unittest.skipUnless(os.geteuid() == 0, "only root can give a file away")
+    def test_every_run_makes_the_file_roots(self):
+        def give_away():
+            os.chown(self.file, 1000, 1000)
+            self.file.chmod(0o666)
+        self.assertEqual(self.run_role("opone")[0], 0)
+        give_away()
+        self.assertEqual(self.run_role("opone")[::2], (0, False))  # nothing to change in it
+        self.assert_roots()
+        give_away()
+        self.assertEqual(self.run_role("opone", "optwo")[0], 0)
+        self.assert_roots()
+        for present in (["opone"], []):  # the earlier file comes back, also when the last one goes
+            give_away()
+            self.state("whole-bad")
+            self.assertNotEqual(self.run_role(*present)[0], 0)
+            self.assert_roots()
+
     def test_a_broken_off_run_leaves_no_untested_file_as_the_earlier_one(self):
         for earlier in (self.EARLIER, ""):  # as a run leaves it that is killed after it wrote the new file
             with self.subTest(earlier=earlier):
@@ -278,9 +312,8 @@ class SshdFileTests(unittest.TestCase):
                 self.state("whole-bad")
                 self.assertNotEqual(self.run_role("opone", "optwo")[0], 0)
                 self.assertEqual(self.file.read_text() if self.file.exists() else "", earlier)
-                self.assertFalse(self.kept.exists())
+                self.assertEqual(self.kept.read_text(), earlier)
                 # And when sshd is well, it is tested and reloaded.
-                self.kept.write_text(earlier)
                 self.state()
                 self.assertEqual(self.run_role("opone", "optwo")[::2], (0, True))
                 self.assertFalse(self.kept.exists())

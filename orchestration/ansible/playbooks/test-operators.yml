@@ -356,9 +356,9 @@
             rehearsal_operators: ["{{ one }}", "{{ five }}"]
             rehearsal_reasons: [refuses its settings, NoSuchSetting, The earlier file for the operators is back]
 
-        - name: Require the file from before the killed run, and nothing kept
+        - name: Require the file from before the killed run, still kept as well
           ansible.builtin.shell:
-            cmd: test ! -e {{ kept_file }} && cat {{ operators_file }}
+            cmd: cmp {{ kept_file }} {{ operators_file }} && cat {{ operators_file }}
           register: rehearsal_back
           changed_when: false
           failed_when: rehearsal_back.stdout != rehearsal_with_four.stdout
@@ -394,3 +394,25 @@
           - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
           - {user: opfive, key: b, works: true, groups: [opfive, adm]}
           - {user: opfour, key: c, works: false}
+
+    - name: Give the operators' file to somebody else
+      ansible.builtin.file:
+        path: "{{ operators_file }}"
+        owner: byhand
+        group: byhand
+        mode: "0666"
+
+    - name: The same list again
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The same list again
+        rehearsal_operators: ["{{ one }}", "{{ five }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+
+    - name: Require that the file is root's again, and nothing kept
+      ansible.builtin.shell:
+        cmd: test ! -e {{ kept_file }} && stat -c '%U %G %a' {{ operators_file }}
+      register: rehearsal_roots
+      changed_when: false
+      failed_when: rehearsal_roots.stdout != 'root root 644'
