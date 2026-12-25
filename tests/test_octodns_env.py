@@ -77,7 +77,7 @@ class OctodnsEnvironmentTests(unittest.TestCase):
 
     def test_a_caller_can_neither_widen_nor_unfilter(self):
         tool = "[[ \"${OTHER_SERVICE_TOKEN-unset}\" == unset ]] || exit 1\n"
-        for inherited in ({"GRUMPYLAB_SECRETS": "OTHER_SERVICE_TOKEN"}, {"GRUMPYLAB_ENV_ALL": "1"}):
+        for inherited in ({"GRUMPYLAB_SECRETS": "OTHER_SERVICE_TOKEN"},):
             with self.subTest(inherited=inherited):
                 result = self.run_wrapper(
                     "CLOUDFLARE_TOKEN=local-token\nOTHER_SERVICE_TOKEN=other\n",

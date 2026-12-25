@@ -32,9 +32,9 @@ def _make_version() -> str:
 
 
 # make 3.81 (macOS) has no `private` target variables, so no target can declare
-# there and the Makefile passes all of .env (GRUMPYLAB_ENV_ALL).
+# there; what needs a secret runs only in the toolbox.
 PER_TARGET = _make_version() not in ("3.80", "3.81")
-filters = unittest.skipUnless(PER_TARGET, "make 3.81 has no per-target variables; every recipe gets all of .env")
+filters = unittest.skipUnless(PER_TARGET, "make 3.81 has no per-target variables")
 
 
 def declare(line: str) -> str:
@@ -188,13 +188,12 @@ class MakeEnvironmentTests(unittest.TestCase):
                                             CLOUDFLARE_TOKEN="caller-token")
         self.assertEqual((code, values), (0, ["caller-token"]), err)
 
-    def test_only_make_3_81_passes_the_whole_file(self):
-        # There the Makefile sets GRUMPYLAB_ENV_ALL; elsewhere it clears a caller's.
-        expected = ["unset"] if PER_TARGET else ["file-other"]
+    def test_nothing_passes_the_whole_file(self):
+        """There was a switch for macOS's own make, before such targets ran only in the toolbox (core#310)."""
         for how in ({"GRUMPYLAB_ENV_ALL": "1"}, {"arguments": ["GRUMPYLAB_ENV_ALL=1"]}, {}):
             with self.subTest(how=how):
                 code, values, err = self.run_recipe("SOMETHING_ELSE=file-other\n", ["SOMETHING_ELSE"], **how)
-                self.assertEqual((code, values), (0, expected), err)
+                self.assertEqual((code, values), (0, ["unset"]), err)
 
     @filters
     def test_a_caller_cannot_widen_a_declaration(self):

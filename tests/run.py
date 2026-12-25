@@ -150,6 +150,9 @@ def main() -> int:
         return 1
 
     drop_operator_settings(os.environ)
+    # Outside the toolbox make refuses every target that reaches the lab (HOST_TARGETS); the tests run such targets with
+    # stand-ins. tests/test_toolbox_only.py takes it out again for the refusal itself.
+    os.environ["GRUMPYLAB_TOOLBOX"] = "1"
     start = time.perf_counter()
     sys.path.insert(0, str(TESTS))
     # Unlike multiprocessing.Pool, this fails when a worker dies, and does not wait forever.

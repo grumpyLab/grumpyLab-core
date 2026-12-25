@@ -43,7 +43,7 @@ class KeyLookupTests(unittest.TestCase):
             (root / "grumpylab-config.yaml").write_text("example: false\n")  # a real configuration tree
 
     def env(self, **extra):
-        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent",
+        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
                 "TMPDIR": os.environ.get("TMPDIR", str(self.tmp)),
                 # Never a real fetched set: the runner's folder that can't exist (scripts/agent_secrets.py).
                 "GRUMPYLAB_AGENT_SECRETS": os.environ.get("GRUMPYLAB_AGENT_SECRETS", str(self.tmp / "no-set")),
@@ -191,7 +191,7 @@ class ConfigLookupTests(unittest.TestCase):
         self.example = mark(self.tmp / "example", example=True)
 
     def env(self, **extra):
-        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent",
+        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
                 "TMPDIR": os.environ.get("TMPDIR", str(self.tmp)),
                 # Never a real fetched set: the runner's folder that can't exist (scripts/agent_secrets.py).
                 "GRUMPYLAB_AGENT_SECRETS": os.environ.get("GRUMPYLAB_AGENT_SECRETS", str(self.tmp / "no-set")),
@@ -373,7 +373,7 @@ class CheckConfigTests(unittest.TestCase):
         (self.core / "metadata/config/shared").mkdir(parents=True)  # core files live there too
 
     def make(self, core, *goals, **extra):
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", **extra}
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1", **extra}
         return subprocess.run(["make", "--no-print-directory", "--dry-run", "-p", *goals], cwd=core, env=env,
                               capture_output=True, text=True, check=False)
 

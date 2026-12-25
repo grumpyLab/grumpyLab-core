@@ -56,6 +56,13 @@ class RebuildTests(unittest.TestCase):
         self.assertFalse([c for c in self.ran if "env-set" in c])
         self.assertIn("ENV_SET_ARGS='push SANDBOX_TOKEN_SECRET --force'", text)
 
+    def test_every_make_runs_in_the_toolbox(self):
+        """On the host make refuses these targets, and by then the old host is gone."""
+        commands = [command for step in REBUILD.steps() for command in step.commands if "make" in command]
+        self.assertGreater(len(commands), 10)
+        for command in commands:
+            self.assertEqual(command[:2], ["scripts/toolbox", "make"], REBUILD.shown(command))
+
     def test_the_operator_runs_it_to_the_end(self):
         code, _ = self.run_main(terminal=True)
         self.assertEqual(code, 0)

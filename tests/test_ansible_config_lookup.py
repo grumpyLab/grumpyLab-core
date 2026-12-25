@@ -233,7 +233,7 @@ class MakefileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             extra_mk = Path(tmp) / "print.mk"
             extra_mk.write_text("print-ansible:\n\t@echo '$(PRIVATE_INVENTORY)'\n\t@echo '$(abspath $(AGENT_KNOWN_HOSTS))'\n")
-            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", **extra}
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1", **extra}
             result = subprocess.run(["make", "--no-print-directory", "-f", "Makefile", "-f", str(extra_mk),
                                      "print-ansible"], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
