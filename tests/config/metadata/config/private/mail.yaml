@@ -1,0 +1,23 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+# How the hosts of the inventory group mail_relays send mail (make mail-relay-converge).
+mail:
+  hub: {name: mail01.lab.example.net}
+  # The hub's way out. The two names are of secrets, never the secrets themselves.
+  provider:
+    server: smtp.provider.example
+    user_env: LDAP_BIND_DN  # any two names of the test catalog
+    password_env: LDAP_BIND_PASSWORD
+  # The only addresses the hub sends to; without them it sends nothing out.
+  recipients: [alerts@example.net]
+  # Where a failed mail goes.
+  return_address: alerts@example.net
+  # Root's mail, and with it that of cron, at and the package updates. Empty: it stays on each host.
+  root_to: alerts@example.net
+  # Each host of managed_linux is in mail_relays or here, with the reason.
+  left_out:
+    workbench01: An agent's host sends no mail
+    workbench02: An agent's host sends no mail
+  # Containers that send through their host's relay: the host's address in their network, and that network.
+  containers:
+    app01: {address: 10.88.0.1, network: 10.88.0.0/16}

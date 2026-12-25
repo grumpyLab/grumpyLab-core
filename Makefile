@@ -272,6 +272,9 @@ ldap-client-converge proxmox-ldap-realm: private export GRUMPYLAB_SECRETS = LDAP
 # The mail password, once watcher.yaml names one; make config-validate checks that the catalog has it.
 watcher-converge: private export GRUMPYLAB_SECRETS = $(watcher_mail_secret)
 watcher_mail_secret = $(shell awk '$$1 == "password_env:" {print $$2}' "$(CONFIG_DIR)/metadata/config/private/watcher.yaml" 2>/dev/null)
+# The login for the mail provider, under the names that mail.yaml gives; make config-validate checks that the catalog has them.
+mail-hub-converge: private export GRUMPYLAB_SECRETS = $(mail_provider_secrets)
+mail_provider_secrets = $(shell awk '$$1 == "user_env:" || $$1 == "password_env:" {print $$2}' "$(CONFIG_DIR)/metadata/config/private/mail.yaml" 2>/dev/null)
 ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
@@ -350,6 +353,9 @@ help:
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
 	@echo "  make ansible-validate-watcher   (the lab watcher as it runs, read-only)"
+	@echo "  make mail-hub-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab's one way out for mail, from mail.yaml)"
+	@echo "  make ansible-validate-mail-hub   (the mail hub as it runs, read-only)"
+	@echo "  make mail-relay-converge [MAIL_RELAY_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: hosts send mail through the hub)"
 	@echo "  make ldap-client-converge [LDAP_CLIENT_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
 	@echo "  make ansible-validate-ldap-client [LDAP_CLIENT_LIMIT=app01]   (directory client checks, read-only)"
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
@@ -629,6 +635,22 @@ identity-server-converge: ansible-keys-prepare
 # Read-only checks on the LDAP servers (uses become on them).
 ansible-validate-identity: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-identity-server.yml $(LDAP_LIMIT_ARGS)
+
+# Each host's mail goes to the hub (role mail_relay), on the hosts of the inventory group mail_relays. Tier 3;
+# sandbox guests use `make sandbox-converge` with the same playbook.
+MAIL_RELAY_LIMIT ?=
+.PHONY: mail-relay-converge
+mail-relay-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-mail-relay.yml \
+		$(if $(MAIL_RELAY_LIMIT),-e "mail_relay_limit=$(MAIL_RELAY_LIMIT)") $(ANSIBLE_CHECK_ARGS)
+
+# The mail hub (role mail_hub) on the host of the inventory group mail_hub. Tier 3; the sandbox as above.
+.PHONY: mail-hub-converge ansible-validate-mail-hub
+mail-hub-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-mail-hub.yml $(ANSIBLE_CHECK_ARGS)
+
+ansible-validate-mail-hub: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-mail-hub.yml
 
 # Directory logins on ordinary hosts (role ldap_client). Tier 3; sandbox guests use
 # `make sandbox-converge` with the same playbooks.

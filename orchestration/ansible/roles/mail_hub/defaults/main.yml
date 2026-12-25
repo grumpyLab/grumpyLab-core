@@ -1,0 +1,18 @@
+---
+# exim from a small project's image, pinned to one build. Only mail_hub_settings_path and mail_hub_command depend on
+# it, so an image of our own with a distribution's exim can take its place. Its entrypoint has to run mail_hub_command.
+mail_hub_image: ghcr.io/devture/exim-relay@sha256:3017c7251bb4dccb4b66cd6b1638a626d655511424b41e98aa2c9e96047b0c3f  # 4.100.3-r0-3
+mail_hub_settings_path: /etc/exim/exim.conf  # where the image's exim looks for its settings
+mail_hub_command: exim -bdf -q15m  # stay in the foreground; try waiting mail every 15 minutes
+
+mail_hub_name: ""            # the hub's full name
+mail_hub_listen: []          # the host's addresses where the hub takes mail
+mail_hub_port: 8025          # above 1024, so that it needs no right of root's
+mail_hub_senders: []         # addresses of the hosts that may send through it
+mail_hub_recipients: []      # the only addresses it sends to; empty: it sends nothing out
+mail_hub_return_address: ""  # where a failed mail goes
+mail_hub_provider: ""        # the outside server's full name, as on its certificate
+mail_hub_provider_port: 587
+mail_hub_provider_user: ""
+mail_hub_provider_password: ""
+mail_hub_hosts: {}           # name -> address, for a provider that DNS doesn't know (the sandbox's)

@@ -1,0 +1,54 @@
+---
+# Shared by converge-mail-hub.yml and validate-mail-hub.yml.
+- name: Note where this runs
+  ansible.builtin.set_fact:
+    mail_sandbox: "{{ sandbox_guest | default(false) | bool }}"
+
+# scripts/mail_config.py checks the file; make config-validate runs it.
+- name: Read the settings
+  when: not mail_sandbox
+  vars:
+    mail: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/mail.yaml')) | from_yaml).mail }}"
+  ansible.builtin.set_fact:
+    mail_hub_now:
+      name: "{{ mail.hub.name }}"
+      port: "{{ mail.hub.port | default(8025) }}"
+      listen: ["{{ ansible_host }}"]
+      senders: "{{ groups['mail_relays'] | default([]) | map('extract', hostvars, 'ansible_host') | sort }}"
+      recipients: "{{ mail.recipients | default([], true) }}"
+      return_address: "{{ mail.return_address }}"
+      provider: "{{ mail.provider.server }}"
+      provider_port: "{{ mail.provider.port | default(587) }}"
+      user_env: "{{ mail.provider.user_env }}"
+      password_env: "{{ mail.provider.password_env }}"
+      hosts: {}
+
+- name: Require the sandbox's own provider and senders on a guest
+  when: mail_sandbox
+  ansible.builtin.assert:
+    that:
+      - mail_sandbox_provider | default('') is match('^sbx-[a-z0-9-]+:([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+      - mail_sandbox_senders | default('') is match('^[0-9.]+(,[0-9.]+)*$')
+    fail_msg: Pass -e mail_sandbox_provider=<guest>:<its address> and -e mail_sandbox_senders=<address>[,<address>].
+
+# A guest never reads the real settings, so its mail can't leave the sandbox.
+- name: Take the sandbox's settings instead
+  when: mail_sandbox
+  ansible.builtin.set_fact:
+    mail_hub_now:
+      name: hub.sandbox.test
+      port: 8025
+      listen: ["{{ ansible_facts.default_ipv4.address }}"]
+      senders: "{{ mail_sandbox_senders.split(',') }}"
+      recipients: "{{ [] if mail_sandbox_no_list | default(false) | bool else ['root-trial@sandbox.test', 'refused@sandbox.test', 'late@sandbox.test'] }}"
+      return_address: return@sandbox.test
+      provider: smtp.provider.test
+      provider_port: "{{ mail_sandbox_provider_port | default(5870) }}"  # its other ports misbehave (mail-provider-stand-in.py)
+      hosts: {smtp.provider.test: "{{ mail_sandbox_provider.split(':') | last }}"}
+
+- name: Let the senders through the host's firewall
+  ansible.builtin.set_fact:
+    mail_hub_rules: >-
+      {{ (mail_hub_rules | default([])) + [{'rule': 'allow', 'port': mail_hub_now.port | string, 'proto': 'tcp', 'from_ip': item ~ '/32',
+         'comment': 'mail hub (mail.yaml)'}] }}
+  loop: "{{ mail_hub_now.senders }}"

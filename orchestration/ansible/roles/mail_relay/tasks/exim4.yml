@@ -1,0 +1,24 @@
+---
+- name: Install exim4
+  ansible.builtin.apt:
+    name: [exim4-daemon-light, bsd-mailx]
+    state: present
+
+- name: Name the senders' domain
+  ansible.builtin.copy:
+    dest: /etc/mailname
+    content: "{{ mail_relay_hostname }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the relay
+
+# Debian's own settings file, from which update-exim4.conf makes exim's at every start.
+- name: Send everything through the hub
+  ansible.builtin.template:
+    src: update-exim4.conf.conf.j2
+    dest: /etc/exim4/update-exim4.conf.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the relay

@@ -1,0 +1,47 @@
+---
+# Service layer: the lab's mail hub (role mail_hub) on the one host of the inventory group mail_hub, from
+# metadata/config/private/mail.yaml. Tier 3 in production.
+#   make mail-hub-converge [ANSIBLE_CHECK=1]
+#   make sandbox-converge SANDBOX_ARGS='sbx-hub converge-mail-hub.yml --group mail_hub \
+#     -e mail_sandbox_provider=<guest with test-mail-provider.yml>:<its address> -e mail_sandbox_senders=<address>[,<address>]'
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: mail_hub
+
+- name: Converge the mail hub
+  hosts: mail_hub
+  become: true
+  gather_facts: false  # the base gathered them
+  pre_tasks:
+    - name: Load the hub's settings
+      ansible.builtin.import_tasks: tasks/mail-hub-settings.yml
+      tags: [always]
+
+    - name: Trust the sandbox's throwaway authority
+      when: mail_sandbox
+      ansible.builtin.import_tasks: tasks/mail-sandbox-ca.yml
+
+    # The hub has its own list of senders; where the host's firewall is on, that is a second one.
+    - name: Let the senders through the host's firewall
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: own-rules
+      vars:
+        ufw_rules: "{{ mail_hub_rules }}"
+        ufw_prune_comment: mail hub (mail.yaml)
+        ufw_own_open: "The hub's port {{ mail_hub_now.port }} is open to every network that reaches this host; only the hub itself refuses hosts that aren't in mail_relays."
+  roles:
+    - podman_runtime
+    - role: mail_hub
+      mail_hub_name: "{{ mail_hub_now.name }}"
+      mail_hub_listen: "{{ mail_hub_now.listen }}"
+      mail_hub_port: "{{ mail_hub_now.port }}"
+      mail_hub_senders: "{{ mail_hub_now.senders }}"
+      mail_hub_recipients: "{{ mail_hub_now.recipients }}"
+      mail_hub_return_address: "{{ mail_hub_now.return_address }}"
+      mail_hub_provider: "{{ mail_hub_now.provider }}"
+      mail_hub_provider_port: "{{ mail_hub_now.provider_port }}"
+      mail_hub_provider_user: "{{ lookup('ansible.builtin.env', mail_hub_now.user_env) if not mail_sandbox else 'user' }}"
+      mail_hub_provider_password: "{{ lookup('ansible.builtin.env', mail_hub_now.password_env) if not mail_sandbox else 'in:vented^pass' }}"
+      mail_hub_hosts: "{{ mail_hub_now.hosts }}"

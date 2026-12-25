@@ -7,21 +7,23 @@ layers:
     roles: [agent_access, agent_accounts, cloud_init_base, common_baseline, firewalld_firewall, local_users, qemu_guest_agent, ufw_firewall]
     playbooks: [converge-base.yml]
   platform:
-    roles: [agent_host, autofs_client, ldap_client, podman_runtime, proxmox_access, sandbox_host]
+    roles: [agent_host, autofs_client, ldap_client, mail_relay, podman_runtime, proxmox_access, sandbox_host]
     playbooks:
       - bootstrap-proxmox-access.yml
       - converge-agent-host.yml
       - converge-firewall-and-mounts.yml
       - converge-ldap-client.yml
+      - converge-mail-relay.yml
       - converge-podman-host.yml
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
   service:
-    roles: [bind9_server, lab_watcher, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
+    roles: [bind9_server, lab_watcher, mail_hub, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
     playbooks:
       - converge-dhcp-server.yml
       - converge-dns-server.yml
       - converge-identity-server.yml
+      - converge-mail-hub.yml
       - converge-network-services.yml
       - converge-watcher.yml
       - deploy-podman-services.yml
@@ -68,6 +70,7 @@ outside:
     test-sandbox-patches.yml: Rehearsal in the sandbox
     test-cloud-template.yml: Rehearsal in the sandbox
     test-container-firewall.yml: Rehearsal in the sandbox
+    test-mail-provider.yml: Rehearsal in the sandbox
 
 # Playbooks that apply base roles themselves, or do not import the base.
 exceptions:
@@ -77,6 +80,12 @@ exceptions:
   converge-identity-server.yml:
     roles: [ufw_firewall]
     reason: The base has no host firewall yet; until it has, these playbooks add it
+  converge-mail-relay.yml:
+    roles: [ufw_firewall]
+    reason: Of the firewall it only adds its own rule, for the host's containers
+  converge-mail-hub.yml:
+    roles: [podman_runtime, ufw_firewall]
+    reason: The hub runs on one host of its choice, which needn't be in podman_hosts; of the firewall it only adds its own rules
   converge-firewall-and-mounts.yml:
     roles: [ufw_firewall]
     reason: The base has no host firewall yet; until it has, these playbooks add it

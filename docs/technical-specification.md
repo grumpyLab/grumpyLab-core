@@ -458,6 +458,20 @@ One host, the only one in the inventory group `lab_watcher`, shows on a page whi
 - **E-mail** (`email`) is off by default. The server **MUST** take TLS from the first byte (port 465), because on other ports Gatus sends in clear text when the server offers no TLS. The password comes from the environment variable that `email.password_env` names, which **MUST** be in the secrets catalog.
 - **Nothing outside the lab is needed.** The watcher **MUST NOT** report to an outside service, and only `dns.outside` makes it ask for anything outside. It can't report the failure of its own host.
 
+#### Mail
+
+The lab only sends mail: alerts and reports of its hosts and containers. Each host of the inventory group `mail_relays` hands its mail to the hub ([`mail_relay`](../orchestration/ansible/roles/mail_relay/README.md), `make mail-relay-converge`), and the hub, on the one host of the group `mail_hub`, hands it to an outside provider ([`mail_hub`](../orchestration/ansible/roles/mail_hub/README.md), `make mail-hub-converge`). Both are Tier 3, with their settings in `metadata/config/private/mail.yaml`. `make ansible-validate-mail-hub` changes nothing.
+
+- **Every host sends mail or is left out with a reason** (`left_out`); `make config-validate` refuses any other. Sandbox guests **MUST NOT** get the real hub or provider.
+- **The hub sends only over verified TLS,** to the server that `provider` names, and logged in. Otherwise the mail **MUST** wait.
+- **The hub takes mail only from the hosts in `mail_relays`,** and only for the single addresses in `recipients`. That list has no default: without it, nothing goes out.
+- **Inside the lab the mail isn't encrypted,** from the host to the hub, and there is no login: the hub knows a host by its address only. So every program and container on such a host can send to `recipients`.
+- **The firewall:** both playbooks add only their own rules, and **MUST NOT** turn a firewall on or change other rules. Where it is off, they say so; the hub's own list still holds.
+- **A failed mail comes back** to `return_address`, which is also the sender that the provider sees. It needn't be in `recipients`. The visible sender stays the host's own. A returned mail that is refused too **MUST NOT** make another one; the hub keeps it for two weeks, and the validation fails while there is one.
+- **The login** comes from the secrets that `provider.user_env` and `provider.password_env` name. Both **MUST** be in the secrets catalog, and only the hub can read the files.
+- **A host's relay** serves only the host itself and the container network that `containers` names. While the hub is down, the mail waits on the host.
+- **Root's mail** goes to `root_to`, and with it that of cron, at and the package updates.
+
 #### LDAP clients
 
 Hosts with personal directory logins are in the inventory group `ldap_clients`. They are converged by the [`ldap_client`](../orchestration/ansible/roles/ldap_client/README.md) role (`make ldap-client-converge`, Tier 3) and checked by `make ansible-validate-ldap-client`, which changes nothing.

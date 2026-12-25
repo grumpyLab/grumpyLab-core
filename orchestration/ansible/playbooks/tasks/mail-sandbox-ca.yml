@@ -1,0 +1,44 @@
+---
+# Sandbox only: throwaway authorities and the invented provider's certificates, made in the toolbox. The hub's
+# guest gets the first authority only; the second one is a stranger to it.
+- name: Name the folder in the toolbox
+  ansible.builtin.set_fact:
+    mail_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-mail"
+
+- name: Make the throwaway authorities and certificates
+  delegate_to: localhost
+  become: false
+  check_mode: false  # only files in the toolbox, which the next task reads
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 077
+      mkdir -p {{ mail_sandbox_dir | quote }}
+      cd {{ mail_sandbox_dir | quote }}
+      for authority in trusted stranger; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 60 -subj "/CN=grumpyLab sandbox mail $authority" -keyout $authority.key -out $authority.pem
+      done
+      leaf() {
+        openssl req -newkey rsa:2048 -nodes -subj "/CN=$3" -addext "subjectAltName=DNS:$3" -keyout $1.key -out $1.csr
+        openssl x509 -req -in $1.csr -CA $2.pem -CAkey $2.key -days 60 -copy_extensions copy -out $1.crt
+      }
+      leaf good trusted smtp.provider.test
+      leaf othername trusted other.test
+      leaf unknown stranger smtp.provider.test
+      touch made
+    creates: "{{ mail_sandbox_dir }}/made"
+
+- name: Give the hub's guest the first authority
+  when: "'mail_hub' in group_names"
+  ansible.builtin.copy:
+    src: "{{ mail_sandbox_dir }}/trusted.pem"
+    dest: /usr/local/share/ca-certificates/grumpylab-sandbox-mail.crt
+    owner: root
+    group: root
+    mode: "0644"
+  register: mail_sandbox_authority
+
+- name: Take it into the system's list
+  when: "'mail_hub' in group_names and mail_sandbox_authority is changed"
+  ansible.builtin.command: update-ca-certificates
+  changed_when: true
