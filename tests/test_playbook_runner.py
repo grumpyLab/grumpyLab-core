@@ -18,6 +18,8 @@ import time
 import unittest
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOLBOX = ROOT / "services/containers/bootstrap/podman-compose"
 RUNNER = ROOT / "services/containers/playbook-runner/Containerfile"
@@ -206,6 +208,20 @@ class RunPlaybook(unittest.TestCase):
         for argv in ((), ("--unknown",), ("--prepare", "converge-base"), ("--prepare", "--apply")):
             self.refused(*argv, because="usage")
 
+    def test_no_option_can_be_shortened(self):
+        for short in ("--a", "--app", "--appl", "--lim=app01", "--prep"):
+            self.refused("converge-base", short, because="usage")
+
+    def test_the_lock_is_where_only_root_gets_in(self):
+        """Read from the file itself: in the tests every path is another."""
+        fresh = load()
+        self.assertEqual(fresh.LOCK, Path("/var/lib/playbook-runner/lock"))
+        role = COMMAND.parents[1] / "tasks"
+        self.assertIn(f"argv: [flock, --nonblock, {fresh.LOCK}, \"true\"]", (role / "checkouts.yml").read_text())
+        folders = next(task for task in yaml.safe_load((role / "main.yml").read_text()) if task["name"] == "Create the runner's folders")
+        self.assertIn(str(fresh.LOCK.parent), folders["loop"])
+        self.assertEqual((folders["ansible.builtin.file"]["mode"], folders["ansible.builtin.file"]["owner"]), ("0700", "root"))
+
     def test_an_empty_limit_is_refused(self):
         self.refused("converge-base", "--limit", "", because="every host")
 
@@ -218,6 +234,19 @@ class RunPlaybook(unittest.TestCase):
 
     def test_an_edited_checkout_is_refused(self):
         (self.tmp / "core" / self.module.PLAYBOOKS / "converge-base.yml").write_text("changed\n")
+        self.refused("converge-base", because="changes of its own")
+
+    def test_a_file_that_git_ignores_counts_as_an_edit(self):
+        """Ansible looks into the core's collections folder first, and Git ignores it."""
+        core = self.tmp / "core"
+        (core / ".gitignore").write_text("orchestration/ansible/collections/\n")
+        self.commit(core)
+        (self.tmp / "config/core.ref").write_text(self.git(core, "rev-parse", "HEAD"))
+        self.assertEqual(self.run_command("converge-base")[0], 0)
+        (self.tmp / "argv.run").unlink()
+        planted = core / "orchestration/ansible/collections/ansible_collections/x/y.py"
+        planted.parent.mkdir(parents=True)
+        planted.write_text("x")
         self.refused("converge-base", because="changes of its own")
 
     def test_an_edited_configuration_is_refused_too(self):
@@ -255,6 +284,10 @@ class RunPlaybook(unittest.TestCase):
         with open(self.tmp / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.refused("converge-base", because="another run is going on")
+
+    def test_a_host_that_was_never_converged_says_so(self):
+        with mock.patch.object(self.module, "LOCK", self.tmp / "nothing/lock"):
+            self.refused("converge-base", because="converge this host first")
 
     def test_only_root_runs_it(self):
         with mock.patch.object(self.module.os, "geteuid", return_value=1000):

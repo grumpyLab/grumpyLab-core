@@ -2,7 +2,7 @@
 # A run holds this lock, and must not see its playbooks change.
 - name: Stop while a run is going on
   ansible.builtin.command:
-    argv: [flock, --nonblock, /run/lock/playbook-runner.lock, "true"]
+    argv: [flock, --nonblock, /var/lib/playbook-runner/lock, "true"]
   register: playbook_runner_lock
   changed_when: false
   failed_when: false

@@ -35,7 +35,8 @@ CORE = STATE / "core"
 CONFIG = STATE / "config"
 KEY = Path("/etc/playbook-runner/key")
 LOGS = Path("/var/log/playbook-runner")
-LOCK = Path("/run/lock/playbook-runner.lock")
+# In a folder that only root can enter: in /run/lock any login could hold it, and so stop every run.
+LOCK = STATE / "lock"
 
 IMAGE = "localhost/playbook-runner"
 CONTAINERFILE = "services/containers/playbook-runner/Containerfile"
@@ -96,9 +97,10 @@ def checkouts() -> str:
     if core != wanted:
         raise Refused(f"the core is at {core[:7]}, but the configuration's core.ref is {wanted[:7]}; converge this host again")
     # In the sandbox the configuration is a plain copy, which has no commit.
+    # Ignored files count too: Ansible looks into orchestration/ansible/collections first, which Git ignores.
     versions = {"core": CORE} | ({"configuration": CONFIG} if (CONFIG / ".git").exists() else {})
     for name, folder in versions.items():
-        if output("git", "-C", str(folder), "status", "--porcelain"):
+        if output("git", "-C", str(folder), "status", "--porcelain", "--ignored"):
             raise Refused(f"the {name}'s checkout {folder} has changes of its own; nobody may edit it here")
     commits = {name: output("git", "-C", str(folder), "rev-parse", "HEAD")[:7] for name, folder in versions.items()}
     return f"core {commits['core']}, configuration {commits.get('configuration', 'a copy without a commit')}"
@@ -202,7 +204,8 @@ def keep(command: list[str], log: Path, heading: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = Parser(prog="run-playbook", description="Run one playbook of the core; a preview unless --apply is given.")
+    parser = Parser(prog="run-playbook", description="Run one playbook of the core; a preview unless --apply is given.",
+                    allow_abbrev=False)  # --a must never mean --apply
     parser.add_argument("name", nargs="?", help="the playbook, for example converge-base")
     parser.add_argument("--limit", help="only these hosts or groups, as in Ansible")
     parser.add_argument("--apply", action="store_true", help="change the hosts; without it, only show what would change")
@@ -213,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if os.geteuid() != 0:
             raise Refused("only root can use the key; run it with sudo")
+        if not LOCK.parent.is_dir():
+            raise Refused(f"{LOCK.parent} is missing; converge this host first")
         with open(LOCK, "w", encoding="utf-8") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
