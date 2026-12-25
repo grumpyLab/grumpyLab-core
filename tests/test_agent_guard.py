@@ -340,6 +340,22 @@ ASK_CASES = [
     ("scripts/octodns plan", "live-script"),
     ("scripts/sandbox reset", "live-script"),
     ("scripts/pve-template rollback --image x", "live-script"),
+    ("make pins-pr", "make-live"),
+    ("scripts/toolbox make host-key-repin REPIN_HOST=app01", "make-live"),
+    ("scripts/foundation_converge.py", "live-script"),
+    ("scripts/toolbox python3 scripts/foundation_converge.py", "live-script"),
+    ("bash scripts/certificates-run", "live-script"),
+    ("python3 scripts/node-first-login node01 --inventory x", "live-script"),
+    ("scripts/host-key-repin app01", "live-script"),
+    ("python3 scripts/host_key_repin.py app01", "live-script"),
+    ("python3 scripts/github_steps.py pins", "live-script"),
+    ("python3 scripts/github_steps.py update", "live-script"),
+    # It hands a secret to a command, whose own --check or --help says nothing about that.
+    ("scripts/secrets-manager-env.py --only KEY -- env", "live-script"),
+    ("scripts/secrets-manager-env.py --only KEY -- tool --check", "live-script"),
+    ("scripts/secrets-manager-env.py --only KEY tool --check", "live-script"),
+    ("scripts/secrets-manager-env.py --only KEY -- tool --help", "live-script"),
+    ("scripts/secrets-manager-env.py --write-env x --check", "live-script"),
 ]
 
 
@@ -391,6 +407,14 @@ PASS_CASES = [
     "shellcheck scripts/agent-access-sudo-grant.sh",
     "scripts/agent-access-sudo --help",
     "scripts/pve-template promote --dry-run",
+    "python3 scripts/github_steps.py fetch",
+    "make github-fetch",
+    "scripts/toolbox python3 scripts/secrets-manager-env.py --only KEY --check 2>&1",
+    "scripts/toolbox python3 scripts/proxmox-patch-apply node01 --check",
+    "scripts/proxmox-patch-apply --sandbox",
+    "scripts/proxmox-patch-apply --help",
+    "git add scripts/proxmox-patch-apply scripts/node-first-login docs/x.md",
+    "grep -n node scripts/proxmox-patch-apply scripts/host-key-repin",
     "podman machine ssh free -m",
     "podman machine ssh",
     "podman machine list",
@@ -1200,6 +1224,32 @@ class ActionRuleTests(AgentGuardTests):
             self.assert_no_decision(f"make {target}", str(ROOT))
         literal = re.search(r"(?m)^SANDBOX_TARGETS := (.*)$", makefile)[1].split()
         self.assertEqual(agent_guard.MAKE_LITERAL_ARGS_TARGETS - {f"sandbox-{name}" for name in literal}, set())
+
+    def test_patches_are_not_installed_on_a_real_node(self):
+        for command in ("scripts/proxmox-patch-apply node01", "python3 scripts/proxmox-patch-apply node01",
+                        "bash -c 'scripts/proxmox-patch-apply node01'", "env X=1 scripts/proxmox-patch-apply node01",
+                        "scripts/toolbox python3 scripts/proxmox-patch-apply node01"):
+            self.assert_denied(command, "node-patch")
+
+    def test_a_script_gets_the_answer_of_its_make_target(self):
+        """The script in a guarded target's recipe is guarded as well, so that a new target can't leave it out."""
+        rank = {None: 0, "ask": 1, "deny": 2}
+        answer = lambda command: rank[getattr(agent_guard.decide(command, str(ROOT)), "permission", None)]  # noqa: E731
+        makefile = (ROOT / "Makefile").read_text().replace("\\\n", " ")
+        found = set()
+        for names, recipe in re.findall(r"(?m)^([A-Za-z0-9][\w. -]*):(?![:=])[^\n]*\n((?:\t[^\n]*\n)+)", makefile):
+            while "$(" in recipe and (flat := re.sub(r"\$\([^()]*\)", "x", recipe)) != recipe:
+                recipe = flat  # a make variable or function becomes a plain word
+            # checkout_paths.py only prints a path; a usage text runs nothing.
+            calls = [call.strip() for line in recipe.splitlines() if "echo" not in line
+                     for call in re.findall(r"scripts/(?!checkout_paths\.py)[^;&|]+", line)]
+            for target in names.split():
+                expected = answer(f"make {target}")
+                for call in calls if expected else ():
+                    found.add(target)
+                    with self.subTest(target=target, script=call):
+                        self.assertGreaterEqual(answer(call), expected, f"make {target} is guarded, but not {call}")
+        self.assertLessEqual({"foundation-converge", "node-first-login", "pins-pr", "host-key-repin", "tf-apply-private"}, found)
 
     def test_a_new_make_target_is_judged_by_its_recipe(self):
         with tempfile.TemporaryDirectory() as folder:
