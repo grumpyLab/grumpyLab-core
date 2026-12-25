@@ -14,7 +14,7 @@ real_configuration). The file is optional: an installation without it pins nothi
         value: 1053
         why: a decision recorded on the ticket    # optional
       - file: services/dns/zones/lab.example.net.yaml
-        key: [old-dns-a]
+        key: [retired-host]
         absent: true                              # instead of a value: the mapping has no such key
       - fact: dns.reverse_ptr_count               # a value the core works out
         value: 10

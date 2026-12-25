@@ -9,6 +9,12 @@
 # 198.18.0.0/15), because the lab has more segments than RFC 5737 has networks.
 # None is used by any real network on the internet.
 #
+# One exception to "never updated", on 2026-12-25, with two changes. The
+# automation server is runner01 now: its earlier name is one that a real lab may
+# well give such a host, and the publication check would then find it in the
+# documents here. And the two older DNS servers are gone, because the lab has
+# replaced them; infra01 and infra02 serve their addresses, 192.0.2.31 and .32.
+#
 # An installation's configuration says which of its own machines each example
 # stands for (scripts/example_names.py writes that page). VMIDs follow the
 # numbering rule of the technical specification from the addresses below. Names
@@ -55,8 +61,6 @@ entries:
   # DNS and identity
   - {role: DNS and identity server 1, example: infra01, address: 192.0.2.53}
   - {role: DNS and identity server 2, example: infra02, address: 192.0.2.54}
-  - {role: Older DNS and directory server 1, example: old-dns-a, address: 192.0.2.31}
-  - {role: Older DNS and directory server 2, example: old-dns-b, address: 192.0.2.32}
   - {role: DNS server in the DMZ, example: dmz-dns01, address: 198.51.100.53}
 
   # Workloads and services
@@ -65,7 +69,7 @@ entries:
   - {role: Kubernetes worker node 1, example: kube-wk01, address: 203.0.113.51}
   - {role: Kubernetes worker node 2, example: kube-wk02, address: 203.0.113.52}
   - {role: Ingress host, example: ingress01, address: 203.0.113.60}
-  - {role: Automation server (Rundeck), example: automation01, address: 192.0.2.40}
+  - {role: Automation server (Rundeck), example: runner01, address: 192.0.2.40}
   - {role: Observability server, example: monitor01, address: 192.0.2.41}
   - {role: Secrets server, example: vault01, address: 192.0.2.42}
   - {role: Mail hub, example: mail01, address: 198.51.100.25}

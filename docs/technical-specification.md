@@ -558,7 +558,7 @@ VMIDs are readable at a glance and paired with tags: the VMID tells an operator 
 
 | VMID | Purpose | Rule |
 |---|---|---|
-| `1` + last octet | Online or frequently used VMs on the primary segment | `1` followed by the last octet of the primary address, for example `old-dns-a` (`192.0.2.31`) is `1031` and `testbed01` (`192.0.2.70`) is `1070` |
+| `1` + last octet | Online or frequently used VMs on the primary segment | `1` followed by the last octet of the primary address, for example `infra01` (`192.0.2.53`) is `1053` and `testbed01` (`192.0.2.70`) is `1070` |
 | `2` + last octet | Online VMs on the private segment (Terraform-managed) | For example `app01` (`203.0.113.42`) is `2042` |
 | `6000-6999` | Agent sandbox guests, only inside the nested sandbox host ([Agent sandbox](#agent-sandbox)) | Allocated lowest free; reaped when their expiry tag passes |
 | `7000-7999` | Restore and drill copies | Allocated lowest free; tagged `src-<vmid>` and with an expiry tag; removed after use |
