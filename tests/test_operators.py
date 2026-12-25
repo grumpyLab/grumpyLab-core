@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -148,9 +149,10 @@ class RoleTests(unittest.TestCase):
         self.assertLess(max(i for i, t in enumerate(checks) if "getent, passwd" in str(t).replace("'", "") or "getent, group" in str(t).replace("'", "")),
                         [t["name"] for t in checks].index("Ask whether this host's directory answers"))
         # Nothing is refused later, half-way through; the one assertion about the OS family comes first of all.
-        # operators-keys.yml still stops when sshd refuses the file that it just wrote, and takes it away again.
-        self.assertNotIn("ansible.builtin.assert", str(self.tasks("operators-keys.yml")))
-        self.assertNotIn("grep", str(self.tasks("operators-keys.yml")))
+        # operators-sshd.yml still stops when sshd refuses its settings with the new file, and puts the earlier one back.
+        for name in ("operators-keys.yml", "operators-sshd.yml"):
+            self.assertNotIn("ansible.builtin.assert", str(self.tasks(name)))
+            self.assertNotIn("grep", str(self.tasks(name)))
         for name in ("operators-removed.yml", "main.yml"):
             self.assertEqual([t["name"] for t in self.tasks(name) if "ansible.builtin.assert" in t],
                              ["Require a supported OS family"] if name == "main.yml" else [])
@@ -184,6 +186,148 @@ class RoleTests(unittest.TestCase):
         self.assertNotIn("hash", str(step["ansible.builtin.command"]["argv"]))  # it goes in on standard input
         order = [t["name"] for t in play["tasks"]]
         self.assertLess(order.index("Require that SSH takes no password for it"), order.index("Set it"))
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook") and os.geteuid() == 0, "ansible-core and root are needed, as in the toolbox")
+class SshdFileTests(unittest.TestCase):
+    """operators-sshd.yml with stand-ins for sshd and systemctl, on files of this test only."""
+
+    EARLIER = "# earlier\nMatch User opone\n    AuthenticationMethods publickey\n"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file, self.kept = self.root / "11-operators.conf", self.root / "state/earlier"
+        (self.root / "bin").mkdir()
+        self.program("sshd", 'echo "sshd $*" >> LOG; if [ "$2" = -f ]; then [ ! -e ROOT/alone-bad ] || { echo "NoSuch" >&2; exit 255; }; exit 0; fi\n'
+                             '[ ! -e ROOT/whole-bad ] || { echo "line 1: Bad configuration option: NoSuch" >&2; exit 255; }')
+        self.program("systemctl", 'echo "systemctl $*" >> LOG\ncase "$*" in *list-unit-files*) echo "ssh.service enabled";;\n'
+                                  '*show*) printf "LoadState=loaded\\nActiveState=active\\nSubState=running\\n";;\n'
+                                  '*reload*) [ ! -e ROOT/reload-bad ] || { echo "Job for ssh.service failed" >&2; exit 1; };; esac')
+
+    def program(self, name, text):
+        path = self.root / "bin" / name
+        path.write_text("#!/bin/sh\n" + text.replace("LOG", str(self.root / "log")).replace("ROOT", str(self.root)) + "\n")
+        path.chmod(0o755)
+
+    def state(self, *names):
+        """What goes wrong in the next run: alone-bad, whole-bad, reload-bad."""
+        for name in ("alone-bad", "whole-bad", "reload-bad"):
+            (self.root / name).unlink(missing_ok=True)
+        for name in names:
+            (self.root / name).touch()
+
+    def run_role(self, *present):
+        """(exit code, what the run says, whether sshd was reloaded)"""
+        (self.root / "log").write_text("")
+        play = self.root / "play.yml"
+        play.write_text(yaml.safe_dump([{
+            "hosts": "all", "gather_facts": False, "connection": "local",
+            "vars": {"local_users_sshd_file": str(self.file), "local_users_sshd_program": str(self.root / "bin/sshd"),
+                     "local_users_sshd_earlier": str(self.kept), "local_users_operators_present": list(present)},
+            "tasks": [{"ansible.builtin.include_tasks": str(ANSIBLE / "roles/local_users/tasks/operators-sshd.yml")}]}]))
+        run = subprocess.run(["ansible-playbook", "-i", "app01,", str(play)], cwd=ANSIBLE, capture_output=True, text=True,
+                             env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"})
+        log = (self.root / "log").read_text()
+        return run.returncode, " ".join((run.stdout + run.stderr).split()), "reload ssh.service" in log
+
+    def test_a_good_change_is_tested_and_reloaded_once(self):
+        code, said, reloaded = self.run_role("opone")
+        self.assertEqual((code, reloaded, self.kept.exists()), (0, True, False), said)
+        self.assertIn("Match User opone\n    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n    AuthenticationMethods publickey\n", self.file.read_text())
+        self.assertEqual(self.run_role("opone")[::2], (0, False))  # nothing to do
+        self.assertEqual(self.run_role()[::2], (0, True))  # the last one goes
+        self.assertFalse(self.file.exists() or self.kept.exists())
+        self.assertEqual(self.run_role()[::2], (0, False))
+
+    def test_the_earlier_file_is_back(self):
+        for present, wrong in ((["opone", "optwo"], "whole-bad"), (["opone", "optwo"], "alone-bad"), ([], "whole-bad")):
+            with self.subTest(present=present, wrong=wrong):
+                self.file.write_text(self.EARLIER)
+                self.state(wrong)
+                code, said, reloaded = self.run_role(*present)
+                self.assertNotEqual(code, 0)
+                self.assertEqual((self.file.read_text(), reloaded, self.kept.exists()), (self.EARLIER, False, False))
+                self.assertIn("The earlier file for the operators is back", said)
+                self.assertIn("NoSuch", said)
+
+    def test_without_an_earlier_file_none_stays(self):
+        self.state("whole-bad")
+        code, said, _ = self.run_role("opone")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(self.file.exists() or self.kept.exists())
+        self.assertIn("There was no file for the operators before, and there is none now", said)
+
+    def test_after_a_failed_reload_the_next_run_reloads(self):
+        self.file.write_text(self.EARLIER)
+        self.state("reload-bad")
+        code, said, _ = self.run_role("opone", "optwo")
+        self.assertNotEqual(code, 0)
+        self.assertIn("the running sshd still has the old ones", said)
+        self.assertIn("Match User opone,optwo", self.file.read_text())
+        self.assertEqual((self.kept.read_text(), self.kept.stat().st_mode & 0o777), (self.EARLIER, 0o600))
+        self.state()
+        code, said, reloaded = self.run_role("opone", "optwo")  # the same list: nothing to change in the file
+        self.assertEqual((code, reloaded, self.kept.exists()), (0, True, False), said)
+
+    def test_a_list_that_goes_back_after_a_killed_run_still_reloads(self):
+        self.assertEqual(self.run_role("opone")[0], 0)
+        earlier = self.file.read_text()
+        self.assertEqual(self.run_role("opone", "optwo")[0], 0)
+        self.kept.write_text(earlier)  # killed after its reload, before it deleted this
+        self.state("whole-bad")
+        self.assertNotEqual(self.run_role("opone")[0], 0)
+        self.assertEqual((self.file.read_text(), self.kept.read_text()), (earlier, earlier))
+        self.state()
+        code, said, reloaded = self.run_role("opone")  # the file is right already, the running sshd isn't
+        self.assertEqual((code, reloaded, self.kept.exists()), (0, True, False), said)
+
+    def assert_roots(self):
+        now = self.file.stat()
+        self.assertEqual((now.st_uid, now.st_gid, now.st_mode & 0o777), (0, 0, 0o644))
+
+    @unittest.skipUnless(os.geteuid() == 0, "only root can give a file away")
+    def test_every_run_makes_the_file_roots(self):
+        def give_away():
+            os.chown(self.file, 1000, 1000)
+            self.file.chmod(0o666)
+        self.assertEqual(self.run_role("opone")[0], 0)
+        give_away()
+        self.assertEqual(self.run_role("opone")[::2], (0, False))  # nothing to change in it
+        self.assert_roots()
+        give_away()
+        self.assertEqual(self.run_role("opone", "optwo")[0], 0)
+        self.assert_roots()
+        for present in (["opone"], []):  # the earlier file comes back, also when the last one goes
+            give_away()
+            self.state("whole-bad")
+            self.assertNotEqual(self.run_role(*present)[0], 0)
+            self.assert_roots()
+
+    def test_a_link_in_its_place_becomes_a_real_file(self):
+        self.assertEqual(self.run_role("opone")[0], 0)
+        target = self.root / "elsewhere.conf"
+        self.file.rename(target)
+        target.chmod(0o666)
+        self.file.symlink_to(target)
+        self.assertEqual(self.run_role("opone")[::2], (0, False))  # the content is right already
+        self.assertFalse(self.file.is_symlink())
+        self.assertEqual(self.file.read_text(), target.read_text())
+        self.assertEqual((self.file.stat().st_mode & 0o777, target.stat().st_mode & 0o777), (0o644, 0o666))
+
+    def test_a_broken_off_run_leaves_no_untested_file_as_the_earlier_one(self):
+        for earlier in (self.EARLIER, ""):  # as a run leaves it that is killed after it wrote the new file
+            with self.subTest(earlier=earlier):
+                self.kept.parent.mkdir(exist_ok=True)
+                self.kept.write_text(earlier)
+                self.file.write_text("# new, and nobody has tested it\n")
+                self.state("whole-bad")
+                self.assertNotEqual(self.run_role("opone", "optwo")[0], 0)
+                self.assertEqual(self.file.read_text() if self.file.exists() else "", earlier)
+                self.assertEqual(self.kept.read_text(), earlier)
+                # And when sshd is well, it is tested and reloaded.
+                self.state()
+                self.assertEqual(self.run_role("opone", "optwo")[::2], (0, True))
+                self.assertFalse(self.kept.exists())
 
 
 class DirectoryAnswersTests(unittest.TestCase):

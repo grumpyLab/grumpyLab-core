@@ -14,6 +14,13 @@
           public_keys: ["{{ rehearsal_public.results[0].stdout | default('') }}"], state: present}
     two: {name: optwo, uid: 2002, group: optwo, group_id: 2002, groups: [adm], shell: /bin/bash, home: /home/optwo,
           public_keys: ["{{ rehearsal_public.results[1].stdout | default('') }}"], state: present}
+    four: {name: opfour, uid: 2004, group: opfour, group_id: 2004, groups: [adm], shell: /bin/bash, home: /home/opfour,
+           public_keys: ["{{ rehearsal_public.results[2].stdout | default('') }}"], state: present}
+    five: {name: opfive, uid: 2005, group: opfive, group_id: 2005, groups: [adm], shell: /bin/bash, home: /home/opfive,
+           public_keys: ["{{ rehearsal_public.results[1].stdout | default('') }}"], state: present}
+    operators_file: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
+    kept_file: /etc/grumpylab/operators-sshd.earlier
+    sshd_unit: "{{ 'sshd' if ansible_facts.os_family == 'RedHat' else 'ssh' }}"
   pre_tasks:
     - name: Refuse anything but a sandbox guest
       ansible.builtin.assert:
@@ -166,3 +173,246 @@
         rehearsal_logins:
           - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
           - {user: optwo, key: b, works: false}
+
+    # Somebody else's mistake in sshd's settings: the run stops, and whoever could log in still can
+    # after sshd is repaired and restarted; who left in that run can't, whatever they put in their home.
+    - name: Two operators again
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: Two operators again
+        rehearsal_operators: ["{{ one }}", "{{ two }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+          - {user: optwo, key: b, works: true, groups: [optwo, adm]}
+
+    - name: The one who will leave puts a key of their own in their home
+      ansible.builtin.shell:
+        cmd: >-
+          install -d -m 700 -o optwo -g optwo /home/optwo/.ssh &&
+          install -m 600 -o optwo -g optwo /root/operators-test/b.pub /home/optwo/.ssh/authorized_keys
+      changed_when: true
+
+    - name: A fault elsewhere in sshd's settings, and a list that changes meanwhile
+      block:
+        - name: Read the operators' file before
+          ansible.builtin.slurp:
+            src: "{{ operators_file }}"
+          register: rehearsal_file_before
+
+        - name: Break sshd's settings, without a reload
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            content: "NoSuchSetting yes\n"
+            mode: "0644"
+
+        - name: One leaves and one comes
+          ansible.builtin.include_tasks: tasks/test-operators-stop.yml
+          vars:
+            round: One leaves and one comes
+            rehearsal_operators: ["{{ one }}", "{{ four }}"]
+            rehearsal_reasons: [refuses its settings, NoSuchSetting, The earlier file for the operators is back]
+
+        - name: Read the operators' file after
+          ansible.builtin.slurp:
+            src: "{{ operators_file }}"
+          register: rehearsal_file_after
+
+        - name: Require the earlier file
+          ansible.builtin.assert:
+            that: rehearsal_file_after.content == rehearsal_file_before.content
+      always:
+        - name: Repair sshd's settings
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            state: absent
+
+        - name: Restart sshd, as a restart of the host would
+          ansible.builtin.systemd_service:
+            name: "{{ sshd_unit }}"
+            state: restarted
+
+    - name: Try each login after the restart
+      ansible.builtin.command:
+        argv: [ssh, -i, "/root/operators-test/{{ item.key }}", -o, BatchMode=yes, -o, IdentitiesOnly=yes, -o,
+               StrictHostKeyChecking=accept-new, "{{ item.user }}@127.0.0.1", id, -nG]
+      loop:
+        - {user: opone, key: a, works: true}
+        - {user: optwo, key: b, works: false}
+        - {user: opfour, key: c, works: false}
+      register: rehearsal_after_restart
+      changed_when: false
+      failed_when: (rehearsal_after_restart.rc == 0) != item.works
+
+    - name: The same list once sshd is well
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The same list once sshd is well
+        rehearsal_operators: ["{{ one }}", "{{ four }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+          - {user: optwo, key: b, works: false}
+          - {user: opfour, key: c, works: true, groups: [opfour, adm]}
+
+    # A reload that fails: the running sshd keeps the old settings, and the next run has nothing
+    # to change in the file. It must reload all the same.
+    - name: An SSH server that can't be reloaded, and a list with one more
+      block:
+        - name: Create the folder for a change to its unit
+          ansible.builtin.file:
+            path: "/etc/systemd/system/{{ sshd_unit }}.service.d"
+            state: directory
+            mode: "0755"
+
+        - name: Let every reload fail
+          ansible.builtin.copy:
+            dest: "/etc/systemd/system/{{ sshd_unit }}.service.d/99-rehearsal.conf"
+            content: "[Service]\nExecReload=\nExecReload=/bin/false\n"
+            mode: "0644"
+
+        - name: Let systemd read it
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: One comes, and the reload fails
+          ansible.builtin.include_tasks: tasks/test-operators-stop.yml
+          vars:
+            round: One comes, and the reload fails
+            rehearsal_operators: ["{{ one }}", "{{ four }}", "{{ five }}"]
+            rehearsal_reasons: [was not reloaded, the running sshd still has the old ones]
+
+        - name: Try the one who came, and look at what is kept
+          ansible.builtin.shell:
+            cmd: >-
+              ssh -i /root/operators-test/b -o BatchMode=yes -o IdentitiesOnly=yes opfive@127.0.0.1 true && echo in || echo out;
+              stat -c '%U %a' {{ kept_file }}; grep -c opfive {{ kept_file }}; grep -c opfive {{ operators_file }}
+          register: rehearsal_kept
+          changed_when: false
+          failed_when: rehearsal_kept.stdout_lines != ['out', 'root 600', '0', '1']
+      always:
+        - name: Let it be reloaded again
+          ansible.builtin.file:
+            path: "/etc/systemd/system/{{ sshd_unit }}.service.d/99-rehearsal.conf"
+            state: absent
+
+        - name: Let systemd read that
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+    - name: The same list after the failed reload
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The same list after the failed reload
+        rehearsal_operators: ["{{ one }}", "{{ four }}", "{{ five }}"]
+        rehearsal_logins:
+          - {user: opfour, key: c, works: true, groups: [opfour, adm]}
+          - {user: opfive, key: b, works: true, groups: [opfive, adm]}
+
+    # A run that is killed after it wrote the file, in which one left. The file it wrote is untested,
+    # and what it kept still names the one who left, who has put a key of their own in their home.
+    - name: Require that nothing is kept, and read the operators' file with the one who will leave
+      ansible.builtin.shell:
+        cmd: test ! -e {{ kept_file }} && cat {{ operators_file }}
+      register: rehearsal_with_four
+      changed_when: false
+
+    - name: The one who will leave puts a key of their own there
+      ansible.builtin.shell:
+        cmd: >-
+          install -d -m 700 -o opfour -g opfour /home/opfour/.ssh &&
+          install -m 600 -o opfour -g opfour /root/operators-test/c.pub /home/opfour/.ssh/authorized_keys
+      changed_when: true
+
+    - name: One leaves
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: One leaves
+        rehearsal_operators: ["{{ one }}", "{{ five }}"]
+        rehearsal_logins:
+          - {user: opfour, key: c, works: false}
+
+    - name: Leave the two files as the killed run does
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {dest: "{{ kept_file }}", content: "{{ rehearsal_with_four.stdout }}\n", mode: "0600"}
+        - {dest: "{{ operators_file }}", content: "NoSuchSetting untested\n", mode: "0644"}
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: The next run, with a fault elsewhere in sshd's settings
+      block:
+        - name: Break sshd's settings again, without a reload
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            content: "NoSuchSetting elsewhere\n"
+            mode: "0644"
+
+        - name: The list of the killed run
+          ansible.builtin.include_tasks: tasks/test-operators-stop.yml
+          vars:
+            round: The list of the killed run
+            rehearsal_operators: ["{{ one }}", "{{ five }}"]
+            rehearsal_reasons: [refuses its settings, NoSuchSetting, The earlier file for the operators is back]
+
+        - name: Require the file from before the killed run, still kept as well
+          ansible.builtin.shell:
+            cmd: cmp {{ kept_file }} {{ operators_file }} && cat {{ operators_file }}
+          register: rehearsal_back
+          changed_when: false
+          failed_when: rehearsal_back.stdout != rehearsal_with_four.stdout
+      always:
+        - name: Repair sshd's settings again
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            state: absent
+
+        - name: Restart sshd with the file that came back
+          ansible.builtin.systemd_service:
+            name: "{{ sshd_unit }}"
+            state: restarted
+
+    - name: Try each login with the file that names the one who left
+      ansible.builtin.command:
+        argv: [ssh, -i, "/root/operators-test/{{ item.key }}", -o, BatchMode=yes, -o, IdentitiesOnly=yes, -o,
+               StrictHostKeyChecking=accept-new, "{{ item.user }}@127.0.0.1", id, -nG]
+      loop:
+        - {user: opone, key: a, works: true}
+        - {user: opfive, key: b, works: true}
+        - {user: opfour, key: c, works: false}
+      register: rehearsal_after_killed
+      changed_when: false
+      failed_when: (rehearsal_after_killed.rc == 0) != item.works
+
+    - name: The same list after the killed run
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The same list after the killed run
+        rehearsal_operators: ["{{ one }}", "{{ five }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+          - {user: opfive, key: b, works: true, groups: [opfive, adm]}
+          - {user: opfour, key: c, works: false}
+
+    - name: Give the operators' file to somebody else
+      ansible.builtin.file:
+        path: "{{ operators_file }}"
+        owner: byhand
+        group: byhand
+        mode: "0666"
+
+    - name: The same list again
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The same list again
+        rehearsal_operators: ["{{ one }}", "{{ five }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+
+    - name: Require that the file is root's again, and nothing kept
+      ansible.builtin.shell:
+        cmd: test ! -e {{ kept_file }} && stat -c '%U %G %a' {{ operators_file }}
+      register: rehearsal_roots
+      changed_when: false
+      failed_when: rehearsal_roots.stdout != 'root root 644'

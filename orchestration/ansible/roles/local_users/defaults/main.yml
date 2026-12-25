@@ -16,6 +16,12 @@ local_users_accounts: >-
 # leaves the list is found and removed.
 local_users_operators_record: /etc/grumpylab/operators
 
+# sshd's settings for the operators, and the program that checks them. Only the tests set others.
+local_users_sshd_file: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
+local_users_sshd_program: /usr/sbin/sshd
+# What that file held before a change, until sshd has taken the change in. Root's alone.
+local_users_sshd_earlier: /etc/grumpylab/operators-sshd.earlier
+
 # Supplementary group names in host data use Debian names. Per OS family
 # (ansible_facts.os_family), rename them, or drop them with a null value where
 # the family has no equivalent group.
