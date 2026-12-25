@@ -1,6 +1,8 @@
+# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """Extra keys for Ansible's login, each accepted from its own address only (grumpyLab-core#416)."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -20,6 +22,10 @@ import ansible_login_keys as check  # noqa: E402
 
 ANSIBLE = ROOT / "orchestration/ansible"
 ROLE = ANSIBLE / "roles/ansible_login_keys"
+# The role's filters have the check's name, so they are loaded by their path.
+_spec = importlib.util.spec_from_file_location("login_keys_filters", ROLE / "filter_plugins/ansible_login_keys.py")
+login_keys = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(login_keys)
 # Made for this test.
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKuT5hZZMuxwYPcptulctJ6KyeJNrsy7XivQLM1c1Tum someone@example"
 FIRST = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA first"
@@ -59,7 +65,15 @@ class ListTests(unittest.TestCase):
                 found = self.errors(*entries)
                 self.assertTrue(any(text in error for error in found), found)
                 self.assertNotIn("c2VjcmV0", "".join(found))
-        for text in ("ansible_login_keys:\n", "keys: []\n", "ansible_login_keys: {}\n"):
+        inventory = self.root / "metadata/inventory/private/hosts.yml"
+        inventory.parent.mkdir(parents=True)
+        inventory.write_text("all: {children: {agent_hosts: {hosts: {a1: }}}}\n")
+        for left_out, text in ((["agent_hosts"], ""), ([], ""), (["agent-hosts"], "agent-hosts is no group"), (["a1"], "a1 is no group"), ("agent_hosts", "must be a list")):
+            (self.root / check.CONFIG).write_text(yaml.safe_dump({"ansible_login_keys": [ONE], "ansible_login_keys_not_on": left_out}))
+            found = "".join(check.validate(self.root))
+            self.assertEqual(bool(found), bool(text), found)
+            self.assertIn(text, found)
+        for text in ("ansible_login_keys:\n", "keys: []\n", "ansible_login_keys: {}\n", "ansible_login_keys_not_on: []\n"):
             (self.root / check.CONFIG).write_text(text)
             self.assertIn("expected one list", check.validate(self.root)[0])
 
@@ -150,8 +164,8 @@ class RoleTests(unittest.TestCase):
 
     def test_refusals_change_nothing(self):
         alone = f"# nothing\n{ONE['public_key']}\n"
-        for text, files, why in ((f"{FIRST}\n{KEY}\n", ".ssh/authorized_keys", "already has auto01 outside the block"),
-                                 (alone, ".ssh/authorized_keys", "already has auto01"), ("# nothing\n", ".ssh/authorized_keys", "has no key of its own"),
+        for text, files, why in ((f"{FIRST}\n{KEY}\n", ".ssh/authorized_keys", "already accepts auto01 for deploy outside the block"),
+                                 (alone, ".ssh/authorized_keys", "already accepts auto01"), ("# nothing\n", ".ssh/authorized_keys", "has no key outside the block"),
                                  (f"{FIRST}\n", "/etc/ssh/authorized_keys.d/%u", "doesn't read"), (f"{FIRST}\n", "none", "doesn't read")):
             with self.subTest(why=why, files=files):
                 self.file.write_text(text)
@@ -161,6 +175,83 @@ class RoleTests(unittest.TestCase):
                 self.assertIn(why, said)
                 self.assertIn("Nothing was changed", said)
                 self.assertEqual(self.file.read_text(), text)
+
+    BEGIN, END = "# BEGIN extra keys (ansible_login_keys)", "# END extra keys (ansible_login_keys)"
+    OLD = 'from="192.0.2.19" ' + " ".join(KEY.split()[:2]) + " auto01"
+
+    def test_a_damaged_block_is_refused_with_a_list_and_without_one(self):
+        begin, end, old = self.BEGIN, self.END, self.OLD
+        for name, lines, why in (
+                ("END before BEGIN", [end, FIRST, begin], "END stands before BEGIN"),
+                ("END before BEGIN, with a key", [FIRST, end, old, begin], "END stands before BEGIN"),
+                ("END lost", [FIRST, begin, old], "1 BEGIN and 0 END"), ("BEGIN lost", [FIRST, old, end], "0 BEGIN and 1 END"),
+                ("twice", [FIRST, begin, old, end, begin, old, end], "2 BEGIN and 2 END"), ("two BEGIN", [FIRST, begin, begin, old, end], "2 BEGIN and 1 END"),
+                ("a space behind", [FIRST, begin + " ", old, end], "a marker line was changed"),
+                ("a space before", [FIRST, "  " + begin, old, end], "a marker line was changed"),
+                ("Windows line ends", [FIRST, begin + "\r", old, end + "\r"], "a marker line was changed")):
+            with self.subTest(name):
+                data = ("\n".join(lines) + "\n").encode()
+                self.file.write_bytes(data)
+                code, said = self.run_role([])  # the check comes before the list is looked at
+                self.assertNotEqual(code, 0)
+                self.assertIn(why, said)
+                self.assertIn("delete every line that has", said)
+                self.assertEqual(self.file.read_bytes(), data)
+        data = "\n".join([FIRST, begin, old, end]).encode()  # no line break at the end
+        self.file.write_bytes(data)
+        code, said = self.run_role([TWO])
+        self.assertNotEqual(code, 0)
+        self.assertIn("no line break", said)
+        self.assertEqual(self.file.read_bytes(), data)
+
+    def test_the_first_key_inside_the_block_is_never_lost(self):
+        for keys, inside in (([], [FIRST]), ([ONE], [FIRST, self.OLD]), ([TWO], [self.OLD])):
+            with self.subTest(keys=[key["name"] for key in keys]):
+                text = "\n".join([self.BEGIN, *inside, self.END]) + "\n"
+                self.file.write_text(text)
+                code, said = self.run_role(keys)
+                self.assertNotEqual(code, 0)
+                self.assertIn("has no key outside the block", said)
+                self.assertEqual(self.file.read_text(), text)
+
+    def test_a_sound_block_is_changed_wherever_it_stands(self):
+        for lines, ending in (([FIRST, self.BEGIN, self.OLD, self.END], "\n"), ([self.BEGIN, self.OLD, self.END, FIRST], "")):
+            with self.subTest(lines=[line[:7] for line in lines], ending=ending):
+                self.file.write_text("\n".join(lines) + ending)
+                self.assertEqual(self.run_role([TWO])[0], 0)
+                text = self.file.read_text()
+                self.assertEqual([text.count(part) for part in (FIRST, self.BEGIN, self.END, KEY.split()[1], OTHER.split()[1])], [1, 1, 1, 0, 1])
+                self.assertEqual(self.run_role([])[0], 0)
+                self.assertEqual([line for line in self.file.read_text().splitlines() if line], [FIRST])
+
+    def test_what_the_role_decides_before_it_writes(self):
+        begin, end, old, new = self.BEGIN, self.END, self.OLD, login_keys.login_keys_lines([TWO])[0]
+        for lines, damaged in (([], False), ([FIRST], False), ([FIRST, begin, end], False), ([begin, old, end, FIRST], False), ([begin], True), ([end], True),
+                               ([end, begin], True), ([begin, end, begin], True), ([begin, end, end], True), ([begin + "x", end], True), ([begin.lower(), end], True)):
+            with self.subTest(lines=lines):
+                self.assertEqual(bool(login_keys.login_keys_damage("\n".join(lines) + "\n")), damaged)
+        # Without the last line break blockinfile doesn't know END: it would write a second block and leave the old key.
+        self.assertIn("no line break", login_keys.login_keys_damage("\n".join([FIRST, begin, old, end])))
+        self.assertEqual(login_keys.login_keys_damage("\n".join([begin, old, end, FIRST])), "")
+        for lines, keys, change in (([FIRST], [], False), ([FIRST], [TWO], True), ([FIRST, begin, old, end], [], True), ([FIRST, begin, old, end], [ONE], False),
+                                    ([FIRST, begin, old, end], [TWO], True), ([FIRST, begin, old, new, end], [ONE, TWO], False), ([FIRST, begin, end], [], True)):
+            with self.subTest(lines=lines, keys=keys):
+                self.assertEqual(login_keys.login_keys_change(keys, "\n".join(lines) + "\n"), change)
+        self.assertEqual(login_keys.login_keys_files(["port 22\nauthorizedkeysfile .ssh/a %h/.ssh/b /etc/k/%u none"], "deploy", "/home/deploy"),
+                         ["/home/deploy/.ssh/a", "/home/deploy/.ssh/b", "/etc/k/deploy"])
+
+    def test_a_key_in_another_file_that_sshd_reads_is_refused(self):
+        second = self.file.with_name("authorized_keys2")
+        second.write_text(f"{KEY}\n")
+        before = self.file.read_text()
+        code, said = self.run_role([ONE])
+        self.assertNotEqual(code, 0)
+        self.assertIn("already accepts auto01", said)
+        self.assertIn(str(second), said)
+        self.assertEqual(self.file.read_text(), before)
+        self.assertEqual(self.run_role([TWO])[0], 0)  # that one isn't there
+        self.reads(".ssh/authorized_keys")  # and a file that sshd doesn't read doesn't count
+        self.assertEqual(self.run_role([ONE])[0], 0)
 
     def test_other_ways_to_name_the_same_file(self):
         for files in ("%h/.ssh/authorized_keys", "/etc/ssh/keys/%u .ssh/authorized_keys", f"{self.root}/home/.ssh/authorized_keys"):
@@ -176,12 +267,39 @@ class RoleTests(unittest.TestCase):
 
 
 class BaseTests(unittest.TestCase):
-    def test_the_base_passes_the_list_and_leaves_the_nodes_out(self):
+    """What the base passes to the role, computed by Ansible from the playbook's own expressions."""
+
+    def passed(self, groups, content):
         [play] = yaml.safe_load((ANSIBLE / "playbooks/converge-base.yml").read_text())
         role = next(role for role in play["roles"] if role["role"] == "ansible_login_keys")
-        self.assertEqual(role["when"], "'proxmox' not in group_names")
-        self.assertIn("else none", role["ansible_login_keys"])
-        self.assertIn("ansible-login-keys.yaml", play["vars"]["base_login_keys_file"])
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        if content is not None:
+            (root / "keys.yaml").write_text(yaml.safe_dump(content))
+        out = root / "out"
+        tasks = [{"ansible.builtin.copy": {"dest": str(out), "mode": "0600", "content": "{{ {'keys': passed} | to_json }}"},
+                  "vars": {"passed": role["ansible_login_keys"]}, "when": role["when"]}]
+        inventory = {"all": {"hosts": {"app01": None}, "children": {group: {"hosts": {"app01": None}} for group in groups}}}
+        (root / "hosts.yml").write_text(yaml.safe_dump(inventory))
+        (root / "play.yml").write_text(yaml.safe_dump([{
+            "hosts": "app01", "gather_facts": False, "connection": "local", "tasks": tasks,
+            "vars": {"base_login_keys_file": str(root / "keys.yaml"), "base_login_keys": play["vars"]["base_login_keys"]}}]))
+        run = subprocess.run(["ansible-playbook", "-i", str(root / "hosts.yml"), str(root / "play.yml")], cwd=ANSIBLE, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return json.loads(out.read_text())["keys"] if out.exists() else "not at all"
+
+    def test_who_gets_the_list(self):
+        full = {"ansible_login_keys": [ONE]}
+        without = {**full, "ansible_login_keys_not_on": ["agent_hosts", "dns"]}
+        for groups, content, wanted in (
+                (["cloud_vms"], full, [ONE]), (["cloud_vms"], without, [ONE]), (["cloud_vms", "agent_hosts"], without, []), (["agent_hosts"], full, [ONE]),
+                (["cloud_vms"], None, None), (["cloud_vms"], {"ansible_login_keys": []}, []),
+                (["proxmox"], full, "not at all"), (["agent_sandbox"], full, "not at all"), (["cloud_vms", "agent_sandbox"], without, "not at all")):
+            with self.subTest(groups=groups, content=content):
+                self.assertEqual(self.passed(groups, content), wanted)
+
+    def test_the_sandbox_host_is_in_the_group_that_is_left_out(self):
+        text = "".join((ANSIBLE / "playbooks" / name).read_text() for name in ("converge-sandbox-host.yml", "tasks/sandbox-host-connection.yml"))
+        self.assertRegex(text, r"groups: agent_sandbox\b")
 
 
 if __name__ == "__main__":

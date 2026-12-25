@@ -19,13 +19,14 @@ Installs the extra keys for Ansible's login, so that an automation host can run 
 - does nothing, and says so, when the configuration has no such file, or when the run logs in as `root` or an agent account
 
 **It stops before it changes anything** when
+- the markers of its block are damaged: one is missing, changed or doubled, or END stands before BEGIN. This also holds with an empty list. The message says what to repair by hand;
+- it would change the file, and no key stands outside the block: then the first key is somewhere else, or somebody moved it into the block;
 - sshd on the host doesn't read `~/.ssh/authorized_keys` for this login. It asks sshd itself, with the address of each entry;
-- that file has no key of its own: then the first key is somewhere else;
-- one of the listed keys also stands outside the block, where it would be accepted from any address.
+- one of the listed keys also stands outside the block, or in another file that sshd reads for the login, such as `authorized_keys2`.
 
 ## Main variables
 
-- `ansible_login_keys`: the list, each with `name`, `public_key` and `address`. `[]` takes away what is there; without a value nothing is said.
+- `ansible_login_keys`: the list, each with `name`, `public_key` and `address`. `[]` takes away what is there; without a value nothing is said. The base passes `[]` for a host in a group of the configuration's `ansible_login_keys_not_on`.
 - `ansible_login_keys_user`: the inventory's `ansible_user` for the host, so also an older name. Without one, the login that this run uses
 
 Rehearsal in the sandbox: [`test-ansible-login-keys.yml`](../../playbooks/test-ansible-login-keys.yml).

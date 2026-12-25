@@ -16,7 +16,7 @@ import sys
 import yaml
 
 from checkout_paths import tree, yaml_problem
-from operators_config import key_problem
+from operators_config import inventory, key_problem
 
 CONFIG = Path("metadata/config/private/ansible-login-keys.yaml")
 FIELDS = {"name", "public_key", "address"}
@@ -39,9 +39,15 @@ def validate(root) -> list[str]:
     if not path.exists():
         return []
     data = yaml.safe_load(path.read_text())
-    if not isinstance(data, dict) or set(data) != {"ansible_login_keys"} or not isinstance(data["ansible_login_keys"], list):
-        return [f"{CONFIG.name}: expected one list, `ansible_login_keys` (ansible_login_keys: [] for none)"]
+    if not isinstance(data, dict) or set(data) - {"ansible_login_keys", "ansible_login_keys_not_on"} or not isinstance(data.get("ansible_login_keys"), list):
+        return [f"{CONFIG.name}: expected one list, `ansible_login_keys` (ansible_login_keys: [] for none), and, if needed, `ansible_login_keys_not_on`"]
     errors: list[str] = []
+    # A name that isn't a group would leave nobody out, and nothing would say so.
+    left_out, groups = data.get("ansible_login_keys_not_on", []), inventory(root)
+    if not isinstance(left_out, list) or not all(isinstance(name, str) for name in left_out):
+        errors.append(f"{CONFIG.name} ansible_login_keys_not_on: must be a list of inventory groups")
+    else:
+        errors += [f"{CONFIG.name} ansible_login_keys_not_on: {name} is no group of the inventory" for name in left_out if name not in groups]
     names: set[str] = set()
     keys: set[str] = set()
     for index, entry in enumerate(data["ansible_login_keys"]):
