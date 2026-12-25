@@ -41,4 +41,8 @@
       - "template_test_network.stdout_lines[0] is match('interface: .+')"
       - template_test_network.stdout_lines[1] == 'wanted' ~ template_test_network.stdout_lines[0] | regex_replace('^interface', '')
       - "'to rename' not in template_test_network.stdout"
-    fail_msg: "The interface doesn't have the name that its settings give it (interface, wanted), so they don't apply: {{ template_test_network.stdout_lines }}"
+    fail_msg: >-
+      {{ "The interface's settings can't be read, so its name can't be checked: " ~ (template_test_network.stderr_lines | last)
+         if template_test_network.stdout_lines[1] == 'wanted: ' and template_test_network.stderr_lines | length > 0
+         else "The interface doesn't have the name that its settings give it (interface, wanted), so they don't apply:" }}
+      {{ template_test_network.stdout_lines }}

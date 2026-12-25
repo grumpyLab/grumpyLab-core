@@ -133,6 +133,34 @@ class TemplateHygieneTests(unittest.TestCase):
         self.assertFalse(ok("interface: eth0", "wanted: eth0", "stages.py[WARNING]: Failed to rename devices: ..."))
 
     @unittest.skipUnless(Templar, "ansible-core is needed")
+    def test_settings_that_cannot_be_read_are_named_with_the_reason(self):
+        network = yaml.safe_load((TEST_PLAYBOOK.parent / "tasks/test-template-network.yml").read_text())
+        script = network[0]["ansible.builtin.shell"]["cmd"]
+        fail_msg = network[-1]["ansible.builtin.assert"]["fail_msg"]
+        part = script[script.index("python3 - "):script.index("\nPY\n") + 4]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "net/eth0").mkdir(parents=True)
+            (root / "net/eth0/address").write_text("00:00:5e:00:53:01\n")
+            for content, reason in ((None, "FileNotFoundError"), ("{", "JSONDecodeError")):
+                with self.subTest(reason):
+                    if content:
+                        (root / "settings").write_text(content)
+                    run = subprocess.run(["bash", "-c", "name=eth0; echo interface: $name\n" + part.replace("/sys/class/net", f"{root}/net").replace(
+                        "/var/lib/cloud/instance/network-config.json", f"{root}/settings")], capture_output=True, text=True)
+                    result = {"stdout_lines": run.stdout.splitlines(), "stderr_lines": run.stderr.splitlines()}
+                    self.assertEqual(result["stdout_lines"], ["interface: eth0", "wanted: "])
+                    said = render({"template_test_network": result}, fail_msg)
+                    self.assertIn("settings can't be read", said)
+                    self.assertIn(reason, said)
+        other = {"stdout_lines": ["interface: ens18", "wanted: eth0"], "stderr_lines": ["something else"]}
+        said = render({"template_test_network": other}, fail_msg)
+        self.assertIn("doesn't have the name", said)
+        self.assertNotIn("something else", said)
+        # No settings for this interface: the script ran well, so there is no error to show.
+        self.assertIn("doesn't have the name", render({"template_test_network": {"stdout_lines": ["interface: eth0", "wanted:"], "stderr_lines": []}}, fail_msg))
+
+    @unittest.skipUnless(Templar, "ansible-core is needed")
     def test_sudoers_check(self):
         [play] = yaml.safe_load(TEST_PLAYBOOK.read_text())
         task = next(t for t in play["tasks"] if t["name"].startswith("Check cloud-init's sudoers entries"))

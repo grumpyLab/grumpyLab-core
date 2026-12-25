@@ -319,8 +319,8 @@ class TemplateService:
             same = [t for t in existing if t.sha == resolved.digest[:12] and t.lifecycle != "retired"]
             match = [t for t in same if self._has_catalog_disk(t, image)]
             if match and not force:
-                items.append(PlanItem(image_id, "skip", f"template {match[0].name} ({match[0].vmid}) already built from "
-                                      f"this image", resolved, digest=resolved.digest, version=resolved.version))
+                items.append(PlanItem(image_id, "skip", f"{_already_built(match)} from this image", resolved,
+                                      digest=resolved.digest, version=resolved.version))
             else:
                 items.append(PlanItem(image_id, "build", f"{resolved.version} from {resolved.image_url}"
                                       + self._disk_reason(image, same, match), resolved,
@@ -341,7 +341,7 @@ class TemplateService:
         same = [t for t in existing if t.sha == digest[:12] and t.lifecycle != "retired"]
         match = [t for t in same if self._has_catalog_disk(t, image)]
         if match and not force:
-            return PlanItem(image["id"], "skip", f"template {match[0].name} already built from base {base.name}",
+            return PlanItem(image["id"], "skip", f"{_already_built(match)} from base {base.name}",
                             base=base, digest=digest, version=version)
         size, base_size = _catalog_disk_gib(image), self.disk_gib(base.vmid)
         if size and base_size and base_size > size:
@@ -919,6 +919,12 @@ def _created(meta: str | None) -> float | None:
         if values.get(key, "").isdigit():
             return int(values[key]) / scale
     return None
+
+
+def _already_built(templates: list[TemplateVm]) -> str:
+    """Names the one in use, else the newest that didn't fail; a failed one only when there is no other."""
+    shown = max(templates, key=lambda t: (t.lifecycle == "current", t.lifecycle != "failed", t.order))
+    return f"template {shown.name} ({shown.vmid}, {shown.lifecycle}) already built"
 
 
 def _catalog_disk_gib(image: dict) -> int | None:
