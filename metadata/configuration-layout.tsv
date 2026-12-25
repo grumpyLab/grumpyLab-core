@@ -7,6 +7,7 @@ grumpylab-config.yaml	optional
 hosts/agents/agent-vms.yaml	optional
 hosts/firewalls/*.yaml	optional
 hosts/hypervisors/proxmox-standalone-nodes.yaml	required
+hosts/infra/infra-physical.yaml	optional
 hosts/infra/infra-vms.yaml	required
 hosts/kubernetes/*.yaml	optional
 hosts/podman/hosts.yaml	optional

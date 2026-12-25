@@ -2,9 +2,13 @@
 # Shared by converge-watcher.yml and validate-watcher.yml: the settings, checked, and every check.
 - name: Read the settings and the servers
   when: not (sandbox_guest | default(false) | bool)
+  vars:
+    infra_vms: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml')) | from_yaml).infra_vms | default([], true) }}"
+    infra_physical_file: "{{ lookup('grumpylab_path', 'hosts/infra/infra-physical.yaml') }}"
+    physical: "{{ (lookup('ansible.builtin.file', infra_physical_file) | from_yaml).infra_physical_hosts | default([], true) if infra_physical_file is file else [] }}"
   ansible.builtin.set_fact:
     watcher: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/watcher.yaml')) | from_yaml).watcher }}"
-    watcher_vms: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml')) | from_yaml).infra_vms | default([], true) }}"
+    watcher_vms: "{{ infra_vms + physical }}"
     watcher_outside_dns: >-
       {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml')) | from_yaml).outside_secondaries
          | default([], true) }}

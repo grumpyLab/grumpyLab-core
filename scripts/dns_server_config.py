@@ -1,5 +1,6 @@
-"""Validate the private DNS settings and the infrastructure VMs that host them:
-metadata/config/private/dns-server.yaml and hosts/infra/infra-vms.yaml.
+"""Validate the private DNS settings and the machines that host them:
+metadata/config/private/dns-server.yaml, hosts/infra/infra-vms.yaml, and the physical
+secondaries in the optional hosts/infra/infra-physical.yaml.
 
 `validate(root)` returns (errors, pending) for a checkout or a
 checkout_paths.Tree. Errors are malformed values; pending items are values still left empty with a DISCOVER:/DECIDE: comment, which the
@@ -15,9 +16,11 @@ import re
 import yaml
 
 from checkout_paths import named_file, tree, yaml_problem
+from operators_config import inventory
 
 CONFIG = Path("metadata/config/private/dns-server.yaml")
 VMS = Path("hosts/infra/infra-vms.yaml")
+HOSTS = Path("hosts/infra/infra-physical.yaml")
 OCTODNS = Path("services/dns/config.yaml")
 DOMAIN_DEFAULTS = Path("metadata/config/shared/defaults/services.yaml")
 SEGMENTS = Path("metadata/networks/segments.yaml")
@@ -27,6 +30,9 @@ POOLS = ("foundation", "production")
 # size_overrides are optional. Sizes are checked by vm_size_classes.py.
 VM_KEYS = ("name", "name_confirmed", "fqdn", "roles", "segment", "template_image", "pool", "node",
            "address", "vmid", "size_class", "datastore_id")
+# A physical host is always a secondary.
+HOST_KEYS = ("name", "fqdn", "roles", "segment", "address", "host_type", "location")
+HOST_OPTIONAL = ("service_addresses",)
 # Record types the bind9_server zone template renders.
 RECORD_TYPES = {"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT"}
 PROFILES = ("production", "sandbox")
@@ -222,6 +228,19 @@ def load_vms(root: Path) -> list:
     return (yaml.safe_load(path.read_text()) or {}).get("infra_vms") or []
 
 
+def load_physical(root: Path) -> list:
+    path = root / HOSTS
+    if not path.exists():
+        return []
+    return (yaml.safe_load(path.read_text()) or {}).get("infra_physical_hosts") or []
+
+
+def load_machines(root: Path) -> list:
+    """Everything with a DNS or LDAP role: the VMs, then the physical hosts. A list of another shape is validate's to refuse."""
+    return [machine for found in (load_vms(root), load_physical(root)) if isinstance(found, list)
+            for machine in found if isinstance(machine, dict)]
+
+
 def private_domain(root: Path) -> str:
     """The installation's private domain (defaults.private_domain in the shared services defaults)."""
     data = yaml.safe_load((root / DOMAIN_DEFAULTS).read_text()) or {}
@@ -231,7 +250,7 @@ def private_domain(root: Path) -> str:
 def service_names(vms: list, zone: str) -> dict[str, dict]:
     """Service names derived from roles: {name: {"type": "A"|"CNAME", "value": ...}}.
 
-    DNS VMs in list order, primaries first, are ns1, ns2, ... as A records on
+    DNS servers in list order, primaries first and physical hosts last, are ns1, ns2, ... as A records on
     the VM's first service address, or else its address (the zone's NS records
     name them, and an NS target may not be a CNAME); ldap VMs are ldapNN (counting from 01) as CNAMEs to the VM.
     """
@@ -356,6 +375,69 @@ def _vms(root: Path) -> tuple[list[str], list[str]]:
     return errors, pending
 
 
+def _physical(root: Path) -> list[str]:
+    """hosts/infra/infra-physical.yaml: physical hosts that serve as DNS secondaries."""
+    if not (root / HOSTS).exists():
+        return []
+    hosts = (yaml.safe_load((root / HOSTS).read_text()) or {}).get("infra_physical_hosts", "missing")
+    if not isinstance(hosts, list):
+        return [f"{HOSTS}: infra_physical_hosts must be a list (or leave the file out)"]
+    if not hosts:
+        return [f"{HOSTS}: infra_physical_hosts is empty; leave the file out until there is a host"]
+    segments = {}
+    if (root / SEGMENTS).exists():
+        segments = (yaml.safe_load((root / SEGMENTS).read_text()) or {}).get("network_segments") or {}
+    managed = inventory(root).get("managed_linux", set())
+    errors: list[str] = []
+    vms = [vm for vm in load_vms(root) if isinstance(vm, dict)]
+    names = {str(vm.get("name")) for vm in vms}
+    taken = {str(value) for vm in vms for value in [vm.get("address"), *(vm.get("service_addresses") or [])] if value is not None}
+    for host in hosts:
+        if not isinstance(host, dict):
+            errors.append(f"{HOSTS}: each host must be a mapping")
+            continue
+        name = str(host.get("name", ""))
+        where = f"{HOSTS} {name or '?'}"
+        missing = [key for key in HOST_KEYS if not host.get(key)]
+        unknown = sorted(set(host) - {*HOST_KEYS, *HOST_OPTIONAL})
+        if missing:
+            errors.append(f"{where}: missing {', '.join(missing)}")
+        if unknown:
+            errors.append(f"{where}: unknown keys {', '.join(unknown)} (use {', '.join(HOST_KEYS + HOST_OPTIONAL)})")
+        if not HOST_NAME.fullmatch(name):
+            errors.append(f"{where}: invalid host name {name!r}")
+        elif name in names:
+            errors.append(f"{where}: the name is used by another machine")
+        names.add(name)
+        if name not in managed:
+            errors.append(f"{where}: it gets the base, so it belongs to managed_linux in the inventory")
+        if host.get("fqdn") != f"{name}.{private_domain(root)}":
+            errors.append(f"{where}.fqdn: must be {name}.{private_domain(root)}")
+        if host.get("host_type") not in ("physical", None):
+            errors.append(f"{where}.host_type: must be physical; a VM belongs in {VMS}")
+        if host.get("roles") != ["dns-secondary"]:
+            errors.append(f"{where}.roles: a physical host is a secondary, so give [dns-secondary]")
+        if host.get("segment") not in segments:
+            errors.append(f"{where}.segment: {host.get('segment')!r} is not in {SEGMENTS}")
+        cidr = (segments.get(host.get("segment")) or {}).get("cidr")
+        service = host.get("service_addresses") or []
+        if not isinstance(service, list):
+            errors.append(f"{where}.service_addresses: must be a list of IPv4 addresses")
+            service = []
+        for field, value in [("address", host.get("address")), *(("service_addresses", value) for value in service)]:
+            try:
+                parsed = ipaddress.IPv4Address(str(value))
+            except ValueError:
+                errors.append(f"{where}.{field}: invalid IPv4 address {value!r}")
+                continue
+            if cidr and parsed not in ipaddress.IPv4Network(cidr):
+                errors.append(f"{where}.{field}: {value} is outside segment {host.get('segment')} ({cidr})")
+            if str(value) in taken:
+                errors.append(f"{where}.{field}: {value} is used by another machine")
+            taken.add(str(value))
+    return errors
+
+
 def _outside_name_errors(data: dict, zones: dict[str, dict]) -> list[str]:
     """The names the validate playbook resolves when a profile has recursion on."""
     if not any(isinstance(profile, dict) and profile.get("recursion") is True
@@ -377,8 +459,8 @@ def _outside_name_errors(data: dict, zones: dict[str, dict]) -> list[str]:
 
 
 def _outside_secondary_errors(data: dict, vms: list) -> list[str]:
-    """outside_secondaries: DNS servers outside infra-vms.yaml (hardware, say) that
-    every DNS VM allows to transfer and sends NOTIFY to, until a managed server replaces them."""
+    """outside_secondaries: DNS servers that this configuration does not manage, that
+    every DNS server here allows to transfer and sends NOTIFY to, until a managed server replaces them."""
     raw = data.get("outside_secondaries", [])
     if not isinstance(raw, list):
         return ["outside_secondaries: must be a list ([] or left out when none)"]
@@ -404,7 +486,7 @@ def _outside_secondary_errors(data: dict, vms: list) -> list[str]:
         else:
             names.add(name)
         if not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
-            errors.append(f"{where}.reason: say why it is outside {VMS} and what replaces it")
+            errors.append(f"{where}.reason: say why it is not managed here and what replaces it")
         try:
             address = ipaddress.IPv4Address(str(entry.get("address")))
         except ValueError:
@@ -413,7 +495,7 @@ def _outside_secondary_errors(data: dict, vms: list) -> list[str]:
         if not any(address in net for net in RFC1918):
             errors.append(f"{where}.address: {address} must be inside RFC 1918 (transfers stay internal)")
         if str(address) in owned:
-            errors.append(f"{where}.address: {address} belongs to a VM in {VMS}; list it there only")
+            errors.append(f"{where}.address: {address} belongs to a machine in {VMS.parent}; list it there only")
         if str(address) in addresses:
             errors.append(f"{where}.address: {address} is listed twice")
         addresses.add(str(address))
@@ -480,10 +562,10 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
         if len(primaries) != 1:
             # Each primary would make a key of its own under the same name.
             errors.append(f"profiles.production.transfer_key: needs exactly one dns-primary VM in {VMS}, not {len(primaries)}")
-    errors += _address_clashes(loaded, load_vms(root))
+    errors += _address_clashes(loaded, load_machines(root))
     errors += _octodns_key_errors(root, production.get("update_key") if isinstance(production, dict) else None)
-    errors += _outside_secondary_errors(data, load_vms(root))
-    return errors + vm_errors, pending + vm_pending
+    errors += _outside_secondary_errors(data, load_machines(root))
+    return errors + vm_errors + _physical(root), pending + vm_pending
 
 
 def _address_clashes(zones: dict[str, dict], vms: list) -> list[str]:
@@ -498,8 +580,8 @@ def _address_clashes(zones: dict[str, dict], vms: list) -> list[str]:
                     continue
                 for value in [record.get("value")] + list(record.get("values") or []):
                     if str(value) in owners and owner != owners[str(value)]:
-                        errors.append(f"zone {zone}: {owner!r} A {value} uses the address of infra VM "
-                                      f"{owners[str(value)]} ({VMS})")
+                        errors.append(f"zone {zone}: {owner!r} A {value} uses the address of "
+                                      f"{owners[str(value)]} ({VMS.parent})")
     return errors
 
 
@@ -509,11 +591,11 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--names", action="store_true",
-                        help="print the service names derived from the infra VMs' roles")
+                        help="print the service names derived from the machines' roles")
     args = parser.parse_args()
     root = tree()  # the configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout
     if args.names:
-        print(json.dumps(service_names(load_vms(root), private_domain(root)), indent=2))
+        print(json.dumps(service_names(load_machines(root), private_domain(root)), indent=2))
     else:
         found_errors, found_pending = validate(root)
         for line in found_errors:

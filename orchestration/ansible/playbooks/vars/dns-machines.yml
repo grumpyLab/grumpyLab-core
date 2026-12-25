@@ -1,0 +1,6 @@
+---
+# Every machine with a DNS role, for vars_files after infra-vms.yaml: the VMs there, and the physical
+# hosts in hosts/infra/infra-physical.yaml. That file is optional; scripts/dns_server_config.py checks both.
+infra_physical_file: "{{ lookup('grumpylab_path', 'hosts/infra/infra-physical.yaml') }}"
+infra_physical_hosts: "{{ (lookup('ansible.builtin.file', infra_physical_file) | from_yaml).infra_physical_hosts | default([], true) if infra_physical_file is file else [] }}"
+dns_machines: "{{ infra_vms + infra_physical_hosts }}"

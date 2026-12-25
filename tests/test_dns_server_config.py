@@ -86,7 +86,7 @@ class DnsServerConfigTests(unittest.TestCase):
     def test_zone_records_do_not_use_infra_vm_addresses(self):
         # The zone copy must not reuse the infra VMs' addresses.
         errors, _ = dns_server_config.validate(CONFIG)
-        self.assertFalse(any("uses the address of infra VM" in e for e in errors))
+        self.assertFalse(any("uses the address of" in e for e in errors))
         zone = self.tmp / "services/dns/zones/lab.example.net.yaml"
         records = yaml.safe_load(zone.read_text())
         records["stale"] = {"ttl": 3600, "type": "A", "value": "192.0.2.53"}
@@ -94,7 +94,7 @@ class DnsServerConfigTests(unittest.TestCase):
         records["infra01"] = {"ttl": 3600, "type": "A", "value": "192.0.2.53"}
         zone.write_text(yaml.safe_dump(records))
         errors, _ = self.validate()
-        clashes = sorted(e for e in errors if "uses the address of infra VM" in e)
+        clashes = sorted(e for e in errors if "uses the address of" in e)
         self.assertEqual(len(clashes), 2, clashes)
         self.assertIn("'multi' A 192.0.2.54", clashes[0])
         self.assertIn("'stale' A 192.0.2.53", clashes[1])
@@ -241,9 +241,9 @@ class DnsServerConfigTests(unittest.TestCase):
         errors, _ = self.validate()
         joined = "\n".join(errors)
         for text in ("[0].name: 'Bad_Name' must be a host name", "[0].reason: say why",
-                     "192.0.2.53 belongs to a VM", "[1]: unknown keys until",
+                     "192.0.2.53 belongs to a machine", "[1]: unknown keys until",
                      "203.0.113.5 must be inside RFC 1918", "[2].name: dup is listed twice",
-                     "192.0.2.11 belongs to a VM", "invalid IPv4 address 'not-an-ip'", "[4]: must be a mapping"):
+                     "192.0.2.11 belongs to a machine", "invalid IPv4 address 'not-an-ip'", "[4]: must be a mapping"):
             self.assertIn(text, joined)
         self.data["outside_secondaries"] = {"name": "old-ns3"}
         errors, _ = self.validate()
