@@ -236,7 +236,7 @@ docs/technical-specification.md:
       That an installation keeps a copy of the backups off both servers.
   ansible-on-the-automation-hosts:
     files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
-    checks: [tests/test_playbook_runner.py]
+    checks: [tests/test_playbook_runner.py, tests/test_automation_host_key.py]
     unchecked: >-
       That a host has built the image whose list of versions it shows.
   lab-watcher:
@@ -511,11 +511,18 @@ docs/access-specification.md:
       That the operator stores the sudo password nowhere else, and a directory person whose operator account is
       there already.
   ansibles-login-and-rundeck:
-    files: [scripts/env_set.py]
-    checks: [tests/test_env_set.py]
+    files:
+      - scripts/env_set.py
+      - scripts/ansible_login_keys.py
+      - orchestration/ansible/roles/ansible_login_keys
+      - orchestration/ansible/roles/playbook_runner/tasks/key.yml
+      - scripts/automation_host_key.py
+    checks: [tests/test_env_set.py, tests/test_ansible_login_keys.py, tests/test_automation_host_key.py, make config-check]
     unchecked: >-
-      Everything but the making of the first key, so who uses Ansible's login, Rundeck's logins, one key per
-      place, scoped service tokens, and the automation hosts.
+      Who uses Ansible's login, Rundeck's logins, scoped service tokens, that nobody copies an automation host's
+      key away, and that the way from it isn't behind address translation. That the reviewer compared the
+      fingerprint, that a deploy key is read-only and the older one deleted, and that every host was converged
+      after a key was revoked.
   first-login-on-a-node:
     files: [scripts/node-first-login]
     checks: [tests/test_node_first_login.py]
@@ -561,7 +568,7 @@ docs/access-specification.md:
       What each App may do on GitHub and that it equals the list; the test keeps only workflows and
       administration out of the list.
   github-from-the-toolbox:
-    files: [scripts/command_token.py, scripts/github_steps.py, scripts/coordinator_github.py]
+    files: [scripts/command_token.py, scripts/github_steps.py, scripts/held_change.py, scripts/coordinator_github.py]
     checks: [tests/test_command_token.py, tests/test_github_steps.py, tests/test_coordinator_github.py]
     unchecked: >-
       That the coordinator's App key is on no agent host.

@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Propose an automation host's key for Ansible's login, and show its deploy key (see scripts/automation_host_key.py)."""
+
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from automation_host_key import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

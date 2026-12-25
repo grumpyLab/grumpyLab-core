@@ -68,7 +68,8 @@ HOST_TARGETS := $(filter-out dns-install,$(OFFLINE_TARGETS)) certificates-collec
 	publication-check publication-list tb \
 	bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate \
 	work-next work-claim work-block work-release work-file \
-	pinned-images linux-releases github-check github-fetch github-update pins-pr host-key-repin coordinator-github-check \
+	pinned-images linux-releases github-check github-fetch github-update pins-pr host-key-repin automation-host-key \
+	coordinator-github-check \
 	coordinator-github-token command-token-check recovery-bundles recovery-bundles-check \
 	agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report sandbox-host-rebuild
 TOOLBOX_GOALS := $(if $(filter 1,$(GRUMPYLAB_TOOLBOX)),,$(filter-out $(HOST_TARGETS),$(GOALS)))
@@ -310,7 +311,7 @@ proxmox-access-bootstrap node-first-login: private export GRUMPYLAB_SECRETS = $(
 podman-deploy: private export GRUMPYLAB_SECRETS = BWS_ACCESS_TOKEN
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-validate-nfs ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin automation-host-key automation-host-key-read pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-validate-nfs ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -412,6 +413,7 @@ help:
 	@echo "  make pve-host-key HOST_KEY_ARGS='app01.lab.example.net [--write]'   (pin a VM's SSH host key via the guest agent)"
 	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild: pin the new key and open its held PR; an agent runs it on its host)"
 	@echo "  make pve-notes-check [PVE_NOTES_NODES='node01 node02']   (Tier 1: where a secret stands in the notes of VMs; never the value)"
+	@echo "  make automation-host-key AUTOMATION_HOST=runner01 [AUTOMATION_KEY_ARGS=--dry-run]   (after an automation host's first converge or rebuild: propose its own key, show its deploy key)"
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
 	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"
@@ -945,6 +947,15 @@ ldap-ids-apply: venv
 host-key-repin:
 	@[[ -n "$(REPIN_HOST)" ]] || { echo "Usage: make host-key-repin REPIN_HOST=HOST [REPIN_ARGS='--node NODE --dry-run'] (see scripts/host-key-repin --help)" >&2; exit 1; }
 	python3 scripts/host-key-repin $(REPIN_HOST) $(REPIN_ARGS)
+
+automation-host-key:
+	@[[ -n "$(AUTOMATION_HOST)" ]] || { echo "Usage: make automation-host-key AUTOMATION_HOST=HOST [AUTOMATION_KEY_ARGS=--dry-run] (see scripts/automation-host-key --help)" >&2; exit 1; }
+	python3 scripts/automation-host-key $(AUTOMATION_HOST) $(AUTOMATION_KEY_ARGS)
+
+# Its first part: reads the host's two public keys as agent-ro (Tier 1) and prints JSON.
+automation-host-key-read: venv
+	@[[ -n "$(AUTOMATION_HOST)" ]] || { echo "Usage: make automation-host-key-read AUTOMATION_HOST=HOST" >&2; exit 1; }
+	@$(PYTHON) scripts/automation_host_key_read.py $(AUTOMATION_HOST)
 
 pve-host-key: venv
 	@[[ -n "$(HOST_KEY_ARGS)" ]] || { echo "Usage: make pve-host-key HOST_KEY_ARGS='HOST [--write]' (see scripts/pve-host-key --help)" >&2; exit 1; }
