@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Anyone who uses or copies this repository  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-25  
 **Status:** In use; new entries follow the rule below  
 **Scope:** Whose code the repository contains, who and what inspired it, and the tools it installs
 
@@ -44,3 +44,4 @@ The repository installs or runs these by name and version. None of their code is
 - **Terraform provider:** `bpg/proxmox`.
 - **CI:** the GitHub Actions `actions/checkout`, `actions/setup-python`, `actions/upload-artifact`, `github/codeql-action/upload-sarif` and `hashicorp/setup-terraform`.
 - **On hosts:** BIND 9, Claude Code on the agent hosts, OpenLDAP, Podman and Proxmox VE.
+- **Mail:** the mail hub runs the container image of [devture/exim-relay](https://github.com/devture/exim-relay) unchanged. The project states the Apache License 2.0 and calls itself a fork of industrieco/docker-exim-relay, which can't be found on GitHub any more. Exim itself, inside the image, has its own license, the GNU General Public License. On every host that sends mail, exim4 or postfix from its distribution hands it to the hub.
