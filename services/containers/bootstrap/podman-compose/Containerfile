@@ -1,3 +1,4 @@
+# stays: a new Python is a step of its own, tried with every tool in this image
 FROM docker.io/library/python:3.13-slim
 
 # Each download is checked against a hash in this file, not against a list from the same
