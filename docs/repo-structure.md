@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, contributors, maintainers, operators  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-25  
 **Status:** Accepted  
 **Scope:** Every top-level folder of the core and of a configuration, what belongs in it, and the placement rules  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -89,7 +89,7 @@ In `grumpyLab`, this is primarily represented by:
 
 - What configures a node **MUST** be configuration management (roles).
 - What coordinates several systems or ordered steps **MUST** be orchestration.
-- A machine, physical or virtual, **MUST** be described under `hosts/`, in one place only. Other facts and shared settings **MUST** go under `metadata/`.
+- A machine, physical or virtual, **MUST** be described under `hosts/`, in one place only. The [layout list](../metadata/configuration-layout.tsv) has a folder for each kind of machine that the framework builds or runs on; `hosts/other/` is for the rest, such as a Windows VM or an older server that stays. When the framework takes one of them over, its entry moves to the folder of its kind. Other facts and shared settings **MUST** go under `metadata/`.
 - What declares a workload or service endpoint **MUST** go under `services/`.
 - A command, and a module that only commands import, **MUST** go under `scripts/`; a unit test **MUST** go under `tests/`, never beside what it tests.
 - Hypervisor metadata **MUST** be named for what it describes: standalone names for independent nodes, and `*cluster*.yaml` only for clustered hypervisors.
