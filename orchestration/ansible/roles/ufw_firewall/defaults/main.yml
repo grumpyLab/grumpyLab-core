@@ -2,6 +2,8 @@
 ufw_packages:
   - ufw
 ufw_firewall_enabled: true
+# true: set everything up, and leave the firewall on or off as it is.
+ufw_leave_state: false
 ufw_ipv6: false
 ufw_logging: low
 ufw_manage_sysctl: true
@@ -25,6 +27,13 @@ ufw_application_rules: []
 ufw_container_networks:
 ufw_container_ports:
 ufw_rules: []
+# How long a firewall that came on for the first time stays on without a check that passed (tasks/way-back.yml).
+ufw_way_back_minutes: 15
+# TCP ports that listen for other machines and may be closed all the same (tasks/listeners.yml):
+# 5355 is the name service for a link (LLMNR) of systemd-resolved.
+ufw_closed_ports: [5355]
+# In a preview only: the ports whose rules this playbook would add, which aren't there yet.
+ufw_planned_ports: []
 # When set, port rules carrying exactly this comment that are no longer in
 # ufw_rules are deleted, so changed sources do not leave old rules behind.
 # Give every rule in ufw_rules this comment. Empty (the default) never deletes.

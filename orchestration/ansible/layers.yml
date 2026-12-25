@@ -14,6 +14,7 @@ layers:
       - converge-firewall-and-mounts.yml
       - converge-ldap-client.yml
       - converge-mail-relay.yml
+      - converge-podman-firewall.yml
       - converge-podman-host.yml
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
@@ -89,15 +90,15 @@ exceptions:
   converge-mail-hub.yml:
     roles: [podman_runtime, ufw_firewall]
     reason: The hub runs on one host of its choice, which needn't be in podman_hosts; of the firewall it only adds its own rules
-  converge-firewall-and-mounts.yml:
+  converge-podman-firewall.yml:
     roles: [ufw_firewall]
     reason: The base has no host firewall yet; until it has, these playbooks add it
   converge-playbook-runner.yml:
     roles: [podman_runtime, ufw_firewall]
     reason: The automation hosts are not general Podman hosts, so they needn't be in podman_hosts; the base has no host firewall yet
   converge-watcher.yml:
-    roles: [podman_runtime, ufw_firewall]
-    reason: The watcher runs on one host of its choice, which needn't be in podman_hosts; of the firewall it only adds its own rules
+    roles: [podman_runtime]
+    reason: The watcher runs on one host of its choice, which needn't be in podman_hosts
   bootstrap-agent-access.yml:
     roles: [agent_accounts, common_baseline]
     no_base: true

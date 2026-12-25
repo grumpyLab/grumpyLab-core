@@ -1,0 +1,10 @@
+---
+# Shared by converge-watcher.yml and converge-podman-firewall.yml, after watcher-settings.yml: who may open the page.
+- name: Let the page's networks through the host's firewall
+  ansible.builtin.include_role:
+    name: ufw_firewall
+    tasks_from: own-rules
+  vars:
+    ufw_rules: "{{ watcher | watcher_firewall }}"
+    ufw_prune_comment: lab watcher (watcher.yaml)
+    ufw_own_open: "The page's port {{ watcher.port | default(443) }} is open to every network that reaches this host; only nginx refuses those that aren't in page_from."

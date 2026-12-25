@@ -1,0 +1,123 @@
+---
+# Platform layer: the firewall of one container host (Tier 3).
+#   make podman-firewall-converge FIREWALL_HOST=app01 ANSIBLE_CHECK=1    preview
+#   make podman-firewall-converge FIREWALL_HOST=app01                    this playbook, then validate-podman-firewall.yml
+#
+# The first time: a way back is armed before anything changes, then the firewall is set up while it is off, with the rules
+# of the services that run here. Directly before it comes on, the way back's time starts anew. The way back turns it off
+# again after ufw_way_back_minutes, unless the validation passes, which logs in anew. While the firewall is on already,
+# this only keeps its rules; a way back that still waits gets its whole time again.
+- name: Take one container host only
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Refuse any other name
+      when: podman_firewall_host is defined
+      ansible.builtin.assert:
+        that: podman_firewall_host in groups['podman_hosts'] | default([])
+        fail_msg: "{{ podman_firewall_host }} is not a host of the inventory group podman_hosts."
+        quiet: true
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: podman_hosts
+
+- name: Converge the container host's firewall
+  hosts: podman_hosts
+  become: true
+  gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  vars:
+    has_watcher: "{{ inventory_hostname in groups['lab_watcher'] | default([]) }}"
+  pre_tasks:
+    - name: Take one host at a time
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: "This is for one host at a time, not for {{ ansible_play_hosts_all | join(', ') }}."
+        quiet: true
+
+    - name: Read whether the firewall is on, and whether a way back is waiting
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: state
+
+    - name: Arm the way back
+      when: not ansible_check_mode and (not ufw_is_on or ufw_way_back_waiting)
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: way-back
+  roles:
+    - role: ufw_firewall
+      ufw_leave_state: true  # it comes on below, once every service has its rule
+      # Role parameters, so no file can add a rule, or take SSH away.
+      ufw_application_rules:
+        - name: OpenSSH
+          rule: allow
+      ufw_rules: []
+      ufw_container_networks: "{{ podman_container_networks | default([], true) }}"
+      ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+  tasks:
+    - name: Load the watcher's settings
+      when: has_watcher
+      ansible.builtin.include_tasks: tasks/watcher-settings.yml
+
+    - name: Look for the firewall's program
+      ansible.builtin.stat:
+        path: /usr/sbin/ufw
+      register: podman_firewall_program
+
+    - name: Say what a preview on a new host can't show
+      when: ansible_check_mode and not podman_firewall_program.stat.exists
+      ansible.builtin.debug:
+        msg: >-
+          The firewall would come on with these ports open: SSH (22) for every network{{ '; the watcher (' ~ watcher.port | default(443) ~ ') for '
+          ~ watcher.page_from | join(', ') if has_watcher else '' }}{% for port in podman_container_ports | default([], true) %}; {{ port.name }} ({{ port.port }}) for {{ port['from'] | join(', ') }}{% endfor %}.
+          Everything else would be closed. If another service listens for other machines, the run stops and names it, before the firewall comes on.
+
+    - name: Give each service its rule, and turn the firewall on
+      when: podman_firewall_program.stat.exists
+      block:
+        - name: Add the watcher's rule
+          when: has_watcher
+          ansible.builtin.include_tasks: tasks/watcher-firewall.yml
+
+        - name: Refuse to cut off a service that no rule names
+          ansible.builtin.include_role:
+            name: ufw_firewall
+            tasks_from: listeners
+          vars:
+            ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+            ufw_planned_ports: "{{ [22] + ([watcher.port | default(443)] if has_watcher else []) }}"
+
+        # So that the validation can tell what the firewall broke from what was down before.
+        - name: Note which of the watcher's checks fail already
+          when: has_watcher and not ufw_is_on and not ansible_check_mode
+          block:
+            - name: Ask the watcher
+              ansible.builtin.command:
+                argv: [curl, --silent, --show-error, --fail, --max-time, "20", "http://127.0.0.1:8087/api/v1/endpoints/statuses?pageSize=1"]
+              register: podman_firewall_before
+              changed_when: false
+
+            - name: Keep the answer beside the way back
+              ansible.builtin.copy:
+                dest: /var/lib/ufw-way-back/watcher.json
+                content: "{{ podman_firewall_before.stdout }}"
+                owner: root
+                group: root
+                mode: "0600"
+
+        - name: Turn it on, if it isn't, with a way back that has its whole time
+          ansible.builtin.include_role:
+            name: ufw_firewall
+            tasks_from: turn-on
+
+        - name: Say what comes next
+          when: ufw_way_back_waiting and not ansible_check_mode
+          ansible.builtin.debug:
+            msg: >-
+              The firewall is on. It goes off again by itself after {{ ufw_way_back_minutes | default(15) }} minutes, unless
+              make ansible-validate-podman-firewall FIREWALL_HOST={{ inventory_hostname }} passes (podman-firewall-converge runs it next).

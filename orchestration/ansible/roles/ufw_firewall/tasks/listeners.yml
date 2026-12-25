@@ -1,0 +1,24 @@
+---
+# Reading only. A service that other machines reach today, and that no rule names, would be cut off without a word.
+- name: Read what other machines can reach here, and the rules
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  register: ufw_reachable
+  changed_when: false
+  failed_when: ufw_reachable.rc != 0
+  check_mode: false
+  loop:
+    - [ss, --no-header, --listening, --tcp, --numeric, --processes]
+    - [ufw, show, added]
+  loop_control:
+    label: "{{ item[0] }}"
+
+- name: Refuse to cut off a service that no rule names
+  vars:
+    _unnamed: "{{ ufw_reachable.results[0].stdout | ufw_unnamed_listeners(ufw_reachable.results[1].stdout, ufw_named_ports, ufw_closed_ports + (ufw_planned_ports if ansible_check_mode else [])) }}"
+  ansible.builtin.assert:
+    that: _unnamed | length == 0
+    fail_msg: >-
+      Other machines can reach these on {{ inventory_hostname }} today, and no rule of the firewall names them: {{ _unnamed | join(', ') }}.
+      Run the playbook of that service first, so that it adds its rule; or, if nobody needs it, add the port to ufw_closed_ports.
+    quiet: true

@@ -394,14 +394,22 @@ docs/technical-specification.md:
     unchecked: >-
       That the module makes a full clone. It is set in the module, but no test looks at it.
   podman-workflow:
-    files: [orchestration/ansible/roles/ufw_firewall, scripts/config_check.py, scripts/pinned_images.py]
-    checks: [tests/test_ufw_containers.py, tests/test_ufw_shared_rules.py, tests/test_pinned_images.py]
+    files:
+      - orchestration/ansible/roles/ufw_firewall
+      - orchestration/ansible/playbooks/converge-podman-firewall.yml
+      - scripts/config_check.py
+      - scripts/pinned_images.py
+    checks:
+      - tests/test_ufw_containers.py
+      - tests/test_ufw_shared_rules.py
+      - tests/test_podman_firewall.py
+      - tests/test_pinned_images.py
+      - make ansible-validate-podman-firewall
     unchecked: >-
-      That an image is pinned by its digest (the test only requires that its version can be read), and that each
-      service's playbook runs again after a firewall was turned on.
+      That an image is pinned by its digest. The test only requires that its version can be read.
   operator-toolbox-prerequisites:
     files: [scripts/toolbox, services/containers/bootstrap/podman-compose, Makefile]
-    checks: [tests/test_bootstrap_preflight.py]
+    checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py]
     unchecked: >-
       That every bootstrap command runs in the toolbox and needs nothing outside it, and that checkouts on
       Windows lie in WSL's own file system.

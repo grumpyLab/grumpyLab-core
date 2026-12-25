@@ -1,35 +1,16 @@
 ---
-# Platform layer: the firewall (container hosts only) and the NFS mounts, translated from SaltStack. The hosts have
-# several platforms, so this imports the base directly.
-#
-# After it has turned a host's firewall on, run the playbook of each service on that host again. One that ran while
-# there was no firewall (ufw) could not add its port, so the service is cut off until then.
+# Platform layer: the NFS drives, translated from SaltStack. The hosts have several platforms, so this imports the base
+# directly. The firewall that the name still speaks of is converge-podman-firewall.yml's, for one container host at a time.
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml
   vars:
     base_hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
 
-- name: Converge firewall and autofs configuration translated from SaltStack
+- name: Converge the autofs configuration translated from SaltStack
   hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
   become: true
   gather_facts: false  # the base gathered them
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
-  vars:
-    podman_services: >-
-      {{ lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml')) | from_yaml
-         if 'podman_hosts' in group_names else {} }}
   roles:
-    # Only where every service's port is named: SSH here, the containers' ports in podman/services.yaml, and
-    # what a service's own playbook adds. Proxmox and Kubernetes nodes have no such list, so a firewall
-    # here would cut their web page, their cluster and their pods off.
-    - role: ufw_firewall
-      when: "'podman_hosts' in group_names"
-      # Role parameters, so no file can add a rule, or take SSH away.
-      ufw_application_rules:
-        - name: OpenSSH
-          rule: allow
-      ufw_rules: []
-      ufw_container_networks: "{{ podman_services.podman_container_networks | default([], true) }}"
-      ufw_container_ports: "{{ podman_services.podman_container_ports | default([], true) }}"
     - autofs_client

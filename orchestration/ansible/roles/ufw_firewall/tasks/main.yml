@@ -153,5 +153,6 @@
        | ufw_container_stale(ufw_named_networks | ufw_container_rules(ufw_named_ports)) }}
 
 - name: Enable or disable UFW
+  when: not ufw_leave_state | bool  # then tasks/turn-on.yml does it, with a way back
   community.general.ufw:
     state: "{{ 'enabled' if ufw_firewall_enabled else 'disabled' }}"

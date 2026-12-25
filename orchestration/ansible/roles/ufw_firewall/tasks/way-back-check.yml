@@ -1,0 +1,44 @@
+---
+# Proves that a new login gets through the firewall: this very one. An older connection stays open under a new
+# firewall and says nothing.
+- name: Read whether a way back is waiting
+  ansible.builtin.include_tasks: state.yml
+
+- name: Look for the time at which the firewall came on
+  ansible.builtin.stat:
+    path: /var/lib/ufw-way-back/on
+  register: ufw_way_back_on
+
+- name: Stop when nobody knows when that was
+  ansible.builtin.assert:
+    that: not ufw_way_back_waiting or ufw_way_back_on.stat.exists
+    fail_msg: A way back is waiting, but the time at which the firewall came on isn't noted. Run the converge again.
+    quiet: true
+
+- name: Read when this login began
+  when: ufw_way_back_waiting
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - -c
+      - |
+        p=$$
+        while [ "$p" -gt 1 ]; do
+          case "$(cat /proc/$p/comm)" in
+            sshd*) echo $(($(date +%s) - $(ps -o etimes= -p $p))); exit 0 ;;
+          esac
+          p=$(ps -o ppid= -p $p | tr -d ' ')
+        done
+        echo "this isn't a login over SSH" >&2
+        exit 1
+  register: ufw_login_began
+  changed_when: false
+
+- name: Assert that it began after the firewall came on
+  when: ufw_way_back_waiting
+  ansible.builtin.assert:
+    that: ufw_login_began.stdout | int >= ufw_way_back_on.stat.mtime | int
+    fail_msg: >-
+      This login is older than the firewall, so it doesn't show that a new one works. The firewall goes off again by itself
+      unless a new run of this check passes.
+    quiet: true

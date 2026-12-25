@@ -1,0 +1,157 @@
+---
+# The firewall of one container host as it runs. It changes nothing, except that it takes the way back away once
+# everything has passed (roles/ufw_firewall/tasks/way-back.yml).
+#   make ansible-validate-podman-firewall FIREWALL_HOST=app01
+- name: Validate the container host's firewall
+  hosts: podman_hosts
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  vars:
+    has_watcher: "{{ inventory_hostname in groups['lab_watcher'] | default([]) }}"
+    renewal: /etc/containers/systemd/cert-get-put.container
+  tasks:
+    - name: Take one host at a time
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: "This is for one host at a time, not for {{ ansible_play_hosts_all | join(', ') }}."
+        quiet: true
+
+    - name: Prove that a new login gets through
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: way-back-check
+        public: true
+
+    - name: Read whether the firewall is on
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: state
+
+    - name: Assert that it is
+      ansible.builtin.assert:
+        that: ufw_is_on
+        fail_msg: The firewall is off.
+        quiet: true
+
+    - name: Assert that no service is cut off without a word
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: listeners
+      vars:
+        ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+
+    - name: Check that each container gets through, and nothing else
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: validate-containers
+      vars:
+        ufw_container_networks: "{{ podman_container_networks | default([], true) }}"
+        ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+
+    - name: Load the watcher's settings
+      when: has_watcher
+      ansible.builtin.include_tasks: tasks/watcher-settings.yml
+
+    # The certificates' renewal runs twice a day, so nobody would see for a while that its container is cut off.
+    - name: Look for the certificates' renewal
+      ansible.builtin.command:
+        argv: [sed, -n, "s/^Image=//p", "{{ renewal }}"]
+      register: renewal_image
+      changed_when: false
+      failed_when: false
+
+    - name: Try the way out from the renewal's container, and the way to this host's page
+      when: renewal_image.stdout | default('') | length > 0
+      ansible.builtin.command:
+        argv:
+          - podman
+          - run
+          - --rm
+          - --pull=never
+          - --read-only
+          - --cap-drop=all
+          - --log-driver=none
+          - --entrypoint=python3
+          - "{{ renewal_image.stdout_lines[0] }}"
+          - -c
+          - |
+            import socket, sys
+            def reaches(host, port):
+                try:
+                    socket.create_connection((host, port), 8).close()
+                    return True
+                except OSError:
+                    return False
+            wrong = [f"doesn't reach {host}" for host in sys.argv[2].split(",") if not reaches(host, 443)]
+            if sys.argv[1] and reaches(*sys.argv[1].split(" ")):
+                wrong.append("reaches this host's page, which is closed to it")
+            sys.exit("the container " + "; ".join(wrong) if wrong else 0)
+          - "{{ ansible_facts.default_ipv4.address ~ ' ' ~ watcher.port | default(443) if has_watcher else '' }}"
+          - "{{ podman_firewall_outside | default(['acme-v02.api.letsencrypt.org', 'api.cloudflare.com']) | join(',') }}"
+      register: renewal_way
+      changed_when: false
+      retries: 2
+      delay: 5
+      until: renewal_way.rc == 0
+
+    # From where this runs, which is in page_from: the operator's toolbox. A sandbox guest's page is for itself alone.
+    - name: Ask for the page from outside
+      when: has_watcher and not (sandbox_guest | default(false) | bool)
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "20", --output, /dev/null, --write-out, "%{http_code}",
+               --resolve, "{{ watcher.name }}:{{ watcher.port | default(443) }}:{{ ansible_facts.default_ipv4.address }}",
+               "https://{{ watcher.name }}:{{ watcher.port | default(443) }}/"]
+      register: page_outside
+      changed_when: false
+      failed_when: page_outside.rc != 0 or page_outside.stdout != '200'
+
+    - name: Look for the watcher's state from before the firewall
+      when: has_watcher
+      ansible.builtin.command: cat /var/lib/ufw-way-back/watcher.json
+      register: watcher_before
+      changed_when: false
+      failed_when: false
+
+    # Every check once more since then: a target that the firewall cut off would be a new failure.
+    - name: Wait until the watcher has asked each of its targets again
+      when: has_watcher and watcher_before.rc | default(1) == 0
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --fail, --max-time, "20", "http://127.0.0.1:8087/api/v1/endpoints/statuses?pageSize=1"]
+      register: watcher_now
+      changed_when: false
+      retries: 24
+      delay: 10
+      until: >-
+        watcher_now.rc == 0 and
+        watcher_now.stdout | watcher_worse(watcher_before.stdout, ufw_way_back_on.stat.mtime | default(0)) | length == 0
+      failed_when: false
+
+    - name: Assert that it reaches what it reached before
+      when: has_watcher and watcher_before.rc | default(1) == 0
+      vars:
+        _worse: "{{ watcher_now.stdout | default('') | watcher_worse(watcher_before.stdout, ufw_way_back_on.stat.mtime | default(0)) }}"
+      ansible.builtin.assert:
+        that: _worse | length == 0
+        fail_msg: "Since the firewall came on, the watcher doesn't reach: {{ _worse | join(', ') }}"
+        quiet: true
+
+- name: Validate the watcher, where it runs here
+  ansible.builtin.import_playbook: validate-watcher.yml
+
+- name: Keep the firewall on
+  hosts: podman_hosts
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Take the way back away
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: way-back-end
+
+    - name: Say so
+      ansible.builtin.debug:
+        msg: The firewall stays on.

@@ -1,0 +1,67 @@
+---
+# A timer on the host turns the firewall off again after ufw_way_back_minutes, unless way-back-end.yml takes it away. It is
+# a file on the disk and starts at boot, so it also works when the run breaks off, nobody can log in any more, or the host
+# restarts; its time then begins anew. Each call starts the time anew. The timer's file is there exactly as long as a way
+# back is waiting: the service removes it once it has done its work.
+- name: Create the way back's folder
+  ansible.builtin.file:
+    path: /var/lib/ufw-way-back
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the way back
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    content: "{{ item.content }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - name: ufw-way-back.service
+      content: |
+        # Written by Ansible (role ufw_firewall); gone once the firewall has passed its check.
+        [Unit]
+        Description=Turn the firewall off again, because nobody has checked it
+
+        [Service]
+        Type=oneshot
+        Restart=on-failure
+        RestartSec=10
+        ExecStart=/bin/sh -c 'if command -v ufw >/dev/null; then ufw disable; fi'
+        ExecStartPost=/bin/rm -f /var/lib/ufw-way-back/on
+        ExecStartPost=/bin/systemctl disable ufw-way-back.timer
+        ExecStartPost=/bin/rm -f /etc/systemd/system/ufw-way-back.timer
+    - name: ufw-way-back.timer
+      content: |
+        # Written by Ansible (role ufw_firewall); gone once the firewall has passed its check.
+        [Unit]
+        Description=Turn the firewall off again in {{ ufw_way_back_minutes }} minutes
+
+        [Timer]
+        OnActiveSec={{ ufw_way_back_minutes }}min
+        AccuracySec=1s
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Start the way back's timer, now and at boot
+  ansible.builtin.systemd_service:
+    name: ufw-way-back.timer
+    state: restarted
+    enabled: true
+    daemon_reload: true
+
+- name: Ask whether it runs
+  ansible.builtin.systemd_service:
+    name: ufw-way-back.timer
+  register: ufw_way_back_runs
+
+- name: Stop without a way back
+  ansible.builtin.assert:
+    that: (ufw_way_back_runs.status | default({})).ActiveState | default('') == 'active'
+    fail_msg: The timer that would turn the firewall off again doesn't run, so the firewall is left as it is.
+    quiet: true
