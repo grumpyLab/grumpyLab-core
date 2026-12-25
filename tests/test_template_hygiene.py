@@ -137,7 +137,7 @@ class TemplateHygieneTests(unittest.TestCase):
         network = yaml.safe_load((TEST_PLAYBOOK.parent / "tasks/test-template-network.yml").read_text())
         script = network[0]["ansible.builtin.shell"]["cmd"]
         fail_msg = network[-1]["ansible.builtin.assert"]["fail_msg"]
-        part = script[script.index("python3 - "):script.index("\nPY\n") + 4]
+        part = script[script.index('reason="$(mktemp)"'):script.index("ip -br address show")]
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "net/eth0").mkdir(parents=True)
@@ -147,12 +147,13 @@ class TemplateHygieneTests(unittest.TestCase):
                     if content:
                         (root / "settings").write_text(content)
                     run = subprocess.run(["bash", "-c", "name=eth0; echo interface: $name\n" + part.replace("/sys/class/net", f"{root}/net").replace(
-                        "/var/lib/cloud/instance/network-config.json", f"{root}/settings")], capture_output=True, text=True)
+                        "/var/lib/cloud/instance/network-config.json", f"{root}/settings") + "\necho a later error >&2"], capture_output=True, text=True)
                     result = {"stdout_lines": run.stdout.splitlines(), "stderr_lines": run.stderr.splitlines()}
-                    self.assertEqual(result["stdout_lines"], ["interface: eth0", "wanted: "])
+                    self.assertEqual(result["stdout_lines"][:2], ["interface: eth0", "wanted: "])
                     said = render({"template_test_network": result}, fail_msg)
                     self.assertIn("settings can't be read", said)
-                    self.assertIn(reason, said)
+                    self.assertIn(reason, said.split("[")[0])
+                    self.assertNotIn("a later error", said)
         other = {"stdout_lines": ["interface: ens18", "wanted: eth0"], "stderr_lines": ["something else"]}
         said = render({"template_test_network": other}, fail_msg)
         self.assertIn("doesn't have the name", said)

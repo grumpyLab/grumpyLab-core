@@ -11,7 +11,9 @@
       # A build network may have no gateway.
       [ -n "$name" ] || name="$(ip -o link show up | sed -nE 's/^[0-9]+: ([^:@]+).*/\1/p' | grep -vx lo | head -1)"
       echo "interface: $name"
-      python3 - "$name" <<'PY' || echo "wanted: "
+      # Its own error goes to the output, below "wanted": the last line of stderr can be a later command's.
+      reason="$(mktemp)"
+      python3 - "$name" 2>"$reason" <<'PY' || { echo "wanted: "; echo "reason: $(tail -1 "$reason")"; }
       import json, pathlib, sys
       mac = pathlib.Path(f"/sys/class/net/{sys.argv[1]}/address").read_text().strip().lower()
       settings = json.loads(pathlib.Path("/var/lib/cloud/instance/network-config.json").read_text())
@@ -20,6 +22,7 @@
       second = [((e.get("match") or {}).get("macaddress"), e.get("set-name", key)) for key, e in settings.get("ethernets", {}).items()]
       print("wanted:", *[name for its, name in first + second if its and its.lower() == mac])
       PY
+      rm -f "$reason"
       ip -br address show dev "$name"
       echo "kernel:"; dmesg | grep -E 'renamed from' || true
       echo "udev:"; udevadm info --query=property --path="/sys/class/net/$name" | grep -E '^(ID_NET_|ID_RENAMING|INTERFACE|SYSTEMD_ALIAS)' || true
@@ -42,7 +45,7 @@
       - template_test_network.stdout_lines[1] == 'wanted' ~ template_test_network.stdout_lines[0] | regex_replace('^interface', '')
       - "'to rename' not in template_test_network.stdout"
     fail_msg: >-
-      {{ "The interface's settings can't be read, so its name can't be checked: " ~ (template_test_network.stderr_lines | last)
-         if template_test_network.stdout_lines[1] == 'wanted: ' and template_test_network.stderr_lines | length > 0
+      {{ "The interface's settings can't be read, so its name can't be checked: " ~ (template_test_network.stdout_lines[2] | regex_replace('^reason: ', ''))
+         if template_test_network.stdout_lines[1] == 'wanted: ' and template_test_network.stdout_lines[2] | default('') is match('reason: .')
          else "The interface doesn't have the name that its settings give it (interface, wanted), so they don't apply:" }}
       {{ template_test_network.stdout_lines }}
