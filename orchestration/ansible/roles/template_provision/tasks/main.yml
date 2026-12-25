@@ -71,6 +71,8 @@
       set -euo pipefail
       for image in /boot/initrd.img-*; do
         files="$(lsinitrd "$image")"
+        # Every initramfs has its init. Without it in the list, the list says nothing.
+        if ! grep -qE '(^|[ /])init( -> .*)?$' <<<"$files"; then echo "$image: no list of its files"; continue; fi
         echo "$image: $(grep -cE '/(systemd-networkd|NetworkManager|dhclient|dhcpcd)$' <<<"$files" || true)"
       done
     executable: /bin/bash
@@ -83,7 +85,7 @@
     that:
       - template_provision_initramfs.stdout_lines | length > 0
       - "template_provision_initramfs.stdout_lines | reject('match', '.*: 0$') | length == 0"
-    fail_msg: "An initramfs still starts the network, so clones would lose their address: {{ template_provision_initramfs.stdout_lines }}"
+    fail_msg: "An initramfs has a network service, so clones would lose their address, or its files can't be listed: {{ template_provision_initramfs.stdout_lines }}"
 
 - name: Enable template services
   ansible.builtin.service:
