@@ -24,12 +24,13 @@ SECRETS = {
     "- Marbles2x": pve_notes.ALONE, "2) Marbles2x": pve_notes.ALONE, "0a1b2c3d" * 4: pve_notes.ALONE,
     "admin / Marbles2x": pve_notes.LOGIN, "* root@pam / Marbles2x": pve_notes.LOGIN, "Password Marbles2x": pve_notes.LOGIN,
     "log in as user admin pass Marbles2x.": pve_notes.LOGIN, "https://admin:Marbles2x@app01.lab.example.net/x": "a login in an address",
+    "login: admin / Marbles2x": pve_notes.LOGIN, "Passwort lautet Marbles2x": pve_notes.LOGIN, "Marbles2x (admin)": pve_notes.LOGIN,
     "api key: " + "0a1b2c3d" * 4: "a key behind its name", "Token = " + "Ab1_" * 6: "a key behind its name",
 }
 HARMLESS = ("", "Windows 11 Pro, built 2026-02-08 from an image", "Virtio SCSI\nBallooning\nqemu-guest-agent", "https://example.net/Some_Page9",
             "app01.lab.example.net", "admin@example.net", "192.0.2.10/24", "2026-02-08", "/srv/Data1/Backup", "Production", "v1.22.3-beta4x",
             "The password is in the secrets manager.".replace("password is", "password lies"), "02:00:00:00:aa:01", "Win11_25H2_x64.iso",
-            "The password manager has it", "Password see the manager", "SSH key: see the wiki", "- installed 2026-02-08", "docs / Backup", "2001:db8::a1b2", "https://example.net:8006/x")
+            "The password manager has it", "Password see the manager", "SSH key: see the wiki", "- installed 2026-02-08", "docs / Backup", "Path: docs / Backup", "Windows11 (64-bit)", "Passwort lautet anders", "2001:db8::a1b2", "https://example.net:8006/x")
 
 
 class KindsTests(unittest.TestCase):
@@ -133,6 +134,25 @@ class PlainReadTests(unittest.TestCase):
                 self.assertIn("notes left out", plain)
                 self.assertRegex(plain, r'"(cores|value)": 2')
                 self.assertIn("marbles42!", self.read(answer, "--notes"))
+
+    def test_the_settings_in_a_backup_lose_their_comment_lines(self):
+        text = "#admin / marbles42!\n  #more marbles42!\ncores: 2\n[snapshot]\n#marbles42!\nmemory: 512"
+        plain = self.read(text)
+        self.assertNotIn("marbles42!", plain)
+        self.assertIn("notes left out", plain)
+        self.assertIn("cores: 2\\n[snapshot]\\nmemory: 512", plain)
+        self.assertIn("marbles42!", self.read(text, "--notes"))
+        self.assertEqual(self.read("cores: 2"), '"cores: 2"')
+
+    def test_an_error_has_no_text_of_the_servers(self):
+        for error, said in ((ApiError("GET", "/nodes/node01/x", 403, "marbles42!"), "pve-read: /nodes/node01/x gave the status 403"),
+                            (IncompleteRead(b"marbles42!"), "pve-read: /nodes/node01/x could not be read (IncompleteRead)")):
+            def get(path, params=None, error=error):
+                raise error
+            shown, errors = [], []
+            code = pve_read.main(["node01", "/nodes/node01/x"], config=object(), api_factory=lambda name, get=get: SimpleNamespace(get=get),
+                                 out=shown.append, err=errors.append)
+            self.assertEqual((code, shown, errors), (1, [], [said]))
 
 
 if __name__ == "__main__":
