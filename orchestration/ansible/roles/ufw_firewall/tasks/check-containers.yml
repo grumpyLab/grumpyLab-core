@@ -30,3 +30,21 @@
     that: _mismatch | length == 0
     fail_msg: "podman_container_networks doesn't fit {{ inventory_hostname }}, so the firewall is left as it is. {{ _mismatch | join('; ') }}"
     quiet: true
+
+# The lines for containers have to come right after this one. Without it they would land at the end of the file, after
+# COMMIT, and the firewall wouldn't load.
+- name: Read UFW's file for the lines that come before its rules
+  when: ufw_named_networks | length > 0
+  ansible.builtin.slurp:
+    src: /etc/ufw/before.rules
+  register: ufw_before_rules
+  failed_when: false  # not installed yet: the package's own file has the line
+
+- name: Refuse a file where the lines for containers have no place
+  when: ufw_named_networks | length > 0 and ufw_before_rules.content is defined
+  ansible.builtin.assert:
+    that: ufw_before_rules.content | b64decode is search('(?m)^# End required lines')
+    fail_msg: >-
+      /etc/ufw/before.rules on {{ inventory_hostname }} has no line "# End required lines", so the lines for containers can't
+      be placed, and the firewall is left as it is. Compare the file with the package's own in /usr/share/ufw/iptables.
+    quiet: true

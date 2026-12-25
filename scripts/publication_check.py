@@ -84,7 +84,7 @@ COMMON_WORDS = frozenset("""
     production foundation storage backup backups monitor monitoring
     root admin administrator agent debian ubuntu rocky fedora nobody daemon sudo adm
     users user operator automation ansible terraform cloud-user platform
-    whoami openssh postgresql ingress argocd hostmaster apt-cache slapd
+    whoami openssh postgresql ingress argocd hostmaster apt-cache slapd nginx
 """.split())
 # The core's own account model: role names that the
 # specifications document, not facts of one lab.

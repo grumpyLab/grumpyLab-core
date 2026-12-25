@@ -261,9 +261,11 @@ class ScanTests(LabTests):
         for secret in (HASH, KEY_BODY[-32:], "invented.salt", PEM_BODY.splitlines()[1]):
             self.assertNotIn(secret, out + err)
 
-    def test_slapd_is_the_services_name(self):
-        self.configure("hosts/infra/more.yaml", "vms: [{name: slapd}]\n")
-        self.assertEqual(self.plant("systemctl restart slapd\n"), set())
+    def test_slapd_and_nginx_are_services_names(self):
+        # A certificate's entry names the service to restart (certificates.yaml).
+        for name in ("slapd", "nginx"):
+            self.configure("hosts/infra/more.yaml", f"vms: [{{name: {name}}}]\n")
+            self.assertEqual(self.plant(f"systemctl restart {name}\n"), set())
 
 
 class CheckTests(LabTests):

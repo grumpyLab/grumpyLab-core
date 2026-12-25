@@ -1,0 +1,75 @@
+---
+# For the playbook of one service: its own rules and nothing else.
+#   include_role: {name: ufw_firewall, tasks_from: own-rules}
+# with ufw_rules, each with the comment ufw_prune_comment, and ufw_own_open: what is open while the firewall is off.
+# It adds the rules and deletes those with that comment that are no longer wanted. It never installs the firewall,
+# turns it on or off, changes its settings or touches another rule: other services on the host may depend on them.
+# An earlier rule that denies more than ours allows still wins: ufw takes the first one that fits.
+- name: Look for the firewall
+  ansible.builtin.stat:
+    path: /usr/sbin/ufw
+  register: ufw_own_program
+
+- name: Read whether it is on
+  when: ufw_own_program.stat.exists
+  ansible.builtin.command: ufw status
+  register: ufw_own_status
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Say what is open while the firewall is off
+  when: "'Status: active' not in ufw_own_status.stdout | default('')"
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ 'the firewall (ufw) is off' if ufw_own_program.stat.exists else 'there is no firewall (ufw)' }} on {{ inventory_hostname }},
+      and this playbook doesn't turn one on. {{ ufw_own_open }}
+      {{ '' if ufw_own_program.stat.exists else 'Run this playbook again once there is one, so that it gets its rules.' }}
+
+- name: Read the rules that are there
+  when: ufw_own_program.stat.exists
+  ansible.builtin.slurp:
+    src: /etc/ufw/user.rules
+  register: ufw_own_before
+
+- name: Refuse to replace somebody else's rule
+  when: ufw_own_program.stat.exists
+  vars:
+    _foreign: "{{ ufw_own_before.content | b64decode | ufw_foreign_rules(ufw_rules, ufw_prune_comment) }}"
+  ansible.builtin.assert:
+    that: _foreign | length == 0
+    fail_msg: >-
+      The firewall on {{ inventory_hostname }} already has a rule for the same port, sender and destination that isn't
+      "{{ ufw_prune_comment }}": {{ _foreign | join('; ') }}. ufw would replace it, so no rule is changed. Find out whose it is, and delete it
+      if this service's rule can take its place.
+    quiet: true
+
+# Also while it is off, so that the service stays reachable when it is turned on.
+- name: Add this service's rules
+  when: ufw_own_program.stat.exists
+  community.general.ufw:
+    rule: "{{ item.rule | default('allow') }}"
+    port: "{{ item.port }}"
+    proto: "{{ item.proto }}"
+    from_ip: "{{ item.from_ip }}"
+    to_ip: "{{ item.to_ip | default(omit) }}"
+    comment: "{{ ufw_prune_comment }}"
+  loop: "{{ ufw_rules }}"
+
+- name: Read the rules
+  when: ufw_own_program.stat.exists
+  ansible.builtin.slurp:
+    src: /etc/ufw/user.rules
+  register: ufw_own_text
+
+- name: Delete this service's rules that are no longer wanted
+  when: ufw_own_program.stat.exists
+  community.general.ufw:
+    rule: "{{ item.rule }}"
+    port: "{{ item.port }}"
+    proto: "{{ item.proto }}"
+    from_ip: "{{ item.from_ip }}"
+    to_ip: "{{ item.to_ip }}"
+    delete: true
+  loop: "{{ ufw_own_text.content | default('') | b64decode | ufw_stale_rules(ufw_rules, ufw_prune_comment) }}"
+  loop_control:
+    label: "{{ item.proto }}/{{ item.port }} from {{ item.from_ip }}"

@@ -31,22 +31,27 @@
         argv: "{{ item }}"
       register: watcher_doors
       changed_when: false
+      failed_when: watcher_doors.rc | default(0) != 0 and item[0] != 'ufw'  # a host may have no ufw
       loop:
         - [ss, --no-header, --listening, --tcp, --numeric, "sport = :8087"]
         - [ufw, status]
+
+    - name: Say that only nginx limits the page
+      when: "'Status: active' not in watcher_doors.results[1].stdout | default('')"
+      ansible.builtin.debug:
+        msg: "WARNING: the host's firewall is off, so every network that reaches this host reaches nginx, which alone refuses those that aren't in page_from."
 
     - name: Assert that only nginx reaches Gatus, and only the named networks nginx
       ansible.builtin.assert:
         that:
           - _listening | length == 1
           - "' 127.0.0.1:8087 ' in _listening[0]"
-          - "'Status: active' in watcher_doors.results[1].stdout"
-          - _open | length == watcher | watcher_firewall | length
+          - "'Status: active' not in watcher_doors.results[1].stdout | default('') or _open | length == watcher | watcher_firewall | length"
         fail_msg: "Gatus listens on: {{ _listening | join('; ') }}. The firewall's rules for the page: {{ _open | join('; ') }}"
         quiet: true
       vars:
         _listening: "{{ watcher_doors.results[0].stdout_lines }}"
-        _open: "{{ watcher_doors.results[1].stdout_lines | select('search', '^' ~ watcher.port | default(443) ~ '/tcp ') | list }}"
+        _open: "{{ watcher_doors.results[1].stdout_lines | default([]) | select('search', '^' ~ watcher.port | default(443) ~ '/tcp ') | list }}"
 
     # Past nginx, on the machine itself: the page's own rule doesn't let this machine in everywhere.
     - name: Ask the watcher for its checks

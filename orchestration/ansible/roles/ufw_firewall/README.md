@@ -58,6 +58,8 @@ A container with a network of its own needs its host to forward packets, and thi
 - Pods: the role refuses a host that has one.
 - IPv6.
 
+`tasks_from: own-rules` is for the playbook of one service: it adds that service's rules and deletes its old ones, and changes nothing else, not even whether the firewall is on.
+
 For a validation, `tasks_from: validate-containers` compares the rules and asks from inside each container's network.
 
 > This role uses `community.general.ufw` for rule management.
