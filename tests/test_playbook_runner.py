@@ -1,0 +1,336 @@
+"""The automation hosts' runner: its image has the toolbox's Ansible, and run-playbook refuses what isn't sure
+(orchestration/ansible/roles/playbook_runner)."""
+
+import contextlib
+import fcntl
+import importlib.machinery
+import importlib.util
+import io
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+import jinja2
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLBOX = ROOT / "services/containers/bootstrap/podman-compose"
+RUNNER = ROOT / "services/containers/playbook-runner/Containerfile"
+COMMAND = ROOT / "orchestration/ansible/roles/playbook_runner/files/run-playbook"
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader("run_playbook", str(COMMAND))
+    spec = importlib.util.spec_from_loader("run_playbook", loader)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        loader.exec_module(module)
+    return module
+
+
+def lines(path):
+    found = [line.split("#", 1)[0].strip() for line in path.read_text().splitlines()]
+    return [line for line in found if line]
+
+
+class OneListOfVersions(unittest.TestCase):
+    def test_the_toolbox_and_the_runner_install_the_same_list(self):
+        self.assertIn("-r ansible-requirements.txt", lines(TOOLBOX / "requirements.txt"))
+        for containerfile in (TOOLBOX / "Containerfile", RUNNER):
+            self.assertIn("COPY ansible-requirements.txt /tmp/ansible-requirements.txt", containerfile.read_text(), containerfile)
+
+    def test_every_package_in_it_has_one_exact_version(self):
+        pinned = lines(TOOLBOX / "ansible-requirements.txt")
+        for line in pinned:
+            self.assertRegex(line, r"^[A-Za-z0-9_.-]+==[0-9][0-9.]*$")
+        names = [line.split("==")[0].lower() for line in pinned]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertLessEqual({"ansible", "ansible-core"}, set(names))
+
+    def test_the_toolbox_names_none_of_them_with_another_version(self):
+        pinned = {line.split("==")[0].lower() for line in lines(TOOLBOX / "ansible-requirements.txt")}
+        others = {re.split(r"[<>=!~ \[]", line)[0].lower(): line for line in lines(TOOLBOX / "requirements.txt")}
+        for name in pinned & set(others):
+            self.assertNotIn("==", others[name])
+
+    def test_both_images_start_from_the_same_base(self):
+        # With the line above it, which tells make pinned-images why this Python stays.
+        base = [re.search(r"^# stays: .+\nFROM \S+$", path.read_text(), re.M).group(0) for path in (TOOLBOX / "Containerfile", RUNNER)]
+        self.assertEqual(base[0], base[1])
+
+    def test_the_runner_takes_nothing_that_is_not_in_the_list(self):
+        recipe = RUNNER.read_text()
+        self.assertIn("--no-deps", recipe)
+        self.assertIn("pip check", recipe)
+        self.assertEqual(re.findall(r"^COPY (\S+)", recipe, re.M), ["ansible-requirements.txt"])
+        for other in ("curl", "terraform", "bws", "https://"):
+            self.assertNotIn(other, recipe)
+
+
+class RunPlaybook(unittest.TestCase):
+    """The command on the host, with its folders in a temporary one and a fake podman."""
+
+    def setUp(self):
+        self.module = load()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        for name, value in {"STATE": self.tmp, "CORE": self.tmp / "core", "CONFIG": self.tmp / "config", "KEY": self.tmp / "key",
+                            "LOGS": self.tmp / "logs", "LOCK": self.tmp / "lock"}.items():
+            patch = mock.patch.object(self.module, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        root = mock.patch.object(self.module.os, "geteuid", return_value=0)
+        root.start()
+        self.addCleanup(root.stop)
+
+        core, config = self.tmp / "core", self.tmp / "config"
+        (self.tmp / "logs").mkdir()
+        for relative in (self.module.CONTAINERFILE, self.module.VERSIONS, f"{self.module.PLAYBOOKS}/converge-base.yml"):
+            (core / relative).parent.mkdir(parents=True, exist_ok=True)
+            (core / relative).write_text("text\n")
+        self.git(core, "init", "--quiet")
+        self.commit(core)
+        (config / self.module.KNOWN_HOSTS).parent.mkdir(parents=True)
+        (config / self.module.KNOWN_HOSTS).write_text("host ssh-ed25519 AAAA\n")
+        (config / "core.ref").write_text(self.git(core, "rev-parse", "HEAD"))
+        (self.tmp / "key").write_text("a key\n")
+        (self.tmp / "key").chmod(0o600)
+
+        # The key's owner is whoever runs the test, which stands for root.
+        real = Path.lstat
+
+        def as_root(path):
+            found = real(path)
+            return os.stat_result((*found[:4], 0, *found[5:])) if path == self.tmp / "key" else found
+        owner = mock.patch.object(Path, "lstat", as_root)
+        owner.start()
+        self.addCleanup(owner.stop)
+
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        self.podman(bin_dir / "podman", "echo ran; exit 0")
+        path = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def podman(self, path, run, image="exit 0"):
+        path.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > {self.tmp}/argv.$1\n'
+                        f'case "$1" in image) {image} ;; run) {run} ;; build) echo building ;; esac\n')
+        path.chmod(0o755)
+
+    def git(self, folder, *argv):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+        return subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.net", *argv],
+                              check=True, capture_output=True, text=True, env=env).stdout
+
+    def commit(self, folder):
+        self.git(folder, "add", "--all")
+        self.git(folder, "commit", "--quiet", "--message=x")
+
+    def run_command(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        saved = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = self.module.main(list(argv))
+                except SystemExit as exc:
+                    code = exc.code
+        finally:
+            for number, handler in saved.items():
+                signal.signal(number, handler)
+        return code, out.getvalue(), err.getvalue()
+
+    def started(self):
+        path = self.tmp / "argv.run"
+        return path.read_text().splitlines() if path.exists() else None
+
+    def refused(self, *argv, because):
+        code, out, err = self.run_command(*argv)
+        self.assertEqual((code, self.started()), (64, None), out + err)
+        self.assertRegex(err, because)
+
+    def test_a_run_is_a_preview_unless_told_otherwise(self):
+        code, out, _ = self.run_command("converge-base")
+        self.assertEqual(code, 0)
+        self.assertLessEqual({"--check", "--diff"}, set(self.started()))
+        self.assertIn("converge-base.yml, preview,", out)
+
+        code, out, _ = self.run_command("converge-base.yml", "--limit", "app01", "--apply")
+        self.assertEqual(code, 0)
+        self.assertNotIn("--check", self.started())
+        self.assertIn("--limit=app01", self.started())
+        self.assertIn("converge-base.yml, APPLY, hosts: app01,", out)
+
+    def test_host_keys_are_checked_against_the_pinned_ones_only(self):
+        self.run_command("converge-base")
+        argv = self.started()
+        self.assertIn("--env=ANSIBLE_HOST_KEY_CHECKING=True", argv)
+        ssh = next(value for value in argv if value.startswith("--ssh-common-args="))
+        for option in ("StrictHostKeyChecking=yes", "UserKnownHostsFile=/workspace/config/metadata/config/private/ssh/known_hosts",
+                       "GlobalKnownHostsFile=/dev/null"):
+            self.assertIn(f"-o {option}", ssh)
+
+    def test_the_container_gets_everything_read_only_and_no_secret(self):
+        with mock.patch.dict(os.environ, {"SOME_TOKEN": "secret-value"}):
+            self.run_command("converge-base")
+        argv = self.started()
+        volumes = [value for value in argv if value.startswith("--volume=")]
+        self.assertEqual(len(volumes), 3)
+        self.assertTrue(all(value.endswith(":ro") for value in volumes), volumes)
+        self.assertLessEqual({"--read-only", "--cap-drop=all", "--security-opt=no-new-privileges", "--pull=never"}, set(argv))
+        self.assertNotIn("SOME_TOKEN", " ".join(argv))
+
+    def test_the_exit_code_is_ansibles_and_the_output_is_kept(self):
+        self.podman(self.tmp / "bin/podman", "echo out; echo problem >&2; exit 4")
+        code, out, _ = self.run_command("converge-base")
+        self.assertEqual(code, 4)
+        log = next((self.tmp / "logs").iterdir())
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(log.read_text(), out)
+        for text in ("out\n", "problem\n", "exit code 4"):
+            self.assertIn(text, out)
+
+    def test_a_wrong_name_is_refused(self):
+        self.refused("converge-bas", because="there is no playbook converge-bas.yml")
+        for name in ("../secrets", "vars/own-connections.yml", "/etc/x.yml", "converge-base.yml.bak", "-x"):
+            code, _, _ = self.run_command("--", name)
+            self.assertEqual((code, self.started()), (64, None), name)
+
+    def test_the_commands_own_refusals_never_look_like_ansibles(self):
+        for argv in ((), ("--unknown",), ("--prepare", "converge-base"), ("--prepare", "--apply")):
+            self.refused(*argv, because="usage")
+
+    def test_no_option_can_be_shortened(self):
+        for short in ("--a", "--app", "--appl", "--lim=app01", "--prep"):
+            self.refused("converge-base", short, because="usage")
+
+    def test_the_lock_is_where_only_root_gets_in(self):
+        """Read from the file itself: in the tests every path is another."""
+        fresh = load()
+        self.assertEqual(fresh.LOCK, Path("/var/lib/playbook-runner/lock"))
+        role = COMMAND.parents[1] / "tasks"
+        self.assertIn(f"argv: [flock, --nonblock, {fresh.LOCK}, \"true\"]", (role / "checkouts.yml").read_text())
+        folders = next(task for task in yaml.safe_load((role / "main.yml").read_text()) if task["name"] == "Create the runner's folders")
+        self.assertIn(str(fresh.LOCK.parent), folders["loop"])
+        self.assertEqual((folders["ansible.builtin.file"]["mode"], folders["ansible.builtin.file"]["owner"]), ("0700", "root"))
+
+    def test_a_preview_on_a_new_host_skips_what_needs_git_or_the_folder(self):
+        """It only pretends to make both, and then can't open the lock: that would look like a run going on."""
+        tasks = yaml.safe_load((COMMAND.parents[1] / "tasks/main.yml").read_text())
+        say, do = (next(task for task in tasks if task["name"] == name) for name in (
+            "Say what a preview on a new host can't show", "Set up the checkouts and the image"))
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.tests["changed"] = lambda result: result["changed"]
+        for preview, git_new, folder, skipped, reason in (
+                (True, True, False, True, "Git is not installed yet"), (True, False, False, True, "no folder here yet"),
+                (True, False, True, False, None), (False, True, True, False, None), (False, False, True, False, None)):
+            values = {"ansible_check_mode": preview, "playbook_runner_git": {"changed": git_new}, "playbook_runner_folder": {"stat": {"exists": folder}}}
+            with self.subTest(preview=preview, git_new=git_new, folder=folder):
+                self.assertEqual(env.compile_expression(say["when"])(**values), skipped)
+                self.assertEqual(env.compile_expression(do["when"])(**values), not skipped)
+                if reason:
+                    self.assertIn(reason, env.from_string(say["ansible.builtin.debug"]["msg"]).render(**values))
+
+    def test_an_empty_limit_is_refused(self):
+        self.refused("converge-base", "--limit", "", because="every host")
+
+    def test_another_core_than_core_ref_is_refused(self):
+        (self.tmp / "core/new").write_text("x")
+        self.commit(self.tmp / "core")
+        self.refused("converge-base", because="converge this host again")
+        (self.tmp / "config/core.ref").write_text("main\n")
+        self.refused("converge-base", because="not a full commit")
+
+    def test_an_edited_checkout_is_refused(self):
+        (self.tmp / "core" / self.module.PLAYBOOKS / "converge-base.yml").write_text("changed\n")
+        self.refused("converge-base", because="changes of its own")
+
+    def test_a_file_that_git_ignores_counts_as_an_edit(self):
+        """Ansible looks into the core's collections folder first, and Git ignores it."""
+        core = self.tmp / "core"
+        (core / ".gitignore").write_text("orchestration/ansible/collections/\n")
+        self.commit(core)
+        (self.tmp / "config/core.ref").write_text(self.git(core, "rev-parse", "HEAD"))
+        self.assertEqual(self.run_command("converge-base")[0], 0)
+        (self.tmp / "argv.run").unlink()
+        planted = core / "orchestration/ansible/collections/ansible_collections/x/y.py"
+        planted.parent.mkdir(parents=True)
+        planted.write_text("x")
+        self.refused("converge-base", because="changes of its own")
+
+    def test_an_edited_configuration_is_refused_too(self):
+        self.git(self.tmp / "config", "init", "--quiet")
+        self.commit(self.tmp / "config")
+        self.assertEqual(self.run_command("converge-base")[0], 0)
+        (self.tmp / "argv.run").unlink()
+        (self.tmp / "config/extra").write_text("x")
+        self.refused("converge-base", because="the configuration's checkout")
+
+    def test_a_missing_or_open_key_is_refused(self):
+        (self.tmp / "key").chmod(0o640)
+        self.refused("converge-base", because="only root can read")
+        (self.tmp / "key").unlink()
+        self.refused("converge-base", because="there is no key")
+
+    def test_missing_pins_are_refused(self):
+        (self.tmp / "config" / self.module.KNOWN_HOSTS).write_text("")
+        self.refused("converge-base", because="pinned SSH host keys are missing or empty")
+
+    def test_a_missing_image_is_refused_and_prepare_builds_it(self):
+        self.podman(self.tmp / "bin/podman", "exit 0", image='[ "$2" = exists ] && exit 1; echo localhost/playbook-runner:old')
+        self.refused("converge-base", because="isn't built")
+        code, out, _ = self.run_command("--prepare")
+        self.assertEqual(code, 0)
+        self.assertIn("built localhost/playbook-runner:", out)
+        self.assertEqual((self.tmp / "argv.image").read_text().split(), ["image", "rm", "localhost/playbook-runner:old"])
+
+    def test_the_image_changes_with_its_recipe_and_its_versions(self):
+        before = self.module.image()
+        (self.tmp / "core" / self.module.VERSIONS).write_text("other\n")
+        self.assertNotEqual(before, self.module.image())
+
+    def test_one_run_at_a_time(self):
+        with open(self.tmp / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.refused("converge-base", because="another run is going on")
+
+    def test_a_host_that_was_never_converged_says_so(self):
+        with mock.patch.object(self.module, "LOCK", self.tmp / "nothing/lock"):
+            self.refused("converge-base", because="converge this host first")
+
+    def test_only_root_runs_it(self):
+        with mock.patch.object(self.module.os, "geteuid", return_value=1000):
+            self.refused("converge-base", because="sudo")
+
+    def test_a_signal_reaches_the_container(self):
+        # exec: the signal goes to podman itself, which passes it on.
+        self.podman(self.tmp / "bin/podman", "exec python3 -c 'import signal, sys, time; "
+                    "signal.signal(signal.SIGTERM, lambda *_: sys.exit(7)); print(1, flush=True); time.sleep(30)'")
+
+        def stop():
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                logs = list((self.tmp / "logs").iterdir())
+                if logs and "\n1\n" in logs[0].read_text():
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    return
+                time.sleep(0.05)
+        thread = threading.Thread(target=stop)
+        thread.start()
+        code, _, _ = self.run_command("converge-base")
+        thread.join()
+        self.assertEqual(code, 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

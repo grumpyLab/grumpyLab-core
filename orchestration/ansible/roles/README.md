@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-25
 
 > See [`README.md`](../../../README.md) for the documentation hub and [`../README.md`](../README.md) for the higher-level Ansible guidance.
 
@@ -25,6 +25,7 @@
 - `lab_watcher/` — Gatus behind nginx: the page that shows which hosts and services fail
 - `mail_relay/` — each host's own mail program, which hands everything to the mail hub
 - `mail_hub/` — the one way out for the lab's mail: exim in a container, to an outside provider over verified TLS
+- `playbook_runner/` — what runs Ansible on the automation hosts: an image, two checkouts and the command `run-playbook`
 - `synology/`
 - `podman_runtime/`
 - `podman_bitwarden_secrets/`

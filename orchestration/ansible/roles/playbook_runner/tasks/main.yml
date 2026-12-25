@@ -1,0 +1,75 @@
+---
+- name: Take the Debian family only
+  ansible.builtin.assert:
+    that: ansible_facts.os_family == 'Debian'
+    fail_msg: The role is written and tried for the Debian family. Elsewhere SELinux would keep the checkouts from the container.
+    quiet: true
+
+- name: Install Git
+  ansible.builtin.package:
+    name: git
+    state: present
+  register: playbook_runner_git
+
+- name: Create the runner's folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop: [/etc/playbook-runner, /var/lib/playbook-runner, /var/log/playbook-runner]
+
+# The output of a run can show what a file on a host holds, so it isn't kept for ever.
+- name: Remove kept output after 90 days
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/playbook-runner.conf
+    content: |
+      # Written by Ansible (role playbook_runner).
+      d /var/log/playbook-runner 0700 root root 90d
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the command
+  ansible.builtin.copy:
+    src: run-playbook
+    dest: /usr/local/sbin/run-playbook
+    owner: root
+    group: root
+    mode: "0755"
+
+# Making the key is not the role's work: each automation host makes its own, and it never leaves the host.
+- name: Look for the key for Ansible's login
+  ansible.builtin.stat:
+    path: /etc/playbook-runner/key
+  register: playbook_runner_key
+
+- name: Keep the key for root only
+  when: playbook_runner_key.stat.exists
+  ansible.builtin.file:
+    path: /etc/playbook-runner/key
+    state: file
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Say that there is no key yet
+  when: not playbook_runner_key.stat.exists
+  ansible.builtin.debug:
+    msg: "NO KEY YET: /etc/playbook-runner/key is missing, so run-playbook refuses every run."
+
+# A preview only pretends to install Git and to create the folder; the lock is in there.
+- name: Look for the runner's folder
+  ansible.builtin.stat:
+    path: /var/lib/playbook-runner
+  register: playbook_runner_folder
+
+- name: Say what a preview on a new host can't show
+  when: ansible_check_mode and (playbook_runner_git is changed or not playbook_runner_folder.stat.exists)
+  ansible.builtin.debug:
+    msg: "NOT PREVIEWED: the checkouts and the image, because {{ 'Git is not installed yet' if playbook_runner_git is changed else 'the runner has no folder here yet' }}."
+
+- name: Set up the checkouts and the image
+  when: not (ansible_check_mode and (playbook_runner_git is changed or not playbook_runner_folder.stat.exists))
+  ansible.builtin.include_tasks: checkouts.yml

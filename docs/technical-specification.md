@@ -472,6 +472,18 @@ The lab only sends mail: alerts and reports of its hosts and containers. Each ho
 - **A host's relay** serves only the host itself and the container network that `containers` names. While the hub is down, the mail waits on the host.
 - **Root's mail** goes to `root_to`, and with it that of cron, at and the package updates.
 
+#### Ansible on the automation hosts
+
+The hosts in the inventory group `automation_hosts` run playbooks with one command, `run-playbook`, which the [`playbook_runner`](../orchestration/ansible/roles/playbook_runner/README.md) role sets up (`make playbook-runner-converge`, Tier 3) from `metadata/config/private/playbook-runner.yaml`. Who may use the key, and how it is made, is in the [access specification](./access-specification.md#ansibles-login-and-rundeck).
+
+- **The toolbox's Ansible.** The container **MUST** have the same Ansible, collections and Python packages as the toolbox. Both images install them from one list with exact versions, [`ansible-requirements.txt`](../services/containers/bootstrap/podman-compose/ansible-requirements.txt), and nowhere else. It has nothing more: no Terraform, no secrets manager client.
+- **A preview unless told otherwise.** Without `--apply` a run only shows what would change.
+- **The right core.** A run **MUST** use the core at the configuration's `core.ref`, and refuses another commit and an edited checkout.
+- **Pinned host keys only.** The [rules for host keys](#ssh-host-keys-in-ansible-runs) hold here too, and no option of the command changes them.
+- **Read-only, and no secret.** The container sees the key and both checkouts read-only and gets no secret for playbooks. Each one that a job needs is a decision of its own.
+- **One run at a time** on each host. A converge of the host stops while a run is going on.
+- **The output is kept** on the host for 90 days, for root only, because a preview can show what a file holds. The command ends with Ansible's exit code.
+
 #### LDAP clients
 
 Hosts with personal directory logins are in the inventory group `ldap_clients`. They are converged by the [`ldap_client`](../orchestration/ansible/roles/ldap_client/README.md) role (`make ldap-client-converge`, Tier 3) and checked by `make ansible-validate-ldap-client`, which changes nothing.
@@ -892,7 +904,7 @@ The configuration defines the pool in `proxmox-access.yaml` and the VMs in `host
 
 A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `metadata/config/shared/services.yaml`, and an installation's settings in `metadata/config/private/podman/services.yaml`. A rollback restores the image's earlier tag or digest in the quadlet and deploys again.
 
-**The version of an image.** An image in a role or a configuration **MUST** be pinned by its digest, with its version in a comment behind it (`# v5.38.0`), so that people and `make pinned-images` can read it. That command lists every image that has a newer version or a newer build of the same one, and changes nothing. A new version comes as a pull request, after its release notes were read. An image that is kept at an older version says why in the line above it: `# stays: <why>`; the command is then silent about every newer version, also about 3.13.5 for 3.13.4, but not about a newer build of the version it is kept at. Not pinned by digest yet: the test service `whoami`, and the base of the toolbox image, which each build takes as it is that day.
+**The version of an image.** An image in a role or a configuration **MUST** be pinned by its digest, with its version in a comment behind it (`# v5.38.0`), so that people and `make pinned-images` can read it. That command lists every image that has a newer version or a newer build of the same one, and changes nothing. A new version comes as a pull request, after its release notes were read. An image that is kept at an older version says why in the line above it: `# stays: <why>`; the command is then silent about every newer version, also about 3.13.5 for 3.13.4, but not about a newer build of the version it is kept at. Not pinned by digest yet: the test service `whoami`, and the common base of the toolbox image and the [automation hosts' image](../services/containers/playbook-runner/Containerfile), which each build takes as it is that day.
 
 **The firewall and the containers.** On a host with [`ufw_firewall`](../orchestration/ansible/roles/ufw_firewall/README.md#hosts-with-containers), a container with a network of its own is cut off unless the configuration names it, in `podman/services.yaml`:
 

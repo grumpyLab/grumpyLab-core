@@ -1,0 +1,21 @@
+# The automation hosts' Ansible: Ansible, its collections and ssh, and nothing else.
+# It is built on the host by `run-playbook --prepare` (role playbook_runner), with the toolbox's
+# folder as its context, because the list of versions is there and is the toolbox's too.
+# The base image is the toolbox's (tests/test_playbook_runner.py compares them).
+# stays: a new Python is a step of its own, tried with every tool in this image
+FROM docker.io/library/python:3.13-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openssh-client \
+  && rm -rf /var/lib/apt/lists/*
+
+# --no-deps and pip check: a package that isn't in the list stops the build instead of coming in
+# at whatever version is the newest today.
+COPY ansible-requirements.txt /tmp/ansible-requirements.txt
+RUN python -m pip install --no-cache-dir --no-deps -r /tmp/ansible-requirements.txt \
+    && python -m pip check \
+    && ansible-doc -t module community.general.ufw >/dev/null \
+    && rm -rf /tmp/ansible-requirements.txt /root/.ansible
+
+WORKDIR /workspace/grumpyLab
+CMD ["ansible-playbook", "--version"]

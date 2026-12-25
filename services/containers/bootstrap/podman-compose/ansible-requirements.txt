@@ -1,0 +1,21 @@
+# Ansible and all it needs, each at one exact version. This is the only list of them: the toolbox
+# installs it through requirements.txt, and the automation hosts' runner installs it alone
+# (services/containers/playbook-runner/Containerfile), so the two can't differ.
+# The runner's build stops when a package that these need is missing here.
+#
+# The community package bundles ansible-core and the collections used by repo roles (for example
+# community.general). Keep ansible-lint in requirements.txt compatible with ansible-core.
+ansible==15.0.0
+ansible-core==2.22.1
+cffi==2.1.1
+cryptography==51.0.1
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+packaging==26.4
+pycparser==3.12
+PyYAML==6.0.5
+resolvelib==1.2.1
+
+# For filters: json_query, ipaddr
+jmespath==1.1.0
+netaddr==1.3.0
