@@ -58,7 +58,7 @@ def load(path: Path):
 class DirectoryConfigTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for path in (config.CONFIG, config.VMS, config.SEGMENTS):
+        for path in (config.CONFIG, config.VMS, config.SEGMENTS, config.INVENTORY):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(CONFIG / path, self.root / path)
 
@@ -129,6 +129,37 @@ class DirectoryConfigTests(unittest.TestCase):
             with self.subTest(expected):
                 errors, _ = self.edit(lambda d: d["identity_client"].update(login_groups=value))
                 self.assertIn(expected, "\n".join(errors))
+
+    def test_a_login_group_for_nobody_is_warned_about(self):
+        def warnings(*keys):
+            errors, _ = self.edit(lambda d: d["identity_client"].update(login_groups={key: ["lab-admins"] for key in keys}))
+            self.assertEqual(errors, [])
+            return config.unknown_logins(self.root)
+
+        self.assertEqual(config.unknown_logins(CONFIG), [])
+        self.assertEqual(warnings("ldap_clients", "app01"), [])
+        [warning] = warnings("ldap_clients", "ap01")
+        self.assertIn("login_groups.ap01: the inventory has no group or host of this name", warning)
+        # Ansible never lists `all` among a host's groups, so it would cover nobody either.
+        self.assertEqual(len(warnings("all")), 1)
+
+        nested = {"all": {"hosts": {"alone01": None}, "children": {"site": {"children": {"inner": {"hosts": {"deep01": None}}}}}}}
+        (self.root / config.INVENTORY).write_text(yaml.safe_dump(nested))
+        self.assertEqual(warnings("alone01", "site", "inner", "deep01"), [])
+        for empty in ("", "all:\n", "all:\n  children:\n    site:\n"):
+            with self.subTest(empty):
+                (self.root / config.INVENTORY).write_text(empty)
+                self.assertEqual(len(warnings("app01")), 1)
+
+        for client in (None, {"bind_password_env": "X"}, "yes"):  # nothing decided, or an error of its own
+            with self.subTest(client):
+                self.edit(lambda d: d.update(identity_client=client))
+                self.assertEqual(config.unknown_logins(self.root), [])
+
+    def test_a_full_name_is_refused_with_the_way_out(self):
+        errors, _ = self.edit(lambda d: d["identity_client"].update(login_groups={"app01.lab.example.net": ["lab-admins"]}))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("no dots; name one of the host's inventory groups instead", errors[0])
 
     def test_the_dmz_gets_no_ldap(self):
         # The directory takes only RFC 1918 networks: give the DMZ one, so that only its own error shows.

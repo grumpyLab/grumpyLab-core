@@ -171,9 +171,12 @@ def main() -> int:
         print(f"pending (DISCOVER, see docs/technical-specification.md#vm-size-classes): {item}")
     try:
         ldap_errors, ldap_pending = identity_server_config.validate(root)
+        ldap_warnings = identity_server_config.unknown_logins(root)
     except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
-        ldap_errors, ldap_pending = [f"directory.yaml: {reason(exc)}"], []
+        ldap_errors, ldap_pending, ldap_warnings = [f"directory.yaml: {reason(exc)}"], [], []
     errors.extend(ldap_errors)
+    for item in ldap_warnings:
+        print(f"WARNING: {item}")
     for item in ldap_pending:
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
     agent_errors, agent_pending = validate_agent_hosts(root)
