@@ -54,6 +54,11 @@ class ConfigCheckTests(unittest.TestCase):
         path = f"{patch_sets.DIRECTORY}/2026-12-20.yaml"
         self.assertTrue(any(regex.match(path) for _, _, regex in config_check.read_layout()), path)
 
+    def test_a_machine_of_no_known_kind_has_a_place(self):
+        known = config_check.read_layout()
+        for path, wanted in (("hosts/other/windows.yaml", True), ("hosts/other/deeper/x.yaml", False), ("hosts/windows/x.yaml", False)):
+            self.assertEqual(any(regex.match(path) for _, _, regex in known), wanted, path)
+
     def test_core_files_beside_the_configuration_are_not_looked_at(self):
         self.add("hosts/infra/infra-vms.yaml", "scripts/x.py", "metadata/config/shared/templates/t.yaml")
         self.assertEqual(config_check.check(self.tree, self.layout), [])
