@@ -44,6 +44,7 @@ class WiringTests(unittest.TestCase):
     def test_every_job_installs_it_first_and_so_do_the_checks(self):
         for target, playbook in (("certificates-get", "certificates-get.yml"),
                                  ("certificates-put", "certificates-put.yml"),
+                                 ("certificates-put-files", "certificates-put-files.yml"),
                                  ("certificates-check", "certificates-check.yml")):
             with self.subTest(target=target):
                 needs, body = recipe(target)
@@ -56,6 +57,22 @@ class WiringTests(unittest.TestCase):
         # The tests syntax-check every playbook too: without this, `make test` on a
         # fresh checkout fails, and in `make check` it races the install.
         self.assertIn("test test-changed ansible-syntax ansible-lint: certificates-collection", MAKEFILE)
+
+    def test_the_files_alone_are_for_one_named_certificate(self):
+        """Without its service, put's own check would fail and take the files away again (core#428)."""
+        plays, whole = (yaml.safe_load((PLAYBOOKS / name).read_text()) for name in ("certificates-put-files.yml", "certificates-put.yml"))
+        self.assertEqual(plays[:-1], whole[:-1])  # the same hosts and settings
+        self.assertEqual(plays[-1]["ansible.builtin.import_playbook"], "grumpylab.cert_get_put.put")
+        self.assertEqual(plays[-1]["vars"], {"cert_get_put_hosts": "cert_get_put_targets", "cert_get_put_files_only": True})
+        # The collection knows the setting: a wrong name would touch the service after all.
+        defaults = yaml.safe_load((ANSIBLE / "collections/ansible_collections/grumpylab/cert_get_put/roles/put/defaults/main.yml").read_text())
+        self.assertIs(defaults["cert_get_put_files_only"], False)
+        body = recipe("certificates-put-files")[1]
+        self.assertIn("$(ANSIBLE_CHECK_ARGS)", body)
+        check = next(line for line in body.splitlines() if "[[" in line).strip().removeprefix("@")
+        for name, wanted in (("", 1), ("a b", 1), ("-e", 1), ("app01-page", 0)):
+            done = subprocess.run(["bash", "-c", check.replace("$(CERTIFICATES_ONLY)", name).replace("$$", "$")], capture_output=True, text=True)
+            self.assertEqual(done.returncode, wanted, name)
 
     def test_the_wrappers_import_the_collections_playbooks(self):
         expected = {"certificates-get.yml": "grumpylab.cert_get_put.get",

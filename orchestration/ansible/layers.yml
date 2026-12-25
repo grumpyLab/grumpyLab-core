@@ -40,6 +40,7 @@ outside:
     bootstrap.yml: Runs other playbooks
     certificates-get.yml: Runs the cert_get_put collection's jobs
     certificates-put.yml: Runs the cert_get_put collection's jobs
+    certificates-put-files.yml: Runs the cert_get_put collection's jobs
     certificates-check.yml: Runs the cert_get_put collection's jobs
     certificates-bootstrap.yml: Runs the cert_get_put collection's jobs from the toolbox
     build-cloud-template.yml: Builds images
