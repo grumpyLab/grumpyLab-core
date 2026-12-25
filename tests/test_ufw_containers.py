@@ -1,6 +1,7 @@
 """The host firewall and containers: the rules, what is refused, and what the role writes."""
 
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -30,9 +31,10 @@ def running(name="web", networks=("podman",), ports=()):
 class RuleTests(unittest.TestCase):
     def test_nothing_is_forwarded_by_default(self):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-        self.assertEqual((defaults["ufw_container_networks"], defaults["ufw_container_ports"]), ([], []))
+        self.assertEqual((defaults["ufw_container_networks"], defaults["ufw_container_ports"]), (None, None))
         self.assertEqual(defaults["ufw_default_policies"]["routed"], "deny")
         self.assertEqual(containers.ufw_container_rules([], []), [])
+        self.assertEqual(containers.ufw_container_before([], []), "")
 
     def test_the_rule_names_the_port_inside_and_the_containers_interface(self):
         self.assertEqual(containers.ufw_container_rules(NETWORKS, [WEB]), [
@@ -50,6 +52,35 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(containers.ufw_container_stale(f"{OUT}\n{IN}\n", wanted), [])
         self.assertEqual(containers.ufw_container_missing(OUT, wanted), wanted[1:])
         self.assertEqual(containers.ufw_container_stale(f"{OUT}\n{IN}\n", wanted[:1]), wanted[1:])
+
+    def test_a_single_machine_is_the_same_with_or_without_its_prefix(self):
+        for source in ("192.0.2.9", "192.0.2.9/32"):
+            wanted = containers.ufw_container_rules(NETWORKS, [{**WEB, "from": [source]}])
+            stored = IN.replace("192.0.2.0/24", "192.0.2.9")
+            self.assertEqual((containers.ufw_container_stale(stored, wanted), containers.ufw_container_missing(f"{OUT}\n{stored}", wanted)), ([], []))
+
+    def test_what_comes_before_the_rules(self):
+        both = NETWORKS + [{"name": "second", "interface": "podman1", "subnet": "10.89.0.0/24"}]
+        lines = containers.ufw_container_before(both, [WEB]).splitlines()
+        self.assertEqual(lines[:2], [":ufw-containers - [0:0]", "-A ufw-before-forward -j ufw-containers"])
+        # New connections into each network only through a published port.
+        for name in ("podman0", "podman1"):
+            drop = f"-A ufw-containers ! -i {name} -o {name} -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP"
+            self.assertLess(lines.index(drop), min(lines.index(f"-A ufw-containers {side} {name} -j RETURN") for side in ("-i", "-o")))
+        # Without a container on either side nothing is forwarded, pings included.
+        self.assertEqual(lines[-1], "-A ufw-containers -j DROP")
+        self.assertLess(max(lines.index(line) for line in lines if line.endswith("RETURN")), len(lines) - 1)
+
+    def test_another_container_network_needs_a_name_too(self):
+        both = NETWORKS + [{"name": "second", "interface": "podman1", "subnet": "10.89.0.0/24"}]
+        closed = "-A ufw-containers -i podman1 -o podman0 -m conntrack --ctstate NEW -j DROP"
+        lines = containers.ufw_container_before(both, [WEB]).splitlines()
+        self.assertIn(closed, lines)
+        self.assertFalse([line for line in lines if "--dport" in line])
+        lines = containers.ufw_container_before(both, [{**WEB, "from": ["10.89.0.0/24"]}]).splitlines()
+        opened = "-A ufw-containers -i podman1 -o podman0 -s 10.89.0.0/24 -p tcp --dport 80 -m conntrack --ctstate DNAT -j RETURN"
+        self.assertLess(lines.index(opened), lines.index(closed))
+        self.assertLess(lines.index(closed), lines.index("-A ufw-containers -i podman1 -j RETURN"))
 
     def test_other_rules_are_never_touched(self):
         other = IN.replace(HEX, b"by hand".hex())
@@ -70,7 +101,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.errors([WEB, {**WEB, "name": "dns", "proto": "udp", "container_port": 53, "from": ["198.51.100.4/32"]}]), "")
 
     def test_wrong_ones(self):
-        for change, message in (({"from": []}, "from lists"), ({"from": ["everyone"]}, "from lists"), ({"port": 0}, "give name"), ({"port": True}, "give name"),
+        for change, message in (({"from": []}, "from lists"), ({"from": ["everyone"]}, "from lists"), ({"from": ["0.0.0.0/0"]}, "never everyone"), ({"port": 0}, "give name"), ({"port": True}, "give name"),
                                 ({"proto": "icmp"}, "give name"), ({"network": "other"}, "is no named container network"), ({"extra": 1}, "give name")):
             with self.subTest(change):
                 self.assertIn(message, self.errors([{**WEB, **change}]))
@@ -106,18 +137,29 @@ class UnnamedTests(unittest.TestCase):
     def test_what_the_firewall_doesnt_cut_off(self):
         self.assertEqual(self.unnamed(running(ports=[("127.0.0.1", 8099, 80, 1, "tcp")])), [])  # for the host itself
         self.assertEqual(self.unnamed(running("onhost", networks=()), networks=[], ports=[]), [])  # on the host's network
-        self.assertEqual(containers.ufw_container_unnamed(None, [], []), [])
+        self.assertEqual(containers.ufw_container_unnamed([], [], []), [])
+
+    def test_a_pod_is_refused(self):
+        self.assertEqual(self.unnamed({**running("inpod"), "Pod": "c0ffee"}), ["inpod: is in a pod, which this role doesn't know"])
+
+    def test_names_that_dont_fit_podmans_networks(self):
+        # As `podman network ls --format json` shows it.
+        listed = [{"name": "podman", "network_interface": "podman0", "subnets": [{"subnet": "10.88.0.0/16", "gateway": "10.88.0.1"}]}]
+        self.assertEqual(containers.ufw_container_mismatch(NETWORKS, listed), [])
+        self.assertEqual(containers.ufw_container_mismatch([{**NETWORKS[0], "name": "later"}], listed), [])
+        for change in ({"interface": "podman1"}, {"subnet": "10.89.0.0/24"}):
+            self.assertEqual(len(containers.ufw_container_mismatch([{**NETWORKS[0], **change}], listed)), 1)
 
 
 class RoleTests(unittest.TestCase):
     def sysctl(self, **values) -> str:
         env = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-        return env.from_string((ROLE / "templates/ufw-sysctl.conf.j2").read_text()).render({**defaults, **values})
+        return env.from_string((ROLE / "templates/ufw-sysctl.conf.j2").read_text()).render({**defaults, "ufw_named_networks": [], **values})
 
     def test_forwarding_is_on_only_for_containers(self):
         self.assertEqual([line for line in self.sysctl().splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=0"])
-        self.assertEqual([line for line in self.sysctl(ufw_container_networks=NETWORKS).splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=1"])
+        self.assertEqual([line for line in self.sysctl(ufw_named_networks=NETWORKS).splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=1"])
 
     def test_the_refusal_comes_before_any_change(self):
         first = yaml.safe_load((ROLE / "tasks/main.yml").read_text())[0]
@@ -132,6 +174,21 @@ class RoleTests(unittest.TestCase):
             self.assertIn(f"podman_services.podman_container_{name}", role[f"ufw_container_{name}"])
             self.assertIn(f"podman_container_{name}", check[f"ufw_container_{name}"])
 
+    def test_a_playbook_that_says_nothing_deletes_nothing(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        for start in ("Delete rules for containers", "Let others reach containers only"):
+            self.assertEqual(next(task for task in tasks if task["name"].startswith(start))["when"], "ufw_containers_said")
+        self.assertEqual(yaml.safe_load((ROLE / "vars/main.yml").read_text())["ufw_containers_said"], "{{ ufw_container_networks is not none }}")
+
+    def test_stopped_containers_count_and_silence_is_no_answer(self):
+        tasks = yaml.safe_load((ROLE / "tasks/read-containers.yml").read_text())
+        self.assertIn(["podman", "ps", "--all", "--format", "json"], next(task for task in tasks if task["name"].startswith("Read the containers"))["loop"])
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.tests["match"] = lambda text, pattern: re.match(pattern, text) is not None
+        check = env.compile_expression(next(task for task in tasks if task["name"].startswith("Require an answer"))["ansible.builtin.assert"]["that"])
+        for answers, good in ((["[]", "[{}]"], True), (["", "[]"], False), (["[]", "\n"], False), (["Error: x", "[]"], False)):
+            self.assertEqual(check(ufw_podman_answers={"results": [{"stdout": answer} for answer in answers]}), good, answers)
+
     def test_checking_and_validating_change_nothing(self):
         modules = set()
 
@@ -145,9 +202,9 @@ class RoleTests(unittest.TestCase):
                 if module in ("ansible.builtin.command", "ansible.builtin.shell"):
                     self.assertIs(task["changed_when"], False, task["name"])
 
-        for name in ("check-containers", "validate-containers"):
+        for name in ("read-containers", "check-containers", "validate-containers"):
             read(yaml.safe_load((ROLE / f"tasks/{name}.yml").read_text()))
-        self.assertLessEqual(modules, {f"ansible.builtin.{name}" for name in ("assert", "stat", "command", "shell", "slurp", "include_tasks")})
+        self.assertLessEqual(modules, {f"ansible.builtin.{name}" for name in ("assert", "stat", "command", "slurp", "include_tasks", "set_fact", "debug")})
 
 
 if __name__ == "__main__":

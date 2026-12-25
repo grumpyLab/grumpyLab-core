@@ -1,8 +1,8 @@
 ---
 # Reading only. A container that the firewall cuts off stays "active", and its published port still answers on the
 # host itself, so this asks from inside each container's own network, and compares the rules.
-- name: Check that every container is named
-  ansible.builtin.include_tasks: check-containers.yml
+- name: Read what this host has
+  ansible.builtin.include_tasks: read-containers.yml
 
 - name: Read the firewall's state
   ansible.builtin.command: ufw status
@@ -10,13 +10,29 @@
   changed_when: false
   failed_when: false  # not installed: then it cuts off nothing
 
+- name: Say that the firewall is off
+  when: "'Status: active' not in ufw_validate_status.stdout | default('')"
+  ansible.builtin.debug:
+    msg: The host's firewall is off, so it cuts off nothing, and nothing limits the published ports.
+
 - name: Compare the firewall with the containers
-  when: "'Status: active' in ufw_validate_status.stdout | default('') and ufw_container_networks | length > 0"
+  when: "'Status: active' in ufw_validate_status.stdout | default('')"
   block:
-    - name: Read the firewall's rules
+    - name: Assert that every container is named
+      vars:
+        _unnamed: "{{ ufw_containers | ufw_container_unnamed(ufw_named_networks, ufw_named_ports) }}"
+        _mismatch: "{{ ufw_named_networks | ufw_container_mismatch(ufw_podman_networks) }}"
+      ansible.builtin.assert:
+        that: _unnamed | length == 0 and _mismatch | length == 0
+        fail_msg: >-
+          The firewall cuts these off, now or when they start: {{ (_unnamed + _mismatch) | join('; ') }}.
+          podman/services.yaml names what may pass (podman_container_networks, podman_container_ports).
+        quiet: true
+
+    - name: Read the rules that come before the others
       ansible.builtin.slurp:
-        src: /etc/ufw/user.rules
-      register: ufw_validate_rules
+        src: /etc/ufw/before.rules
+      register: ufw_validate_before
 
     - name: Read whether the host forwards
       ansible.builtin.command: cat /proc/sys/net/ipv4/ip_forward
@@ -25,16 +41,18 @@
 
     - name: Assert that each network and published port has its rule, and no other
       vars:
-        _text: "{{ ufw_validate_rules.content | b64decode }}"
-        _wanted: "{{ ufw_container_networks | ufw_container_rules(ufw_container_ports) }}"
+        _text: "{{ ufw_rules_before.content | b64decode }}"
+        _wanted: "{{ ufw_named_networks | ufw_container_rules(ufw_named_ports) }}"
       ansible.builtin.assert:
         that:
-          - ufw_validate_forward.stdout == '1'
+          - ufw_named_networks | length == 0 or ufw_validate_forward.stdout == '1'
+          - ufw_named_networks | ufw_container_before(ufw_named_ports) in ufw_validate_before.content | b64decode
           - _text | ufw_container_missing(_wanted) | length == 0
           - _text | ufw_container_stale(_wanted) | length == 0
         fail_msg: >-
           Containers are cut off, or open to others: ip_forward is {{ ufw_validate_forward.stdout }};
-          missing rules: {{ _text | ufw_container_missing(_wanted) }}; rules that shouldn't be there: {{ _text | ufw_container_stale(_wanted) }}
+          missing rules: {{ _text | ufw_container_missing(_wanted) }}; rules that shouldn't be there: {{ _text | ufw_container_stale(_wanted) }};
+          before.rules has the lines for containers: {{ ufw_named_networks | ufw_container_before(ufw_named_ports) in ufw_validate_before.content | b64decode }}
         quiet: true
 
 - name: Read the host's name servers
@@ -63,7 +81,7 @@
   register: ufw_validate_reach
   changed_when: false
   failed_when: false
-  loop: "{{ ufw_running_containers.stdout | default('[]', true) | from_json | selectattr('Networks') | list }}"
+  loop: "{{ ufw_containers | selectattr('Networks') | selectattr('State', 'equalto', 'running') | list }}"
   loop_control:
     label: "{{ item.Names[0] }}"
 

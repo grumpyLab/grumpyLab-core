@@ -1,0 +1,49 @@
+---
+# Reading only, for main.yml and validate-containers.yml: the settings checked, and what this host has.
+- name: Check the settings for containers
+  vars:
+    _errors: "{{ ufw_named_networks | ufw_container_errors(ufw_named_ports) }}"
+  ansible.builtin.assert:
+    that:
+      - _errors | length == 0
+      - ufw_manage_sysctl | bool or ufw_named_networks | length == 0
+    fail_msg: "{{ _errors | join('; ') if _errors else 'ufw_container_networks needs ufw_manage_sysctl: containers need forwarding, which that turns on.' }}"
+    quiet: true
+
+- name: Look for Podman
+  ansible.builtin.stat:
+    path: /usr/bin/podman
+  register: ufw_podman
+
+# Stopped ones too: they would be cut off when they start.
+- name: Read the containers and their networks
+  when: ufw_podman.stat.exists
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  register: ufw_podman_answers
+  changed_when: false
+  check_mode: false  # read-only
+  loop:
+    - [podman, ps, --all, --format, json]
+    - [podman, network, ls, --format, json]
+  loop_control:
+    label: "{{ item[1] }}"
+
+# "None" is [], so no text at all is no answer.
+- name: Require an answer from Podman
+  when: ufw_podman.stat.exists
+  ansible.builtin.assert:
+    that: ufw_podman_answers.results | map(attribute='stdout') | map('trim') | reject('match', '^\[') | list | length == 0
+    fail_msg: Podman gave no list of its containers or networks, so it isn't known what the firewall would cut off. The firewall is left as it is.
+    quiet: true
+
+- name: Note the containers and networks
+  ansible.builtin.set_fact:
+    ufw_containers: "{{ ufw_podman_answers.results[0].stdout | from_json if ufw_podman.stat.exists else [] }}"
+    ufw_podman_networks: "{{ ufw_podman_answers.results[1].stdout | from_json if ufw_podman.stat.exists else [] }}"
+
+- name: Read the firewall's rules so far
+  ansible.builtin.slurp:
+    src: /etc/ufw/user.rules
+  register: ufw_rules_before
+  failed_when: false  # not installed yet

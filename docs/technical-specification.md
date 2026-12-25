@@ -823,7 +823,9 @@ A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `m
 **The firewall and the containers.** On a host with [`ufw_firewall`](../orchestration/ansible/roles/ufw_firewall/README.md#hosts-with-containers), a container with a network of its own is cut off unless the configuration names it, in `podman/services.yaml`:
 
 - `podman_container_networks` lists each container network, and `podman_container_ports` each published port with the networks that may use it (`from`). A published port that isn't named **MUST** stay closed.
-- The firewall role **MUST** refuse a host where a container runs whose network or published port isn't named, before it changes the firewall.
+- **Out:** the containers of a named network may ask everything that their host reaches, in all its networks and outside, but another container network only through a published port that names them.
+- **In:** others reach a container only through a published port, never by its own address.
+- The firewall role **MUST** refuse a host that has a container, running or stopped, whose network or published port isn't named, before it changes the firewall. A playbook that names no containers **MUST NOT** delete the rules for them.
 - The host **MUST NOT** forward packets between its own networks, only for its named containers.
 - `make podman-validate` notices a container that runs but is cut off: it asks from inside the container's network, because the service itself still looks healthy.
 

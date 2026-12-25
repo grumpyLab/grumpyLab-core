@@ -47,6 +47,17 @@
   when: ufw_manage_sysctl
   notify: Reload ufw
 
+# UFW's own rules can't say this (filter_plugins/ufw_containers.py).
+- name: Let others reach containers only through a published port, and forward for nobody else
+  when: ufw_containers_said
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/before.rules
+    insertafter: '^# End required lines'
+    marker: "# {mark} containers (ufw_firewall)"
+    block: "{{ ufw_named_networks | ufw_container_before(ufw_named_ports) }}"
+    state: "{{ 'present' if ufw_named_networks else 'absent' }}"
+  notify: Reload ufw
+
 - name: Set UFW logging
   community.general.ufw:
     logging: "{{ ufw_logging }}"
@@ -87,7 +98,7 @@
     to_port: "{{ item.port if item.port != 'any' else omit }}"
     proto: "{{ item.proto }}"
     comment: containers (ufw_container_networks)
-  loop: "{{ ufw_container_networks | ufw_container_rules(ufw_container_ports) }}"
+  loop: "{{ ufw_named_networks | ufw_container_rules(ufw_named_ports) }}"
 
 - name: Read the current UFW rules
   ansible.builtin.slurp:
@@ -112,6 +123,7 @@
     label: "{{ item.rule }} {{ item.proto }}/{{ item.port }} from {{ item.from_ip }}"
 
 - name: Delete rules for containers that are no longer named
+  when: ufw_containers_said
   community.general.ufw:
     rule: allow
     route: true
@@ -124,7 +136,7 @@
     delete: true
   loop: >-
     {{ (ufw_user_rules.content | default('') | b64decode)
-       | ufw_container_stale(ufw_container_networks | ufw_container_rules(ufw_container_ports)) }}
+       | ufw_container_stale(ufw_named_networks | ufw_container_rules(ufw_named_ports)) }}
 
 - name: Enable or disable UFW
   community.general.ufw:
