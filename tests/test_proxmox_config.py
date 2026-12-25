@@ -116,6 +116,14 @@ class ApiTunnelTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "Permission denied"):
             tunnel.start()
 
+    def test_ssh_is_started_ignoring_ctrl_c(self):
+        # Ctrl-C reaches ssh too, and the cleanup that follows still needs the tunnel.
+        probe = "import signal, sys; sys.stderr.write(str(signal.getsignal(signal.SIGINT) == signal.SIG_IGN))"
+        with mock.patch("proxmox_config.ssh_env", return_value=dict(os.environ)):
+            tunnel = ApiTunnel("bastion01.example", "agent-rw", "192.0.2.70", 8006, Path("/cfg"))
+        process = tunnel._runner([sys.executable, "-c", probe])
+        self.assertEqual(process.communicate(timeout=30)[1], b"True")
+
 
 class SecretsDirTests(unittest.TestCase):
     def test_worktree_uses_the_main_checkouts_secrets(self):
