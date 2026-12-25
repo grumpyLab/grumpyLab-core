@@ -429,21 +429,40 @@ class TemplateServiceTests(unittest.TestCase):
         self.api.fail_on = rf"GET .*/qemu/{vmid}/config"
         self.assertIn("another run is probably at work", self.service.other_run("debian-13"))
 
-    def test_somebody_elses_vm_is_never_removed_and_no_command_is_named(self):
+    def test_somebody_elses_vm_is_never_removed_and_its_number_passed_over(self):
         block, tests = self.target.vmid_block.start, self.target.test_vmid_block.start
-        for vmid, name, tags in ((block, "my-own-test", ()), (block, "my-own-test", ("building",)), (block + 1, "", ()), (block, "tmpl-debian-13", ()),
+        said = []
+        self.service.log = said.append
+        for vmid, name, tags in ((block, "my-own-test", ()), (block, "my-own-test", ("building",)), (block, "", ()), (block, "tmpl-debian-13", ()),
                                  (block, "my-clone", ("template", "img-debian-13", "current")), (block, self.BUILD, ("mine",)), (tests, "my-own-test", ())):
             for status in ("running", "stopped"):
                 with self.subTest(vmid=vmid, name=name, tags=tags, status=status):
                     self.leave(vmid, 7 * 60, *tags, name=name or " ", status=status)
                     self.api.vms[vmid]["name"] = name
+                    said.clear()
                     [outcome] = self.service.refresh(["debian-13"])
-                    self.assertEqual(outcome.result, "blocked")
-                    self.assertIn("none of them made it", outcome.detail)
-                    self.assertNotIn("template-prune", outcome.detail)
+                    self.assertEqual((outcome.result, outcome.vmid), ("promoted", block + 1), outcome.detail)
+                    self.assertEqual([line for line in said if "passed over" in line],
+                                     [f"debian-13: {block} is passed over: {vmid} is somebody else's VM, {name or 'without a name'}"])
                     self.assertEqual(self.service.prune_stale(), [])
                     self.assertIn(vmid, self.api.vms)
-                    del self.api.vms[vmid]
+                    for number in (vmid, block + 1):
+                        del self.api.vms[number]
+
+    def test_without_a_free_number_it_refuses(self):
+        numbers = ci.image_vmids(self.target.vmid_block, self.config.image("debian-13")["vmid_slot"])
+        for vmid in numbers:
+            self.leave(vmid, 7 * 60, name="my-own-test")
+        [outcome] = self.service.refresh(["debian-13"])
+        self.assertEqual(outcome.result, "build failed")
+        self.assertIn("are in use", outcome.detail)
+        self.assertEqual(self.changes(), [])
+
+    def test_a_template_whose_test_number_is_taken_later_is_not_tested(self):
+        template = self.build()
+        self.leave(ci.test_vmid(template.vmid, self.target.vmid_block, self.target.test_vmid_block), 4, name="my-own-test")
+        with self.assertRaisesRegex(RuntimeError, "no test made it. Nothing was changed"):
+            self.service.test("debian-13")
 
     def test_a_copy_that_is_no_template_yet_is_no_leftover(self):
         """It has its source's name, tags and creation time; so has a person's clone of a template."""

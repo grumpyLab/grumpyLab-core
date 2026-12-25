@@ -179,7 +179,7 @@ class Replicator:
         existing = self.target.templates(item.image_id)
         latest = max(existing, key=lambda t: t.order).vmid if existing else None
         vmid = ci.allocate_generation(ci.image_vmids(self.target.target.vmid_block, image["vmid_slot"]),
-                                      self.target.used_vmids(), latest)
+                                      self.target.taken_vmids(item.image_id), latest)
         volid = self.dump(source)
         try:
             return self.restore(item, volid, vmid)

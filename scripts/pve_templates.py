@@ -311,9 +311,21 @@ class TemplateService:
         builds = ci.image_vmids(self.target.vmid_block, self.config.image(image_id)["vmid_slot"])
         tests = [ci.test_vmid(vmid, self.target.vmid_block, self.target.test_vmid_block) for vmid in builds]
         for vm in self._vms():
-            if int(vm["vmid"]) in {*builds, *tests} and self.vm_kind(vm) not in ("template", "kept"):
+            if int(vm["vmid"]) in {*builds, *tests} and self.vm_kind(vm) not in ("template", "kept", "foreign"):
                 return self._other_run(vm)
         return ""
+
+    def taken_vmids(self, image_id: str) -> set[int]:
+        """Numbers that a new template of this image can't have: used ones, and those whose test clone's number is somebody else's."""
+        taken = self.used_vmids()
+        foreign = {int(vm["vmid"]): vm for vm in self._vms() if int(vm["vmid"]) in {*self.target.vmid_block, *self.target.test_vmid_block}
+                   and self.vm_kind(vm) == "foreign"}
+        for vmid in ci.image_vmids(self.target.vmid_block, self.config.image(image_id)["vmid_slot"]):
+            for number in (vmid, ci.test_vmid(vmid, self.target.vmid_block, self.target.test_vmid_block)):
+                if number in foreign:
+                    taken.add(vmid)
+                    self.log(f"{image_id}: {vmid} is passed over: {number} is somebody else's VM, {foreign[number].get('name') or 'without a name'}")
+        return taken
 
     def vm_kind(self, vm: dict) -> str:
         """What a VM in this target's template or test numbers is. Whatever isn't clearly this tool's is "foreign".
@@ -348,7 +360,7 @@ class TemplateService:
         prune = f"make template-prune TEMPLATE_TARGET={self.target.name}"
         what = f"{vm.get('name') or 'without a name'} ({vm['vmid']}, {vm.get('status', 'unknown')}"
         if kind == "foreign":
-            return (f"VM {what}) has a number that only this image's builds and tests use, and none of them made it. "
+            return (f"VM {what}) has the number of this template's test clone, and no test made it. "
                     "Nothing was changed. Find out whose it is; it has to get another number")
         if kind == "copy":
             return (f"VM {what}) has a template's name and tags and is none: another run is restoring or cloning it, or was broken off, "
@@ -463,7 +475,7 @@ class TemplateService:
         existing = self.templates(item.image_id)
         latest = max(existing, key=lambda t: (t.built, t.vmid)).vmid if existing else None
         vmid = ci.allocate_generation(ci.image_vmids(self.target.vmid_block, image["vmid_slot"]),
-                                      self.used_vmids(), latest)
+                                      self.taken_vmids(item.image_id), latest)
         address = ci.allocate_address(self.target.build_network.addresses, self.used_addresses())
         self.log(f"building {name} as VMID {vmid} at {address}")
         created = False

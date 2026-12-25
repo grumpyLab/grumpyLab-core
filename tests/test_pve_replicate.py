@@ -69,6 +69,14 @@ class ReplicateTests(unittest.TestCase):
             return result
         self.api._power = power
 
+    def test_a_copy_passes_over_somebody_elses_number(self):
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        self.api.add_vm(self.target.vmid_block.start, "my-own-test", status="running")
+        [item] = self.replicator.plan(["debian-13"])
+        self.assertEqual(self.replicator.copy(item).vmid, self.target.vmid_block.start + 1)
+        self.assertIn("is somebody else's VM, my-own-test", "\n".join(self.logs))
+        self.assertIn(self.target.vmid_block.start, self.api.vms)
+
     def test_a_second_copy_is_refused_at_its_start(self):
         self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
         for vmid, minutes, said in ((self.target.vmid_block.start, 4, "another run is probably at work: build VM"),
