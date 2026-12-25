@@ -110,6 +110,7 @@ class FakePve:
         for vmid, vm in self.vms.items():
             out.append({"vmid": vmid, "name": vm["name"], "template": 1 if vm["template"] else 0,
                         "status": vm["status"], "tags": vm["config"].get("tags", ""),
+                        **({"lock": vm["config"]["lock"]} if vm["config"].get("lock") else {}),
                         "maxmem": int(vm["config"].get("memory", 0)) * 1024 * 1024,
                         "maxdisk": 20 * 1024 ** 3})
         return out

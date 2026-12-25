@@ -32,7 +32,7 @@ An agent can do steps 1, 2 and 4.
    make template-refresh
    ```
 
-2. Read the summary: it names what was promoted and what failed. A failed image doesn't stop the others.
+2. Read the summary: it names what was promoted and what failed. A failed image doesn't stop the others. An image is "blocked" while another run is at work on it: wait until that has ended. The summary says so, and what to do if that run was broken off.
    When the catalog's [disk size](technical-specification.md#cloud-template-lifecycle) changed, all images of that size are built again, `debian-13` before `pve-9`; name both if you name images. Then [copy them to the other nodes](#replicate-templates-to-the-other-nodes) again; `make template-list` shows the sizes.
 3. If you kept templates back with `TEMPLATE_ARGS=--no-promote`, look at them and promote them (Tier 3):
 
@@ -59,7 +59,7 @@ make template-replicate TEMPLATE_TARGET=node02
 make template-list TEMPLATE_TARGET=node02
 ```
 
-- **An image is "blocked":** its last copy failed. `make template-prune TEMPLATE_TARGET=node02` removes it, then replicate again.
+- **An image is "blocked":** the summary says why. If its last copy failed, `make template-prune TEMPLATE_TARGET=node02` removes it, then replicate again. If another run is at work on it, wait until that has ended.
 - **A run was interrupted:** it can leave its dump on the shared store, a file `vzdump-qemu-91IG-*`. Remove by hand only the file with the source template's own number (`make template-list` shows it, for example `9101`) and the time of the interrupted run. Files with other numbers are backups of other VMs.
 
 ### Change which Linux versions are kept

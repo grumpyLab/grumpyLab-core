@@ -69,6 +69,35 @@ class ReplicateTests(unittest.TestCase):
             return result
         self.api._power = power
 
+    def test_a_copy_passes_over_somebody_elses_number(self):
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        self.api.add_vm(self.target.vmid_block.start, "my-own-test", status="running")
+        [item] = self.replicator.plan(["debian-13"])
+        self.assertEqual(self.replicator.copy(item).vmid, self.target.vmid_block.start + 1)
+        self.assertIn("is somebody else's VM, my-own-test", "\n".join(self.logs))
+        self.assertIn(self.target.vmid_block.start, self.api.vms)
+
+    def test_a_second_copy_is_refused_at_its_start(self):
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        for vmid, minutes, said in ((self.target.vmid_block.start, 4, "another run is probably at work: build VM"),
+                                    (self.target.test_vmid_block.start, 4, "another run is probably at work: test clone"),
+                                    (self.target.test_vmid_block.start, 420, "is left from a broken-off run")):
+            with self.subTest(said):
+                name = "tmpl-debian-13-20261209-5edd7292"
+                test = vmid in self.target.test_vmid_block
+                self.api.add_vm(vmid, f"test-{name}" if test else name, tags=("template-test",) if test else ("building",), meta=f"ctime={1765400000 - minutes * 60}")
+                self.api.calls.clear()
+                self.source_api.calls.clear()
+                [item] = self.replicator.plan(["debian-13"])
+                self.assertEqual(item.action, "replicate")
+                [outcome] = self.replicator.replicate(["debian-13"])
+                self.assertEqual(outcome.result, "blocked")
+                self.assertIn(said, outcome.detail)
+                with self.assertRaisesRegex(RuntimeError, said):
+                    self.replicator.copy(item)
+                self.assertEqual([c for c in self.api.calls + self.source_api.calls if c[0] != "GET"], [])
+                del self.api.vms[vmid]
+
     # Configuration -----------------------------------------------------------
 
     def test_replicated_targets_carry_source_instead_of_build_settings(self):
