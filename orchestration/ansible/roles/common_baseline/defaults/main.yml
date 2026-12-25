@@ -51,5 +51,8 @@ common_baseline_release_package_names:
 # image's setting.
 common_baseline_boot_menu_timeout: 3
 common_baseline_boot_menu_dropin: /etc/default/grub.d/99-grumpylab-boot-menu.cfg
+# Ubuntu's snap (tasks/snap.yml).
+common_baseline_snap_preference: /etc/apt/preferences.d/90-grumpylab-no-snapd
+common_baseline_snap_folders: [/snap, /var/snap, /var/lib/snapd, /var/cache/snapd]
 common_baseline_sshguard_whitelist_path: /etc/sshguard/whitelist
 common_baseline_auto_update_config_path: /etc/dnf/automatic.conf

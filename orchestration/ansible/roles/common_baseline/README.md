@@ -18,6 +18,7 @@ Active migration-oriented baseline role derived from the SaltStack transition wo
 
 - installs baseline packages from `common_baseline_packages`
 - removes legacy packages listed in `common_remove_packages`
+- on Ubuntu, when that list names `snapd`: removes snap completely, with its folders and mounts, and keeps it away with an apt preference, so that a package that needs it fails to install and says so. It stops and names them when somebody installed snaps of their own, and it never deletes a folder that still holds something
 - installs and enables `sshguard` when requested (from EPEL on RHEL-family hosts)
 - deploys the `sshguard` whitelist and points `WHITELIST_FILE` at it
 - exempts the jump hosts (`common_baseline_ssh_penalty_exempt`) from sshd's per-source penalties, where sshd has them (OpenSSH 9.8 and later, such as Debian 13), so that failed logins can't lock every agent out

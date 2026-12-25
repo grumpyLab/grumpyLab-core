@@ -33,6 +33,17 @@
   ansible.builtin.package_facts:
   when: ansible_check_mode
 
+# Before anything is installed, so that nothing brings snapd in again.
+- name: Remove snap completely
+  ansible.builtin.include_tasks: snap.yml
+  when: ansible_facts.distribution == 'Ubuntu' and 'snapd' in common_baseline_remove
+
+- name: Let snapd in again when the list no longer names it
+  ansible.builtin.file:
+    path: "{{ common_baseline_snap_preference }}"
+    state: absent
+  when: ansible_facts.distribution == 'Ubuntu' and 'snapd' not in common_baseline_remove
+
 - name: Install baseline packages
   ansible.builtin.package:
     name: "{{ common_baseline_install }}"
@@ -43,7 +54,7 @@
   ansible.builtin.package:
     name: "{{ common_baseline_remove }}"
     state: absent
-  when: common_baseline_remove | length > 0
+  when: common_baseline_remove | length > 0  # on Ubuntu snapd is gone by now
 
 - name: Install the repositories that provide sshguard
   ansible.builtin.package:
