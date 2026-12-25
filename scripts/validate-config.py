@@ -10,6 +10,7 @@ from secrets_manager_catalog import catalog_keys
 from checkout_paths import Tree, named_file, tree, yaml_problem
 from proxmox_config import Config, ConfigError
 import agent_access_config
+import ansible_login_keys
 import config_check
 import dns_server_config
 import identity_server_config
@@ -153,6 +154,10 @@ def main() -> int:
         errors.extend(operators_config.validate(root))
     except yaml.YAMLError as exc:
         errors.append(f"operators.yaml, or the inventory it is compared with: {reason(exc)}")
+    try:
+        errors.extend(ansible_login_keys.validate(root))
+    except yaml.YAMLError as exc:
+        errors.append(f"ansible-login-keys.yaml: {reason(exc)}")
     proxmox_errors, proxmox_pending, proxmox_warnings = validate_proxmox(root)
     errors.extend(proxmox_errors)
     for item in proxmox_pending:

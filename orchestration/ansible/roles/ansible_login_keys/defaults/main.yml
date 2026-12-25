@@ -1,0 +1,10 @@
+---
+# Extra keys for Ansible's login, from the configuration's ansible-login-keys.yaml, each with name,
+# public_key and the one address it is accepted from. [] takes away what an earlier run installed;
+# without a value nothing is said about them, and nothing is changed.
+ansible_login_keys:
+# Ansible's login on this host: the inventory's name for it, also an older one. Without one the role
+# asks the host which login this run came in with.
+ansible_login_keys_user: "{{ ansible_user | default('') }}"
+# Logins that aren't Ansible's: a run as one of them leaves the keys alone.
+ansible_login_keys_not_for: [root, agent-ro, agent-rw]

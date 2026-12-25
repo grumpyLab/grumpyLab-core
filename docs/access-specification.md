@@ -71,6 +71,10 @@ Ansible's login has one name on every host (`deploy` in the example lab; the inv
 - Proxmox, OPNsense and other services with an API **MUST** get their own scoped tokens; Ansible's login is not used for them
 - the automation hosts (`runner01` in the example lab), which run Rundeck and Ansible's scheduled runs, **MUST** be protected like the directory servers, and **MUST NOT** be the general-purpose Podman VM. There are at least two, on different nodes, so that one can fail. They are not needed at bootstrap: until they are up, the toolbox runs Ansible ([bootstrap order](./bootstrap-order.md#services))
 - an automation host's key for Ansible's login **MUST** be made on that host and **MUST NOT** leave it, nor be stored in the secrets manager; a rebuilt host makes a new one. Hosts **MUST** accept it only from that host's address (`from=` in `authorized_keys`), and its public key reaches the configuration through a pull request (unchecked)
+- <a id="extra-ansible-keys"></a>**the list of these keys** is `ansible_login_keys` in the configuration's `metadata/config/private/ansible-login-keys.yaml`, empty at first. Each entry has a `name`, the `public_key`, and the one IPv4 `address` it is accepted from; `make config-check` refuses anything else, a key listed twice, and a private key
+  - The [base](./technical-specification.md#base-configuration) writes them beside the first key, for the login's name that the inventory gives for the host. It **MUST NOT** change or remove the first key
+  - **Revoking one:** take its entry out and converge every host. Until its next converge a host still accepts the key. Taking the whole file away revokes nothing: `ansible_login_keys: []` does
+  - **Behind address translation** a host sees the gateway's address as the sender and refuses the key. The way from the automation host **MUST** then be exempt from the translation. The gateway's address **MUST NOT** be listed instead: every machine behind it could then use the key (unchecked)
 
 ### First login on a node
 

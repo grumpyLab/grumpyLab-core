@@ -4,7 +4,7 @@
 # enforces them.
 layers:
   base:
-    roles: [agent_access, agent_accounts, cloud_init_base, common_baseline, firewalld_firewall, local_users, qemu_guest_agent, ufw_firewall]
+    roles: [agent_access, agent_accounts, ansible_login_keys, cloud_init_base, common_baseline, firewalld_firewall, local_users, qemu_guest_agent, ufw_firewall]
     playbooks: [converge-base.yml]
   platform:
     roles: [agent_host, autofs_client, ldap_client, mail_relay, podman_runtime, proxmox_access, sandbox_host]
@@ -63,6 +63,7 @@ outside:
     agent-rw-sudo.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
+    test-ansible-login-keys.yml: Rehearsal in the sandbox
     test-operators.yml: Rehearsal in the sandbox
     test-operators-directory.yml: Rehearsal in the sandbox
     test-agent-host-github.yml: Rehearsal in the sandbox

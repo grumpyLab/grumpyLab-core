@@ -1,0 +1,75 @@
+---
+# Sandbox rehearsal of the extra keys for Ansible's login (role ansible_login_keys): each logs in
+# from its own address and from no other, goes when it leaves the list, and the first key works
+# all the time. Runs only on a disposable sandbox guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-ansible-login-keys.yml'
+# The guest logs in to itself: by its own address it comes from there, by 127.0.0.1 from another one.
+- name: Rehearse the extra keys on a sandbox guest
+  hosts: sandbox_guests
+  become: true
+  gather_facts: true
+  vars:
+    own: "{{ ansible_facts.default_ipv4.address }}"
+    one: {name: auto01, public_key: "{{ rehearsal_public.results[0].stdout | default('') }}", address: "{{ own }}"}
+    two: {name: auto02, public_key: "{{ rehearsal_public.results[1].stdout | default('') }}", address: 192.0.2.20}
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Make throwaway keys
+      ansible.builtin.shell:
+        cmd: mkdir -p -m 700 /root/login-keys-test && cd /root/login-keys-test && ssh-keygen -q -t ed25519 -N '' -f {{ item }}
+        creates: "/root/login-keys-test/{{ item }}"
+      loop: [a, b]
+
+    - name: Read their public halves
+      ansible.builtin.command: "cat /root/login-keys-test/{{ item }}.pub"
+      loop: [a, b]
+      register: rehearsal_public
+      changed_when: false
+
+    - name: Read which login Ansible uses here
+      ansible.builtin.command: printenv SUDO_USER
+      register: rehearsal_login
+      changed_when: false
+
+    - name: Read the login's keys before
+      ansible.builtin.command: "cat /home/{{ rehearsal_login.stdout }}/.ssh/authorized_keys"
+      register: rehearsal_before
+      changed_when: false
+
+    - name: Each list in turn
+      ansible.builtin.include_tasks: tasks/test-ansible-login-keys-try.yml
+      loop:
+        - round: Two keys, one of them for another address
+          list: ["{{ one }}", "{{ two }}"]
+          logins:
+            - {key: a, to: "{{ own }}", works: true}
+            - {key: a, to: 127.0.0.1, works: false}
+            - {key: b, to: "{{ own }}", works: false}
+        - round: The address of the first one changes
+          list: ["{{ one | combine({'address': '192.0.2.19'}) }}", "{{ two | combine({'address': own}) }}"]
+          logins:
+            - {key: a, to: "{{ own }}", works: false}
+            - {key: b, to: "{{ own }}", works: true}
+        - round: One leaves the list
+          list: ["{{ one }}"]
+          logins:
+            - {key: a, to: "{{ own }}", works: true}
+            - {key: b, to: "{{ own }}", works: false}
+        - round: None any more
+          list: []
+          logins:
+            - {key: a, to: "{{ own }}", works: false}
+            - {key: b, to: "{{ own }}", works: false}
+      loop_control:
+        loop_var: try
+        label: "{{ try.round }}"
+
+    - name: Require the login's keys as they were
+      ansible.builtin.command: "cat /home/{{ rehearsal_login.stdout }}/.ssh/authorized_keys"
+      register: rehearsal_after
+      changed_when: false
+      failed_when: rehearsal_after.stdout | trim != rehearsal_before.stdout | trim

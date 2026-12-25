@@ -29,6 +29,7 @@
          + ((base_agent_access.agent_access_jump_host_sources | default({}, true)).values() | flatten | unique
             if agent_accounts_is_jump_host | bool else []) }}
     base_operators_file: "{{ agent_accounts_config ~ '/private/operators.yaml' }}"
+    base_login_keys_file: "{{ agent_accounts_config ~ '/private/ansible-login-keys.yaml' }}"
     base_operators: "{{ (lookup('ansible.builtin.file', base_operators_file) | from_yaml).operators }}"
     # Proxmox nodes are patched in stages by orchestrate-package-maintenance.yml,
     # so unattended upgrades stay off there.
@@ -68,6 +69,12 @@
       # Without the file nothing is said about them (null), which is not the same as none.
       local_users_operators: >-
         {{ base_operators | operators_for_host(inventory_hostname, group_names) if base_operators_file is exists else none }}
+    - role: ansible_login_keys
+      when: "'proxmox' not in group_names"  # Ansible's login is on no node
+      tags: [baseline, ansible_login_keys]
+      # Without the file nothing is said about them (null), which is not the same as none.
+      ansible_login_keys: >-
+        {{ (lookup('ansible.builtin.file', base_login_keys_file) | from_yaml).ansible_login_keys if base_login_keys_file is exists else none }}
     - role: qemu_guest_agent  # does nothing on a physical host
       tags: [baseline, qemu_guest_agent]
       # The sandbox's tools read every guest's key again each time, and its guests hold no secret.

@@ -1,0 +1,73 @@
+---
+# One marked block at the end of the login's own authorized_keys. Everything else in that file, the
+# first key from cloud-init above all, stays as it is: this never changes or removes it, and the new
+# file takes the old one's place in one step, so a run that breaks off leaves one of the two whole.
+- name: Find the login's home
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ansible_login_keys_login }}"
+  check_mode: false  # read-only
+
+- name: Read its keys as they are
+  ansible.builtin.slurp:
+    src: "{{ ansible_facts.getent_passwd[ansible_login_keys_login][4] }}/.ssh/authorized_keys"
+  register: ansible_login_keys_now
+  failed_when: false
+
+- name: Install the extra keys
+  when: ansible_login_keys | length > 0
+  block:
+    - name: Ask sshd which files it reads for this login
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T, -C, "user={{ ansible_login_keys_login }},host={{ item.address }},addr={{ item.address }}"]
+      loop: "{{ ansible_login_keys }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: ansible_login_keys_sshd
+      changed_when: false
+      check_mode: false  # read-only
+
+    - name: Require that sshd reads the login's own file
+      ansible.builtin.assert:
+        that: item.stdout is search('(?m)^authorizedkeysfile (.* )?(%h/|' ~ (_home | regex_escape) ~ '/)?\.ssh/authorized_keys( |$)')
+        fail_msg: >-
+          sshd on {{ inventory_hostname }} doesn't read {{ _home }}/.ssh/authorized_keys for {{ ansible_login_keys_login }}, so
+          the key {{ item.item.name }} would do nothing there. Nothing was changed.
+        quiet: true
+      vars:
+        _home: "{{ ansible_facts.getent_passwd[ansible_login_keys_login][4] }}"
+      loop: "{{ ansible_login_keys_sshd.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Require the first key, and none of these beside the block
+      ansible.builtin.assert:
+        that:
+          - _text | login_keys_others | length > 0
+          - _twice | length == 0
+        fail_msg: >-
+          {{ _home }}/.ssh/authorized_keys on {{ inventory_hostname }}
+          {{ 'already has ' ~ (_twice | join(', ')) ~ ' outside the block that this role writes, where it is accepted from any address. Remove that line first.'
+             if _twice else 'has no key of its own, so this is not where the first key of ' ~ ansible_login_keys_login ~ ' is.' }}
+          Nothing was changed.
+        quiet: true
+      vars:
+        _home: "{{ ansible_facts.getent_passwd[ansible_login_keys_login][4] }}"
+        _text: "{{ ansible_login_keys_now.content | default('') | b64decode }}"
+        _twice: "{{ ansible_login_keys | login_keys_twice(_text) }}"
+
+    - name: Write them, each accepted from its own address only
+      ansible.builtin.blockinfile:
+        path: "{{ ansible_facts.getent_passwd[ansible_login_keys_login][4] }}/.ssh/authorized_keys"
+        marker: "# {mark} extra keys (ansible_login_keys)"
+        insertafter: EOF
+        block: "{{ ansible_login_keys | login_keys_lines | join('\n') }}"
+
+- name: Take away the extra keys, because there are none any more
+  when:
+    - ansible_login_keys | length == 0
+    - ansible_login_keys_now.content is defined
+  ansible.builtin.blockinfile:
+    path: "{{ ansible_facts.getent_passwd[ansible_login_keys_login][4] }}/.ssh/authorized_keys"
+    marker: "# {mark} extra keys (ansible_login_keys)"
+    state: absent
