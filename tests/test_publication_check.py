@@ -267,6 +267,19 @@ class ScanTests(LabTests):
             self.configure("hosts/infra/more.yaml", f"vms: [{{name: {name}}}]\n")
             self.assertEqual(self.plant(f"systemctl restart {name}\n"), set())
 
+    def test_podman_is_a_programs_name_and_its_default_networks(self):
+        # The firewall's settings name that network (podman/services.yaml).
+        self.configure("metadata/config/private/podman/services.yaml",
+                       "podman_container_networks: [{name: podman, interface: podman0, subnet: 10.88.0.0/16}]\n")
+        self.assertEqual(self.plant("podman ps, podman0 with 10.88.0.0/16\n"), set())
+        # Only that very network: another one beside it stays a lab value.
+        self.configure("metadata/config/private/podman/services.yaml",
+                       "podman_container_networks: [{name: podman, interface: podman0, subnet: 10.89.0.0/16}]\n")
+        self.assertEqual(self.plant("podman0 with 10.89.0.0/16\n"), {("address", "10.89.0.0/16")})
+        # A host whose name only begins with it stays a lab value.
+        self.configure("hosts/podman/hosts.yaml", "podman_hosts: [{name: podman77}, {name: podman-box}]\n")
+        self.assertEqual(self.plant("podman on podman77 and podman-box\n"), {("host", "podman77"), ("host", "podman-box")})
+
 
 class CheckTests(LabTests):
     def setUp(self):
