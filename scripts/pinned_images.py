@@ -8,15 +8,20 @@ request, after reading its release notes. An image pinned by digest needs its ve
 
   some_image: ghcr.io/owner/name@sha256:<digest>  # v5.38.0
 
+An image that is left at an older version on purpose says so in the line above it, with the reason:
+
+  # stays: <why>
+
 What it says of an image:
   current   no newer version, and the same build
   newer     a version with a higher number exists. Only versions written the same way are compared: v5.38.0 with
             v5.39.0, never with 5.39.0-rc1 or latest
+  stays     a newer version exists, and the line above says why this one is kept
   rebuilt   the same version was built again, often for a security fix in what is below the program
   unknown   it can't tell, and says why
 
 The date is that of the newest version's build: a long silence may mean that the project has ended.
-Ends with 0 if all are current, 1 if one is newer or rebuilt, 2 if one is unknown.
+Ends with 0 if all are current or stay, 1 if one is newer or rebuilt, 2 if one is unknown.
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ IMAGE = re.compile(
         (?P<name>[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?/[a-z0-9._/-]+)        # with its registry
         (?::(?P<tag>[\w.-]+))?(?:@(?P<digest>sha256:[0-9a-f]{64}))?
         (?:["']?\s+\#\s*(?P<version>[\w.-]*\d[\w.-]*))?""", re.X)
+STAYS = re.compile(r"^\s*#\s*stays:\s*(\S.*?)\s*$")
 MANIFESTS = ", ".join(f"application/vnd.{kind}+json" for kind in (
     "oci.image.index.v1", "docker.distribution.manifest.list.v2", "oci.image.manifest.v1", "docker.distribution.manifest.v2"))
 LIMIT = 16 * 1024 * 1024
@@ -56,6 +62,7 @@ class Image:
     name: str
     version: str | None
     digest: str | None
+    stays: str | None = None
     places: list[str] = field(default_factory=list)
 
 
@@ -69,11 +76,13 @@ def find(folder: Path) -> list[Image]:
         path = folder / name
         if name.startswith(LEFT_OUT) or not (path.suffix in SUFFIXES or path.name in NAMES) or path.is_symlink() or not path.is_file():
             continue
-        for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        lines = path.read_text(errors="replace").splitlines()
+        for number, line in enumerate(lines, 1):
             match = None if line.lstrip().startswith("#") else IMAGE.search(line)
             if match:
-                image = Image(match["name"], match["tag"] or match["version"], match["digest"])
-                found.setdefault((image.name, image.version, image.digest), image).places.append(f"{name}:{number}")
+                stays = STAYS.match(lines[number - 2]) if number > 1 else None
+                image = Image(match["name"], match["tag"] or match["version"], match["digest"], stays[1] if stays else None)
+                found.setdefault((image.name, image.version, image.digest, image.stays), image).places.append(f"{name}:{number}")
     return list(found.values())
 
 
@@ -166,7 +175,7 @@ def judge(image: Image, registry: Registry) -> tuple[str, str]:
         day = registry.built(newest)
         when = f", built {day}" if day else ""
         if numbers(newest) > numbers(image.version):
-            return "newer", f"{image.version} -> {newest}{when}"
+            return ("stays" if image.stays else "newer"), f"{image.version} -> {newest}{when}" + (f"; {image.stays}" if image.stays else "")
         if image.digest and registry.digest(image.version) != image.digest:
             return "rebuilt", f"{image.version} has another build{when}: {registry.digest(image.version)}"
         return "current", f"{image.version}{when}" + ("" if image.digest else ", not pinned by digest")

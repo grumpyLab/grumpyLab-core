@@ -82,6 +82,13 @@ class JudgeTests(unittest.TestCase):
     def test_newer_by_number_and_only_among_the_same_kind(self):
         self.assertEqual(self.judge("v1.9.0", digest(self.server.manifest("v1.9.0"))), ("newer", "v1.9.0 -> v1.10.0, built 2026-05-04"))
 
+    def test_left_at_a_version_on_purpose(self):
+        image = Image(NAME, "v1.9.0", None, "the next one needs a new database")
+        self.assertEqual(judge(image, Registry(NAME, self.server)), ("stays", "v1.9.0 -> v1.10.0, built 2026-05-04; the next one needs a new database"))
+        # It keeps the version, not an old build of it, and hides nothing that can't be told.
+        self.assertEqual(judge(Image(NAME, "v1.10.0", digest(b"old"), "why"), Registry(NAME, self.server))[0], "rebuilt")
+        self.assertEqual(judge(Image(NAME, "v7.7.7", None, "why"), Registry(NAME, self.server))[0], "unknown")
+
     def test_the_same_version_built_again(self):
         word, more = self.judge("v1.10.0", digest(b"an older build"))
         self.assertEqual(word, "rebuilt")
@@ -145,6 +152,11 @@ class FindTests(unittest.TestCase):
         found = self.found({"a.yml": "image: docker.io/owner/two:v1.2\n", "b.yml": "\nimage: docker.io/owner/two:v1.2\n"})
         self.assertEqual(found["docker.io/owner/two"].places, ["a.yml:1", "b.yml:2"])
 
+    def test_the_reason_to_stay_is_in_the_line_above(self):
+        found = self.found({"a.yml": "# stays: it is tested with this\nimage: docker.io/owner/one:v1\nimage: docker.io/owner/two:v1\n",
+                            "Containerfile": "# stays:\nFROM docker.io/owner/three:v1\n"})
+        self.assertEqual({name[-3:]: image.stays for name, image in found.items()}, {"one": "it is tested with this", "two": None, "ree": None})
+
     def test_what_is_no_pinned_image(self):
         self.assertEqual(self.found({"a.yml": "image: our-own-toolbox:latest\nimage: debian-13\n# image: docker.io/owner/old:v1\nimage: '{{ some_image }}'\n",
                                      "docs/x.yml": "image: docker.io/owner/two:v1\n", "tests/x.yml": "image: docker.io/owner/two:v1\n"}), {})
@@ -159,8 +171,9 @@ class MainTests(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["git", "init", "-q", str(folder)], check=True)
         server = Server(["v1.0", "v1.1"])
-        for version, wanted in (("v1.1", 0), ("v1.0", 1), ("v9.9", 2)):
-            (folder / "a.yml").write_text(f"image: {NAME}:{version}\n")
+        for version, wanted in (("v1.1", 0), ("v1.0", 1), ("v1.0 stays", 0), ("v9.9", 2)):
+            version, _, stays = version.partition(" ")
+            (folder / "a.yml").write_text(("# stays: why\n" if stays else "") + f"image: {NAME}:{version}\n")
             subprocess.run(["git", "-C", str(folder), "add", "-A"], check=True)
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(pinned_images.main([str(folder)], lambda name: Registry(name, server)), wanted)
