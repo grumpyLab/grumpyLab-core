@@ -214,12 +214,31 @@ class RoleTests(Case):
 
     def test_the_container_has_little(self):
         text = self.render("lab-watcher.container.j2")
-        for line in ("PublishPort=127.0.0.1:8087:8080", "User=62080:62080", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true",
+        for line in ("Network=host", "User=62080:62080", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true",
                      "AddHost=infra01.lab.example.net:192.0.2.53"):
             self.assertIn(f"{line}\n", text)
         self.assertNotIn("mail.env", text)
         self.watcher["email"] = dict(EMAIL)
         self.assertIn("EnvironmentFile=/etc/lab-watcher/mail.env\n", self.render("lab-watcher.container.j2"))
+
+    def test_gatus_listens_on_its_host_alone(self):
+        port = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["lab_watcher_local_port"]
+        self.assertEqual(self.gatus()["web"], {"address": "127.0.0.1", "port": port})
+        self.assertIn(f"proxy_pass http://127.0.0.1:{port};", self.render("nginx.conf.j2"))
+        self.assertNotIn("PublishPort", self.render("lab-watcher.container.j2"))
+
+    def test_the_host_firewall_lets_in_whom_nginx_does(self):
+        def sources():
+            return [rule["from_ip"] for rule in rules.watcher_firewall(self.watcher)]
+
+        self.assertEqual(sources(), ["192.0.2.0/24"])
+        self.watcher["metrics"] = {"enabled": False, "from": ["198.51.100.9/32"]}
+        self.assertEqual(sources(), ["192.0.2.0/24"])
+        self.watcher["metrics"]["enabled"] = True
+        self.assertEqual(sources(), ["192.0.2.0/24", "198.51.100.9/32"])
+        plays = yaml.safe_load((PLAYBOOKS / "converge-watcher.yml").read_text())
+        firewall = next(role for role in plays[1]["roles"] if isinstance(role, dict) and role["role"] == "ufw_firewall")
+        self.assertEqual({rule["comment"] for rule in rules.watcher_firewall(self.watcher)}, {firewall["ufw_prune_comment"]})
 
     def test_nginx_refuses_everyone_else(self):
         page, metrics = self.render("nginx.conf.j2").split("location ~* ^/metrics")

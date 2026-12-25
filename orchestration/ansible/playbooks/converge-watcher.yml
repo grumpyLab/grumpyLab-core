@@ -15,6 +15,8 @@
   hosts: lab_watcher
   become: true
   gather_facts: false  # the base gathered them
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
   pre_tasks:
     - name: Load the watcher's settings
       ansible.builtin.import_tasks: tasks/watcher-settings.yml
@@ -27,6 +29,15 @@
                -addext, "subjectAltName=DNS:{{ watcher.name }}", -keyout, "{{ watcher.certificate.key }}", -out, "{{ watcher.certificate.chain }}"]
         creates: "{{ watcher.certificate.chain }}"
   roles:
+    # The first of two layers in front of the page, which has no login; nginx is the second.
+    # Role parameters override the example rules in legacy-baseline.yaml.
+    - role: ufw_firewall
+      ufw_application_rules:
+        - name: OpenSSH
+          rule: allow
+      ufw_rules: "{{ watcher | watcher_firewall }}"
+      # Networks that are taken out of watcher.yaml lose their rules; other rules stay.
+      ufw_prune_comment: lab watcher (watcher.yaml)
     - podman_runtime
     - role: lab_watcher
       lab_watcher_settings: "{{ watcher | watcher_gatus(watcher_all_checks) }}"

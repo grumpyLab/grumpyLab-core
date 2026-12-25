@@ -7,8 +7,9 @@ Wants=network-online.target
 [Container]
 Image={{ lab_watcher_image }}
 ContainerName=lab-watcher
-# This machine only: nginx decides who sees the page.
-PublishPort=127.0.0.1:{{ lab_watcher_local_port }}:8080
+# The host's network, where Gatus listens on 127.0.0.1 only (config.yaml): nginx decides who sees the page.
+# A network of its own would need the host to forward packets, which its firewall refuses.
+Network=host
 User={{ lab_watcher_uid }}:{{ lab_watcher_uid }}
 ReadOnly=true
 DropCapability=all

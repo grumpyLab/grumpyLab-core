@@ -26,6 +26,9 @@ CHECK_FIELDS = {"tcp": {"port"}, "tls": {"port", "server_name", "days"}, "https"
 # The groups of the checks that are made here; a check in the file can't use them.
 MADE = {"host", "dns", "directory"}
 DAYS = 21
+# Where Gatus listens, on its host itself only (lab_watcher_local_port in the role's defaults).
+LOCAL_PORT = 8087
+FIREWALL_COMMENT = "lab watcher (watcher.yaml)"
 
 
 def _address(value) -> bool:
@@ -203,7 +206,7 @@ def watcher_gatus(watcher: dict, checks: list) -> dict:
     config = {
         "metrics": bool((watcher.get("metrics") or {}).get("enabled")),
         "storage": {"type": "sqlite", "path": "/data/gatus.db"},
-        "web": {"port": 8080},
+        "web": {"address": "127.0.0.1", "port": LOCAL_PORT},
         "ui": {"title": "Lab watcher", "dashboard-heading": "Lab watcher", "default-sort-by": "health"},
         "endpoints": [],
     }
@@ -225,6 +228,14 @@ def watcher_gatus(watcher: dict, checks: list) -> dict:
     return config
 
 
+def watcher_firewall(watcher: dict) -> list[dict]:
+    """The host firewall's rules: who may open the page and read the metrics. nginx tells the two apart."""
+    metrics = watcher.get("metrics") or {}
+    sources = list(watcher["page_from"]) + (list(metrics["from"]) if metrics.get("enabled") else [])
+    return [{"rule": "allow", "port": str(watcher.get("port", 443)), "proto": "tcp", "from_ip": source, "comment": FIREWALL_COMMENT}
+            for source in dict.fromkeys(sources)]
+
+
 def watcher_names(checks: list) -> dict[str, str]:
     """server_name -> address, for the container's hosts file: certificates are checked by name, without DNS."""
     return {check["server_name"]: check["address"] for check in checks if "server_name" in check}
@@ -233,4 +244,4 @@ def watcher_names(checks: list) -> dict[str, str]:
 class FilterModule:
     def filters(self):
         return {"watcher_checks": watcher_checks, "watcher_errors": watcher_errors, "watcher_gatus": watcher_gatus,
-                "watcher_names": watcher_names, "watcher_inventory": watcher_inventory}
+                "watcher_names": watcher_names, "watcher_firewall": watcher_firewall, "watcher_inventory": watcher_inventory}

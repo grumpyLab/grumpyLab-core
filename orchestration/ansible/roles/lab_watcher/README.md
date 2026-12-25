@@ -16,6 +16,8 @@ The page that shows which hosts and services of the lab fail: [Gatus](https://gi
 | `lab_watcher_page_from` | `[]` | The networks that may open the page, which has no login |
 | `lab_watcher_metrics_from` | `[]` | The addresses that may read `/metrics`; empty for nobody |
 | `lab_watcher_mail_password` | `""` | Written only into `/etc/lab-watcher/mail.env` (`0600`) |
-| `lab_watcher_uid`, `lab_watcher_local_port` | `62080`, `8087` | The container's account, and its port on the host itself |
+| `lab_watcher_uid`, `lab_watcher_local_port` | `62080`, `8087` | The container's account, and the port on `127.0.0.1` where Gatus listens; `watcher_gatus` writes the same port |
+
+The page has two layers in front of it: the host's firewall (`ufw_firewall`, applied by the playbook) and nginx. The container uses the host's network and listens on `127.0.0.1` only, because a network of its own needs packets forwarded, which that firewall refuses.
 
 The role is for the Debian family. The playbook fills the variables from `metadata/config/private/watcher.yaml`; a sandbox guest gets a throwaway certificate and watches itself.

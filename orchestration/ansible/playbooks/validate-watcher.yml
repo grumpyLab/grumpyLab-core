@@ -26,6 +26,28 @@
         quiet: true
       loop: [lab-watcher, nginx]
 
+    - name: Read where Gatus listens, and the host's firewall
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      register: watcher_doors
+      changed_when: false
+      loop:
+        - [ss, --no-header, --listening, --tcp, --numeric, "sport = :8087"]
+        - [ufw, status]
+
+    - name: Assert that only nginx reaches Gatus, and only the named networks nginx
+      ansible.builtin.assert:
+        that:
+          - _listening | length == 1
+          - "' 127.0.0.1:8087 ' in _listening[0]"
+          - "'Status: active' in watcher_doors.results[1].stdout"
+          - _open | length == watcher | watcher_firewall | length
+        fail_msg: "Gatus listens on: {{ _listening | join('; ') }}. The firewall's rules for the page: {{ _open | join('; ') }}"
+        quiet: true
+      vars:
+        _listening: "{{ watcher_doors.results[0].stdout_lines }}"
+        _open: "{{ watcher_doors.results[1].stdout_lines | select('search', '^' ~ watcher.port | default(443) ~ '/tcp ') | list }}"
+
     # Past nginx, on the machine itself: the page's own rule doesn't let this machine in everywhere.
     - name: Ask the watcher for its checks
       ansible.builtin.command:
