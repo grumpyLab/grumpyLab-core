@@ -165,6 +165,8 @@ class TemplateServiceTests(unittest.TestCase):
             self.service.build(item)
         joined = "\n".join(messages)
         self.assertIn('"stage": "modules-final"', joined)
+        for path in ("/run/udev/data/n2", "/proc/net/dev", "/var/log/kern.log"):  # how the interface got its name
+            self.assertIn(path, joined)
         self.assertLess(joined.index("diagnostics:"), joined.index("destroying"))
 
     def test_image_not_on_target_is_blocked(self):

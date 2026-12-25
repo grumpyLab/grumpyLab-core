@@ -109,3 +109,25 @@
           {% for s in ['networking', 'systemd-networkd', 'NetworkManager'] %}{{ s }}:
           {{ (ansible_facts.services[s ~ '.service'] | default({})).state | default('absent') }};
           {% endfor %}
+
+    - name: Check the network after the first start
+      ansible.builtin.include_tasks: tasks/test-template-network.yml
+      vars:
+        start: first start
+
+    # A host keeps its name and address at every start, not only at the first one.
+    - name: Restart the clone
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+
+    # SSH answers earlier. cloud-init names the interface again at each start.
+    - name: Wait for cloud-init's run after the restart
+      ansible.builtin.command: cloud-init status --wait
+      register: template_test_second_run
+      changed_when: false
+      failed_when: template_test_second_run.rc not in [0, 2]
+
+    - name: Check the network after a restart
+      ansible.builtin.include_tasks: tasks/test-template-network.yml
+      vars:
+        start: restart

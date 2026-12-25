@@ -1,0 +1,33 @@
+---
+# Part of test-cloud-template.yml, once after the first start and once after a restart: the
+# clone's interface has the name that its network settings give it. Prints what it read, also
+# when all is well, so that a later fault can be compared.
+- name: "Read how the interface got its name: {{ start }}"
+  ansible.builtin.shell:
+    cmd: |
+      set -uo pipefail
+      name="$(ip -o route show default | sed -nE 's/.* dev ([^ ]+).*/\1/p' | head -1)"
+      # A build network may have no gateway.
+      [ -n "$name" ] || name="$(ip -o link show up | sed -nE 's/^[0-9]+: ([^:@]+).*/\1/p' | grep -vx lo | head -1)"
+      echo "interface: $name"
+      ip -br address show dev "$name"
+      echo "kernel:"; dmesg | grep -E 'renamed from' || true
+      echo "udev:"; udevadm info --query=property --path="/sys/class/net/$name" | grep -E '^(ID_NET_|ID_RENAMING|INTERFACE|SYSTEMD_ALIAS)' || true
+      echo "cloud-init:"; grep -hE 'Unable to rename|Failed to rename' /var/log/cloud-init.log | cut -c1-200 || true
+      echo "initramfs:"
+      image="/boot/initrd.img-$(uname -r)"; [ -e "$image" ] || image="/boot/initramfs-$(uname -r).img"
+      { lsinitrd "$image" 2>/dev/null || lsinitramfs "$image" 2>/dev/null; } | grep -oE '[^ ]*/(systemd-networkd|NetworkManager|dhclient|dhcpcd|ipconfig)$' || true
+    executable: /bin/bash
+  register: template_test_network
+  changed_when: false
+
+- name: "Show it: {{ start }}"
+  ansible.builtin.debug:
+    msg: "{{ template_test_network.stdout_lines }}"
+
+- name: "Require that the interface has the name that its settings give it: {{ start }}"
+  ansible.builtin.assert:
+    that:
+      - "template_test_network.stdout_lines[0] is match('interface: .+')"
+      - "'to rename' not in template_test_network.stdout"
+    fail_msg: "cloud-init could not name the interface, so its settings don't apply: {{ template_test_network.stdout_lines }}"

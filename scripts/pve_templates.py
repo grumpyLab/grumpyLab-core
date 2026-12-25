@@ -36,6 +36,14 @@ TEST_PLAYBOOK = ROOT / "orchestration/ansible/playbooks/test-cloud-template.yml"
 # destroyed: (path, trailing lines to show, regex a line must match or None).
 DIAGNOSTIC_FILES = [
     ("/run/cloud-init/status.json", 40, None),
+    # Whether the interface got its name: the first interface's udev record, what the kernel
+    # and cloud-init said, and which names and routes there are now.
+    ("/run/udev/data/n2", 40, None),
+    ("/var/log/kern.log", 12, r"renamed from|virtio_net|: (eth|en)\w+: "),
+    ("/var/log/dmesg", 12, r"renamed from|virtio_net|: (eth|en)\w+: "),
+    ("/var/log/cloud-init.log", 8, r"(?i)renam"),
+    ("/proc/net/dev", 10, None),
+    ("/proc/net/route", 10, None),
     ("/var/log/cloud-init.log", 25, r"(?i)renderer|network|WARNING|ERROR|Traceback"),
     ("/var/log/cloud-init.log", 15, None),
     ("/etc/network/interfaces", 40, None),
