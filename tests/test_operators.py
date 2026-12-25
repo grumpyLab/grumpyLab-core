@@ -363,6 +363,9 @@ class DirectoryAnswersTests(unittest.TestCase):
         self.assertEqual(self.silent(self.SSSD, online="Online status: Offline"), ["sssd, domain directory"])
         self.assertEqual(self.silent(self.SSSD, sssctl="echo one; echo two", online=""), ["sssd, domain one", "sssd, domain two"])
 
+    def test_an_answer_whose_last_lines_come_late_is_an_answer(self):
+        self.assertEqual(self.silent(self.SSSD, online='Online status: Online"; sleep 0.3; echo "Active servers:'), [])
+
     def test_sssd_that_is_stopped_or_cannot_be_asked(self):
         self.assertEqual(self.silent(self.SSSD, sssctl="exit 1"), ["sssd"])
         self.assertEqual(self.silent(self.SSSD, sssctl=None), ["sssd"])
