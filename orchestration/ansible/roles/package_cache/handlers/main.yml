@@ -1,0 +1,7 @@
+---
+- name: Restart the package cache
+  ansible.builtin.systemd_service:
+    name: package-cache
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode  # a preview on a new host has no such service yet

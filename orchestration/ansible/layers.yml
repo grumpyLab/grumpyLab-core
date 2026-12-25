@@ -4,7 +4,7 @@
 # enforces them.
 layers:
   base:
-    roles: [agent_access, agent_accounts, ansible_login_keys, cloud_init_base, common_baseline, firewalld_firewall, local_users, qemu_guest_agent, ufw_firewall]
+    roles: [agent_access, agent_accounts, ansible_login_keys, cloud_init_base, common_baseline, firewalld_firewall, local_users, package_cache_client, qemu_guest_agent, ufw_firewall]
     playbooks: [converge-base.yml]
   platform:
     roles: [agent_host, autofs_client, ldap_client, mail_relay, podman_runtime, proxmox_access, sandbox_host]
@@ -19,13 +19,14 @@ layers:
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
   service:
-    roles: [bind9_server, lab_watcher, mail_hub, nginx_webserver, openldap_server, playbook_runner, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
+    roles: [bind9_server, lab_watcher, mail_hub, nginx_webserver, openldap_server, package_cache, playbook_runner, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
     playbooks:
       - converge-dhcp-server.yml
       - converge-dns-server.yml
       - converge-identity-server.yml
       - converge-mail-hub.yml
       - converge-network-services.yml
+      - converge-package-cache.yml
       - converge-playbook-runner.yml
       - converge-watcher.yml
       - deploy-podman-services.yml
@@ -96,6 +97,9 @@ exceptions:
   converge-playbook-runner.yml:
     roles: [podman_runtime, ufw_firewall]
     reason: The automation hosts are not general Podman hosts, so they needn't be in podman_hosts; the base has no host firewall yet
+  converge-package-cache.yml:
+    roles: [podman_runtime]
+    reason: The cache runs on one host of its choice, which needn't be in podman_hosts
   converge-watcher.yml:
     roles: [podman_runtime]
     reason: The watcher runs on one host of its choice, which needn't be in podman_hosts

@@ -1,0 +1,32 @@
+---
+# Service layer: the package cache on the one host of the inventory group package_cache, from
+# metadata/config/private/package-cache.yaml. Tier 3 in production.
+#   make package-cache-converge [ANSIBLE_CHECK=1]
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-package-cache.yml --group package_cache -e @...'
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: package_cache
+
+- name: Converge the package cache
+  hosts: package_cache
+  become: true
+  gather_facts: false  # the base gathered them
+  pre_tasks:
+    - name: Take one host only
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: "The inventory group package_cache must hold one host, not {{ ansible_play_hosts_all | join(', ') }}."
+        quiet: true
+
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/package-cache-settings.yml
+  roles:
+    - podman_runtime
+    - role: package_cache
+      package_cache_config_folder: "{{ package_cache.folders.config }}"
+      package_cache_cache_folder: "{{ package_cache.folders.cache }}"
+      package_cache_port: "{{ package_cache.port | default(3142) }}"
+      package_cache_max_gb: "{{ package_cache.max_gb }}"
+      package_cache_clients: "{{ package_cache.clients }}"
+      package_cache_upstreams: "{{ package_cache | package_cache_upstreams }}"

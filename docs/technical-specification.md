@@ -465,6 +465,19 @@ One host, the only one in the inventory group `lab_watcher`, shows on a page whi
 - **E-mail** (`email`, with `from` and `to`) is off by default. The watcher hands an alert, and its end, to its own host's [mail relay](#mail) at `127.0.0.1`, without a login, and so needs no secret. Its host **MUST** be in `mail_relays` and `to` in the hub's `recipients`. From the host to the hub the mail isn't encrypted. While the watcher's host, its relay or the hub is down, no alert about that goes out.
 - **Nothing outside the lab is needed.** The watcher **MUST NOT** report to an outside service, and only `dns.outside` makes it ask for anything outside. It can't report the failure of its own host.
 
+#### Package cache
+
+One host, the only one in the inventory group `package_cache`, runs a cache for the packages of every distribution ([its image](https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng)). The settings are in `metadata/config/private/package-cache.yaml`: `make package-cache-converge` (Tier 3) sets the cache up, and `make ansible-validate-package-cache` checks it and shows how full it is.
+
+- **Every maintained distribution.** The file **MUST** list each distribution of the [image catalog](../metadata/virtual-machines/images/cloud-images.yaml), and Proxmox VE where the inventory has its nodes, or name it in `without` with the reason; `make config-check` refuses a gap. The framework knows where Debian, Ubuntu, Rocky Linux and Proxmox VE come from ([list](../orchestration/ansible/playbooks/filter_plugins/package_cache.py)). Any other source is an entry in `sources`, without a new image.
+- **What no list names goes past it.** The cache refuses such a server or folder, so a host **MUST** ask for it directly.
+- **A host never depends on it.** When the cache doesn't answer, or answers with an error, a host **MUST** fetch directly, without anybody's help, and a bootstrap **MUST NOT** need the cache. For apt, a small program on the host asks the cache for the first address that apt wants from a server, and answers which way to take for that run; dnf has the distribution's server as the second address. A run that is under way when the cache fails can break off on Debian and Ubuntu; the next one goes directly.
+- **The switch is per distribution.** `used_by` names those whose hosts ask the cache, and the base sets it on the hosts. A distribution that is taken out again goes back to direct fetching at the next converge, which takes away only what the role wrote.
+- **The packages stay signed.** A host checks its distribution's signature as before, so the cache can't slip in a package.
+- **It moves with the inventory.** Its files are in two folders, `config` and `cache`, whose paths are settings without a default, and nothing names its host but the inventory group and the DNS name that the hosts ask.
+- **Who may use it** is `clients`, for the cache itself, and the same networks in `podman/services.yaml` for the host's firewall; `make config-check` compares the two.
+- **How large it gets** is `max_gb`. Beyond that the packages go that nobody has fetched for the longest time. The validation shows how often that happened, and how recently those packages had been fetched: if that is only some days, `max_gb` is too small.
+
 #### Mail
 
 The lab only sends mail: alerts and reports of its hosts and containers. Each host of the inventory group `mail_relays` hands its mail to the hub ([`mail_relay`](../orchestration/ansible/roles/mail_relay/README.md), `make mail-relay-converge`), and the hub, on the one host of the group `mail_hub`, hands it to an outside provider ([`mail_hub`](../orchestration/ansible/roles/mail_hub/README.md), `make mail-hub-converge`). Both are Tier 3, with their settings in `metadata/config/private/mail.yaml`. `make ansible-validate-mail-hub` changes nothing.

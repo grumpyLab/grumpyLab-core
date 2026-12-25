@@ -1,0 +1,14 @@
+# Test data: invented, written for the tests.
+---
+# One place that fetches each package from the internet once (make package-cache-converge; the rules are in the core's
+# docs/technical-specification.md#package-cache). It runs on the one host of the inventory group package_cache.
+package_cache:
+  name: packages.lab.example.net   # a name in DNS that leads to that host
+  folders:                         # on that host; each may be anywhere
+    config: /local/pods/package-cache/config
+    cache: /local/pods/package-cache/cache
+  max_gb: 20                       # then the packages go that nobody has fetched for the longest time
+  clients: [192.0.2.0/24]          # who may use it; the same in podman/services.yaml, for the host's firewall
+  distributions: [debian, ubuntu, rocky, proxmox]
+  # Which hosts ask it, by their distribution. One at a time: add it here, then converge the base of those hosts.
+  used_by: []

@@ -32,6 +32,12 @@
     base_login_keys_file: "{{ agent_accounts_config ~ '/private/ansible-login-keys.yaml' }}"
     base_login_keys: "{{ lookup('ansible.builtin.file', base_login_keys_file) | from_yaml }}"
     base_operators: "{{ (lookup('ansible.builtin.file', base_operators_file) | from_yaml).operators }}"
+    # The package cache, where the installation has one. A sandbox guest can't reach it, so it gets none unless a test
+    # gives its own (-e with base_package_cache).
+    base_package_cache_file: "{{ agent_accounts_config ~ '/private/package-cache.yaml' }}"
+    base_package_cache: >-
+      {{ (lookup('ansible.builtin.file', base_package_cache_file) | from_yaml).package_cache
+         if base_package_cache_file is exists and not (sandbox_guest | default(false) | bool) else {} }}
     # Proxmox nodes are patched in stages by orchestrate-package-maintenance.yml,
     # so unattended upgrades stay off there.
     common_baseline_manage_unattended_upgrades: "{{ 'proxmox' not in group_names }}"
@@ -63,6 +69,14 @@
     # Before anything else that can fail.
     - role: agent_accounts
       tags: [baseline, agent_accounts]
+    # Before anything is installed.
+    - role: package_cache_client
+      tags: [baseline, package_cache_client]
+      package_cache_client_use: "{{ base_package_cache | package_cache_used(ansible_facts.distribution, group_names) }}"
+      package_cache_client_name: "{{ base_package_cache.name | default('') }}"
+      package_cache_client_port: "{{ base_package_cache.port | default(3142) }}"
+      package_cache_client_places: "{{ base_package_cache | package_cache_places }}"
+      package_cache_client_replaces: "{{ base_package_cache.replaces | default([], true) }}"
     - role: common_baseline
       tags: [baseline, common_baseline]
     - role: local_users

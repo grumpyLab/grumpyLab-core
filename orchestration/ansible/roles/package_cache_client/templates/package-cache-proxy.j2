@@ -1,0 +1,26 @@
+#!/bin/bash
+# {{ ansible_managed | default('Written by Ansible') }} (role package_cache_client).
+# apt calls it with an address, and takes the proxy from its answer (Acquire::http::Proxy-Auto-Detect).
+# Only what the cache fetches goes through it, and only while it answers. Everything else goes directly.
+address="${1#http://}"
+server="${address%%/*}"
+folder="${address#"$server"}"
+# An address without a folder counts by its server.
+case "${server%%:*}/${folder#/}/" in
+{% for place in package_cache_client_places %}
+  {{ place }}/* | {{ place.split('/')[0] }}//) ;;
+{% endfor %}
+  *) echo DIRECT; exit 0 ;;
+esac
+# The cache has to have the very address that apt wants, or to know that it doesn't exist; its start page alone (406) would
+# also come from a cache that can't fetch. Within five seconds, because one whose container hangs still takes connections.
+ask="$1" good="200 304 404"
+[ -n "${folder#/}" ] || ask="/" good="406"
+# shellcheck disable=SC2016  # for the inner shell
+status="$(timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && printf "HEAD %s HTTP/1.0\r\nHost: x\r\n\r\n" "$3" >&3 && read -r version status _ <&3 && [[ "$version" == HTTP/* ]] && echo "$status"' \
+  _ {{ package_cache_client_name }} {{ package_cache_client_port }} "$ask" 2>/dev/null)"
+if [ -n "$status" ] && [[ " $good " == *" $status "* ]]; then
+  echo "http://{{ package_cache_client_name }}:{{ package_cache_client_port }}"
+else
+  echo DIRECT
+fi

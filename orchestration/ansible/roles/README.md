@@ -14,6 +14,7 @@
 - `cloud_init_base/` — cloud-init completion and cleanup on cloud VMs
 - `common_baseline/`
 - `package_updates/`
+- `package_cache_client/` — lets apt and dnf ask the package cache first, and the distribution's own servers when it doesn't answer
 - `qemu_guest_agent/`
 - `local_users/`
 - `ansible_login_keys/` — extra keys for Ansible's login, each accepted from its own address; part of the base
@@ -26,6 +27,7 @@
 - `lab_watcher/` — Gatus behind nginx: the page that shows which hosts and services fail
 - `mail_relay/` — each host's own mail program, which hands everything to the mail hub
 - `mail_hub/` — the one way out for the lab's mail: exim in a container, to an outside provider over verified TLS
+- `package_cache/` — the package cache itself, a container that fetches each package from the internet once
 - `playbook_runner/` — what runs Ansible on the automation hosts: an image, two checkouts and the command `run-playbook`
 - `synology/`
 - `podman_runtime/`

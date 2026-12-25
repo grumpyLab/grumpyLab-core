@@ -29,6 +29,7 @@ metadata/config/private/dns-server.yaml	required
 metadata/config/private/dns/*.yaml	optional
 metadata/config/private/ldap/directory.yaml	required
 metadata/config/private/opnsense/ca/*	optional
+metadata/config/private/package-cache.yaml	optional
 metadata/config/private/podman/*.yaml	optional
 metadata/config/private/proxmox-access.yaml	required
 metadata/config/private/proxmox-templates.yaml	required

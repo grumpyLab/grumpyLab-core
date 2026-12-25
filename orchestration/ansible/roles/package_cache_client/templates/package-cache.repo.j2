@@ -1,0 +1,15 @@
+# Written by Ansible (role package_cache_client).
+{% for id, path in [('baseos', 'BaseOS'), ('appstream', 'AppStream'), ('extras', 'extras')] %}
+[package-cache-{{ id }}]
+name=Rocky Linux $releasever - {{ path }}, through the package cache
+baseurl=http://{{ package_cache_client_name }}:{{ package_cache_client_port }}/rocky/$releasever/{{ path }}/$basearch/os/
+        https://dl.rockylinux.org/pub/rocky/$releasever/{{ path }}/$basearch/os/
+cost=500
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-{{ ansible_facts.distribution_major_version }}
+timeout=10
+{% if not loop.last %}
+
+{% endif %}
+{% endfor %}
