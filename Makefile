@@ -405,6 +405,7 @@ help:
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
 	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"
 	@echo "  make sandbox-firewall SANDBOX_ARGS='build [--replace]|test'   (the sandbox's OPNsense test firewall)"
+	@echo "  make pinned-images   (which container images of the core and the configuration have a newer version; reads only)"
 	@echo "  make bootstrap-preflight"
 	@echo "  make bootstrap-machine-up"
 	@echo "  make bootstrap-env-init"
@@ -732,6 +733,11 @@ ansible-validate-agent-host: ansible-keys-prepare
 .PHONY: agent-host-status
 agent-host-status: venv
 	$(PYTHON) scripts/agent-host-status $(AGENT_HOST_LIMIT)
+
+# Asks each image's own registry, without a login (scripts/pinned_images.py). Changes nothing; fails when one is newer.
+.PHONY: pinned-images
+pinned-images: venv
+	@$(PYTHON) scripts/pinned_images.py
 
 # The operator's: one agent host's GitHub App key, which only root on that host can read.
 # KEY_FILE lies in the gitignored secrets/runtime/, which the toolbox sees. A relative
