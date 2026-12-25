@@ -459,6 +459,17 @@ class GitTests(unittest.TestCase):
         self.assertEqual(self.git_run("config", "user.name").stdout.strip(), "Agent X")
         self.assertEqual(self.git_run("config", "user.useConfigOnly").stdout.strip(), "true")
 
+    def test_a_checkout_copied_as_a_bundle_commits_with_the_hosts_identity(self):
+        source, bundle, copy = (str(self.tmp / name) for name in ("source", "source.bundle", "copy"))
+        for command in (("init", "-q", source), ("-C", source, "commit", "-q", "--allow-empty", "-m", "first"),
+                        ("-C", source, "bundle", "create", "-q", bundle, "HEAD"), ("clone", "-q", bundle, copy),
+                        ("-C", copy, "remote", "remove", "origin"), ("-C", copy, "commit", "-q", "--allow-empty", "-m", "second")):
+            result = self.git_run(*command)
+            self.assertEqual(result.returncode, 0, f"{command}: {result.stderr}")
+        self.assertEqual(self.git_run("-C", copy, "remote").stdout, "")
+        who = "Agent X <agent-x@lab.example.com>"
+        self.assertEqual(self.git_run("-C", copy, "log", "-1", "--format=%an <%ae>|%cn <%ce>").stdout.strip(), f"{who}|{who}")
+
     def test_the_organization_gets_the_token_from_real_git(self):
         result = self.git_run("credential", "fill", stdin=f"url=https://github.com/{ORG}/lab-core.git\n\n")
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -6,7 +6,8 @@
 # A key made for the test, and a stand-in for GitHub's token API on the guest
 # (files/github-api-stand-in.py), go through the same role tasks and the same
 # key playbook as a real host. It shows: the account gets the token but not the
-# key; a key of another App is refused; Git and gh use it for the one organization only; a failure keeps the old
+# key; a key of another App is refused; Git and gh use it for the one organization only; a commit carries the host's
+# identity also in a checkout copied as a bundle, without a remote; a failure keeps the old
 # token and retries every minute; a reboot starts from no token; removing the
 # key ends access. The comparison of two hosts needs two in one run, which the
 # sandbox does not do; it is part of the operator's validation.
@@ -139,6 +140,32 @@
         fail_msg: >-
           The account must read the token, not the key; get it from Git for the organization only; never print it
           with gh; and never write it.
+
+    # A checkout copied as a bundle has no GitHub address that could choose an identity.
+    - name: Commit in a checkout that was copied as a bundle and has no remote
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          folder=$(mktemp -d)
+          trap 'rm -rf "$folder"' EXIT
+          cd "$folder"
+          git init --quiet source
+          git -C source commit --quiet --allow-empty --message first
+          git -C source bundle create --quiet "$folder/source.bundle" HEAD
+          git clone --quiet source.bundle copy
+          git -C copy remote remove origin
+          git -C copy commit --quiet --allow-empty --message second
+          git -C copy remote
+          git -C copy log -1 --format='%an <%ae> %cn <%ce>'
+      become: true
+      become_user: "{{ _user }}"
+      register: github_test_commit
+      changed_when: false
+
+    - name: Assert that it carries the host's configured identity
+      ansible.builtin.assert:
+        that: github_test_commit.stdout == 'Agent T <agent-t@lab.example.com> Agent T <agent-t@lab.example.com>'
+        fail_msg: "The commit is by {{ github_test_commit.stdout }}"
 
     - name: Check the files as tasks/credentials.yml sets them, on this one guest
       ansible.builtin.include_role:
