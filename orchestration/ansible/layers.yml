@@ -66,6 +66,7 @@ outside:
     test-sandbox-idle.yml: Rehearsal in the sandbox
     test-sandbox-patches.yml: Rehearsal in the sandbox
     test-cloud-template.yml: Rehearsal in the sandbox
+    test-container-firewall.yml: Rehearsal in the sandbox
 
 # Playbooks that apply base roles themselves, or do not import the base.
 exceptions:

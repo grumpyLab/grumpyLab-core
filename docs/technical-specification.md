@@ -852,6 +852,15 @@ The configuration defines the pool in `proxmox-access.yaml` and the VMs in `host
 
 A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `metadata/config/shared/services.yaml`, and an installation's settings in `metadata/config/private/podman/services.yaml`. A rollback restores the image's earlier tag or digest in the quadlet and deploys again.
 
+**The firewall and the containers.** On a host with [`ufw_firewall`](../orchestration/ansible/roles/ufw_firewall/README.md#hosts-with-containers), a container with a network of its own is cut off unless the configuration names it, in `podman/services.yaml`:
+
+- `podman_container_networks` lists each container network, and `podman_container_ports` each published port with the networks that may use it (`from`). A published port that isn't named **MUST** stay closed.
+- **Out:** the containers of a named network may ask everything that their host reaches, in all its networks and outside, but another container network only through a published port that names them.
+- **In:** others reach a container only through a published port, never by its own address.
+- The firewall role **MUST** refuse a host that has a container, running or stopped, whose network or published port isn't named, before it changes the firewall. A playbook that names no containers **MUST NOT** delete the rules for them.
+- The host **MUST NOT** forward packets between its own networks, only for its named containers.
+- `make podman-validate` notices a container that runs but is cut off: it asks from inside the container's network, because the service itself still looks healthy.
+
 **Secrets of a service** are looked up where Ansible runs: `podman_bitwarden_enabled: true` turns that on, and `podman_bitwarden_secret_entries` names each key and its file on the host. Only the values reach the host, never the access token ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)). The operator's steps are in the runbook [Podman VM workflow](./podman-vm-workflow.md).
 
 ### Kubernetes workflow

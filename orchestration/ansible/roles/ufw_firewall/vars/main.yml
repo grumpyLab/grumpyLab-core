@@ -1,0 +1,5 @@
+---
+# The defaults are empty, which means "this playbook says nothing of containers"; [] says "there are none".
+ufw_containers_said: "{{ ufw_container_networks is not none }}"
+ufw_named_networks: "{{ ufw_container_networks | default([], true) }}"
+ufw_named_ports: "{{ ufw_container_ports | default([], true) }}"

@@ -12,6 +12,12 @@
   gather_facts: false  # the base gathered them
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  vars:
+    podman_services: >-
+      {{ lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml')) | from_yaml
+         if 'podman_hosts' in group_names else {} }}
   roles:
-    - ufw_firewall
+    - role: ufw_firewall
+      ufw_container_networks: "{{ podman_services.podman_container_networks | default([], true) }}"
+      ufw_container_ports: "{{ podman_services.podman_container_ports | default([], true) }}"
     - autofs_client

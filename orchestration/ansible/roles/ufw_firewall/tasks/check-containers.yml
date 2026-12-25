@@ -1,0 +1,32 @@
+---
+# Refuses, and changes nothing. main.yml starts with it.
+- name: Read what this host has
+  ansible.builtin.include_tasks: read-containers.yml
+
+- name: Refuse to cut off containers that the configuration doesn't name
+  vars:
+    _unnamed: "{{ ufw_containers | ufw_container_unnamed(ufw_named_networks, ufw_named_ports) }}"
+  ansible.builtin.assert:
+    that: _unnamed | length == 0
+    fail_msg: >-
+      This firewall would cut off containers on {{ inventory_hostname }}, so it is left as it is. {{ _unnamed | join('; ') }}.
+      {{ 'Name each network and published port in podman/services.yaml (podman_container_networks, podman_container_ports), or remove the container, and run again.'
+         if ufw_containers_said else 'This playbook passes no names of containers to the firewall role, so it can not run on this host yet.' }}
+    quiet: true
+
+# Otherwise it would delete them and turn forwarding off, and the containers would be cut off when they start.
+- name: Refuse a playbook that says nothing of this host's named containers
+  ansible.builtin.assert:
+    that: ufw_containers_said or ufw_rules_before.content | default('') | b64decode | ufw_container_present | length == 0
+    fail_msg: >-
+      The firewall on {{ inventory_hostname }} has rules for containers, and this playbook passes no names of containers to the
+      firewall role. It would delete them, so the firewall is left as it is.
+    quiet: true
+
+- name: Refuse names that don't fit Podman's networks
+  vars:
+    _mismatch: "{{ ufw_named_networks | ufw_container_mismatch(ufw_podman_networks) }}"
+  ansible.builtin.assert:
+    that: _mismatch | length == 0
+    fail_msg: "podman_container_networks doesn't fit {{ inventory_hostname }}, so the firewall is left as it is. {{ _mismatch | join('; ') }}"
+    quiet: true

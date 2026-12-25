@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-25
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
@@ -22,6 +22,7 @@ Active migration-oriented role for Linux hosts that still use UFW.
 - applies default policies
 - applies application rules and explicit port rules
 - enables or disables the firewall
+- lets containers with a network of their own through, if they are named, and refuses a host where one runs that isn't
 
 In check mode on a host without UFW, the role ends after the package step and says what was not previewed.
 
@@ -34,5 +35,29 @@ In check mode on a host without UFW, the role ends after the package step and sa
 - `ufw_application_rules`
 - `ufw_rules`
 - `ufw_prune_comment`: opt-in. When set, IPv4 port rules that carry exactly this comment but are no longer in `ufw_rules` are deleted after the wanted rules are applied. Rules without that comment (application rules, rules added by hand or by other playbooks) are never touched. Empty by default: the role only adds rules.
+
+- `ufw_container_networks`, `ufw_container_ports`: see below. Empty by default.
+
+## Hosts with containers
+
+A container with a network of its own needs its host to forward packets, and this firewall refuses that by default. The container then looks healthy, but reaches nothing, and nobody else reaches its published port.
+
+- **Name each container network** in `ufw_container_networks`, with `name`, `interface` and `subnet` as `podman network inspect` shows them. The role compares them with Podman's.
+- **Name each published port** in `ufw_container_ports`: `name`, `network`, `port`, `container_port`, `from` (the networks that may use it, never everyone) and `proto` if it isn't `tcp`.
+- **"Out" allows much:** the containers of a named network may ask everything that their host reaches, in all its networks and outside. The one exception is another container network, which they reach only through a published port whose `from` names them.
+- **"In" is only the way through a published port.** A machine that sends packets straight to a container's address gets nothing, even if it is in `from`.
+- **What isn't named stays closed.** The role stops before it changes anything if a container exists, running or stopped, whose network or published port isn't named. A port that is published for `127.0.0.1` only needs no entry.
+- **The host never becomes a router** between its own networks: what has no container on either side isn't forwarded, pings included.
+- **Two containers with the same port inside** need the same `from`, or different container networks, because the firewall's rule sees only that port. Otherwise the role refuses.
+- **A playbook that says nothing of containers** leaves both variables without a value. The role then refuses a host that has such a container, or rules for one. `[]` says that there are none, and deletes earlier rules.
+- Containers on the host's own network aren't forwarded; they need an ordinary rule in `ufw_rules`.
+
+**What the role doesn't see or cover**
+- A quadlet whose container doesn't exist at that moment, because its service is stopped: Podman doesn't list it. Name it in the settings all the same.
+- Containers that an ordinary account runs without root, Docker, containerd, and a Podman that isn't `/usr/bin/podman`.
+- Pods: the role refuses a host that has one.
+- IPv6.
+
+For a validation, `tasks_from: validate-containers` compares the rules and asks from inside each container's network.
 
 > This role uses `community.general.ufw` for rule management.
