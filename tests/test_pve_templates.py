@@ -1,8 +1,10 @@
 import datetime as dt
 from pathlib import Path
 import contextlib
+import copy
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -372,6 +374,84 @@ class TemplateServiceTests(unittest.TestCase):
         self.assertIn(test_block.start + 1, self.api.vms)
         self.assertIn(test_block.start + 2, self.api.vms)
         self.assertIn(101, self.api.vms)
+
+    # One run per image -------------------------------------------------------
+
+    NOW = 1_800_000_000
+
+    def leave(self, vmid, minutes, *tags, **more):
+        self.service.now = lambda: self.NOW
+        self.api.add_vm(vmid, "debian-13-other", tags=tags, status="running", meta=f"ctime={self.NOW - minutes * 60}", **more)
+
+    def changes(self):
+        return [c for c in self.api.calls if c[0] != "GET"]
+
+    def test_a_second_refresh_is_refused_at_its_start(self):
+        build, test = self.target.vmid_block.start + 3, self.target.test_vmid_block.start + 3
+        for vmid, tags, kind in ((build, ("building", "img-debian-13"), "build VM"), (build, (), "build VM"),
+                                 (test, ("template-test", "img-debian-13"), "test clone")):
+            with self.subTest(vmid=vmid, tags=tags):
+                self.leave(vmid, 4, *tags)
+                self.api.calls.clear()
+                for force in (False, True):
+                    [outcome] = self.service.refresh(["debian-13"], force=force)
+                    self.assertEqual(outcome.result, "blocked")
+                    self.assertIn(f"another run is probably at work: {kind} debian-13-other ({vmid}, running, 4 min old) is there", outcome.detail)
+                    self.assertIn("once it is 6 h old", outcome.detail)
+                with self.assertRaisesRegex(RuntimeError, "debian-13: another run is probably at work"):
+                    self.build()
+                self.assertEqual(self.changes(), [])
+                del self.api.vms[vmid]
+
+    def test_another_image_is_built_meanwhile(self):
+        self.leave(self.target.vmid_block.start, 4, "building", "img-debian-13")
+        results = {o.image_id: o.result for o in self.service.refresh(["debian-13", "rocky-9"])}
+        self.assertEqual(results, {"debian-13": "blocked", "rocky-9": "promoted"})
+
+    def test_a_leftover_gives_the_command_that_removes_it(self):
+        for vmid, tags in ((self.target.vmid_block.start, ("building", "img-debian-13")), (self.target.vmid_block.start, ()),
+                           (self.target.vmid_block.start, ("template", "img-debian-13", "current")),  # a base's clone
+                           (self.target.test_vmid_block.start, ("template-test", "img-debian-13"))):
+            with self.subTest(vmid=vmid, tags=tags):
+                self.leave(vmid, 7 * 60, *tags)
+                [outcome] = self.service.refresh(["debian-13"])
+                self.assertEqual(outcome.result, "blocked")
+                self.assertIn("7 h old) is left from a broken-off run; remove it with make template-prune TEMPLATE_TARGET=node01", outcome.detail)
+                self.assertEqual(self.service.prune_stale(), [vmid])  # what that command does
+                self.assertEqual(self.service.other_run("debian-13"), "")
+
+    def test_a_vm_that_has_no_configuration_yet_counts_as_another_run(self):
+        vmid = self.target.vmid_block.start
+        self.api.add_vm(vmid, "")
+        self.api.fail_on = rf"GET .*/qemu/{vmid}/config"
+        self.assertIn("another run is probably at work", self.service.other_run("debian-13"))
+
+    def test_a_refresh_tests_and_promotes_its_own_template(self):
+        original, others = self.service.build, []
+
+        def build(item, **kwargs):
+            mine = original(item, **kwargs)
+            others.append(self.api.vms.setdefault(mine.vmid + 1, copy.deepcopy(self.api.vms[mine.vmid])))  # another run's, newer
+            return mine
+        self.service.build = build
+        [outcome] = self.service.refresh(["debian-13"])
+        self.assertEqual((outcome.result, outcome.vmid), ("promoted", self.target.vmid_block.start))
+        self.assertIn("candidate", self.api.tags(outcome.vmid + 1))
+        self.assertEqual(len(others), 1)
+
+    def test_what_was_kept_on_purpose_stops_no_refresh(self):
+        self.provisioner.provision = mock.Mock(side_effect=RuntimeError("no"))
+        [item] = self.service.plan(["debian-13"])
+        with self.assertRaises(RuntimeError):
+            self.service.build(item, keep_failed=True)
+        self.assertIn(self.target.vmid_block.start, self.api.vms)
+        self.assertEqual(self.service.other_run("debian-13"), "")
+        self.provisioner.provision = mock.Mock()
+        template = self.build()
+        self.service.test("debian-13", keep=True)
+        self.assertEqual(self.service.other_run("debian-13"), "")
+        with self.assertRaisesRegex(RuntimeError, "was kept by an earlier --keep"):
+            self.service.test("debian-13", vmid=template.vmid)
 
     def test_dns_check_name_is_the_vendor_index_host(self):
         image = self.config.image("debian-13")

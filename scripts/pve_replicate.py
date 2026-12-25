@@ -133,6 +133,10 @@ class Replicator:
         """Copy, boot-check, and promote each image; one failure does not stop the rest."""
         outcomes = []
         for image_id in self.target.ordered_images(image_ids):
+            other = self.target.other_run(image_id) if image_id in self.target.target.images else ""
+            if other:
+                outcomes.append(Outcome(image_id, "blocked", other))
+                continue
             # Planned one at a time, so a derived image sees the base copy
             # promoted earlier in this run.
             item = self._plan_one(image_id, force, {})
@@ -170,6 +174,7 @@ class Replicator:
         source = item.source
         if item.action != "replicate" or source is None:
             raise RuntimeError(f"{item.image_id}: nothing to replicate ({item.reason})")
+        self.target.require_no_other_run(item.image_id)
         image = self.target.config.image(item.image_id)
         existing = self.target.templates(item.image_id)
         latest = max(existing, key=lambda t: t.order).vmid if existing else None
@@ -273,8 +278,7 @@ class Replicator:
             raise RuntimeError(f"{image_id}: no candidate, tested or failed template {vmid} on {node}")
         template = found[0]
         clone_id = ci.test_vmid(template.vmid, service.target.vmid_block, service.target.test_vmid_block)
-        if clone_id in service.used_vmids():
-            raise RuntimeError(f"test clone VMID {clone_id} is in use (a stale test clone?); destroy it first")
+        service.require_free_clone(clone_id)
         self.log(f"boot check of {template.name} ({template.vmid}) as clone {clone_id}")
         created = False
         try:
@@ -295,7 +299,9 @@ class Replicator:
             self.log(f"{image_id}: boot check failed; {template.name} ({template.vmid}) is now failed")
             raise
         finally:
-            if created and not keep:
+            if created and keep:
+                service.keep(clone_id, "template-test", ci.tag_safe(f"img-{image_id}"))
+            elif created:
                 service.destroy(clone_id)
         return service._record_test(template, "tested", f"boot check ok on {node} (guest agent; "
                                     f"dhcp {address or 'not reported'})")

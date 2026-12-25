@@ -27,6 +27,8 @@ from checkout_paths import tree
 from proxmox_config import ROOT, Config, Target, ssh_env
 from pve_guest import read_host_key
 
+# On a VM that --keep or --keep-failed left, so that it doesn't look like a run at work.
+KEPT = "kept"
 BUILDER_VERSION = "1"
 VENDOR_SNIPPET = "grumpylab-template-vendor.yaml"
 PROVISION_PLAYBOOK = ROOT / "orchestration/ansible/playbooks/build-cloud-template.yml"
@@ -295,6 +297,53 @@ class TemplateService:
                 used.add(ip)
         return used
 
+    # One run per image -------------------------------------------------------
+
+    def other_run(self, image_id: str) -> str:
+        """Why no build or copy of this image may start here now, or "": a build VM or a test clone of it is there.
+
+        Found by VMID, because a VM gets its tags only after it was created. Two runs that look in the
+        same moment choose the same VMID, and Proxmox refuses the second one's VM.
+        """
+        builds = ci.image_vmids(self.target.vmid_block, self.config.image(image_id)["vmid_slot"])
+        tests = [ci.test_vmid(vmid, self.target.vmid_block, self.target.test_vmid_block) for vmid in builds]
+        for vm in self._vms():
+            if int(vm["vmid"]) in {*builds, *tests} and not vm.get("template") and KEPT not in ci.parse_tags(vm.get("tags")):
+                return self._other_run(vm, "build VM" if int(vm["vmid"]) in builds else "test clone")
+        return ""
+
+    def _other_run(self, vm: dict, kind: str) -> str:
+        """Whose VM that probably is, and what to do."""
+        hours = self.target.stale_vm_hours
+        prune = f"make template-prune TEMPLATE_TARGET={self.target.name}"
+        what = f"{kind} {vm.get('name', '')} ({vm['vmid']}, {vm.get('status', 'unknown')}"
+        try:
+            created = _created((self.api.get(f"/nodes/{self.node}/qemu/{vm['vmid']}/config") or {}).get("meta"))
+        except Exception:  # it may be gone by now, or not be complete yet
+            created = None
+        age = None if created is None else max(0, self.now() - created)
+        if age is not None and age > hours * 3600:
+            return f"{what}, {age / 3600:.0f} h old) is left from a broken-off run; remove it with {prune}, then run this again"
+        since = "" if age is None else f", {age / 60:.0f} min old"
+        return (f"another run is probably at work: {what}{since}) is there. Wait until it has ended, then run this again. "
+                f"If it was broken off, {prune} removes this VM once it is {hours:g} h old")
+
+    def require_no_other_run(self, image_id: str) -> None:
+        reason = self.other_run(image_id)
+        if reason:
+            raise RuntimeError(f"{image_id}: {reason}")
+
+    def require_free_clone(self, clone_id: int) -> None:
+        for vm in self._vms():
+            if int(vm["vmid"]) == clone_id:
+                if KEPT in ci.parse_tags(vm.get("tags")):
+                    raise RuntimeError(f"test clone {clone_id} was kept by an earlier --keep; destroy it first")
+                raise RuntimeError(self._other_run(vm, "test clone"))
+
+    def keep(self, vmid: int, *tags: str) -> None:
+        """Mark a VM that --keep or --keep-failed leaves: nobody is at work on it."""
+        self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {"tags": ci.tags_value([*tags, KEPT])})
+
     # Plan --------------------------------------------------------------------
 
     def plan(self, image_ids: list[str] | None = None, force: bool = False) -> list[PlanItem]:
@@ -371,6 +420,7 @@ class TemplateService:
             raise RuntimeError(f"{item.image_id}: nothing to build ({item.reason})")
         if self.provisioner is None:
             raise RuntimeError("no provisioner configured")
+        self.require_no_other_run(item.image_id)
         image = self.config.image(item.image_id)
         built = self.today()
         name = ci.template_name(item.image_id, built, item.digest)
@@ -410,7 +460,9 @@ class TemplateService:
             except Exception:
                 if created:
                     self.diagnose(vmid)
-                if created and not keep_failed:
+                if created and keep_failed:
+                    self.keep(vmid, "building", ci.tag_safe(f"img-{item.image_id}"))
+                elif created:
                     self.log(f"build failed; destroying VMID {vmid}")
                     self.destroy(vmid)
                 raise
@@ -632,8 +684,7 @@ class TemplateService:
             raise RuntimeError(f"{image_id}: {template.name} ({template.vmid}) has no login- tag; it was built "
                                "before the login was baked in, so build a new one")
         clone_id = ci.test_vmid(template.vmid, self.target.vmid_block, self.target.test_vmid_block)
-        if clone_id in self.used_vmids():
-            raise RuntimeError(f"test clone VMID {clone_id} is in use (a stale test clone?); destroy it first")
+        self.require_free_clone(clone_id)
         address = ci.allocate_address(self.target.build_network.addresses, self.used_addresses())
         name = f"test-{template.name}"[:63]
         self.log(f"testing {template.name} as clone {clone_id} at {address}")
@@ -668,7 +719,9 @@ class TemplateService:
                 self.log(f"{image_id}: test failed; {template.name} ({template.vmid}) is now failed")
                 raise
             finally:
-                if created and not keep:
+                if created and keep:
+                    self.keep(clone_id, "template-test", ci.tag_safe(f"img-{image_id}"))
+                elif created:
                     self.destroy(clone_id)
         return self._record_test(template, "tested", "ok")
 
@@ -694,21 +747,27 @@ class TemplateService:
 
         Bases go first, so a derived image is built from a base promoted in
         the same run. The replaced template stays as the rollback option.
-        With promote=False a passing template stays `tested`.
+        With promote=False a passing template stays `tested`. An image that
+        another run is at work on is left alone.
         """
         outcomes = []
         for image_id in self.ordered_images(image_ids):
+            other = self.other_run(image_id) if image_id in self.target.images else ""
+            if other:
+                outcomes.append(Outcome(image_id, "blocked", other))
+                continue
             [item] = self.plan([image_id], force=force)
             if item.action == "blocked":
                 outcomes.append(Outcome(image_id, "blocked", item.reason))
                 continue
+            untested = None
             if item.action == "build":
                 try:
-                    self.build(item)
+                    untested = [self.build(item)]  # its own, not another run's newer one
                 except Exception as exc:  # recorded; the next image still runs
                     outcomes.append(Outcome(image_id, "build failed", str(exc).splitlines()[0] if str(exc) else "error"))
                     continue
-            untested = self.find(image_id, "candidate")
+            untested = untested or self.find(image_id, "candidate")
             if not untested:
                 outcomes.append(Outcome(image_id, "up to date", item.reason))
                 continue
@@ -876,7 +935,8 @@ class TemplateService:
             tags = ci.parse_tags(vm.get("tags"))
             if vm.get("template"):
                 continue
-            is_build = vmid in self.target.vmid_block and "template" in tags
+            # A build VM has no tag at first, then `building`; a clone of a base has the base's until then.
+            is_build = vmid in self.target.vmid_block and (not tags or tags & {"building", "template"})
             is_test = vmid in self.target.test_vmid_block and "template-test" in tags
             if not (is_build or is_test):
                 continue
