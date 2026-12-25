@@ -2,6 +2,7 @@
 # It is built on the host by `run-playbook --prepare` (role playbook_runner), with the toolbox's
 # folder as its context, because the list of versions is there and is the toolbox's too.
 # The base image is the toolbox's (tests/test_playbook_runner.py compares them).
+# stays: a new Python is a step of its own, tried with every tool in this image
 FROM docker.io/library/python:3.13-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

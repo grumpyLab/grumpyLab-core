@@ -62,7 +62,8 @@ class OneListOfVersions(unittest.TestCase):
             self.assertNotIn("==", others[name])
 
     def test_both_images_start_from_the_same_base(self):
-        base = [re.search(r"^FROM (\S+)$", path.read_text(), re.M).group(1) for path in (TOOLBOX / "Containerfile", RUNNER)]
+        # With the line above it, which tells make pinned-images why this Python stays.
+        base = [re.search(r"^# stays: .+\nFROM \S+$", path.read_text(), re.M).group(0) for path in (TOOLBOX / "Containerfile", RUNNER)]
         self.assertEqual(base[0], base[1])
 
     def test_the_runner_takes_nothing_that_is_not_in_the_list(self):
