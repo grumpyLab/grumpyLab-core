@@ -21,3 +21,11 @@ The page that shows which hosts and services of the lab fail: [Gatus](https://gi
 The page has two layers in front of it: the host's firewall (`ufw_firewall`, applied by the playbook) and nginx. The container uses the host's network and listens on `127.0.0.1` only, because a network of its own needs packets forwarded, which that firewall refuses.
 
 The role is for the Debian family. The playbook fills the variables from `metadata/config/private/watcher.yaml`; a sandbox guest gets a throwaway certificate and watches itself.
+
+## When a check fails
+
+The page and Gatus' log (`journalctl -u lab-watcher`) say which check failed and which condition, never the error's text: it can hold addresses. A DNS check with a fixed answer doesn't show its conditions either. The reason shows when you ask by hand from the watcher's host, for example for a TLS check:
+
+```bash
+openssl s_client -connect <address>:636 -servername <name> -verify_hostname <name> -verify_return_error </dev/null
+```

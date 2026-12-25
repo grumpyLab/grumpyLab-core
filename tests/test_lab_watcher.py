@@ -2,6 +2,7 @@
 
 import copy
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -64,11 +65,14 @@ class CheckTests(Case):
     def test_dns_servers_outside_our_management_too(self):
         self.outside = [{"name": "ns3", "address": "198.51.100.13"}]
         found = [check for check in self.checks() if check["address"] == "198.51.100.13"]
-        self.assertEqual([(check["name"], check["record"]) for check in found], [("ns3-inside", "SOA"), ("ns3-outside", "A")])
+        self.assertEqual([(check["name"], check["record"]) for check in found], [("ns3-inside", "A"), ("ns3-outside", "A")])
+        del self.watcher["dns"]["outside"]
+        self.assertEqual(self.errors(), "")
+        self.assertFalse([check for check in self.checks() if check["name"].endswith("-outside")])
 
     def test_ansible_and_the_offline_check_see_the_same_hosts(self):
         hostvars = {host: {"ansible_host": address} for members in self.inventory.values() for host, address in members.items()}
-        groups = {name: list(members) for name, members in self.inventory.items()} | {"all": list(hostvars), "ungrouped": []}
+        groups = {name: list(members) for name, members in self.inventory.items()} | {"ungrouped": []}
         self.assertEqual(rules.watcher_inventory(groups, hostvars), self.inventory)
 
 
@@ -79,6 +83,36 @@ class ValidatorTests(Case):
     def test_a_forgotten_host(self):
         self.inventory["managed_other"] = {"new01": "203.0.113.77"}
         self.refused("new01 is neither in hosts.groups nor under not_watched")
+
+    def test_a_forgotten_host_in_no_group(self):
+        root = self.copied()
+        path = root / watcher_config.INVENTORY
+        inventory = yaml.safe_load(path.read_text())
+        inventory["all"]["hosts"] = {"new01": {"ansible_host": "203.0.113.77"}}
+        path.write_text(yaml.safe_dump(inventory))
+        self.assertEqual(watcher_config.validate(root), ["watcher.yaml: new01 is neither in hosts.groups nor under not_watched"])
+
+    def test_servers_without_an_address(self):
+        for address in ("DISCOVER", None, "infra01.lab.example.net"):
+            with self.subTest(address):
+                self.setUp()
+                self.vms = copy.deepcopy(self.vms)
+                next(vm for vm in self.vms if vm["name"] == "infra01")["address"] = address
+                errors = self.errors()
+                self.assertIn("dns: infra01 has no IPv4 address", errors)
+                self.assertIn("directory: infra01 needs an IPv4 address", errors)
+        self.setUp()
+        self.outside = [{"name": "ns3", "address": "DISCOVER"}]
+        self.refused("dns: ns3 has no IPv4 address")
+
+    def test_wrong_dns_settings(self):
+        good = {"name": "infra01.lab.example.net", "address": "192.0.2.53"}
+        for dns, message in (("lab.example.net", "dns: give inside"), ({"outside": "www.example.com"}, "dns: give inside"),
+                             ({"inside": "lab.example.net"}, "dns: give inside"), ({"inside": {**good, "address": "x"}}, "dns.inside"),
+                             ({"inside": good, "outside": "192.0.2.1"}, "dns.outside")):
+            with self.subTest(dns):
+                self.watcher["dns"] = dns
+                self.refused(message)
 
     def test_left_out_without_a_reason_or_unknown(self):
         self.watcher["not_watched"] = {"fw01a": "", "fw01b": "why", "gone01": "why"}
@@ -107,6 +141,8 @@ class ValidatorTests(Case):
                 ({"type": "https", "server_name": "a.example.net", "path": "/?key=1"}, "never holds a token"),
                 ({"type": "https", "server_name": "a.example.net", "days": 0}, "days must be"),
                 ({"type": "dns", "query": "a.example.net", "record": "ANY"}, "give query"),
+                ({"type": "dns", "query": "a.example.net", "record": "MX", "answer": "192.0.2.1"}, "answer must be"),
+                ({"type": "dns", "query": "a.example.net", "answer": "a"}, "answer must be"),
                 ({"type": "tcp", "port": 22, "group": "host"}, "is for the checks that are made"),
                 ({"type": "tcp", "port": 22, "name": "Has_Capitals"}, "lower-case letters"),
                 ({"type": "tcp", "port": 22, "name": "whoami"}, "is there twice")):
@@ -175,14 +211,25 @@ class GatusTests(Case):
     def test_each_kind_of_check(self):
         found = {f"{endpoint['group']}_{endpoint['name']}": endpoint for endpoint in self.gatus()["endpoints"]}
         self.assertEqual(found["host_app01"]["url"], "tcp://203.0.113.42:22")
-        self.assertEqual(found["dns_infra01-inside"]["dns"], {"query-name": "lab.example.net", "query-type": "SOA"})
+        self.assertEqual(found["dns_infra01-inside"]["dns"], {"query-name": "infra01.lab.example.net", "query-type": "A"})
+        self.assertIn("[BODY] == 192.0.2.53", found["dns_infra01-inside"]["conditions"])
+        self.assertIn("has([BODY]) == true", found["dns_infra01-outside"]["conditions"])
         self.assertEqual(found["directory_infra01"]["url"], "tls://infra01.lab.example.net:636")
         self.assertIn("[CERTIFICATE_EXPIRATION] > 504h", found["directory_infra01"]["conditions"])
         self.assertEqual(found["web_whoami"]["url"], "https://whoami.lab.example.net:443/health")
+        self.assertEqual(found["web_whoami"]["conditions"], ["[STATUS] < 400", "[CERTIFICATE_EXPIRATION] > 504h"])
+
+    def test_a_redirect_leads_nowhere(self):
+        for endpoint in self.gatus()["endpoints"]:
+            wanted = {"ignore-redirect": True} if endpoint["url"].startswith("https://") else None
+            self.assertEqual(endpoint.get("client"), wanted, endpoint["name"])
 
     def test_the_page_hides_addresses_and_errors(self):
         for endpoint in self.gatus()["endpoints"]:
-            self.assertEqual(endpoint["ui"], {"hide-hostname": True, "hide-url": True, "hide-port": True, "hide-errors": True})
+            hidden = {"hide-hostname", "hide-url", "hide-port", "hide-errors"}
+            if any(re.search(r"\d\.\d", condition) for condition in endpoint["conditions"]):  # an address
+                hidden.add("hide-conditions")
+            self.assertEqual(endpoint["ui"], dict.fromkeys(hidden, True))
 
     def test_off_by_default(self):
         config = self.gatus()
@@ -245,16 +292,28 @@ class RoleTests(Case):
         self.assertRegex(page, r"allow 192\.0\.2\.0/24;\n\s*deny all;")
         self.assertNotIn("allow", metrics)
         self.assertIn("deny all;", metrics)
-        self.assertNotIn("listen 80", page)
+        self.assertEqual(re.findall(r"(?m)^\s*listen (.*);$", page), ["443 ssl"])
+        self.assertRegex(page, r"\$request_method !~ \^\(GET\|HEAD\)\$\) \{\n\s*return 405;")
         metrics = self.render("nginx.conf.j2", lab_watcher_metrics_from=["192.0.2.9/32"]).split("location ~* ^/metrics")[1]
         self.assertRegex(metrics, r"allow 192\.0\.2\.9/32;\n\s*deny all;")
         self.assertNotIn("192.0.2.0/24", metrics)
 
     def test_the_password_is_never_shown(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
-        using = [task for task in tasks if "lab_watcher_mail_password" in str(task)]
-        self.assertEqual(len(using), 3)
+        using = [task for task in tasks if re.search(r"lab_watcher_mail_password\b(?!_)", str(task))]
+        self.assertEqual(len(using), 2)
         self.assertTrue(all(task.get("no_log") is True for task in using))
+        writing = next(task for task in using if "ansible.builtin.copy" in task)
+        self.assertEqual((writing["ansible.builtin.copy"]["mode"], writing["ansible.builtin.copy"]["owner"], writing["diff"]), ("0600", "root", False))
+
+    def test_a_message_is_never_hidden(self):
+        for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()):
+            if "ansible.builtin.assert" in task:
+                self.assertNotIn("no_log", task, task["name"])
+
+    def test_a_preview_starts_nothing(self):
+        for handler in yaml.safe_load((ROLE / "handlers/main.yml").read_text()):
+            self.assertEqual(handler["when"], "not ansible_check_mode", handler["name"])
 
     def test_the_sandboxs_settings_are_valid(self):
         tasks = yaml.safe_load((PLAYBOOKS / "tasks/watcher-settings.yml").read_text())

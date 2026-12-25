@@ -4,8 +4,10 @@
     name: lab-watcher
     state: restarted
     daemon_reload: true
+  when: not ansible_check_mode  # a preview on a new host has no such service yet
 
 - name: Reload nginx for the watcher
   ansible.builtin.systemd_service:
     name: nginx
     state: reloaded
+  when: not ansible_check_mode

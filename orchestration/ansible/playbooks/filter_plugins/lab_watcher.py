@@ -22,7 +22,7 @@ MAIL = re.compile(r"[A-Za-z0-9._+-]+@[a-z0-9.-]+")
 FILE = re.compile(r"/[A-Za-z0-9/_.-]+")
 FIELDS = {"name", "port", "certificate", "page_from", "metrics", "email", "hosts", "not_watched", "dns", "directory", "checks"}
 CHECK_FIELDS = {"tcp": {"port"}, "tls": {"port", "server_name", "days"}, "https": {"port", "server_name", "days", "path"},
-                "dns": {"query", "record"}}
+                "dns": {"query", "record", "answer"}}
 # The groups of the checks that are made here; a check in the file can't use them.
 MADE = {"host", "dns", "directory"}
 DAYS = 21
@@ -53,9 +53,9 @@ def _networks(where: str, values, needed: bool) -> list[str]:
 
 
 def watcher_inventory(groups: dict, hostvars) -> dict[str, dict[str, str]]:
-    """Ansible's groups as group -> host -> address."""
+    """Ansible's groups as group -> host -> address; `all` too, for a host that is in no other group."""
     return {group: {host: str(hostvars[host]["ansible_host"]) if "ansible_host" in hostvars[host] else "" for host in hosts}
-            for group, hosts in groups.items() if group not in ("all", "ungrouped")}
+            for group, hosts in groups.items() if group != "ungrouped"}
 
 
 def _hosts(watcher: dict, inventory: dict) -> dict[str, str]:
@@ -65,6 +65,14 @@ def _hosts(watcher: dict, inventory: dict) -> dict[str, str]:
             for host, address in (inventory.get(group) or {}).items() if host not in left_out}
 
 
+def _dns_servers(vms: list, outside_dns: list) -> list[dict]:
+    return [vm for vm in vms if any(role.startswith("dns-") for role in vm.get("roles") or [])] + list(outside_dns)
+
+
+def _directory_servers(vms: list) -> list[dict]:
+    return [vm for vm in vms if "ldap" in (vm.get("roles") or [])]
+
+
 def watcher_checks(watcher: dict, inventory: dict, vms: list, outside_dns: list) -> list[dict]:
     """Every check, those made from the configuration first. `inventory`: group -> host -> address."""
     found = [{"group": "host", "name": name.replace("_", "-"), "type": "tcp", "address": address,
@@ -72,14 +80,16 @@ def watcher_checks(watcher: dict, inventory: dict, vms: list, outside_dns: list)
              for name, address in sorted(_hosts(watcher, inventory).items())]
     dns = watcher.get("dns")
     if dns:
-        servers = [vm for vm in vms if any(role.startswith("dns-") for role in vm.get("roles") or [])] + list(outside_dns)
-        for server in servers:
-            for side in ("inside", "outside"):
-                found.append({"group": "dns", "name": f"{server['name']}-{side}", "type": "dns", "address": server["address"],
-                              "query": dns[side], "record": "SOA" if side == "inside" else "A"})
+        for server in _dns_servers(vms, outside_dns):
+            # A name that only our own zone has, with its address: another server's answer doesn't count.
+            found.append({"group": "dns", "name": f"{server['name']}-inside", "type": "dns", "address": server["address"],
+                          "query": dns["inside"]["name"], "record": "A", "answer": dns["inside"]["address"]})
+            if dns.get("outside"):
+                found.append({"group": "dns", "name": f"{server['name']}-outside", "type": "dns", "address": server["address"],
+                              "query": dns["outside"], "record": "A"})
     if watcher.get("directory"):
         found += [{"group": "directory", "name": vm["name"], "type": "tls", "address": vm["address"], "port": 636,
-                   "server_name": vm["fqdn"], "days": DAYS} for vm in vms if "ldap" in (vm.get("roles") or [])]
+                   "server_name": vm["fqdn"], "days": DAYS} for vm in _directory_servers(vms)]
     return found + [dict(check) for check in watcher.get("checks") or []]
 
 
@@ -111,7 +121,32 @@ def _check_errors(check, seen: set) -> list[str]:
         errors.append(f"{where}: path must be a plain path; it is on the page, so it never holds a token")
     if kind == "dns" and not (DNS_NAME.fullmatch(str(check.get("query"))) and check.get("record", "A") in ("A", "AAAA", "MX", "NS", "SOA", "TXT")):
         errors.append(f"{where}: give query, a full name, and record")
+    if "answer" in check and not (_address(check["answer"]) and check.get("record", "A") == "A"):
+        errors.append(f"{where}: answer must be the IPv4 address that an A record gives")
     return errors
+
+
+def _dns_errors(dns, vms: list, outside_dns: list) -> list[str]:
+    if dns is None:
+        return []
+    inside = dns.get("inside") if isinstance(dns, dict) else None
+    if not isinstance(inside, dict) or set(dns) - {"inside", "outside"} or set(inside) != {"name", "address"}:
+        return ["dns: give inside with name and address, a host of our own zone, and outside, or leave outside out"]
+    errors = []
+    if not DNS_NAME.fullmatch(str(inside["name"])) or not _address(inside["address"]):
+        errors.append("dns.inside: name must be a full name of our own zone, and address its IPv4 address")
+    if dns.get("outside") is not None and not DNS_NAME.fullmatch(str(dns["outside"])):
+        errors.append("dns.outside: must be a full name that the servers look up outside")
+    return errors + [f"dns: {server.get('name')} has no IPv4 address in the configuration, but {server.get('address')!r}"
+                     for server in _dns_servers(vms, outside_dns) if not _address(server.get("address"))]
+
+
+def _directory_errors(directory, vms: list) -> list[str]:
+    if directory not in (None, True, False):
+        return ["directory: must be true or false"]
+    return [f"directory: {vm.get('name')} needs an IPv4 address and a full name (fqdn) in the configuration"
+            for vm in _directory_servers(vms) if directory
+            and not (_address(vm.get("address")) and DNS_NAME.fullmatch(str(vm.get("fqdn"))))]
 
 
 def _email_errors(email) -> list[str]:
@@ -167,11 +202,7 @@ def watcher_errors(watcher, inventory: dict, vms: list, outside_dns: list) -> li
     watched = _hosts(watcher, inventory)
     errors += [f"{host} is neither in hosts.groups nor under not_watched" for host in sorted(known - set(watched) - set(left_out))]
     errors += [f"{host} has no address in the inventory" for host, address in sorted(watched.items()) if not _address(address)]
-    dns = watcher.get("dns")
-    if dns is not None and not (isinstance(dns, dict) and set(dns) == {"inside", "outside"} and all(DNS_NAME.fullmatch(str(v)) for v in dns.values())):
-        errors.append("dns: give inside, a zone that the servers have, and outside, a name that they look up")
-    if watcher.get("directory", False) not in (True, False):
-        errors.append("directory: must be true or false")
+    errors += _dns_errors(watcher.get("dns"), vms, outside_dns) + _directory_errors(watcher.get("directory"), vms)
     seen: set = set()
     for check in watcher.get("checks") or []:
         errors += _check_errors(check, seen)
@@ -196,7 +227,9 @@ def _url(check: dict) -> str:
 
 def _conditions(check: dict) -> list[str]:
     expiry = f"[CERTIFICATE_EXPIRATION] > {check.get('days', DAYS) * 24}h"
-    return {"dns": ["[DNS_RCODE] == NOERROR"], "tcp": ["[CONNECTED] == true"], "tls": ["[CONNECTED] == true", expiry],
+    # An answer without an address is NOERROR too.
+    answer = f"[BODY] == {check['answer']}" if "answer" in check else "has([BODY]) == true"
+    return {"dns": ["[DNS_RCODE] == NOERROR", answer], "tcp": ["[CONNECTED] == true"], "tls": ["[CONNECTED] == true", expiry],
             "https": ["[STATUS] < 400", expiry]}[check["type"]]
 
 
@@ -220,7 +253,12 @@ def watcher_gatus(watcher: dict, checks: list) -> dict:
         endpoint = {"group": check["group"], "name": check["name"], "url": _url(check), "interval": "60s", "conditions": _conditions(check),
                     # The page says what failed, not where it is.
                     "ui": {"hide-hostname": True, "hide-url": True, "hide-port": True, "hide-errors": True}}
+        if check["type"] == "https":
+            # What is checked is this server and its certificate, not where it sends a visitor.
+            endpoint["client"] = {"ignore-redirect": True}
         if check["type"] == "dns":
+            if "answer" in check:  # the page would show it
+                endpoint["ui"]["hide-conditions"] = True
             endpoint["dns"] = {"query-name": check["query"], "query-type": check.get("record", "A")}
         if email:
             endpoint["alerts"] = [{"type": "email"}]

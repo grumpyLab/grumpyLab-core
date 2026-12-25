@@ -52,7 +52,7 @@ def inventory(root) -> dict[str, dict[str, str]]:
         return groups.get(name, set()).union(*below)
 
     walk("all", _load(root / INVENTORY).get("all"))
-    return {name: {host: addresses.get(host, "") for host in sorted(members(name))} for name in groups if name != "all"}
+    return {name: {host: addresses.get(host, "") for host in sorted(members(name))} for name in groups}
 
 
 def _inputs(root) -> tuple:

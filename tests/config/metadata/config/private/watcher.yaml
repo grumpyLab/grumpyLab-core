@@ -17,8 +17,11 @@ watcher:
   not_watched:
     fw01a: Its page is checked below
     fw01b: Its page is checked below
-  # Each DNS server, those outside our management too: a zone that it has, and a name that it looks up.
-  dns: {inside: lab.example.net, outside: www.example.com}
+  # Each DNS server, those outside our management too: a host of our own zone, which it must answer with this
+  # address, and a name outside that it looks up each minute; leave `outside` out to ask nothing outside.
+  dns:
+    inside: {name: infra01.lab.example.net, address: 192.0.2.53}
+    outside: www.example.com
   # Each directory server's certificate.
   directory: true
   checks:
