@@ -415,6 +415,7 @@ help:
 	@echo "  make sandbox-firewall SANDBOX_ARGS='build [--replace]|test'   (the sandbox's OPNsense test firewall)"
 	@echo "  make pinned-images   (which container images of the core and the configuration have a newer version; reads only)"
 	@echo "  make bootstrap-preflight"
+	@echo "  make preflight [PREFLIGHT_ARGS=--without-hosts]   (Tier 1: do the hypervisors, the firewall, the NFS exports and the hosts answer)"
 	@echo "  make bootstrap-machine-up"
 	@echo "  make bootstrap-env-init"
 	@echo "  make bootstrap-compose-up"
@@ -758,6 +759,12 @@ agent-host-status: venv
 .PHONY: pinned-images
 pinned-images: venv
 	@$(PYTHON) scripts/pinned_images.py
+
+# Tier 1: whether the platform is there that a bootstrap builds on, asked as agent-ro with
+# pinned host keys (scripts/platform_preflight.py). Changes nothing.
+.PHONY: preflight
+preflight: venv
+	@$(PYTHON) scripts/platform_preflight.py $(PREFLIGHT_ARGS)
 
 # The operator's: one agent host's GitHub App key, which only root on that host can read.
 # KEY_FILE lies in the gitignored secrets/runtime/, which the toolbox sees. A relative
