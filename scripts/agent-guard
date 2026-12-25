@@ -59,6 +59,7 @@ MAKE_ASK_TARGETS = {
     "template-promote", "template-rollback",
     "tf-init-private", "tf-plan-private", "dns-plan", "ldap-ids-plan",
     "env-set", "bootstrap-recreate",
+    "pins-pr", "host-key-repin",
 }
 MAKE_TIER1_TARGETS = {"pve-read", "agent-access-sudo-report"}
 # Tier 2 work, which has the operator's standing approval.
@@ -1630,7 +1631,7 @@ def _question_script(program, args):
     first = args[0] if args else ""
     if program in ("terraform", "tofu", "bws") and any(_is_unclear(arg) for arg in args[:1]):
         _ask("unclear-command", f"{program} {first}")
-    if {"-h", "--help"} & set(args):
+    if {"-h", "--help"} & set(args) and program != "secrets-manager-env.py":  # there it can be the command's own
         return
     if program == "agent-access-sudo" and first == "report":
         _ask_tier1("agent-access-sudo report")
@@ -1645,7 +1646,11 @@ def _question_script(program, args):
           or program == "sandbox" and first in ("reset", "baseline", "host-key")
           or program == "pve-template" and (first == "rollback" or first == "promote" and "--dry-run" not in args)
           or program == "octodns" and "plan" in args[:2]
-          or program == "env-set" and "--dry-run" not in args):
+          or program == "env-set" and "--dry-run" not in args
+          or program in ("foundation_converge.py", "certificates-run", "node-first-login", "host-key-repin", "host_key_repin.py")
+          or program == "github_steps.py" and first != "fetch"  # fetch only reads
+          # Only its own --check, not one of the command that it runs with a secret.
+          or program == "secrets-manager-env.py" and not re.fullmatch(r"(--only \S+ )*--check( --only \S+)*", " ".join(args))):
         _ask("live-script", f"{program} {first}".strip())
     elif program == "octodns-sync":
         _ask("live-script", program)
@@ -1733,6 +1738,8 @@ def _check_program(program, args, depth, scanning=False):
         return _deny("private-tf-apply", "private-tf apply")
     if program == "sandbox-host-tf" and args and args[0] == "apply":
         return _deny("sandbox-host-apply", "sandbox-host-tf apply")
+    if program == "proxmox-patch-apply" and args and not {"--check", "--sandbox", "-h", "--help"} & set(args):
+        return _deny("node-patch", "proxmox-patch-apply on a real node")
     if program in ("make", "gmake"):
         targets = _make_targets(args)
         for target in targets:
