@@ -472,6 +472,18 @@ The lab only sends mail: alerts and reports of its hosts and containers. Each ho
 - **A host's relay** serves only the host itself and the container network that `containers` names. While the hub is down, the mail waits on the host.
 - **Root's mail** goes to `root_to`, and with it that of cron, at and the package updates.
 
+#### Ansible on the automation hosts
+
+The hosts in the inventory group `automation_hosts` run playbooks with one command, `run-playbook`, which the [`playbook_runner`](../orchestration/ansible/roles/playbook_runner/README.md) role sets up (`make playbook-runner-converge`, Tier 3) from `metadata/config/private/playbook-runner.yaml`. Who may use the key, and how it is made, is in the [access specification](./access-specification.md#ansibles-login-and-rundeck).
+
+- **The toolbox's Ansible.** The container **MUST** have the same Ansible, collections and Python packages as the toolbox. Both images install them from one list with exact versions, [`ansible-requirements.txt`](../services/containers/bootstrap/podman-compose/ansible-requirements.txt), and nowhere else. It has nothing more: no Terraform, no secrets manager client.
+- **A preview unless told otherwise.** Without `--apply` a run only shows what would change.
+- **The right core.** A run **MUST** use the core at the configuration's `core.ref`, and refuses another commit and an edited checkout.
+- **Pinned host keys only.** The [rules for host keys](#ssh-host-keys-in-ansible-runs) hold here too, and no option of the command changes them.
+- **Read-only, and no secret.** The container sees the key and both checkouts read-only and gets no secret for playbooks. Each one that a job needs is a decision of its own.
+- **One run at a time** on each host. A converge of the host stops while a run is going on.
+- **The output is kept** on the host for 90 days, for root only, because a preview can show what a file holds. The command ends with Ansible's exit code.
+
 #### LDAP clients
 
 Hosts with personal directory logins are in the inventory group `ldap_clients`. They are converged by the [`ldap_client`](../orchestration/ansible/roles/ldap_client/README.md) role (`make ldap-client-converge`, Tier 3) and checked by `make ansible-validate-ldap-client`, which changes nothing.

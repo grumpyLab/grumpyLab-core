@@ -2,13 +2,14 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-25
 
 The container that every repository command runs in, on macOS, Windows (in WSL 2), and Linux or another Unix, with Podman ([what each needs, and what was tried](../../../../docs/technical-specification.md#operator-toolbox-prerequisites)). It is for the command line and for bootstrap, not for hosting the platform.
 
 | Here | What |
 |---|---|
 | [`Containerfile`](Containerfile), [`requirements.txt`](requirements.txt) | The image: tools and Python packages, pinned |
+| [`ansible-requirements.txt`](ansible-requirements.txt) | Ansible and what it needs, in exact versions; the [automation hosts' image](../../playbook-runner/Containerfile) installs the same list |
 | [`compose.yaml`](compose.yaml) | The container: mounts, limits, name |
 | [`no-agent-secrets/`](no-agent-secrets/README.md) | An empty stand-in for an agent host's fetched secrets |
 

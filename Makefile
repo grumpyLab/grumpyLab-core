@@ -353,6 +353,7 @@ help:
 	@echo "  make mail-hub-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab's one way out for mail, from mail.yaml)"
 	@echo "  make ansible-validate-mail-hub   (the mail hub as it runs, read-only)"
 	@echo "  make mail-relay-converge [MAIL_RELAY_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: hosts send mail through the hub)"
+	@echo "  make playbook-runner-converge [ANSIBLE_CHECK=1]   (Tier 3: what runs Ansible on the automation hosts, from playbook-runner.yaml)"
 	@echo "  make ldap-client-converge [LDAP_CLIENT_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
 	@echo "  make ansible-validate-ldap-client [LDAP_CLIENT_LIMIT=app01]   (directory client checks, read-only)"
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
@@ -666,6 +667,12 @@ watcher-converge: ansible-keys-prepare
 
 ansible-validate-watcher: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-watcher.yml
+
+# What runs Ansible on the automation hosts (role playbook_runner). Tier 3; sandbox guests use
+# `make sandbox-converge` with the same playbook.
+.PHONY: playbook-runner-converge
+playbook-runner-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-playbook-runner.yml $(ANSIBLE_CHECK_ARGS)
 
 # Read-only checks on the directory clients (uses become on them).
 ansible-validate-ldap-client: ansible-keys-prepare

@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Run one playbook of the core from this automation host, in the runner's container.
+
+  run-playbook NAME [--limit HOSTS]            a preview: --check --diff, changes nothing
+  run-playbook NAME [--limit HOSTS] --apply    changes the hosts
+  run-playbook --prepare                       builds the image if it isn't there (the role runs it)
+
+NAME is a file in the core's orchestration/ansible/playbooks, with or without .yml.
+
+The exit code is Ansible's own. What this command refuses itself, before Ansible starts, ends
+with 64; a container that doesn't start ends with Podman's 125 to 127. Each run's output is kept
+in /var/log/playbook-runner, for root only.
+
+The container has Ansible and nothing else. It sees the two checkouts and the key read-only, gets
+no secret and no terminal, and checks every host's key against the configuration's pinned ones.
+Written by Ansible (role playbook_runner). Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+
+STATE = Path("/var/lib/playbook-runner")
+CORE = STATE / "core"
+CONFIG = STATE / "config"
+KEY = Path("/etc/playbook-runner/key")
+LOGS = Path("/var/log/playbook-runner")
+LOCK = Path("/run/lock/playbook-runner.lock")
+
+IMAGE = "localhost/playbook-runner"
+CONTAINERFILE = "services/containers/playbook-runner/Containerfile"
+CONTEXT = "services/containers/bootstrap/podman-compose"
+VERSIONS = f"{CONTEXT}/ansible-requirements.txt"
+
+PLAYBOOKS = "orchestration/ansible/playbooks"
+KNOWN_HOSTS = "metadata/config/private/ssh/known_hosts"
+# Where the container sees them: the core and the configuration as in the toolbox.
+CORE_THERE, CONFIG_THERE, KEY_THERE = "/workspace/grumpyLab", "/workspace/config", "/etc/playbook-runner/key"
+
+NAME = re.compile(r"[a-z0-9][a-z0-9-]*(\.yml)?")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+REFUSED = 64
+
+
+class Refused(Exception):
+    """The run can't start; the text says why, and what to do."""
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        """Not argparse's own 2, which is Ansible's code for a failed host."""
+        self.print_usage(sys.stderr)
+        self.exit(REFUSED, f"{self.prog}: {message}\n")
+
+
+def output(*argv: str) -> str:
+    """What a command prints; its error text is the reason when it fails."""
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise Refused(f"{' '.join(argv[:4])} failed: {done.stderr.strip() or done.returncode}")
+    return done.stdout.strip()
+
+
+def playbook(name: str) -> str:
+    """The playbook's path in the core. A name only: no path, and no file from elsewhere."""
+    if not NAME.fullmatch(name):
+        raise Refused(f"{name!r} is not a playbook's name: small letters, digits and hyphens, without a folder")
+    relative = f"{PLAYBOOKS}/{name.removesuffix('.yml')}.yml"
+    if not (CORE / relative).is_file():
+        raise Refused(f"there is no playbook {name.removesuffix('.yml')}.yml in the core's {PLAYBOOKS}")
+    return relative
+
+
+def checkouts() -> str:
+    """The core is at the configuration's core.ref, and neither checkout has changes. Returns both commits."""
+    for folder in (CORE, CONFIG):
+        if not folder.is_dir():
+            raise Refused(f"{folder} is missing; converge this host first")
+    try:
+        wanted = (CONFIG / "core.ref").read_text().strip()
+    except OSError as exc:
+        raise Refused(f"the configuration's core.ref can't be read: {exc.strerror}") from None
+    if not COMMIT.fullmatch(wanted):
+        raise Refused(f"the configuration's core.ref is not a full commit: {wanted[:60]!r}")
+    core = output("git", "-C", str(CORE), "rev-parse", "HEAD")
+    if core != wanted:
+        raise Refused(f"the core is at {core[:7]}, but the configuration's core.ref is {wanted[:7]}; converge this host again")
+    # In the sandbox the configuration is a plain copy, which has no commit.
+    versions = {"core": CORE} | ({"configuration": CONFIG} if (CONFIG / ".git").exists() else {})
+    for name, folder in versions.items():
+        if output("git", "-C", str(folder), "status", "--porcelain"):
+            raise Refused(f"the {name}'s checkout {folder} has changes of its own; nobody may edit it here")
+    commits = {name: output("git", "-C", str(folder), "rev-parse", "HEAD")[:7] for name, folder in versions.items()}
+    return f"core {commits['core']}, configuration {commits.get('configuration', 'a copy without a commit')}"
+
+
+def check_key() -> None:
+    try:
+        found = KEY.lstat()
+    except FileNotFoundError:
+        raise Refused(f"there is no key for Ansible's login at {KEY}") from None
+    if not stat.S_ISREG(found.st_mode) or found.st_uid != 0 or stat.S_IMODE(found.st_mode) & 0o077 or not found.st_size:
+        raise Refused(f"{KEY} must be a file that only root can read, and not an empty one")
+
+
+def check_pins() -> None:
+    # ssh says the same for a missing file as for a host that isn't in it, so say which it is.
+    pins = CONFIG / KNOWN_HOSTS
+    if not pins.is_file() or not pins.stat().st_size:
+        raise Refused(f"the pinned SSH host keys are missing or empty: {pins}")
+
+
+def image() -> str:
+    """The image's name. Its tag comes from its recipe and its versions, so another core gets another image."""
+    digest = hashlib.sha256()
+    for relative in (CONTAINERFILE, VERSIONS):
+        try:
+            digest.update((CORE / relative).read_bytes() + b"\0")
+        except OSError:
+            raise Refused(f"this core has no {relative}, so it is older than the runner; move the configuration's core.ref") from None
+    return f"{IMAGE}:{digest.hexdigest()[:16]}"
+
+
+def has_image(name: str) -> bool:
+    return subprocess.run(["podman", "image", "exists", name], check=False).returncode == 0
+
+
+def prepare() -> int:
+    """Build the image if it isn't there, and remove those of earlier cores."""
+    checkouts()
+    name = image()
+    if has_image(name):
+        print(f"{name} is there")
+        return 0
+    # The host's network: its firewall forwards nothing for a container with a network of its own.
+    done = subprocess.run(["podman", "build", "--network=host", "--tag", name, "--file", str(CORE / CONTAINERFILE),
+                           str(CORE / CONTEXT)], check=False)
+    if done.returncode:
+        return done.returncode
+    for old in output("podman", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", IMAGE).splitlines():
+        if old != name:
+            subprocess.run(["podman", "image", "rm", old], check=False)
+    print(f"built {name}")
+    return 0
+
+
+def container_command(name: str, relative: str, limit: str | None, apply: bool) -> list[str]:
+    ssh = (f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={CONFIG_THERE}/{KNOWN_HOSTS} "
+           "-o GlobalKnownHostsFile=/dev/null")
+    return [
+        "podman", "run", "--rm", "--name=playbook-runner", "--pull=never", "--init",
+        # The hosts accept the key from this host's address only.
+        "--network=host",
+        "--read-only", "--tmpfs=/root:rw,mode=0700", "--cap-drop=all", "--security-opt=no-new-privileges",
+        f"--volume={CORE}:{CORE_THERE}:ro", f"--volume={CONFIG}:{CONFIG_THERE}:ro", f"--volume={KEY}:{KEY_THERE}:ro",
+        f"--workdir={CORE_THERE}",
+        "--env=HOME=/root", "--env=PYTHONDONTWRITEBYTECODE=1", "--env=PYTHONUNBUFFERED=1",
+        f"--env=GRUMPYLAB_CONFIG_DIR={CONFIG_THERE}",
+        f"--env=ANSIBLE_CONFIG={CORE_THERE}/orchestration/ansible/ansible.cfg", "--env=ANSIBLE_HOST_KEY_CHECKING=True",
+        name,
+        "ansible-playbook", f"--inventory={CORE_THERE}/orchestration/ansible/inventory.yml", f"--private-key={KEY_THERE}",
+        f"--extra-vars=@{CORE_THERE}/{PLAYBOOKS}/vars/own-connections.yml", f"--ssh-common-args={ssh}",
+        *([] if apply else ["--check", "--diff"]),
+        *([f"--limit={limit}"] if limit else []),
+        f"{CORE_THERE}/{relative}",
+    ]
+
+
+def keep(command: list[str], log: Path, heading: str) -> int:
+    """Run it, show its output and keep it. A signal to this command reaches Ansible, so none is left behind."""
+    with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as kept:
+        def say(text: str) -> None:
+            kept.write(text)
+            kept.flush()
+            try:
+                print(text, end="", flush=True)
+            except BrokenPipeError:  # nobody reads any more; the run and its log go on
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+
+        say(heading + "\n")
+        # Of its own session: Ctrl-C reaches it once, through the handler.
+        run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding="utf-8", errors="replace", start_new_session=True)
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, lambda got, _frame: run.send_signal(got))
+        for line in run.stdout:
+            say(line)
+        code = run.wait()
+        code = 128 - code if code < 0 else code
+        say(f"run-playbook: exit code {code}; output kept in {log}\n")
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = Parser(prog="run-playbook", description="Run one playbook of the core; a preview unless --apply is given.")
+    parser.add_argument("name", nargs="?", help="the playbook, for example converge-base")
+    parser.add_argument("--limit", help="only these hosts or groups, as in Ansible")
+    parser.add_argument("--apply", action="store_true", help="change the hosts; without it, only show what would change")
+    parser.add_argument("--prepare", action="store_true", help="build the image if it isn't there, and run nothing")
+    args = parser.parse_args(argv)
+    if args.prepare == bool(args.name) or (args.prepare and (args.apply or args.limit is not None)):
+        parser.error("give a playbook's name, or --prepare alone")
+    try:
+        if os.geteuid() != 0:
+            raise Refused("only root can use the key; run it with sudo")
+        with open(LOCK, "w", encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("another run is going on; one at a time") from None
+            if args.prepare:
+                return prepare()
+            if args.limit is not None and not args.limit.strip():
+                raise Refused("--limit is empty, which Ansible would take for every host")
+            relative = playbook(args.name)
+            commits = checkouts()
+            check_key()
+            check_pins()
+            name = image()
+            if not has_image(name):
+                raise Refused(f"the image {name} isn't built; converge this host again")
+            now = dt.datetime.now(dt.timezone.utc)
+            log = LOGS / f"{now:%Y%m%dT%H%M%S.%fZ}-{Path(relative).stem}.log"
+            heading = (f"run-playbook: {Path(relative).name}, {'APPLY' if args.apply else 'preview'}, "
+                       f"hosts: {args.limit or 'all of the playbook'}, by {os.environ.get('SUDO_USER') or 'root'}, {commits}")
+            return keep(container_command(name, relative, args.limit, args.apply), log, heading)
+    except Refused as exc:
+        print(f"run-playbook: {exc}", file=sys.stderr)
+        return REFUSED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

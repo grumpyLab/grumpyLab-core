@@ -1,0 +1,77 @@
+---
+# A run holds this lock, and must not see its playbooks change.
+- name: Stop while a run is going on
+  ansible.builtin.command:
+    argv: [flock, --nonblock, /run/lock/playbook-runner.lock, "true"]
+  register: playbook_runner_lock
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Say that a run is going on
+  ansible.builtin.assert:
+    that: playbook_runner_lock.rc == 0
+    fail_msg: "A playbook is running on this host (run-playbook); converge again when it is done. {{ playbook_runner_lock.stderr }}"
+    quiet: true
+
+- name: Check out the configuration
+  when: playbook_runner_config_repository | length > 0
+  block:
+    - name: Install the pinned SSH host keys for Git
+      ansible.builtin.copy:
+        src: "{{ playbook_runner_known_hosts }}"
+        dest: /etc/playbook-runner/known_hosts
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Update the configuration
+      ansible.builtin.git:
+        repo: "{{ playbook_runner_config_repository }}"
+        dest: /var/lib/playbook-runner/config
+        version: "{{ playbook_runner_config_branch }}"
+      environment:
+        GIT_SSH_COMMAND: >-
+          ssh -i /etc/playbook-runner/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+          -o UserKnownHostsFile=/etc/playbook-runner/known_hosts -o GlobalKnownHostsFile=/dev/null
+
+- name: Look for the configuration
+  ansible.builtin.stat:
+    path: /var/lib/playbook-runner/config/core.ref
+  register: playbook_runner_core_ref
+
+- name: Stop without a configuration
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that: playbook_runner_core_ref.stat.exists
+    fail_msg: >-
+      /var/lib/playbook-runner/config/core.ref is missing. Name the configuration's repository
+      (metadata/config/private/playbook-runner.yaml), or put a configuration there in the sandbox.
+    quiet: true
+
+- name: Set up the core and the image
+  when: playbook_runner_core_ref.stat.exists
+  block:
+    - name: Read which core the configuration uses
+      ansible.builtin.slurp:
+        src: /var/lib/playbook-runner/config/core.ref
+      register: playbook_runner_wanted
+
+    - name: Take a full commit only, never a branch
+      ansible.builtin.assert:
+        that: playbook_runner_wanted.content | b64decode | trim is match('^[0-9a-f]{40}$')
+        fail_msg: The configuration's core.ref is not a full commit.
+        quiet: true
+
+    - name: Check out the core at that commit
+      ansible.builtin.git:
+        repo: "{{ playbook_runner_core_repository }}"
+        dest: /var/lib/playbook-runner/core
+        version: "{{ playbook_runner_wanted.content | b64decode | trim }}"
+
+    - name: Build the runner's image
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/run-playbook, --prepare]
+      register: playbook_runner_image
+      changed_when: "'built localhost/playbook-runner' in playbook_runner_image.stdout"
+      when: not ansible_check_mode

@@ -104,9 +104,11 @@ RUN arch="$(dpkg --print-architecture)" \
     && kustomize version
 
 COPY requirements.txt /tmp/bootstrap-requirements.txt
+# Named in requirements.txt, by its path beside it.
+COPY ansible-requirements.txt /tmp/ansible-requirements.txt
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir -r /tmp/bootstrap-requirements.txt \
-    && rm /tmp/bootstrap-requirements.txt \
+    && rm /tmp/bootstrap-requirements.txt /tmp/ansible-requirements.txt \
     && test "$(command -v ansible)" = /usr/local/bin/ansible \
     && ansible-doc -t module community.general.ufw >/dev/null \
     && certbot --version \

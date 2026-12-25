@@ -1,0 +1,45 @@
+---
+# Service layer: what runs Ansible on the automation hosts (inventory group automation_hosts), from
+# metadata/config/private/playbook-runner.yaml. Tier 3 in production.
+#   make playbook-runner-converge [ANSIBLE_CHECK=1]
+#   make sandbox-converge SANDBOX_ARGS='sbx-runner converge-playbook-runner.yml'
+#
+# A sandbox guest gets no repository of a configuration: the test puts a copy with invented values,
+# and a throwaway key, on the guest first.
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: automation_hosts
+
+- name: Converge the Ansible runner
+  hosts: automation_hosts
+  become: true
+  gather_facts: false  # the base gathered them
+  serial: 1            # one automation host keeps working while the other one changes
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  pre_tasks:
+    - name: Load the runner's settings
+      when: not (sandbox_guest | default(false) | bool)
+      ansible.builtin.include_vars:
+        file: "{{ lookup('grumpylab_path', 'metadata/config/private/playbook-runner.yaml') }}"
+      tags: [always]
+
+    - name: Stop without the configuration's repository
+      when: not (sandbox_guest | default(false) | bool)
+      ansible.builtin.assert:
+        that: (playbook_runner | default({})).configuration.repository | default('') | length > 0
+        fail_msg: "playbook-runner.yaml must name the configuration's repository (playbook_runner.configuration.repository)."
+        quiet: true
+      tags: [always]
+  roles:
+    - role: ufw_firewall
+      ufw_application_rules:
+        - name: OpenSSH
+          rule: allow
+      ufw_rules: []
+    - podman_runtime
+    - role: playbook_runner
+      playbook_runner_config_repository: "{{ (playbook_runner | default({})).configuration.repository | default('') }}"
+      playbook_runner_config_branch: "{{ (playbook_runner | default({})).configuration.branch | default('main') }}"
+      playbook_runner_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"

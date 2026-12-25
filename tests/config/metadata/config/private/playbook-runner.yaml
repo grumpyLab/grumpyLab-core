@@ -1,0 +1,7 @@
+# Test data: invented, written for the tests.
+---
+# Where the automation hosts get this configuration from (make playbook-runner-converge).
+playbook_runner:
+  configuration:
+    repository: git@github.com:example-lab/lab-config.git
+    branch: main

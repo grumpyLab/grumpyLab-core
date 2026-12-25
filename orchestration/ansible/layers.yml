@@ -18,13 +18,14 @@ layers:
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
   service:
-    roles: [bind9_server, lab_watcher, mail_hub, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
+    roles: [bind9_server, lab_watcher, mail_hub, nginx_webserver, openldap_server, playbook_runner, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
     playbooks:
       - converge-dhcp-server.yml
       - converge-dns-server.yml
       - converge-identity-server.yml
       - converge-mail-hub.yml
       - converge-network-services.yml
+      - converge-playbook-runner.yml
       - converge-watcher.yml
       - deploy-podman-services.yml
 
@@ -89,6 +90,9 @@ exceptions:
   converge-firewall-and-mounts.yml:
     roles: [ufw_firewall]
     reason: The base has no host firewall yet; until it has, these playbooks add it
+  converge-playbook-runner.yml:
+    roles: [podman_runtime, ufw_firewall]
+    reason: The automation hosts are not general Podman hosts, so they needn't be in podman_hosts; the base has no host firewall yet
   converge-watcher.yml:
     roles: [podman_runtime, ufw_firewall]
     reason: The watcher runs on one host of its choice, which needn't be in podman_hosts; of the firewall it only adds its own rules

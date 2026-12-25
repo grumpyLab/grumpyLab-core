@@ -13,10 +13,9 @@ octodns>=1.10,<2
 octodns-cloudflare>=2.0,<3
 octodns-bind>=1.1.0,<2
 
-# Ansible: the community package bundles ansible-core and the collections used
-# by repo roles (for example community.general). It is the only Ansible install
-# in the toolbox; keep ansible-lint compatible with its ansible-core.
-ansible==15.0.0
+# Ansible, in the exact versions that the automation hosts' runner has too. It is the only
+# Ansible install in the toolbox; keep ansible-lint compatible with its ansible-core.
+-r ansible-requirements.txt
 ansible-lint==26.11.0
 
 # Certificates from the toolbox: certbot with its Cloudflare DNS plugin, for
@@ -28,7 +27,5 @@ certbot-dns-cloudflare==5.12.1
 cloudflare==5.11.0
 
 # Bootstrap-specific operational tools
-jmespath
-netaddr
 podman-compose
 yamllint
