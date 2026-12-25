@@ -22,6 +22,7 @@
 # (roles/service_addresses/README.md has what a pair rehearsal showed).
 # DNSSEC signing (the profile's dnssec_policy) is rehearsed with
 # -e dns_server_dnssec_policy=default on both runs.
+# Recursion, off in the sandbox profile, is rehearsed with -e dns_server_sandbox_forwarders=<resolver IP>.
 # Signed transfers (the profile's transfer_key) are rehearsed with a throwaway key, the same
 # one on both runs: -e dns_server_transfer_key_secret=<base64>. In production the primary makes
 # the key and the secondary's run fetches it there, which needs both in one inventory.

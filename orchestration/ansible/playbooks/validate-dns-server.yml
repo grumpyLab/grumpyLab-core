@@ -10,7 +10,8 @@
 # On the server: named runs and is enabled, the configuration and zones check,
 # the SOA names the configured primary, a zone transfer to localhost serves
 # every record in the octoDNS YAML, recursion is refused when it is off (when it
-# is on, outside names resolve at the first try and broken DNSSEC is refused), and
+# is on, outside names resolve at the first try, broken DNSSEC is refused, and a source
+# that is not in query_sources gets no recursion, nothing from the cache and no zone), and
 # (sandbox only, because it writes to the zone) an RFC2136 update with the
 # TSIG key is applied and removed on a primary. A secondary must serve each
 # zone with its primaries' SOA serial and records; a primary that doesn't answer is reported
@@ -326,6 +327,31 @@
       vars:
         dns_server_query_address: 127.0.0.1
       ansible.builtin.include_tasks: tasks/dns-outside-names.yml
+
+    # Never an open resolver. 127.0.0.2 is this host too, so no firewall is in between, but it is in
+    # neither query_sources nor BIND's `localhost`, which holds the interfaces' own addresses only.
+    # The name was resolved just now, so without recursion the question is whether the cache answers.
+    - name: Ask from an address that is not in query_sources
+      when: dns_server.recursion | bool
+      ansible.builtin.command: dig -b 127.0.0.2 @127.0.0.1 +tries=1 +time=5 +noall +comments {{ item }}
+      register: dns_server_stranger
+      changed_when: false
+      failed_when: false
+      loop:
+        - "+recurse {{ validate_outside_names | first }} A"
+        - "+norecurse {{ validate_outside_names | first }} A"
+        - "+norecurse {{ dns_server_zones[0].name }}. SOA"
+
+    - name: Assert that it gets nothing
+      when: dns_server.recursion | bool
+      ansible.builtin.assert:
+        that: "'status: REFUSED' in item.stdout"
+        fail_msg: >-
+          A source that is not in query_sources asked for {{ item.item }} and was not refused:
+          {{ item.stdout | regex_search('status: [A-Z]+') | default('no answer', true) }}.
+      loop: "{{ dns_server_stranger.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     # Sandbox only: an update writes to the zone (Tier 3 on a live server).
     - name: Apply and remove an RFC2136 update with the TSIG key

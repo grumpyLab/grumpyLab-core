@@ -53,6 +53,21 @@ class Bind9RecursionTests(unittest.TestCase):
         primary = acl(render(bind9_server_primaries=["198.51.100.1"]))
         self.assertNotIn("198.51.100.1;", primary.split())
 
+    def test_the_validation_asks_as_a_stranger_too(self):
+        plays = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-dns-server.yml").read_text())
+        server = next(play["tasks"] for play in plays if play["name"] == "Validate the DNS server on the host")
+        names = [task["name"] for task in server]
+        ask = server[names.index("Ask from an address that is not in query_sources")]
+        verdict = server[names.index("Assert that it gets nothing")]
+        self.assertIn("dig -b 127.0.0.2 @127.0.0.1", ask["ansible.builtin.command"])
+        self.assertEqual([item.split()[0] for item in ask["loop"]], ["+recurse", "+norecurse", "+norecurse"])
+        self.assertEqual(ask["when"], verdict["when"])
+        # After the outside names, so that the cache holds the name it asks for.
+        self.assertGreater(names.index(ask["name"]), names.index("Check outside names and DNSSEC validation"))
+        condition = jinja2.Environment().compile_expression(verdict["ansible.builtin.assert"]["that"])
+        for answer, passes in ((";; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 1", True), ("status: NOERROR", False), ("", False)):
+            self.assertEqual(condition(item={"stdout": answer}), passes, answer)
+
     def test_forwarders_and_authoritative_only(self):
         self.assertIn("forwarders { 192.0.2.1; };", render(bind9_server_forwarders=["192.0.2.1"]))
         text = render(bind9_server_recursion=False)

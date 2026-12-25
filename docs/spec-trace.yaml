@@ -217,12 +217,16 @@ docs/technical-specification.md:
       - scripts/dns_server_config.py
     checks:
       - tests/test_bind9_dnssec.py
+      - tests/test_bind9_recursion.py
       - tests/test_dns_server_config.py
       - tests/test_firewalld_firewall.py
+      - tests/test_infra_physical.py
+      - make config-validate
       - make ansible-validate-dns
     unchecked: >-
       When a DS record or trust anchor is published or replaced, the wait before policy none, the retransfer
-      after it, IPv6 queries only with working IPv6, and extra records added by hand.
+      after it, IPv6 queries only with working IPv6, extra records added by hand, and that a physical secondary
+      serves nothing else and was prepared as the section says.
   ldap-servers:
     files:
       - orchestration/ansible/roles/agent_host/tasks/checks.yml

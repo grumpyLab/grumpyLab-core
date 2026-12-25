@@ -13,7 +13,11 @@
 
 - name: Resolve the DNS server settings
   ansible.builtin.set_fact:
-    dns_server: "{{ profiles[dns_server_profile_name] }}"
+    # -e dns_server_sandbox_forwarders=<resolver IP>[,<IP>] rehearses recursion in the sandbox, whose
+    # firewall lets DNS out only to its own resolvers; the sandbox profile itself has it off.
+    dns_server: >-
+      {{ profiles[dns_server_profile_name] | combine({'recursion': true, 'forwarders': dns_server_sandbox_forwarders.split(',')}
+         if dns_server_profile_name == 'sandbox' and dns_server_sandbox_forwarders | default('') | length > 0 else {}) }}
     dns_server_query_sources: >-
       {{ [inner.nat.cidr] if dns_server_profile_name == 'sandbox' else profiles.production.query_sources }}
     dns_server_soa: "{{ soa | combine({'rname': profiles[dns_server_profile_name].soa_rname}) }}"
