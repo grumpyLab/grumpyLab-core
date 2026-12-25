@@ -8,7 +8,7 @@ watcher:
   page_from: [192.0.2.0/24]
   # For Prometheus, later: only the addresses in `from`, and only while enabled.
   metrics: {enabled: false, from: []}
-  # E-mail is off until this has server, port 465, user, from, to and password_env.
+  # E-mail is off until this has from and to. It goes through the host's own mail relay (config/private/mail.yaml).
   email:
   # Every host of these inventory groups gets a check; each other host needs a reason.
   watched:

@@ -19,6 +19,7 @@ A host's own mail program, which hands everything to the lab's mail hub: the mai
 | `mail_relay_program` | by host | `exim4` or `postfix` |
 
 - **Who may use it:** only the host itself and its containers. It listens on `127.0.0.1` and on the container addresses, on no other.
+- **It offers no encryption** to the host's own programs and containers. The certificate would be one that nobody trusts, and a program that checks it, as Gatus does, would send nothing.
 - **When the hub is down,** the mail waits on the host and is tried again.
 - **A firewall that is on** gets a rule for the named container network. The playbook adds only that rule and never turns a firewall on; if one comes later, run the playbook again.
 - **Between the host and the hub the mail isn't encrypted,** and there is no login on this way: the hub knows a host by its address only. So every program and every container on the host can send through it, to the hub's recipients.

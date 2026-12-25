@@ -19,6 +19,8 @@
       certificate: {chain: /etc/ssl/lab-watcher.crt, key: /etc/ssl/lab-watcher.key}
       page_from: [127.0.0.1/32]
       metrics: "{{ {'enabled': true, 'from': ['127.0.0.2/32']} if watcher_sandbox_metrics | default(false) | bool else {'enabled': false} }}"
+      # Through the guest's own relay: converge-mail-relay.yml first, with the sandbox's hub.
+      email: "{{ {'from': 'watcher@sandbox.test', 'to': 'root-trial@sandbox.test'} if watcher_sandbox_mail | default(false) | bool else none }}"
       checks:
         - {group: test, name: ssh, type: tcp, address: "{{ ansible_facts.default_ipv4.address }}", port: 22}
         # Nothing listens on these two, so they fail; validate-watcher.yml looks for that.

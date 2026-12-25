@@ -28,6 +28,11 @@
         creates: "{{ watcher.certificate.chain }}"
       check_mode: false  # a real host has its certificate before the preview, so the guest gets one too
 
+    # Otherwise the watcher would run and its alerts would go nowhere.
+    - name: Look for the host's own mail relay
+      when: watcher.email | default(none) is not none
+      ansible.builtin.include_tasks: tasks/watcher-mail-relay.yml
+
     # The first of two layers in front of the page, which has no login; nginx is the second.
     - name: Let the page's networks through the host's firewall
       ansible.builtin.include_role:
@@ -47,4 +52,3 @@
       lab_watcher_certificate: "{{ watcher.certificate }}"
       lab_watcher_page_from: "{{ watcher.page_from }}"
       lab_watcher_metrics_from: "{{ watcher.metrics['from'] if (watcher.metrics | default({})).enabled | default(false) else [] }}"
-      lab_watcher_mail_password: "{{ lookup('ansible.builtin.env', watcher.email.password_env) if watcher.email | default(none) else '' }}"
