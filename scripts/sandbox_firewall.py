@@ -39,7 +39,7 @@ RECORDS = Path(".sandbox/opnsense")
 # How long the cleanup waits for Proxmox to finish a task that locks a guest.
 LOCK_WAIT = 600
 TEMPLATE_TAG = "firewall-template"
-# Image digit 4 of the sandbox's template VMIDs (9NIG), which no cloud image uses.
+# Image digit 4 of the sandbox's template VMIDs (9NIG). reserved_slots in cloud-images.yaml keeps it free of images.
 TEMPLATE_SLOT = 4
 TEMPLATE_NAME = "tmpl-opnsense"
 CLIENT = "fw-client"

@@ -20,6 +20,8 @@ from unittest import mock
 from urllib import parse
 from urllib.error import URLError
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -33,6 +35,15 @@ _loader.exec_module(cli)
 
 NOW = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
 OLD = {"vmid": 9040, "name": fw.TEMPLATE_NAME, "template": 1, "tags": f"{fw.TEMPLATE_TAG};built-202512010000"}
+
+
+class SlotTests(unittest.TestCase):
+    def test_no_image_of_the_catalog_can_take_the_templates_slot(self):
+        """The catalog's check refuses an image in a reserved slot, so neither side moves without the other."""
+        catalog = yaml.safe_load((ROOT / "metadata/virtual-machines/images/cloud-images.yaml").read_text())
+        self.assertIn(fw.TEMPLATE_SLOT, catalog["reserved_slots"])
+        self.assertIn("firewall", catalog["reserved_slots"][fw.TEMPLATE_SLOT])
+        self.assertNotIn(fw.TEMPLATE_SLOT, [image["vmid_slot"] for image in catalog["images"]])
 
 
 class FakeApi:
