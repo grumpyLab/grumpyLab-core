@@ -269,6 +269,9 @@ dns_key_from_env = $(if $(shell grep -E '^[^\#]*secret_env:' "$(CONFIG_DIR)/meta
 dns-server-converge: private export GRUMPYLAB_SECRETS = $(dns_key_from_env)
 identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-client-converge proxmox-ldap-realm: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
+# The mail password, once watcher.yaml names one; make config-validate checks that the catalog has it.
+watcher-converge: private export GRUMPYLAB_SECRETS = $(watcher_mail_secret)
+watcher_mail_secret = $(shell awk '$$1 == "password_env:" {print $$2}' "$(CONFIG_DIR)/metadata/config/private/watcher.yaml" 2>/dev/null)
 ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
@@ -345,6 +348,8 @@ help:
 	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
+	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
+	@echo "  make ansible-validate-watcher   (the lab watcher as it runs, read-only)"
 	@echo "  make ldap-client-converge [LDAP_CLIENT_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
 	@echo "  make ansible-validate-ldap-client [LDAP_CLIENT_LIMIT=app01]   (directory client checks, read-only)"
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
@@ -630,6 +635,15 @@ ansible-validate-identity: ansible-keys-prepare
 ldap-client-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-ldap-client.yml \
 		$(LDAP_CLIENT_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# The lab watcher (role lab_watcher) on the host of the inventory group lab_watcher. Tier 3; sandbox
+# guests use `make sandbox-converge` with the same playbooks.
+.PHONY: watcher-converge ansible-validate-watcher
+watcher-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-watcher.yml $(ANSIBLE_CHECK_ARGS)
+
+ansible-validate-watcher: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-watcher.yml
 
 # Read-only checks on the directory clients (uses become on them).
 ansible-validate-ldap-client: ansible-keys-prepare

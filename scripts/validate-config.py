@@ -15,6 +15,7 @@ import dns_server_config
 import identity_server_config
 import operators_config
 import vm_size_classes
+import watcher_config
 
 VALID_EXPOSURE = {"private", "public", "hybrid", "both"}
 EXPOSURE_ALIASES = {"both": "hybrid"}
@@ -179,6 +180,10 @@ def main() -> int:
         print(f"WARNING: {item}")
     for item in ldap_pending:
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
+    try:
+        errors.extend(watcher_config.validate(root))
+    except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        errors.append(f"watcher.yaml: {reason(exc)}")
     agent_errors, agent_pending = validate_agent_hosts(root)
     errors.extend(agent_errors)
     for item in agent_pending:

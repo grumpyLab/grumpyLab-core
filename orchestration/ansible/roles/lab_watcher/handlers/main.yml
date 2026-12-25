@@ -1,0 +1,11 @@
+---
+- name: Restart the watcher
+  ansible.builtin.systemd_service:
+    name: lab-watcher
+    state: restarted
+    daemon_reload: true
+
+- name: Reload nginx for the watcher
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: reloaded

@@ -17,12 +17,13 @@ layers:
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
   service:
-    roles: [bind9_server, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
+    roles: [bind9_server, lab_watcher, nginx_webserver, openldap_server, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
     playbooks:
       - converge-dhcp-server.yml
       - converge-dns-server.yml
       - converge-identity-server.yml
       - converge-network-services.yml
+      - converge-watcher.yml
       - deploy-podman-services.yml
 
 # Not the configuration of a running managed host.
@@ -77,6 +78,9 @@ exceptions:
   converge-firewall-and-mounts.yml:
     roles: [ufw_firewall]
     reason: The base has no host firewall yet; until it has, these playbooks add it
+  converge-watcher.yml:
+    roles: [podman_runtime]
+    reason: The watcher runs on one host of its choice, which needn't be in podman_hosts
   bootstrap-agent-access.yml:
     roles: [agent_accounts, common_baseline]
     no_base: true

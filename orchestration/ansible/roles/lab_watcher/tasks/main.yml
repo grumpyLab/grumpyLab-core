@@ -1,0 +1,145 @@
+---
+- name: Check what the role was given
+  ansible.builtin.assert:
+    that:
+      - lab_watcher_settings.endpoints | default([]) | length > 0
+      - lab_watcher_name | length > 0
+      - lab_watcher_certificate.chain | default('') | length > 0
+      - lab_watcher_certificate.key | default('') | length > 0
+      - lab_watcher_page_from | length > 0
+      - lab_watcher_settings.alerting is not defined or lab_watcher_mail_password | length > 0
+    fail_msg: >-
+      The watcher needs at least one check, a name, a certificate and page_from; with e-mail also the password
+      in the environment.
+    quiet: true
+  no_log: true  # the password is one of them
+
+- name: Take the Debian family only
+  ansible.builtin.assert:
+    that: ansible_facts.os_family == 'Debian'
+    fail_msg: The role is written and tried for the Debian family. Elsewhere SELinux would keep nginx from the container.
+    quiet: true
+
+# Gatus puts it into the text of its settings before it reads them, so other characters could change their meaning.
+- name: Take a mail password of plain characters only
+  ansible.builtin.assert:
+    that: lab_watcher_mail_password is match('^[A-Za-z0-9+/=_.-]*$')
+    fail_msg: The mail password has a character other than letters, digits and + / = _ . -; make another one.
+    quiet: true
+  no_log: true
+
+- name: Look for the page's certificate
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: ["{{ lab_watcher_certificate.chain }}", "{{ lab_watcher_certificate.key }}"]
+  register: lab_watcher_certificate_files
+
+- name: Stop without a certificate
+  ansible.builtin.assert:
+    that: lab_watcher_certificate_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      {{ lab_watcher_certificate_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}
+      is missing. The page is never served without TLS: install its certificate first.
+    quiet: true
+
+- name: Install nginx
+  ansible.builtin.package:
+    name: nginx
+    state: present
+  register: lab_watcher_nginx
+
+- name: Create the watcher's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/lab-watcher, owner: root, mode: "0755"}
+    - {path: /var/lib/lab-watcher, owner: "{{ lab_watcher_uid }}", mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+# It holds names, addresses and conditions, never a secret, so the container's account may read it.
+- name: Write Gatus' settings
+  ansible.builtin.copy:
+    dest: /etc/lab-watcher/config.yaml
+    content: |
+      # Written by Ansible (role lab_watcher).
+      {{ lab_watcher_settings | to_nice_yaml(indent=2, sort_keys=false) }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the watcher
+
+- name: Write the mail password for the container
+  when: lab_watcher_settings.alerting is defined
+  ansible.builtin.copy:
+    dest: /etc/lab-watcher/mail.env
+    content: "WATCHER_MAIL_PASSWORD={{ lab_watcher_mail_password }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  notify: Restart the watcher
+
+- name: Remove the mail password when there is no e-mail
+  when: lab_watcher_settings.alerting is not defined
+  ansible.builtin.file:
+    path: /etc/lab-watcher/mail.env
+    state: absent
+
+- name: Define the container
+  ansible.builtin.template:
+    src: lab-watcher.container.j2
+    dest: /etc/containers/systemd/lab-watcher.container
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the watcher
+
+- name: Write the page's nginx settings
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/conf.d/lab-watcher.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload nginx for the watcher
+
+- name: Remove Debian's welcome page, which would answer to every address
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx for the watcher
+
+- name: Say what a preview on a new host can't show
+  when: ansible_check_mode and lab_watcher_nginx is changed
+  ansible.builtin.debug:
+    msg: "NOT PREVIEWED: the container and nginx, because nginx is not installed yet."
+
+- name: Start both
+  when: not (ansible_check_mode and lab_watcher_nginx is changed)
+  block:
+    - name: Test nginx' settings
+      ansible.builtin.command: nginx -t
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Apply the changes now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start the watcher
+      ansible.builtin.systemd_service:
+        name: lab-watcher
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
+    - name: Start nginx, now and at boot
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: started
+        enabled: true

@@ -1,0 +1,27 @@
+# Test data: invented, written for the tests (core#10). Addresses from docs/example-lab.yaml.
+---
+# What the lab watcher looks at, and who may see its page (make watcher-converge).
+watcher:
+  name: watcher.lab.example.net
+  certificate: {chain: /etc/lab-watcher-tls/fullchain.pem, key: /etc/lab-watcher-tls/privkey.pem}
+  # The page has no login: only these networks see which hosts and services exist, and what has failed.
+  page_from: [192.0.2.0/24]
+  # For Prometheus, later: only the addresses in `from`, and only while enabled.
+  metrics: {enabled: false, from: []}
+  # E-mail is off until this has server, port 465, user, from, to and password_env.
+  email:
+  # Every host of these inventory groups gets a check; each other host needs a reason.
+  hosts:
+    groups: [managed_linux, synology]
+    ports: {nas01: 443}
+  not_watched:
+    fw01a: Its page is checked below
+    fw01b: Its page is checked below
+  # Each DNS server, those outside our management too: a zone that it has, and a name that it looks up.
+  dns: {inside: lab.example.net, outside: www.example.com}
+  # Each directory server's certificate.
+  directory: true
+  checks:
+    - {group: firewall, name: fw01a, type: tcp, address: 192.0.2.2, port: 443}
+    - {group: firewall, name: fw01b, type: tcp, address: 192.0.2.3, port: 443}
+    - {group: web, name: whoami, type: https, address: 203.0.113.42, server_name: whoami.lab.example.net, path: /health}

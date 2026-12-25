@@ -1,0 +1,35 @@
+# Written by Ansible (role lab_watcher). The page has no login, so the addresses are what protects it.
+server {
+    listen {{ lab_watcher_port }} ssl;
+    server_name {{ lab_watcher_name }};
+
+    ssl_certificate {{ lab_watcher_certificate.chain }};
+    ssl_certificate_key {{ lab_watcher_certificate.key }};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+
+{% for network in lab_watcher_page_from %}
+    allow {{ network }};
+{% endfor %}
+    deny all;
+
+    # Reading only: nobody reports a result through this page.
+    if ($request_method !~ ^(GET|HEAD)$) {
+        return 405;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:{{ lab_watcher_local_port }};
+        proxy_set_header Host $host;
+    }
+
+    # For Prometheus alone, and not for the networks above.
+    # In any case: Gatus takes /METRICS too.
+    location ~* ^/metrics {
+{% for address in lab_watcher_metrics_from %}
+        allow {{ address }};
+{% endfor %}
+        deny all;
+        proxy_pass http://127.0.0.1:{{ lab_watcher_local_port }};
+    }
+}

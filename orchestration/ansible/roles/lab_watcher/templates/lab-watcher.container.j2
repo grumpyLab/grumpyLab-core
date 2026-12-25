@@ -1,0 +1,33 @@
+# Written by Ansible (role lab_watcher).
+[Unit]
+Description=The lab watcher (Gatus)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image={{ lab_watcher_image }}
+ContainerName=lab-watcher
+# This machine only: nginx decides who sees the page.
+PublishPort=127.0.0.1:{{ lab_watcher_local_port }}:8080
+User={{ lab_watcher_uid }}:{{ lab_watcher_uid }}
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+Environment=GATUS_CONFIG_PATH=/config/config.yaml
+{% if lab_watcher_settings.alerting is defined %}
+EnvironmentFile=/etc/lab-watcher/mail.env
+{% endif %}
+Volume=/etc/lab-watcher/config.yaml:/config/config.yaml:ro,Z
+Volume=/var/lib/lab-watcher:/data:Z
+# Certificates are checked by name; the names come from here, so that DNS may be down.
+{% for name, address in lab_watcher_hosts | dictsort %}
+AddHost={{ name }}:{{ address }}
+{% endfor %}
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
