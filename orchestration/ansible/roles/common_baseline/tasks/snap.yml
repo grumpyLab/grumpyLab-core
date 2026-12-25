@@ -21,6 +21,28 @@
       {{ common_baseline_snap_files.files | map(attribute='path') | map('basename')
          | map('regex_replace', '_[^_]*\.snap$', '') | unique | reject('match', '^(snapd|bare|core[0-9]*)$') | sort }}
 
+# The package's purge deletes /var/lib/snapd and /var/snap whole, whatever is in them. So this has to be
+# looked at before: the copy that "snap remove NAME" keeps, and the data of a snap that is gone.
+- name: Look for what removed snaps left
+  ansible.builtin.find:
+    paths: "{{ item }}"
+    file_type: any
+    hidden: true
+  loop: [/var/lib/snapd/snapshots, /var/snap]
+  register: common_baseline_snap_kept
+
+- name: Refuse to delete what removed snaps left
+  ansible.builtin.assert:
+    that: _kept | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} still has data of snaps that were removed, and purging snapd would delete it: {{ _kept | join(', ') }}. Snap was
+      left as it is. Keep what is needed elsewhere, then delete these by hand (snap saved lists the copies, snap forget deletes one).
+    quiet: true
+  vars:
+    _paths: "{{ common_baseline_snap_kept.results | map(attribute='files') | flatten | map(attribute='path') | list }}"
+    # The snaps that come along by themselves have a folder in /var/snap too, with nothing of anybody in it.
+    _kept: "{{ _paths | reject('match', '^/var/snap/(snapd|bare|core[0-9]*)$') | sort }}"
+
 - name: Purge snapd
   ansible.builtin.apt:
     name: snapd
@@ -40,7 +62,7 @@
       Pin: release *
       Pin-Priority: -10
 
-# Only empty folders go; whatever is still in one is left for a person to look at.
+# Of what the purge left only empty folders go; whatever is still in one is for a person to look at.
 - name: Remove snap's empty folders
   ansible.builtin.command:
     argv: [find, "{{ item }}", -maxdepth, "0", -type, d, -empty, -print, -delete]
