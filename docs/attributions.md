@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Anyone who uses or copies this repository  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-25  
 **Status:** In use; new entries follow the rule below  
 **Scope:** Whose code the repository contains, who and what inspired it, and the tools it installs
 
@@ -41,6 +41,7 @@ The repository installs or runs these by name and version. None of their code is
 
 - **Toolbox image:** the Argo CD CLI; the Bitwarden Secrets Manager CLI (`bws`); Debian packages; the GitHub CLI (`gh`); gitleaks; kustomize; the `python:3.13-slim` base image; Terraform.
 - **Python packages:** Ansible, ansible-lint, the Bitwarden SDK, dnspython, Jinja2, jmespath, natsort, netaddr, octoDNS and its Cloudflare provider, podman-compose, pre-commit, PyYAML, yamllint.
+- **Lab watcher:** the container image of [Gatus](https://github.com/TwiN/gatus), unchanged; the project states the Apache License 2.0. nginx in front of it comes from the host's distribution.
 - **Terraform provider:** `bpg/proxmox`.
 - **CI:** the GitHub Actions `actions/checkout`, `actions/setup-python`, `actions/upload-artifact`, `github/codeql-action/upload-sarif` and `hashicorp/setup-terraform`.
 - **On hosts:** BIND 9, Claude Code on the agent hosts, OpenLDAP, Podman and Proxmox VE.
