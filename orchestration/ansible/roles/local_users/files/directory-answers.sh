@@ -12,13 +12,15 @@ sssd_is_set_up() {
 }
 
 ask_sssd() {
-  local domains domain
+  local domains domain answer
   # Without its service, sssctl asks whether to start it; there is nobody to answer.
   domains="$(sssctl domain-list </dev/null 2>/dev/null)" || domains=""
   [ -n "$domains" ] || echo "sssd"
   for domain in $domains; do
-    sssctl domain-status "$domain" --online </dev/null 2>/dev/null | grep -qx 'Online status: Online' ||
-      echo "sssd, domain $domain"
+    # Read whole before it is searched: "grep -q" at the end of a pipe stops reading at the match, and sssctl's
+    # next line would then make the pipe fail (pipefail), as if there were no answer.
+    answer="$(sssctl domain-status "$domain" --online </dev/null 2>/dev/null)" || answer=""
+    grep -qx 'Online status: Online' <<<"$answer" || echo "sssd, domain $domain"
   done
 }
 
