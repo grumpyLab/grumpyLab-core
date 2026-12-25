@@ -11,6 +11,9 @@ the API form of `pvesh get`, for example:
   pve-read node01 /cluster/resources --param type=vm
   pve-read node03 /access/permissions
 
+Notes and comments are left out wherever they stand, because people write logins
+there: --notes shows them. scripts/pve-notes-check says where a secret stands in them.
+
 This tool only reads: it has no write method, and the token holds only
 PVEAuditor (docs/access-specification.md#tier-1-proxmox-identity).
 """
@@ -31,8 +34,23 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("node", help="outer hypervisor, e.g. node01")
     parser.add_argument("path", help="API path, e.g. /nodes/node01/storage")
+    parser.add_argument("--notes", action="store_true", help="show the notes too, which may hold a secret")
     parser.add_argument("--param", action="append", default=[], metavar="KEY=VALUE", help="query parameter")
     return parser.parse_args(argv)
+
+
+# A machine's, a node's and a snapshot's description; a backup's notes; a backup job's comment and its template for notes.
+NOTES = ("description", "notes", "comment", "notes-template")
+LEFT_OUT = "(notes left out; --notes shows them)"
+
+
+def without_notes(data):
+    """The answer with every note replaced by the fact that there is one."""
+    if isinstance(data, dict):
+        # A list of settings, such as a VM's pending ones, names each in `key` and has its text in `value` and `pending`.
+        hidden = (*NOTES, "value", "pending") if data.get("key") in NOTES else NOTES
+        return {key: LEFT_OUT if key in hidden and value else without_notes(value) for key, value in data.items()}
+    return [without_notes(value) for value in data] if isinstance(data, list) else data
 
 
 def main(argv: list[str], config: Config | None = None, api_factory: Callable | None = None,
@@ -56,5 +74,5 @@ def main(argv: list[str], config: Config | None = None, api_factory: Callable | 
     except (ConfigError, ApiError, OSError) as exc:
         err(f"pve-read: {exc}")
         return 1
-    out(json.dumps(data, indent=2, sort_keys=True))
+    out(json.dumps(data if args.notes else without_notes(data), indent=2, sort_keys=True))
     return 0

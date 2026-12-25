@@ -294,7 +294,7 @@ certificates-token-check: private export GRUMPYLAB_SECRETS = CERT_GET_PUT_DNS_TO
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.
-pve-read: private export GRUMPYLAB_SECRETS = AGENT_RO_TOKEN_SECRET_* BWS_ACCESS_TOKEN
+pve-read pve-notes-check: private export GRUMPYLAB_SECRETS = AGENT_RO_TOKEN_SECRET_* BWS_ACCESS_TOKEN
 pve-host-key: private export GRUMPYLAB_SECRETS = HOST_KEY_READER_TOKEN_SECRET_* BWS_ACCESS_TOKEN
 # TEMPLATE_TARGET=sandbox (sandbox-host-rebuild) builds with the sandbox's own token.
 $(TEMPLATE_TOKEN_TARGETS): private export GRUMPYLAB_SECRETS = TEMPLATE_BUILDER_TOKEN_SECRET_* \
@@ -409,6 +409,7 @@ help:
 	@echo "  make ldap-ids-plan | ldap-ids-apply LDAP_IDS_ARGS='--yes [--as admin]'   (match LDAP placeholder UIDs/GIDs to managed accounts)"
 	@echo "  make pve-host-key HOST_KEY_ARGS='app01.lab.example.net [--write]'   (pin a VM's SSH host key via the guest agent)"
 	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild: pin the new key and open its held PR; an agent runs it on its host)"
+	@echo "  make pve-notes-check [PVE_NOTES_NODES='node01 node02']   (Tier 1: where a secret stands in the notes of VMs; never the value)"
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
 	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"
@@ -936,6 +937,11 @@ pve-host-key: venv
 pve-read: venv
 	@[[ -n "$(PVE_READ_ARGS)" ]] || { echo "Usage: make pve-read PVE_READ_ARGS='NODE /api/path [--param K=V]' (see scripts/pve-read --help)" >&2; exit 1; }
 	$(PYTHON) scripts/pve-read $(PVE_READ_ARGS)
+
+# Tier 1: where a secret stands in the notes of a VM, a container or a node; never the value.
+.PHONY: pve-notes-check
+pve-notes-check: venv
+	@$(PYTHON) scripts/pve-notes-check $(PVE_NOTES_NODES)
 
 # The first login on a freshly installed node, as root with its password: the agent
 # accounts, the access model and the pins, with no jump host. The operator's, in a terminal.
