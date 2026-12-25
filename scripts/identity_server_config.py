@@ -4,7 +4,7 @@ metadata/networks/segments.yaml.
 
 `validate(root)` returns (errors, pending) for a checkout or a
 checkout_paths.Tree. Errors are malformed values; pending items are values still left empty with a DISCOVER:/DECIDE: comment, which the
-production converge refuses to run without.
+production converge refuses to run without. `unknown_logins(root)` returns the warnings: login rules that cover no host.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import yaml
 CONFIG = Path("metadata/config/private/ldap/directory.yaml")
 VMS = Path("hosts/infra/infra-vms.yaml")
 SEGMENTS = Path("metadata/networks/segments.yaml")
+INVENTORY = Path("metadata/inventory/private/hosts.yml")
 PROFILES = ("production", "sandbox")
 BASE_DN = re.compile(r"^dc=[a-z0-9-]+(,dc=[a-z0-9-]+)*$")
 LDAPS_URI = re.compile(r"^ldaps://[a-z0-9][a-z0-9.-]*$")
@@ -119,10 +120,38 @@ def _client(client) -> tuple[list[str], list[str]]:
     else:
         for where, groups in logins.items():
             if not HOST_OR_GROUP.fullmatch(str(where)):
-                errors.append(f"identity_client.login_groups: invalid inventory group or host name {where!r}")
+                errors.append(f"identity_client.login_groups: invalid inventory group or host name {where!r}"
+                              + (": a key has no dots; name one of the host's inventory groups instead" if "." in str(where) else ""))
             if not isinstance(groups, list) or not all(GROUP_NAME.fullmatch(str(g)) for g in groups):
                 errors.append(f"identity_client.login_groups.{where}: must be a list of directory group names")
     return errors, pending
+
+
+def _inventory_names(root: Path) -> set[str]:
+    """Every group and host of the inventory, at any depth. Not `all`: Ansible never lists it among a host's groups."""
+    path = root / INVENTORY
+    names: set[str] = set()
+
+    def walk(group) -> None:
+        group = group or {}
+        names.update(group.get("hosts") or {})
+        for name, child in (group.get("children") or {}).items():
+            names.add(name)
+            walk(child)
+
+    walk((yaml.safe_load(path.read_text()) or {}).get("all") if path.exists() else None)
+    return names
+
+
+def unknown_logins(root: Path) -> list[str]:
+    """login_groups keys that name nothing in the inventory, so that they let nobody in anywhere."""
+    client = (yaml.safe_load((root / CONFIG).read_text()) or {}).get("identity_client")
+    logins = client.get("login_groups") if isinstance(client, dict) else None
+    if not isinstance(logins, dict):
+        return []
+    known = _inventory_names(root)
+    return [f"directory.yaml: identity_client.login_groups.{key}: the inventory has no group or host of this name, so it covers no host"
+            for key in logins if key not in known and HOST_OR_GROUP.fullmatch(str(key))]
 
 
 def validate(root: Path) -> tuple[list[str], list[str]]:
