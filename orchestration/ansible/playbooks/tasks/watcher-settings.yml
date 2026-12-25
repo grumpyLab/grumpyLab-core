@@ -1,0 +1,41 @@
+---
+# Shared by converge-watcher.yml and validate-watcher.yml: the settings, checked, and every check.
+- name: Read the settings and the servers
+  when: not (sandbox_guest | default(false) | bool)
+  ansible.builtin.set_fact:
+    watcher: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/watcher.yaml')) | from_yaml).watcher }}"
+    watcher_vms: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml')) | from_yaml).infra_vms | default([], true) }}"
+    watcher_outside_dns: >-
+      {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml')) | from_yaml).outside_secondaries
+         | default([], true) }}
+    watcher_inventory: "{{ groups | watcher_inventory(hostvars) }}"
+
+# A guest never reads the real settings, so the sandbox works before they exist.
+- name: Take the sandbox's settings instead
+  when: sandbox_guest | default(false) | bool
+  ansible.builtin.set_fact:
+    watcher:
+      name: watcher.sandbox.test
+      certificate: {chain: /etc/ssl/lab-watcher.crt, key: /etc/ssl/lab-watcher.key}
+      page_from: [127.0.0.1/32]
+      metrics: "{{ {'enabled': true, 'from': ['127.0.0.2/32']} if watcher_sandbox_metrics | default(false) | bool else {'enabled': false} }}"
+      checks:
+        - {group: test, name: ssh, type: tcp, address: "{{ ansible_facts.default_ipv4.address }}", port: 22}
+        # Nothing listens on these two, so they fail; validate-watcher.yml looks for that.
+        - {group: test, name: stopped, type: tcp, address: "{{ ansible_facts.default_ipv4.address }}", port: 9}
+        - {group: test, name: silent-dns, type: dns, address: "{{ ansible_facts.default_ipv4.address }}", query: host.sandbox.test, answer: 192.0.2.1}
+    watcher_vms: []
+    watcher_outside_dns: []
+    watcher_inventory: {}
+
+- name: Stop on wrong settings
+  vars:
+    _errors: "{{ watcher | watcher_errors(watcher_inventory, watcher_vms, watcher_outside_dns) }}"
+  ansible.builtin.assert:
+    that: _errors | length == 0
+    fail_msg: "watcher.yaml: {{ _errors | join('; ') }}"
+    quiet: true
+
+- name: Put every check together
+  ansible.builtin.set_fact:
+    watcher_all_checks: "{{ watcher | watcher_checks(watcher_inventory, watcher_vms, watcher_outside_dns) }}"

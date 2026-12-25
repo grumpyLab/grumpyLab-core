@@ -1,0 +1,108 @@
+---
+# The lab watcher as it runs, reading only.
+#   make ansible-validate-watcher
+#   make sandbox-converge SANDBOX_ARGS='sbx-watcher validate-watcher.yml --group lab_watcher'
+- name: Validate the lab watcher
+  hosts: lab_watcher
+  become: true
+  gather_facts: true
+  vars:
+    # On the host itself, by the page's name and with its certificate checked. The sandbox's is its own CA.
+    page: [curl, --silent, --show-error, --max-time, "20", --resolve, "{{ watcher.name }}:{{ watcher.port | default(443) }}:127.0.0.1"]
+    trust: "{{ ['--cacert', watcher.certificate.chain] if sandbox_guest | default(false) | bool else [] }}"
+    address: "https://{{ watcher.name }}:{{ watcher.port | default(443) }}"
+    code: [--output, /dev/null, --write-out, "%{http_code}"]
+  tasks:
+    - name: Load the watcher's settings
+      ansible.builtin.import_tasks: tasks/watcher-settings.yml
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert the watcher and nginx run
+      ansible.builtin.assert:
+        that: ansible_facts.services[item + '.service'].state | default('') == 'running'
+        fail_msg: "{{ item }}.service doesn't run"
+        quiet: true
+      loop: [lab-watcher, nginx]
+
+    - name: Read where Gatus listens, and the host's firewall
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      register: watcher_doors
+      changed_when: false
+      loop:
+        - [ss, --no-header, --listening, --tcp, --numeric, "sport = :8087"]
+        - [ufw, status]
+
+    - name: Assert that only nginx reaches Gatus, and only the named networks nginx
+      ansible.builtin.assert:
+        that:
+          - _listening | length == 1
+          - "' 127.0.0.1:8087 ' in _listening[0]"
+          - "'Status: active' in watcher_doors.results[1].stdout"
+          - _open | length == watcher | watcher_firewall | length
+        fail_msg: "Gatus listens on: {{ _listening | join('; ') }}. The firewall's rules for the page: {{ _open | join('; ') }}"
+        quiet: true
+      vars:
+        _listening: "{{ watcher_doors.results[0].stdout_lines }}"
+        _open: "{{ watcher_doors.results[1].stdout_lines | select('search', '^' ~ watcher.port | default(443) ~ '/tcp ') | list }}"
+
+    # Past nginx, on the machine itself: the page's own rule doesn't let this machine in everywhere.
+    - name: Ask the watcher for its checks
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --fail, --max-time, "20", "http://127.0.0.1:8087/api/v1/endpoints/statuses?pageSize=1"]
+      register: watcher_statuses
+      changed_when: false
+      retries: 9
+      delay: 10
+      until: watcher_statuses.rc == 0 and watcher_statuses.stdout | from_json | length == watcher_all_checks | length
+
+    - name: Assert it has every check under its fixed key
+      ansible.builtin.assert:
+        that: _found == _wanted
+        fail_msg: "Missing or unknown: {{ _found | symmetric_difference(_wanted) | join(', ') }}"
+        quiet: true
+      vars:
+        _found: "{{ watcher_statuses.stdout | from_json | map(attribute='key') | sort }}"
+        _wanted: "{{ watcher_all_checks | map(attribute='group') | zip(watcher_all_checks | map(attribute='name')) | map('join', '_') | sort }}"
+
+    # What the page shows comes from this answer.
+    - name: Assert that no address is in it
+      ansible.builtin.assert:
+        that: _addresses | length == 0
+        fail_msg: "The page would show: {{ _addresses | unique | join(', ') }}"
+        quiet: true
+      vars:
+        _addresses: "{{ watcher_statuses.stdout | regex_findall('[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+') }}"
+
+    - name: Ask the page over TLS, and what it must refuse
+      ansible.builtin.command:
+        argv: "{{ page + trust + code + item.extra | default([]) + [address + item.path] }}"
+      register: watcher_answers
+      changed_when: false
+      loop:
+        - {what: the page, path: /, want: ["200", "403"]}  # 403 where this machine isn't in page_from
+        - {what: the metrics, path: /metrics, want: ["403"]}
+        - {what: a change, path: /api/v1/endpoints/x/external, extra: [--request, POST], want: ["405", "403"]}
+      loop_control:
+        label: "{{ item.what }}"
+
+    - name: Assert each got the right answer
+      ansible.builtin.assert:
+        that: item.stdout in item.item.want
+        fail_msg: "{{ item.item.what }}: {{ item.stdout }} instead of {{ item.item.want | join(' or ') }}"
+        quiet: true
+      loop: "{{ watcher_answers.results }}"
+      loop_control:
+        label: "{{ item.item.what }}"
+
+    # A sandbox guest watches two ports of its own where nothing listens, so exactly those fail.
+    - name: Assert the sandbox's stopped services show, and only those
+      when: sandbox_guest | default(false) | bool
+      ansible.builtin.assert:
+        that: _failed == ['test_silent-dns', 'test_stopped']
+        fail_msg: "Failing: {{ _failed | join(', ') }}"
+        quiet: true
+      vars:
+        _failed: "{{ watcher_statuses.stdout | from_json | rejectattr('results.0.success') | map(attribute='key') | sort }}"

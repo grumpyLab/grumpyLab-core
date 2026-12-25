@@ -22,6 +22,7 @@
 - `autofs_client/`
 - `udhcpd_server/`
 - `nginx_webserver/`
+- `lab_watcher/` — Gatus behind nginx: the page that shows which hosts and services fail
 - `synology/`
 - `podman_runtime/`
 - `podman_bitwarden_secrets/`

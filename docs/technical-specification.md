@@ -445,6 +445,19 @@ OpenLDAP runs on the VMs with the `ldap` role in the configuration's `hosts/infr
   make sandbox-destroy SANDBOX_ARGS='<VMID>'                            # each guest
   ```
 
+#### Lab watcher
+
+One host, the only one in the inventory group `lab_watcher`, shows on a page which hosts and services fail. It is converged by the [`lab_watcher`](../orchestration/ansible/roles/lab_watcher/README.md) role (`make watcher-converge`, Tier 3) from `metadata/config/private/watcher.yaml`, and checked by `make ansible-validate-watcher`, which changes nothing.
+
+- **Every host is watched or left out with a reason.** Each host of the inventory groups in `hosts.groups` gets a check, and so do each DNS server and each directory server. `make config-validate` refuses a host that is neither in those groups nor under `not_watched`. Other checks are listed in `checks`.
+- **DNS is checked by its answer.** Each DNS server **MUST** give the right address for a host of our own zone (`dns.inside`), which **MUST** have a single A record, because Gatus compares only one. With `dns.outside` it is also asked for a name outside the lab each minute, so that query leaves the lab; without it, none does.
+- **A check's key is fixed.** It is `<group>_<name>`, and dashboards and alarms depend on it, so the way the names are made from the configuration **MUST NOT** change. A name follows the configuration: when a host or server is renamed, its check starts again without its history, and the same pull request **MUST** change what names the old key.
+- **Certificates count.** A check over TLS verifies the certificate and fails 21 days before it expires (`days` for another number). No setting turns this off. A redirect isn't followed, so the certificate is always that of the server in the check.
+- **The page has no login**, and shows which hosts and services exist. Only the networks in `page_from` reach it, over TLS. The host's firewall and nginx both refuse everyone else, and nginx every request that isn't a read. Gatus itself listens on the host's own `127.0.0.1` only. The page **MUST NOT** show an address or an error text, and a check **MUST NOT** hold a secret.
+- **Metrics** (`metrics`) are off by default. Switched on, only the single addresses in `metrics.from` read them, over the same TLS.
+- **E-mail** (`email`) is off by default. The server **MUST** take TLS from the first byte (port 465), because on other ports Gatus sends in clear text when the server offers no TLS. The password comes from the environment variable that `email.password_env` names, which **MUST** be in the secrets catalog.
+- **Nothing outside the lab is needed.** The watcher **MUST NOT** report to an outside service, and only `dns.outside` makes it ask for anything outside. It can't report the failure of its own host.
+
 #### LDAP clients
 
 Hosts with personal directory logins are in the inventory group `ldap_clients`. They are converged by the [`ldap_client`](../orchestration/ansible/roles/ldap_client/README.md) role (`make ldap-client-converge`, Tier 3) and checked by `make ansible-validate-ldap-client`, which changes nothing.

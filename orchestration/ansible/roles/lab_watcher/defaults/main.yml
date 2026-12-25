@@ -1,0 +1,15 @@
+---
+# Gatus, pinned to one build of one version. A new version is a change here, after reading its release
+# notes: the e-mail rule in filter_plugins/lab_watcher.py depends on how it sends mail.
+lab_watcher_image: ghcr.io/twin/gatus@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415  # v5.38.0
+lab_watcher_settings: {}      # Gatus' settings (watcher_gatus)
+lab_watcher_hosts: {}         # name -> address, for checks that look at a certificate (watcher_names)
+lab_watcher_name: ""          # the page's full name
+lab_watcher_port: 443
+lab_watcher_certificate: {}   # chain and key, two files on the host
+lab_watcher_page_from: []     # networks that may open the page
+lab_watcher_metrics_from: []  # addresses that may read /metrics; empty: nobody
+lab_watcher_mail_password: ""  # empty: no e-mail
+# The account that the container runs as. It exists nowhere else and owns only the container's data.
+lab_watcher_uid: 62080
+lab_watcher_local_port: 8087  # where Gatus listens, on this machine only; lab_watcher_settings has it too
