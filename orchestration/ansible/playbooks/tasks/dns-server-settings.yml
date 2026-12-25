@@ -1,7 +1,8 @@
 ---
 # Shared by converge-dns-server.yml and validate-dns-server.yml: pick the
 # profile from dns-server.yaml (sandbox guests get `sandbox`), work out this
-# host's DNS role and peers (production: the roles in hosts/infra/infra-vms.yaml;
+# host's DNS role and peers (production: the roles in hosts/infra/infra-vms.yaml and
+# infra-physical.yaml, together dns_machines in vars/dns-machines.yml;
 # sandbox: the roles of the VM named by the infra_vm extra variable, and the
 # peers' NAT addresses in dns_server_peers), load each zone's
 # octoDNS records on the controller, and refuse to go on while a value the
@@ -22,22 +23,22 @@
 - name: Resolve production roles and peers from hosts/infra
   when: dns_server_profile_name == 'production'
   vars:
-    dns_server_this_roles: "{{ (infra_vms | selectattr('name', 'equalto', inventory_hostname) | map(attribute='roles') | first) | default([]) }}"
+    dns_server_this_roles: "{{ (dns_machines | selectattr('name', 'equalto', inventory_hostname) | map(attribute='roles') | first) | default([]) }}"
   ansible.builtin.set_fact:
     dns_server_my_role: >-
       {{ 'primary' if 'dns-primary' in dns_server_this_roles
          else ('secondary' if 'dns-secondary' in dns_server_this_roles else 'client') }}
-    dns_server_primaries: "{{ infra_vms | selectattr('roles', 'contains', 'dns-primary') | map(attribute='address') | list }}"
-    dns_server_secondaries: "{{ infra_vms | selectattr('roles', 'contains', 'dns-secondary') | map(attribute='address') | list }}"
+    dns_server_primaries: "{{ dns_machines | selectattr('roles', 'contains', 'dns-primary') | map(attribute='address') | list }}"
+    dns_server_secondaries: "{{ dns_machines | selectattr('roles', 'contains', 'dns-secondary') | map(attribute='address') | list }}"
     dns_server_service_addresses: >-
-      {{ (infra_vms | selectattr('name', 'equalto', inventory_hostname) | map(attribute='service_addresses', default=[])
+      {{ (dns_machines | selectattr('name', 'equalto', inventory_hostname) | map(attribute='service_addresses', default=[])
           | first) | default([]) }}
-    # DNS servers outside infra-vms.yaml (outside_secondaries in dns-server.yaml):
-    # every DNS VM, primary or secondary, lets them transfer and sends them NOTIFY.
+    # DNS servers that this configuration doesn't manage (outside_secondaries in dns-server.yaml):
+    # every DNS server here, primary or secondary, lets them transfer and sends them NOTIFY.
     dns_server_outside_secondaries: "{{ outside_secondaries | default([], true) | map(attribute='address') | list }}"
     # With a transfer_key, the primary makes that key and each secondary fetches it there.
     dns_server_transfer_key: "{{ profiles.production.transfer_key | default({}, true) }}"
-    dns_server_transfer_key_from: "{{ infra_vms | selectattr('roles', 'contains', 'dns-primary') | map(attribute='name') | first | default('') }}"
+    dns_server_transfer_key_from: "{{ dns_machines | selectattr('roles', 'contains', 'dns-primary') | map(attribute='name') | first | default('') }}"
 
 # A sandbox guest stands in for one infra VM (-e infra_vm=infra01) and takes
 # its roles; without infra_vm it is a lone primary.
@@ -46,7 +47,7 @@
   vars:
     dns_server_peer_list: "{{ (dns_server_peers | default('')).split(',') | map('trim') | select | list }}"
     dns_server_this_roles: >-
-      {{ (infra_vms | selectattr('name', 'equalto', infra_vm) | map(attribute='roles') | list | first | default([]))
+      {{ (dns_machines | selectattr('name', 'equalto', infra_vm) | map(attribute='roles') | list | first | default([]))
          if infra_vm is defined else ['dns-primary'] }}
     dns_server_this_role: >-
       {{ 'primary' if 'dns-primary' in dns_server_this_roles
@@ -74,9 +75,9 @@
   when: dns_server_profile_name == 'sandbox' and infra_vm is defined
   ansible.builtin.assert:
     that:
-      - infra_vm in (infra_vms | map(attribute='name') | list)
+      - infra_vm in (dns_machines | map(attribute='name') | list)
       - dns_server_my_role in ['primary', 'secondary']
-    fail_msg: "infra_vm={{ infra_vm }} is not a VM with a DNS role in hosts/infra/infra-vms.yaml"
+    fail_msg: "infra_vm={{ infra_vm }} has no DNS role in hosts/infra/infra-vms.yaml or infra-physical.yaml"
 
 - name: Refuse pending production values
   when: dns_server_profile_name == 'production'

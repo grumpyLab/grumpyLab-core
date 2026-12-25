@@ -26,17 +26,18 @@
   gather_facts: false
   vars:
     dns_server_vms: >-
-      {{ (infra_vms | selectattr('roles', 'contains', 'dns-primary') | list)
-         + (infra_vms | selectattr('roles', 'contains', 'dns-secondary') | list) }}
+      {{ (dns_machines | selectattr('roles', 'contains', 'dns-primary') | list)
+         + (dns_machines | selectattr('roles', 'contains', 'dns-secondary') | list) }}
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   tasks:
     - name: Require each DNS VM's address
       ansible.builtin.assert:
         that:
           - dns_server_vms | selectattr('address', 'none') | list | length == 0
-        fail_msg: Set every DNS VM's address in hosts/infra/infra-vms.yaml; an empty address is still undecided.
+        fail_msg: Set every DNS server's address in hosts/infra/infra-vms.yaml or infra-physical.yaml; an empty address is still undecided.
 
     # An unknown name would match no host and the run would pass without checking
     # anything, so stop here instead.
@@ -45,9 +46,9 @@
       ansible.builtin.assert:
         that:
           - dns_server_limit in (dns_server_vms | map(attribute='name') | list)
-        fail_msg: "DNS_LIMIT={{ dns_server_limit }} is not a VM with a DNS role in hosts/infra/infra-vms.yaml"
+        fail_msg: "DNS_LIMIT={{ dns_server_limit }} has no DNS role in hosts/infra/infra-vms.yaml or infra-physical.yaml"
 
-    - name: Add the VMs with a DNS role to dns_servers
+    - name: Add the machines with a DNS role to dns_servers
       when: groups['dns_servers'] | default([]) | length == 0
       ansible.builtin.add_host:
         name: "{{ item.name }}"
@@ -76,6 +77,7 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   vars:
     dns_server_probe: _grumpylab-validate
   tasks:
@@ -392,6 +394,7 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   tasks:
     - name: Load the DNS server settings
       ansible.builtin.import_tasks: tasks/dns-server-settings.yml

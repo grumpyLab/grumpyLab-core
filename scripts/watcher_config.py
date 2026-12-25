@@ -12,9 +12,10 @@ from pathlib import Path
 
 import yaml
 
+import dns_server_config
+
 CONFIG = Path("metadata/config/private/watcher.yaml")
 INVENTORY = Path("metadata/inventory/private/hosts.yml")
-VMS = Path("hosts/infra/infra-vms.yaml")
 DNS = Path("metadata/config/private/dns-server.yaml")
 MAIL = Path("metadata/config/private/mail.yaml")
 
@@ -54,7 +55,7 @@ def inventory(root) -> dict[str, dict[str, str]]:
 
 
 def _inputs(root) -> tuple:
-    return (_load(root / CONFIG).get("watcher"), inventory(root), _load(root / VMS).get("infra_vms") or [],
+    return (_load(root / CONFIG).get("watcher"), inventory(root), dns_server_config.load_machines(root),
             _load(root / DNS).get("outside_secondaries") or [])
 
 
