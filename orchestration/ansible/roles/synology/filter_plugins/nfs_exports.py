@@ -2,15 +2,23 @@
 
 An entry too many matters as much as a missing one: a name that is still allowed after its
 host is gone lets in whoever gets that name or address next.
+
+What it says holds paths, clients and line numbers only, never the options of an entry.
 """
 
 import ipaddress
 import re
 
-LINE = re.compile(r'^(?:"(?P<quoted>/[^"]*)"|(?P<plain>/\S*))(?P<clients>(?:\s.*)?)$')
+LINE = re.compile(r'^(?:"(?P<quoted>/[^"]*)"|(?P<plain>/[^\s()]*))(?P<clients>(?:\s.*)?)$')
+# The path at the start of a line that can't be read, when nothing in it can be an option.
+PATH = re.compile(r'^"?(/[^\s"(),=]*)(?=["\s]|$)')
 # host(options), host, or (options) alone, which means everybody
 CLIENT = re.compile(r"(?P<host>[^\s()]+)?\((?P<options>[^()]*)\)|(?P<bare>[^\s()]+)")
 EVERYBODY = "*"
+# A host name, an address, a network, a pattern of names, or a netgroup. An option that slipped
+# out of its brackets has another form, or is one of the words below.
+NAME = re.compile(r"[A-Za-z0-9.*?:/\[\]-]+|@[A-Za-z0-9._-]+")
+OPTION_WORDS = {"ro", "rw", "sync", "async", "secure", "insecure", "wdelay", "hide", "nohide", "crossmnt", "acl", "pnfs"}
 
 
 def _path(text):
@@ -27,34 +35,59 @@ def _client(name):
     return str(network.network_address) if network.num_addresses == 1 else str(network)
 
 
+def _lines(text):
+    """(number of its first line, text) of each entry; a backslash at the end continues a line."""
+    number, start, held = 0, 1, ""
+    for number, line in enumerate(text.splitlines(), 1):
+        start = start if held else number
+        if line.endswith("\\"):
+            held += line[:-1] + " "
+            continue
+        yield start, held + line
+        held = ""
+    if held:
+        yield start, held
+
+
+def _clients(text):
+    """The clients of one entry; None when a part of it can't be one."""
+    if CLIENT.sub("", text).strip():
+        return None
+    names = [match["host"] or match["bare"] or EVERYBODY for match in CLIENT.finditer(text)]
+    if any(not NAME.fullmatch(name) or name.startswith("-") or name.lower() in OPTION_WORDS for name in names):
+        return None
+    return {_client(name) for name in names} or {EVERYBODY}
+
+
 def read_exports(text):
-    """({path: clients}, lines that can't be read) of an /etc/exports."""
+    """({path: clients}, [(line number, path or None)] of the lines that can't be read) of an /etc/exports."""
     exports, unread = {}, []
-    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
+    for number, line in _lines(text):
         line = line.partition("#")[0].strip()
         if not line:
             continue
         found = LINE.match(line)
-        rest = found["clients"].strip() if found else ""
-        if not found or CLIENT.sub("", rest).strip() or re.search(r"(^|\s)-", rest):
-            unread.append(line)
+        clients = _clients(found["clients"]) if found else None
+        if clients is None:
+            path = PATH.match(line)
+            unread.append((number, path[1] if path else None))
             continue
-        clients = {_client(match["host"] or match["bare"] or EVERYBODY) for match in CLIENT.finditer(rest)}
-        exports.setdefault(_path(found["quoted"] or found["plain"]), set()).update(clients or {EVERYBODY})
+        exports.setdefault(_path(found["quoted"] or found["plain"]), set()).update(clients)
     return exports, unread
 
 
 def nfs_export_differences(text, expected):
     """One sentence for each difference between the table and the listed exports; none when they agree."""
     exports, unread = read_exports(text)
-    problems = [f"This line of the table can't be read, so nothing is known about it: {line}" for line in unread]
+    problems = [f"line {number}{f' ({path})' if path else ''} of the table can't be read, so its clients aren't compared"
+                for number, path in unread]
     listed = {}
     for entry in expected or []:
         clients = entry.get("clients") or []
         if not clients:
             problems.append(f"{entry['path']}: the configuration lists no clients, so they can't be compared")
         listed.setdefault(entry["path"], set()).update(_client(str(client)) for client in clients)
-    for path in sorted(set(listed) - set(exports)):
+    for path in sorted(set(listed) - set(exports) - {path for _, path in unread}):
         problems.append(f"{path}: is in the configuration, but not exported")
     for path in sorted(set(exports) - set(listed)):
         problems.append(f"{path}: is exported to {', '.join(sorted(exports[path]))}, but not in the configuration")

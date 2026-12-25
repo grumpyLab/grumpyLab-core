@@ -18,7 +18,8 @@ Active validation-oriented role intended for the storage appliance (`nas01` in t
 
 - reads `/etc/exports` with `raw`
 - compares it with `synology_nfs_exports`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
-- fails on a line that it can't read, instead of passing over it
+- fails on a line that it can't read, instead of passing over it, and names its number and path
+- shows paths, clients and line numbers only, never the options of an entry
 - confirms required client hosts and trusted CIDRs are still authorized somewhere
 
 It doesn't compare the options of an entry, such as `no_root_squash`.

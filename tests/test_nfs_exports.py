@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -54,10 +55,35 @@ class DifferenceTests(unittest.TestCase):
             self.assertIn("/volume1/scripts: everybody is allowed on the storage host, but not in the configuration",
                           self.differences(table), clients)
 
-    def test_what_cannot_be_read_never_passes(self):
-        for line in ("volume1/x host(rw)", "/volume1/x host(rw", "/volume1/x -ro host"):
-            [problem] = self.differences(TABLE + line + "\n")
-            self.assertIn("can't be read", problem)
+    OPTION = re.compile(r"squash|anon|\bsec\b|sys|async|wdelay|crossmnt|insecure|\br[ow]\b|1024|=")
+
+    def test_a_line_that_cannot_be_read_fails_with_its_number_and_no_option(self):
+        for line, name in ((f"/volume1/x host{OPTIONS[:-1]}", "line 4 (/volume1/x)"), (f"volume1/x host{OPTIONS}", "line 4"),
+                           (f"/volume1/x{OPTIONS} host", "line 4"), (f"/volume1/x -{OPTIONS[1:-1]} host", "line 4 (/volume1/x)"),
+                           (f'"/volume1/x host{OPTIONS}', "line 4 (/volume1/x)"), (OPTIONS, "line 4")):
+            with self.subTest(line):
+                [problem] = self.differences(TABLE + line + "\n")
+                self.assertEqual(problem, f"{name} of the table can't be read, so its clients aren't compared")
+                self.assertNotRegex(problem.replace(name, ""), self.OPTION)
+
+    def test_a_stray_option_is_no_client_and_is_not_shown(self):
+        for stray in (",no_root_squash", "no_root_squash", "sec=sys", "anonuid=1024", "rw", "async", "-rw", "host,rw", "a=b"):
+            with self.subTest(stray):
+                table = TABLE.replace(f"{OPTIONS}\t198", f"{OPTIONS} {stray} 198")
+                self.assertNotEqual(table, TABLE)
+                self.assertEqual(self.differences(table), ["line 2 (/volume1/vms) of the table can't be read, so its clients aren't compared"])
+
+    def test_the_number_is_the_first_line_of_a_continued_entry(self):
+        table = TABLE + "/volume1/x host(rw) \\\n  other(rw \\\n  third(rw)\n/volume1/y (rw\n"
+        self.assertEqual([problem.split(" of the table")[0] for problem in self.differences(table)],
+                         ["line 4 (/volume1/x)", "line 7 (/volume1/y)"])
+
+    def test_other_forms_of_a_client_are_read(self):
+        clients = ["*.lab.example.net", "@trusted_hosts", "2001:db8::/64", "192.0.2.9"]
+        self.assertEqual(self.differences("/volume1/x " + " ".join(c + OPTIONS for c in clients) + "\n",
+                                          [{"path": "/volume1/x", "clients": clients}]), [])
+
+    def test_a_listed_export_without_clients_is_named(self):
         self.assertIn("/volume1/vms: the configuration lists no clients, so they can't be compared",
                       self.differences(TABLE, [{"path": "/volume1/vms"}, LISTED[1]]))
 
@@ -89,6 +115,13 @@ class RoleTests(unittest.TestCase):
         code, out = self.run_role(TABLE + "/volume1/old 192.0.2.9(rw)\n")
         self.assertNotEqual(code, 0)
         self.assertIn("/volume1/old: is exported to 192.0.2.9, but not in the configuration", out)
+
+    def test_its_output_shows_no_option(self):
+        for table in (TABLE + f"/volume1/x host{OPTIONS[:-1]}\n", TABLE.replace("\t198", ",no_root_squash 198")):
+            code, out = self.run_role(table)
+            self.assertNotEqual(code, 0)
+            self.assertIn("of the table can't be read", out)
+            self.assertNotRegex(out, r"squash|anonuid|crossmnt|wdelay|sec=")
 
 
 if __name__ == "__main__":
