@@ -205,14 +205,42 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), data)
 
     def test_the_first_key_inside_the_block_is_never_lost(self):
-        for keys, inside in (([], [FIRST]), ([ONE], [FIRST, self.OLD]), ([TWO], [self.OLD])):
-            with self.subTest(keys=[key["name"] for key in keys]):
-                text = "\n".join([self.BEGIN, *inside, self.END]) + "\n"
+        moved, alone, limited = "line 3 stands in the block", "has no key outside the block", f'from="*" {FIRST}'
+        for keys, outside, inside, why in (([], [OTHER], [FIRST], moved), ([ONE], [OTHER], [FIRST, self.OLD], moved), ([ONE], [OTHER], [limited], moved),
+                                           ([], [OTHER], [self.OLD, FIRST], "line 4 stands in the block"), ([], [], [FIRST], "line 2 stands in the block"),
+                                           ([TWO], [], [self.OLD], alone)):
+            with self.subTest(keys=[key["name"] for key in keys], outside=len(outside), inside=len(inside)):
+                text = "\n".join([*outside, self.BEGIN, *inside, self.END]) + "\n"
                 self.file.write_text(text)
                 code, said = self.run_role(keys)
                 self.assertNotEqual(code, 0)
-                self.assertIn("has no key outside the block", said)
+                self.assertIn(why, said)
+                self.assertIn("Nothing was changed", said)
+                self.assertIn("Move that line out of the block" if why != alone else "move its line out", said)
+                self.assertNotIn(FIRST.split()[1], said)
                 self.assertEqual(self.file.read_text(), text)
+
+    def test_the_role_itself_refuses_more_than_one_address(self):
+        before = self.file.read_text()
+        code, said = self.run_role([ONE, {**TWO, "address": "*"}])
+        self.assertNotEqual(code, 0)
+        self.assertIn("entry 2: not a plain name, one public key and exactly one IPv4 address", said)
+        self.assertEqual(self.file.read_text(), before)
+
+    def test_only_lines_that_the_role_writes_count_as_its_own(self):
+        self.assertEqual(login_keys.login_keys_refused([ONE, TWO]), [])
+        for change in ({"address": "*"}, {"address": "192.0.2.0/24"}, {"address": "192.0.2.19,192.0.2.20"}, {"address": "192.0.2.999"}, {"address": "!192.0.2.19"},
+                       {"address": None}, {"address": ["192.0.2.19"]}, {"address": "192.0.2.19\n"}, {"address": '192.0.2.19",pty="'}, {"address": "2001:db8::1"},
+                       {"address": "app01"}, {"name": f"auto01\n{FIRST}"}, {"name": "a b"}, {"public_key": "ssh-ed25519"}, {"public_key": None},
+                       {"public_key": f"-----BEGIN {FIRST}"}):
+            with self.subTest(change=change):
+                self.assertEqual(login_keys.login_keys_refused([TWO, {**ONE, **change}]), [2])
+        self.assertEqual(login_keys.login_keys_refused([{k: v for k, v in ONE.items() if k != "address"}, "auto01"]), [1, 2])
+        for line in (FIRST, f"{self.OLD} more", f" {self.OLD}", f"{self.OLD}\r", "", "# a note", self.OLD.replace('192.0.2.19', "*"), self.OLD.replace('" ', '",no-pty ')):
+            with self.subTest(line=line):
+                self.assertEqual(login_keys.login_keys_foreign("\n".join([FIRST, self.BEGIN, self.OLD, line, self.END]) + "\n"), [4])
+        self.assertEqual(login_keys.login_keys_foreign("\n".join([FIRST, self.BEGIN, *login_keys.login_keys_lines([ONE, TWO]), self.END]) + "\n"), [])
+        self.assertEqual(login_keys.login_keys_foreign(FIRST), [])
 
     def test_a_sound_block_is_changed_wherever_it_stands(self):
         for lines, ending in (([FIRST, self.BEGIN, self.OLD, self.END], "\n"), ([self.BEGIN, self.OLD, self.END, FIRST], "")):

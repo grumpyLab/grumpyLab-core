@@ -3,6 +3,16 @@
 # first key from cloud-init above all, stays as it is: this never changes or removes it, and the new
 # file takes the old one's place in one step, so a run that breaks off leaves one of the two whole.
 # Every refusal comes before the change, also when the list is empty.
+- name: Refuse a list with anything but one IPv4 address for each key
+  ansible.builtin.assert:
+    that: _refused | length == 0
+    fail_msg: >-
+      ansible_login_keys, entry {{ _refused | join(', ') }}: not a plain name, one public key and exactly one IPv4 address, so it could
+      let other addresses in. Nothing was changed. `make config-check` says what is wrong with it.
+    quiet: true
+  vars:
+    _refused: "{{ ansible_login_keys | login_keys_refused }}"
+
 - name: Find the login's home
   ansible.builtin.getent:
     database: passwd
@@ -29,6 +39,17 @@
     quiet: true
   vars:
     _damage: "{{ ansible_login_keys_now.content | default('') | b64decode | login_keys_damage }}"
+
+- name: Refuse a block with a line that this role didn't write
+  ansible.builtin.assert:
+    that: _foreign | length == 0
+    fail_msg: >-
+      {{ ansible_login_keys_file }} on {{ inventory_hostname }}: line {{ _foreign | join(', ') }} stands in the block of the extra keys, and this
+      role can't have written it. It may be the first key of {{ ansible_login_keys_login }}, which would be lost with the block. Nothing was
+      changed. Move that line out of the block, above its BEGIN line, or delete it if nobody needs it. Then run this again.
+    quiet: true
+  vars:
+    _foreign: "{{ ansible_login_keys_now.content | default('') | b64decode | login_keys_foreign }}"
 
 - name: Refuse a change that would leave no key of the login's own
   ansible.builtin.assert:

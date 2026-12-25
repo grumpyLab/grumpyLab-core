@@ -19,7 +19,9 @@ Installs the extra keys for Ansible's login, so that an automation host can run 
 - does nothing, and says so, when the configuration has no such file, or when the run logs in as `root` or an agent account
 
 **It stops before it changes anything** when
+- an entry of the list isn't a plain name, one public key and exactly one IPv4 address. A converge doesn't run `make config-check` first, so the role looks itself;
 - the markers of its block are damaged: one is missing, changed or doubled, or END stands before BEGIN. This also holds with an empty list. The message says what to repair by hand;
+- its block has a line that the role can't have written, such as the first key moved into it by hand. This also holds with an empty list. The message gives the line's number, and says to move it out;
 - it would change the file, and no key stands outside the block: then the first key is somewhere else, or somebody moved it into the block;
 - sshd on the host doesn't read `~/.ssh/authorized_keys` for this login. It asks sshd itself, with the address of each entry;
 - one of the listed keys also stands outside the block, or in another file that sshd reads for the login, such as `authorized_keys2`.

@@ -4,13 +4,48 @@ Everything that could lose the first key, or keep a key that left the list, is d
 role changes anything: blockinfile itself takes the last BEGIN and the last END, whichever comes first.
 """
 
+import ipaddress
+import re
+
 BLOCK = "extra keys (ansible_login_keys)"
 BEGIN, END = f"# BEGIN {BLOCK}", f"# END {BLOCK}"
+# The only kind of line the role writes: from="<one IPv4 address>" <type> <key> <name>.
+OURS = re.compile(r'from="([0-9.]+)" [a-z][a-z0-9@.-]* [A-Za-z0-9+/]+=* [a-z0-9][a-z0-9-]{0,62}')
 
 
 def login_keys_lines(keys: list) -> list[str]:
     """One line for each key, accepted from its address only. The name takes the place of the key's own comment."""
     return ['from="{}" {} {} {}'.format(key["address"], *key["public_key"].split()[:2], key["name"]) for key in keys]
+
+
+def _ours(line: str) -> bool:
+    """Whether the role can have written this line itself."""
+    found = OURS.fullmatch(line)
+    try:
+        return bool(found and ipaddress.IPv4Address(found[1]))
+    except ValueError:
+        return False
+
+
+def login_keys_refused(keys: list) -> list[int]:
+    """The places in the list, from 1, of the entries that wouldn't become such a line. A converge doesn't
+    run make config-check first, and sshd would take a pattern like * as every address."""
+    refused = []
+    for place, key in enumerate(keys, 1):
+        try:
+            sound = _ours(login_keys_lines([key])[0])
+        except (AttributeError, IndexError, KeyError, TypeError):
+            sound = False
+        if not sound:
+            refused.append(place)
+    return refused
+
+
+def login_keys_foreign(text: str) -> list[int]:
+    """The numbers of the lines in the block that the role can't have written, such as the first key moved into it."""
+    lines = (text or "").split("\n")
+    begin = lines.index(BEGIN) + 2 if BEGIN in lines else 0
+    return [number for number, line in enumerate(_parts(text)[1] or [], begin) if not _ours(line)]
 
 
 def _key_lines(lines: list[str]) -> list[str]:
@@ -75,4 +110,4 @@ def login_keys_files(answers: list, login: str, home: str) -> list[str]:
 class FilterModule:
     def filters(self):
         return {function.__name__: function for function in (
-            login_keys_lines, login_keys_damage, login_keys_others, login_keys_change, login_keys_twice, login_keys_files)}
+            login_keys_lines, login_keys_refused, login_keys_damage, login_keys_foreign, login_keys_others, login_keys_change, login_keys_twice, login_keys_files)}
