@@ -20,6 +20,10 @@ What it says of an image:
   rebuilt   the same version was built again, often for a security fix in what is below the program
   unknown   it can't tell, and says why
 
+"stays" is silent about every newer version, also one in the same line, such as 3.13.5 for 3.13.4.
+A registry's answer is another person's text. It can't send this command to an address inside a private network
+(unless the image's registry is there itself) or to anything but https, and nothing in it steers the terminal.
+
 The date is that of the newest version's build: a long silence may mean that the project has ended.
 Ends with 0 if all are current or stay, 1 if one is newer or rebuilt, 2 if one is unknown.
 """
@@ -28,11 +32,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import http.client
+import ipaddress
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
+import unicodedata
 from urllib import error, parse, request
 
 import checkout_paths
@@ -87,20 +95,86 @@ def find(folder: Path) -> list[Image]:
 
 
 def shape(tag: str) -> str:
-    return re.sub(r"\d+", "#", tag)
+    return re.sub(r"[0-9]+", "#", tag)
 
 
 def numbers(tag: str) -> tuple[int, ...]:
-    return tuple(map(int, re.findall(r"\d+", tag)))
+    return tuple(map(int, re.findall(r"[0-9]+", tag)))
+
+
+def clean(text: str) -> str:
+    """The text without control and format characters, which could steer the terminal."""
+    return "".join("?" if unicodedata.category(char)[0] == "C" else char for char in text)
+
+
+def addresses(host: str, port: int = 443) -> list[tuple]:
+    """What the name leads to, as (family, address) for a connection."""
+    return [(family, address) for family, _, _, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+
+
+def is_inside(address: tuple) -> bool:
+    """A private, loopback, link-local or other address that isn't out on the internet."""
+    found = ipaddress.ip_address(address[0])
+    found = getattr(found, "ipv4_mapped", None) or found
+    return not found.is_global or found.is_multicast
+
+
+class Connection(http.client.HTTPSConnection):
+    """https to an address that was looked at first, and to that very one, so a name can't change in between."""
+
+    def __init__(self, *args, may_go_inside: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.may_go_inside = may_go_inside
+        self._create_connection = self._dial
+
+    def _dial(self, target, timeout=None, source_address=None):
+        found = addresses(*target)
+        if not self.may_go_inside and any(is_inside(address) for _, address in found):
+            raise Unknown(f"refusing {target[0]}: it leads to an address inside a private network")
+        problem = OSError(f"{target[0]} has no address")
+        for family, address in found:
+            line = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                line.settimeout(timeout)
+                line.connect(address)
+                return line
+            except OSError as failed:
+                line.close()
+                problem = failed
+        raise problem
+
+
+class Https(request.HTTPSHandler):
+    def __init__(self, may_go_inside: bool):
+        super().__init__()
+        self.may_go_inside = may_go_inside
+
+    def https_open(self, asked):
+        return self.do_open(Connection, asked, may_go_inside=self.may_go_inside)
+
+
+class Redirects(request.HTTPRedirectHandler):
+    """Only to https. The token isn't sent on: it is no header that a redirect takes over."""
+
+    def redirect_request(self, asked, answer, code, message, headers, url):
+        if parse.urlsplit(url).scheme != "https":
+            raise Unknown(f"refusing a redirect to {url}: not https")
+        return super().redirect_request(asked, answer, code, message, headers, url)
 
 
 class Registry:
     """One image at its registry, read without a login."""
 
-    def __init__(self, name: str, opener=request.urlopen):
+    def __init__(self, name: str, opener=None):
         host, self.path = name.split("/", 1)
         self.host = {"docker.io": "registry-1.docker.io"}.get(host, host)
         self.opener, self.token = opener, None
+
+    def _direct(self):
+        """Without a proxy, which would look the names up itself. A registry inside may stay inside."""
+        name, _, port = self.host.partition(":")
+        inside = any(is_inside(address) for _, address in addresses(name, int(port or 443)))
+        return request.build_opener(request.ProxyHandler({}), Https(inside), Redirects()).open
 
     def _open(self, url: str, token: str | None = None):
         if not url.startswith("https://"):
@@ -108,6 +182,8 @@ class Registry:
         asked = request.Request(url, headers={"Accept": MANIFESTS, "User-Agent": "pinned-images"})
         if token:
             asked.add_unredirected_header("Authorization", f"Bearer {token}")
+        if self.opener is None:
+            self.opener = self._direct()
         with self.opener(asked, timeout=30) as answer:
             data = answer.read(LIMIT + 1)
             if len(data) > LIMIT:
@@ -132,8 +208,8 @@ class Registry:
             return self._open(url, self.token)
         except error.HTTPError as refused:
             raise Unknown(f"{self.host}: HTTP {refused.code}") from None
-        except (OSError, ValueError) as problem:
-            raise Unknown(f"{self.host}: {problem}") from None
+        except (OSError, ValueError, http.client.HTTPException) as problem:
+            raise Unknown(f"{self.host}: {problem or type(problem).__name__}") from None
 
     def tags(self) -> list[str]:
         found, path = [], "tags/list?n=1000"
@@ -158,7 +234,11 @@ class Registry:
                 return ""
             manifest = json.loads(self.get(f"manifests/{one['digest']}")[0])
         day = str(json.loads(self.get(f"blobs/{manifest['config']['digest']}")[0]).get("created") or "")[:10]
-        return day if day > "1980-01-02" else ""
+        return day if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) and day > "1980-01-02" else ""
+
+    def when(self, tag: str) -> str:
+        day = self.built(tag)
+        return f", built {day}" if day else ""
 
 
 def judge(image: Image, registry: Registry) -> tuple[str, str]:
@@ -172,16 +252,20 @@ def judge(image: Image, registry: Registry) -> tuple[str, str]:
         if image.version not in same:
             return "unknown", f"the registry has no version {image.version}"
         newest = max(same, key=numbers)
-        day = registry.built(newest)
-        when = f", built {day}" if day else ""
-        if numbers(newest) > numbers(image.version):
-            return ("stays" if image.stays else "newer"), f"{image.version} -> {newest}{when}" + (f"; {image.stays}" if image.stays else "")
-        if image.digest and registry.digest(image.version) != image.digest:
-            return "rebuilt", f"{image.version} has another build{when}: {registry.digest(image.version)}"
+        when = registry.when(newest)
+        newer = numbers(newest) > numbers(image.version)
+        if newer and not image.stays:
+            return "newer", f"{image.version} -> {newest}{when}"
+        # Before "stays": that keeps the version, not an old build of it.
+        build = registry.digest(image.version) if image.digest else None
+        if build != image.digest:
+            return "rebuilt", f"{image.version} has another build{registry.when(image.version)}: {build}"
+        if newer:
+            return "stays", f"{image.version} -> {newest}{when}; {image.stays}"
         return "current", f"{image.version}{when}" + ("" if image.digest else ", not pinned by digest")
     except Unknown as problem:
         return "unknown", str(problem)
-    except (KeyError, TypeError, ValueError, AttributeError) as problem:
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as problem:
         return "unknown", f"{registry.host} gave an unexpected answer ({type(problem).__name__})"
 
 
@@ -198,7 +282,7 @@ def main(arguments: list[str], registry=Registry) -> int:
         for image in find(folder):
             word, more = judge(image, registry(image.name))
             words.append(word)
-            print(f"{word:8} {image.name}  {more}\n         {', '.join(image.places)}")
+            print(clean(f"{word:8} {image.name}  {more}") + "\n" + clean(f"         {', '.join(image.places)}"))
     if not words:
         print("no image found")
     return 2 if "unknown" in words else 1 if {"newer", "rebuilt"} & set(words) else 0

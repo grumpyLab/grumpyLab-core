@@ -3,14 +3,17 @@
 import contextlib
 from email.message import Message
 import hashlib
+import http.client
 import io
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
-from urllib import error
+from unittest import mock
+from urllib import error, request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -127,6 +130,112 @@ class JudgeTests(unittest.TestCase):
             Registry(NAME, self.server)._open("http://registry.example.net/")
 
 
+    def test_a_kept_version_that_was_built_again_shows(self):
+        """Also while a newer version exists."""
+        self.assertEqual(judge(Image(NAME, "v1.9.0", digest(b"old"), "why"), Registry(NAME, self.server))[0], "rebuilt")
+        same = digest(self.server.manifest("v1.9.0"))
+        self.assertEqual(judge(Image(NAME, "v1.9.0", same, "why"), Registry(NAME, self.server))[0], "stays")
+
+    def test_a_strange_answer_ends_nothing(self):
+        def nested(asked, timeout):
+            return Answer(b"[" * 200_000, {})
+
+        def status(asked, timeout):
+            raise http.client.BadStatusLine("nonsense")
+
+        def link(asked, timeout):
+            raise http.client.InvalidURL("URL can't contain control characters")
+
+        for opener in (nested, status, link):
+            with self.subTest(opener.__name__):
+                self.assertEqual(judge(Image(NAME, "v1.10.0", None), Registry(NAME, opener))[0], "unknown")
+
+    def test_a_day_is_a_day(self):
+        for created, wanted in (("2026-05-04T03:02:01Z", "2026-05-04"), ("\x1b[2J2026-05-04", ""), ("9999\x1b[31mx", ""), ("0001-01-01T00:00:00Z", ""), (7, "")):
+            self.server.blob = json.dumps({"created": created}).encode()
+            self.server.one = json.dumps({"config": {"digest": digest(self.server.blob)}}).encode()
+            self.assertEqual(Registry(NAME, self.server).built("v1.10.0"), wanted, created)
+
+
+class WayOutTests(unittest.TestCase):
+    """Where a registry can send the command. No name is looked up and nothing is connected."""
+
+    INSIDE = ("10.0.0.5", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.169.254", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.5")
+
+    def setUp(self):
+        self.names = {"registry.example.net": ["8.8.8.8"], "tokens.example.net": ["8.8.4.4"]}
+        self.connected = []
+
+        def look_up(host, port, type):
+            return [(socket.AF_INET6 if ":" in one else socket.AF_INET, type, 6, "", (one, port)) for one in self.names[host]]
+
+        class Line:
+            def __init__(line, *_):
+                pass
+
+            def settimeout(line, _):
+                pass
+
+            def close(line):
+                pass
+
+            def connect(line, address):
+                self.connected.append(address[0])
+                raise ConnectionRefusedError("this test connects to nothing")
+
+        for name, value in (("getaddrinfo", look_up), ("socket", Line)):
+            patch = mock.patch.object(pinned_images.socket, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def dial(self, host, may_go_inside=False):
+        pinned_images.Connection(host, may_go_inside=may_go_inside)._dial((host, 443))
+
+    def test_an_address_inside_is_refused_before_anything_is_connected(self):
+        for address in self.INSIDE:
+            # One bad address among good ones is enough.
+            for found in ([address], ["8.8.8.8", address]):
+                self.names["tokens.example.net"] = found
+                with self.subTest(found), self.assertRaisesRegex(pinned_images.Unknown, "inside a private network"):
+                    self.dial("tokens.example.net")
+        self.assertEqual(self.connected, [])
+
+    def test_it_connects_to_the_address_that_was_looked_at(self):
+        with self.assertRaises(ConnectionRefusedError):
+            self.dial("tokens.example.net")
+        self.assertEqual(self.connected, ["8.8.4.4"])
+
+    def test_a_registry_inside_may_stay_inside(self):
+        for address, wanted in (("10.0.0.5", True), ("8.8.8.8", False)):
+            self.names["registry.example.net"] = [address]
+            opener = Registry(NAME)._direct().__self__
+            [https] = [handler for handler in opener.handlers if isinstance(handler, pinned_images.Https)]
+            self.assertEqual(https.may_go_inside, wanted)
+        self.names["tokens.example.net"] = ["10.0.0.6"]
+        with self.assertRaises(ConnectionRefusedError):
+            self.dial("tokens.example.net", may_go_inside=True)
+
+    def test_the_real_way_out_uses_all_of_it(self):
+        """The whole command, from the registry's name to the connection."""
+        self.assertEqual(judge(Image(NAME, "v1.0", None), Registry(NAME))[0], "unknown")
+        self.assertEqual(self.connected, ["8.8.8.8"])
+        opener = Registry(NAME)._direct().__self__
+        kinds = [type(handler).__name__ for handler in opener.handlers]
+        self.assertEqual([kinds.count(name) for name in ("Https", "HTTPSHandler", "Redirects", "HTTPRedirectHandler")], [1, 0, 1, 0])
+        self.assertNotIn("ProxyHandler", kinds)  # an empty one takes the place of the default and handles nothing
+
+    def test_a_redirect_goes_to_https_only_and_without_the_token(self):
+        asked = request.Request("https://registry.example.net/v2/x")
+        asked.add_unredirected_header("Authorization", "Bearer invented")
+
+        def sent_to(url):
+            return pinned_images.Redirects().redirect_request(asked, None, 302, "", Message(), url)
+        self.assertFalse(sent_to("https://files.example.net/x").has_header("Authorization"))
+        for url in ("http://files.example.net/x", "ftp://files.example.net/x", "file:///etc/passwd"):
+            with self.assertRaisesRegex(pinned_images.Unknown, "not https"):
+                sent_to(url)
+
+
 class FindTests(unittest.TestCase):
     def found(self, files: dict[str, str]) -> dict[str, Image]:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -167,6 +276,19 @@ class FindTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_nothing_from_a_registry_steers_the_terminal(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
+        (folder / "a.yml").write_text(f"image: {NAME}:v1.0\n")
+        subprocess.run(["git", "-C", str(folder), "add", "-A"], check=True)
+
+        def angry(asked, timeout):
+            raise pinned_images.Unknown("refusing \x1b[2J\x07\u202e\r\nhttp://x")
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            self.assertEqual(pinned_images.main([str(folder)], lambda name: Registry(name, angry)), 2)
+        self.assertEqual(shown.getvalue(), f"unknown  {NAME}  refusing ?[2J????http://x\n         a.yml:1\n")
+
     def test_the_exit_code_tells_what_there_is_to_do(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["git", "init", "-q", str(folder)], check=True)
