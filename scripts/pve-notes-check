@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Find secrets in the notes of VMs, and say only where (see scripts/pve_notes.py)."""
+
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pve_notes import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

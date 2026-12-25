@@ -615,8 +615,18 @@ docs/access-specification.md:
       All of it, namely that reissuable secrets exist only where they are used, and that the others are in the
       secrets manager and the offline copy.
   leakage-prevention:
-    files: [.gitleaks.toml, .github/workflows/secret-scan.yml, .pre-commit-config.yaml, Makefile]
-    checks: [tests/test_ci_workflows.py, tests/test_gitleaks_config.py, make secret-scan]
+    files:
+      - .gitleaks.toml
+      - .github/workflows/secret-scan.yml
+      - .pre-commit-config.yaml
+      - Makefile
+      - scripts/pve_notes.py
+    checks:
+      - tests/test_ci_workflows.py
+      - tests/test_gitleaks_config.py
+      - tests/test_pve_notes.py
+      - make secret-scan
+      - make pve-notes-check
     unchecked: >-
       That the whole history is scanned and not only the newest commit, that the hook is installed and agrees
       with CI, the report upload, and redacted output.

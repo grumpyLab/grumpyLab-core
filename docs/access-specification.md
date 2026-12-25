@@ -436,6 +436,8 @@ The implementation **MUST**:
 - fail CI on findings and publish SARIF results for security visibility: as a workflow artifact always, and to GitHub code scanning when it is enabled for the repository (public, or private with GitHub Advanced Security); an unavailable code-scanning upload **MUST NOT** mask the scan result
 - keep scan output redacted and avoid printing raw secret values in CI logs
 
+**No secret in notes.** The notes of a VM, a container or a node in Proxmox VE **MUST NOT** hold a password, a key, a token or a product key: everyone who may see the machine's settings reads them, and they are in each of its backups. `make pve-notes-check` says where one stands and never shows it. `make pve-read` leaves notes and comments out of its answers; `--notes` shows them, and an agent **MUST NOT** use it on a machine that the check has named.
+
 Operational notes:
 
 - local hook and CI behavior **MUST** remain aligned so developers see failures before review
