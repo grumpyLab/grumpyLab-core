@@ -606,7 +606,12 @@ class Config:
         if self.catalog.get("schema_version") != 2:
             errors.append("cloud-images.yaml: schema_version must be 2")
         seen: set[str] = set()
-        slots: dict[int, str] = {}
+        reserved = self.catalog.get("reserved_slots") or {}
+        if not isinstance(reserved, dict) or any(isinstance(slot, bool) or slot not in range(10) or not user
+                                                 for slot, user in reserved.items()):
+            errors.append("cloud-images.yaml: reserved_slots needs slots 0-9, each with who uses it")
+            reserved = {}
+        slots: dict[int, str] = {slot: f"{user} (reserved_slots)" for slot, user in reserved.items()}
         for image in self.catalog.get("images") or []:
             image_id = image.get("id", "")
             where = f"cloud-images.yaml image {image_id or '?'}"

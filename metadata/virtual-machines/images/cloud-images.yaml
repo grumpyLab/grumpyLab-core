@@ -25,6 +25,10 @@
 # first build.
 schema_version: 2
 
+# Slots of templates that are built elsewhere, with who uses them. No image may take one.
+reserved_slots:
+  4: the sandbox's firewall template (scripts/sandbox_firewall.py)
+
 # `lts_means` says what LTS means for the distribution. `releases` is where
 # `make linux-releases` looks for newer ones, and `not_offered` are releases that
 # exist and are left out on purpose, with the reason that it shows.
@@ -219,7 +223,6 @@ images:
       disk_gib: 16
 
   - id: ubuntu-26.04
-    # 4 is left free for the sandbox's firewall template (#368), which is no image of this list.
     vmid_slot: 5
     enabled: true
     description: Ubuntu 26.04 LTS (resolute) server cloud image

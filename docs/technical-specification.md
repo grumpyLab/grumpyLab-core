@@ -651,7 +651,7 @@ linux_versions:
 - **When a version is no longer kept,** its templates are no longer refreshed, and `template-plan`, `template-refresh` and `template-replicate` name them. They stay until the operator removes them with `make template-prune TEMPLATE_IMAGE=<id> TEMPLATE_ARGS=--not-kept`, which asks at the terminal and refuses while a VM on that node names the version. No VM that exists changes.
 - **`make config-validate`** refuses an unknown version. It warns when a vendor's support for a kept version has ended (`supported_until`), and when a VM names a version that its node no longer keeps.
 - **`make linux-releases`** asks the vendors whether there is a newer long-term release than the catalog has. It also names the releases that are left out on purpose (`not_offered`), with the reason. It isn't part of a check, because it depends on their sites.
-- **Adding a version to the catalog:** check the signing key ([`keys/`](../metadata/virtual-machines/images/keys/README.md)), take the CPU level and the end of support from the vendor, give it a free `vmid_slot`, and build and test it in the sandbox. A slot is free only when no target has a template of its former image any more.
+- **Adding a version to the catalog:** check the signing key ([`keys/`](../metadata/virtual-machines/images/keys/README.md)), take the CPU level and the end of support from the vendor, give it a free `vmid_slot`, which no image and no entry of `reserved_slots` has (the check refuses one that is taken), and build and test it in the sandbox. A slot is free only when no target has a template of its former image any more.
 
 ### Agent sandbox
 

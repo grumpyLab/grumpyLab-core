@@ -194,6 +194,16 @@ class InvalidConfigTests(unittest.TestCase):
         self.mutate("catalog", lambda d: d["images"][1].update(vmid_slot=d["images"][0]["vmid_slot"]))
         self.assertIn("vmid_slot 0 also used by debian-13", self.errors())
 
+    def test_no_image_takes_a_slot_that_another_template_uses(self):
+        self.mutate("catalog", lambda d: d["images"][1].update(vmid_slot=4))
+        self.assertIn("vmid_slot 4 also used by the sandbox's firewall template", self.errors())
+
+    def test_reserved_slots_say_who_uses_them(self):
+        for wrong in ({4: ""}, {10: "x"}, {"4": "x"}, [4]):
+            with self.subTest(wrong):
+                self.mutate("catalog", lambda d: d.update(reserved_slots=wrong))
+                self.assertIn("reserved_slots needs slots 0-9", self.errors())
+
     def test_template_blocks_follow_the_convention(self):
         self.mutate("placement", lambda d: d["targets"]["node01"].update(
             vmid_block={"start": 9150, "end": 9249}, test_vmid_block={"start": 8900, "end": 8909}))
