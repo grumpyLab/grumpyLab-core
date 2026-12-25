@@ -1,0 +1,937 @@
+# Which file carries out each section of the specifications that has a MUST, and what would notice a breach.
+# The rules for this file are in docs/data-specification.md#document-kinds; tests/test_spec_trace.py keeps it whole.
+#   files      what carries the rules out; empty when only people or agents follow them
+#   checks     what fails when one is broken: a test, which make check runs, or a make target
+#   unchecked  what of the section nothing notices, in plain words
+---
+AGENTS.md:
+  shared-agent-instructions:
+    files: [CLAUDE.md, .github/copilot-instructions.md]
+    checks: [tests/test_document_kinds.py]
+    unchecked: >-
+      That the Copilot entry point and skills copy or change no rule; the test only looks for their link to
+      AGENTS.md.
+  the-specifications:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. No program sees whether an agent read and followed the specifications, raised a conflict, or
+      added a competing rule.
+  repository-changes:
+    files: [scripts/validate-config.py, scripts/config_check.py, .gitleaks.toml, scripts/agent-guard]
+    checks:
+      - tests/test_repo_structure.py
+      - tests/test_gitleaks_config.py
+      - tests/test_agent_guard.py
+      - make config-validate
+      - make secret-scan
+    unchecked: >-
+      That concerns are not collapsed below the top-level folders, that established names are kept, and that
+      unrelated changes are preserved.
+  agent-execution:
+    files: [scripts/agent-guard, scripts/toolbox, scripts/publication_check.py, scripts/work_ticket.py]
+    checks:
+      - tests/test_agent_guard.py
+      - tests/test_claude_settings.py
+      - tests/test_work_ticket.py
+      - tests/test_work_outside.py
+      - make publication-check
+    unchecked: >-
+      That tooling runs in the toolbox, sandbox tests use the Make targets, make check ran before a push, and
+      new work gets a ticket.
+  working-with-a-coordinator:
+    files: [scripts/agent-guard, scripts/commit_identity.py, .github/workflows/validate.yml]
+    checks:
+      - tests/test_agent_guard.py
+      - tests/test_commit_identity.py
+      - tests/test_ci_workflows.py
+      - make identity-check
+    unchecked: >-
+      Rebase before a PR, hold title and label, who lifts a hold, PR limits, one writer per file, announced
+      prompts, short reports, co-author trailers of people.
+docs/architecture-specification.md:
+  grumpylab-architecture-specification:
+    files: []
+    checks: []
+    unchecked: >-
+      The text only says how the keywords are read. It holds no rule of its own to check.
+  documentation-standards-and-consistency-expectations:
+    files: [scripts/publication_check.py]
+    checks: [tests/test_core_links.py, tests/test_core_references.py]
+    unchecked: >-
+      That the documents agree in what they say. Only links and names of files are checked.
+  metadata-expectations:
+    files: [tests/test_document_kinds.py]
+    checks: [tests/test_document_kinds.py]
+  practical-expectation:
+    files: []
+    checks: []
+    unchecked: >-
+      That the specifications are reconciled first when documents drift apart, and the READMEs right after.
+  goals-and-intended-outcomes:
+    files: [orchestration/ansible/layers.yml, scripts/validate-config.py]
+    checks: [tests/test_ansible_layers.py, make config-validate]
+    unchecked: >-
+      Most of the goals. Only the layers of the Ansible roles and each service's public, private or hybrid mark
+      are checked.
+  non-goals:
+    files: []
+    checks: []
+    unchecked: >-
+      All of them, such as no one-off manual host configuration and no public service that depends on private
+      identity.
+  layered-operating-model:
+    files: []
+    checks: []
+    unchecked: >-
+      That a layer depends only on lower ones, that L0 to L2 come first in a recovery, and that the sandbox is
+      not on the recovery path.
+  designations-and-trust-model:
+    files: [scripts/validate-config.py]
+    checks: [tests/test_checkout_paths.py, make config-validate]
+    unchecked: >-
+      A service that is missing from the service catalog.
+  redundancy:
+    files: []
+    checks: []
+    unchecked: >-
+      That a redundant service runs two instances and private DNS three, and that a third instance is retired at
+      the rebuild.
+  migrating-existing-systems:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. That the live system counts until the replacement is live, the read-only and drift checks, and
+      the record in the backlog.
+  repositories:
+    files: []
+    checks: []
+    unchecked: >-
+      That a change that needs both sides goes to the core first.
+  security-and-trust-boundaries:
+    files:
+      - orchestration/ansible/roles/ufw_firewall
+      - orchestration/ansible/roles/firewalld_firewall
+      - scripts/proxmox_config.py
+    checks: [tests/test_ufw_containers.py, tests/test_firewalld_firewall.py, tests/test_proxmox_config.py]
+    unchecked: >-
+      The boundaries between networks, separate human and machine identities, and that public logins do not
+      depend on private identity.
+  source-control-secret-exposure-controls:
+    files: [.gitleaks.toml, .pre-commit-config.yaml, .github/workflows/secret-scan.yml, Makefile]
+    checks: [tests/test_gitleaks_config.py, tests/test_ci_workflows.py, make secret-scan]
+    unchecked: >-
+      That the hook is installed in each checkout, that a finding blocks the merge on GitHub, and that this text
+      leaves details to the technical specification.
+  final-normative-summary:
+    files: [scripts/validate-config.py, scripts/publication_check.py, orchestration/ansible/layers.yml]
+    checks: [make config-validate, make publication-check, tests/test_ansible_layers.py]
+    unchecked: >-
+      Two separate domains, the number of instances, the live state during a migration, and that observability
+      and recovery are part of the design.
+docs/technical-specification.md:
+  the-core-and-a-configuration:
+    files: [scripts/checkout_paths.py, Makefile, scripts/toolbox, scripts/config_check.py]
+    checks: [tests/test_checkout_paths.py, tests/test_toolbox.py, tests/test_publication_check.py, make config-check]
+    unchecked: >-
+      That every target that changes a live system refuses a core at another commit than core.ref; no general
+      gate does it.
+  terraform-roots-and-modules:
+    files: [scripts/checkout_paths.py, scripts/private-tf, scripts/sandbox-host-tf, Makefile]
+    checks:
+      - tests/test_terraform_core_dir.py
+      - tests/test_private_tf.py
+      - tests/test_sandbox_host_tf.py
+      - tests/test_publication_check.py
+      - make tf-check
+    unchecked: >-
+      That the state never leaves the configuration, and that a root is initialised again after the module
+      source or the checkouts' layout changes.
+  the-github-organization:
+    files: [scripts/github_check.py]
+    checks: [make github-check, tests/test_github_check.py, tests/test_agent_host_github.py]
+    unchecked: >-
+      That a single-select field's options are never changed through the API, and that nobody but the operator
+      changes GitHub; what the record marks unread isn't compared.
+  dns:
+    files: [scripts/octodns, Makefile]
+    checks: [tests/test_dns_provider_options.py]
+    unchecked: >-
+      That a change is merged before it is planned and applied, that the plan is read and shows only that
+      change, and that it is applied only from an approved environment.
+  certificates:
+    files: [orchestration/ansible/playbooks/tasks/certificates-targets.yml]
+    checks: [tests/test_certificates.py]
+    unchecked: >-
+      That a replaced provider token is updated both in Secrets Manager and in the get host's file.
+  bootstrap-from-the-toolbox:
+    files:
+      - orchestration/ansible/playbooks/certificates-bootstrap.yml
+      - orchestration/ansible/playbooks/filter_plugins/certificates_bootstrap.py
+      - scripts/certificates-run
+      - Makefile
+    checks: [tests/test_certificates_bootstrap.py, tests/test_certificates_run.py]
+    unchecked: >-
+      That nobody copies the store to a repository, the secrets manager or another host.
+  runtime-retrieval:
+    files: [Makefile, scripts/operator_env.py, scripts/secrets_runtime.py]
+    checks: [tests/test_secrets_runtime.py]
+    unchecked: >-
+      That a command that isn't trusted is never run through secrets-manager-env.py; a new target's missing
+      declaration shows only when it runs.
+  converge-layers:
+    files: [orchestration/ansible/layers.yml, orchestration/ansible/plugins/lookup/grumpylab_path.py]
+    checks: [tests/test_ansible_layers.py, tests/test_ansible_config_lookup.py]
+    unchecked: >-
+      That a role doesn't look up its repository paths itself, and that role lists other than the base's are not
+      copied.
+  ssh-host-keys-in-ansible-runs:
+    files:
+      - orchestration/ansible/ansible.cfg
+      - Makefile
+      - orchestration/ansible/playbooks/vars/own-connections.yml
+      - orchestration/ansible/plugins/lookup/grumpylab_run_folder.py
+    checks: [tests/test_makefile_host_keys.py]
+    unchecked: >-
+      That nobody sets ANSIBLE_HOST_KEY_CHECKING=False for a run without make, or follows ssh-keygen -R before
+      the new key is confirmed.
+  base-configuration:
+    files: [orchestration/ansible/playbooks/converge-base.yml, orchestration/ansible/layers.yml]
+    checks: [tests/test_agent_accounts.py, tests/test_ansible_layers.py, tests/test_installation_values.py]
+    unchecked: >-
+      That the base was really applied to each host, and that every MUST about Ansible names its check or says
+      that it is unchecked.
+  agent-hosts:
+    files:
+      - orchestration/ansible/roles/agent_host/tasks/workspace.yml
+      - orchestration/ansible/roles/agent_host/files/claude-trust-folder
+      - orchestration/ansible/roles/agent_host/tasks/guardrails.yml
+      - scripts/agent-guard
+    checks: [tests/test_agent_host.py, tests/test_agent_host_autostart.py, make ansible-validate-agent-host]
+    unchecked: >-
+      Not every part of this section has a test.
+  private-dns-servers:
+    files:
+      - orchestration/ansible/roles/bind9_server
+      - orchestration/ansible/playbooks/converge-dns-server.yml
+      - scripts/dns_server_config.py
+    checks:
+      - tests/test_bind9_dnssec.py
+      - tests/test_dns_server_config.py
+      - tests/test_firewalld_firewall.py
+      - make ansible-validate-dns
+    unchecked: >-
+      When a DS record or trust anchor is published or replaced, the wait before policy none, the retransfer
+      after it, IPv6 queries only with working IPv6, and extra records added by hand.
+  ldap-servers:
+    files:
+      - orchestration/ansible/roles/agent_host/tasks/checks.yml
+      - orchestration/ansible/roles/ldap_client/tasks/main.yml
+    checks: [make ansible-validate-agent-host]
+    unchecked: >-
+      That an installation keeps a copy of the backups off both servers.
+  ansible-on-the-automation-hosts:
+    files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
+    checks: [tests/test_playbook_runner.py]
+    unchecked: >-
+      That a host has built the image whose list of versions it shows.
+  lab-watcher:
+    files:
+      - orchestration/ansible/playbooks/filter_plugins/lab_watcher.py
+      - scripts/watcher_config.py
+      - orchestration/ansible/roles/lab_watcher
+      - orchestration/ansible/playbooks/converge-watcher.yml
+    checks: [tests/test_lab_watcher.py, tests/test_ufw_stale_rules.py, make ansible-validate-watcher]
+    unchecked: >-
+      That dns.inside has a single A record, and that a rename changes what names the old key in the same pull
+      request.
+  mail:
+    files:
+      - orchestration/ansible/roles/mail_hub
+      - orchestration/ansible/playbooks/tasks/mail-hub-settings.yml
+      - orchestration/ansible/playbooks/converge-mail-relay.yml
+      - scripts/mail_config.py
+    checks:
+      - tests/test_mail_hub.py
+      - tests/test_mail_relay.py
+      - tests/test_ufw_stale_rules.py
+      - make ansible-validate-mail-hub
+    unchecked: >-
+      That mail really waits while the provider can't be reached over verified TLS; the tests read only the
+      rendered settings.
+  ldap-clients:
+    files:
+      - orchestration/ansible/roles/ldap_client
+      - orchestration/ansible/playbooks/tasks/ldap-client-settings.yml
+      - orchestration/ansible/playbooks/validate-ldap-client.yml
+    checks: [make ansible-validate-ldap-client, make ansible-validate-agent-host]
+    unchecked: >-
+      That each person is listed directly in a group that login_groups names; the other rules are checked only
+      on a host, not by make check.
+  proxmox-ve-nodes:
+    files:
+      - orchestration/ansible/roles/proxmox_access/files/ldap-realm.py
+      - orchestration/ansible/playbooks/set-proxmox-ldap-realm.yml
+      - Makefile
+    checks: [tests/test_proxmox_ldap_realm.py]
+    unchecked: >-
+      That a run on a real node names it (proxmox-converge accepts no limit), and that the realm run follows at
+      once when somebody leaves the group.
+  vmid-allocation-policy:
+    files:
+      - scripts/proxmox_config.py
+      - scripts/cloud_images.py
+      - scripts/pve_templates.py
+      - iac/terraform/modules/proxmox-vm/main.tf
+    checks: [tests/test_proxmox_config.py, tests/test_pve_templates.py, tests/test_cloud_images.py]
+    unchecked: >-
+      The address-derived VMID of online VMs other than the sandbox host and documented exceptions, a free VMID
+      for a VM restored on another node, and selecting templates only by tags.
+  vm-size-classes:
+    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py]
+    checks: [tests/test_vm_size_classes.py, make config-validate]
+    unchecked: >-
+      That a class's minimum memory is enough to run the VM's workload.
+  backup-jobs:
+    files:
+      - scripts/pve_backup_jobs.py
+      - scripts/pve_backup_check.py
+      - orchestration/ansible/playbooks/set-proxmox-backup-jobs.yml
+    checks: [tests/test_pve_backup_jobs.py, tests/test_pve_backup_check.py]
+    unchecked: >-
+      That building, moving or removing a VM includes its job, and that nobody changes a job by hand. Nothing
+      runs the comparison with the nodes on a schedule.
+  host-names-in-operator-commands:
+    files: []
+    checks: []
+    unchecked: >-
+      That commands and procedures for the operator use full names or addresses, and that none relies on a short
+      host name.
+  cloud-template-lifecycle:
+    files: [scripts/pve_templates.py, scripts/cloud_images.py, scripts/pve_replicate.py, scripts/proxmox_config.py]
+    checks:
+      - tests/test_cloud_images.py
+      - tests/test_pve_templates.py
+      - tests/test_pve_replicate.py
+      - tests/test_proxmox_config.py
+    unchecked: >-
+      That Proxmox is given the digest to check, that no VMID, URL, storage or bridge is written in code, and
+      that a promotion replaces no running VM.
+  linux-versions:
+    files:
+      - scripts/linux_versions.py
+      - scripts/proxmox_config.py
+      - metadata/virtual-machines/images/cloud-images.yaml
+      - orchestration/ansible/roles/template_provision
+    checks: [tests/test_linux_versions.py, tests/test_template_hygiene.py]
+    unchecked: >-
+      That somebody checks a release's address, signing key and CPU needs before it enters the catalog.
+  agent-sandbox:
+    files: [scripts/sandbox_host.py, scripts/sandbox_vms.py, orchestration/ansible/roles/sandbox_host/tasks/main.yml]
+    checks:
+      - tests/test_sandbox_host.py
+      - tests/test_sandbox_vms.py
+      - tests/test_sandbox_test_network.py
+      - tests/test_proxmox_config.py
+    unchecked: >-
+      That the inner agent token holds no user, realm or node rights, and that the test bridge is really there
+      after a reboot.
+  daily-use-of-the-sandbox:
+    files: [scripts/sandbox, scripts/sandbox_vms.py]
+    checks: []
+    unchecked: >-
+      That a guest's owner is checked before sandbox-destroy, which takes any sandbox guest by its number.
+  the-sandboxs-test-firewall:
+    files:
+      - scripts/sandbox_firewall.py
+      - scripts/sandbox
+      - scripts/opnsense_seed.py
+      - metadata/virtual-machines/images/opnsense-image.yaml
+    checks: [tests/test_sandbox_firewall.py]
+    unchecked: >-
+      That the clean-baseline snapshot holds the test bridge, and that a firewall with the factory login is used
+      on no other network.
+  the-sandbox-hosts-lifetime:
+    files:
+      - scripts/sandbox_host.py
+      - scripts/sandbox
+      - orchestration/ansible/roles/sandbox_host/files/grumpylab-sandbox-idle
+      - orchestration/ansible/roles/sandbox_host/tasks/idle.yml
+    checks: [tests/test_sandbox_host.py, tests/test_sandbox_idle.py]
+    unchecked: >-
+      That the host is rebuilt by day 30, that nothing unique exists only there, and that it does not start with
+      its node.
+  the-sandbox-hosts-reset:
+    files: [scripts/sandbox, scripts/sandbox_vms.py]
+    checks: []
+    unchecked: >-
+      That no reset runs while another session's guest has time left. The command does not look for guests.
+  the-sandbox-hosts-rebuild:
+    files: [scripts/sandbox-rebuild, scripts/sandbox-host-tf]
+    checks: [tests/test_sandbox_rebuild.py, tests/test_sandbox_host_tf.py]
+    unchecked: >-
+      That the agent key is listed first, that the plan replaces nothing else, that nobody has a guest when
+      check is skipped, and that the pinned files get a pull request.
+  the-weekly-patch-test:
+    files:
+      - scripts/sandbox-patch-trial
+      - scripts/patch_sets.py
+      - scripts/proxmox-patch-apply
+      - orchestration/ansible/roles/sandbox_host/tasks/updates.yml
+    checks: [tests/test_patch_sets.py, tests/test_proxmox_patch_apply.py]
+    unchecked: >-
+      That the test runs every 7 days and after a reset, that its record is committed, that a broken host is not
+      repaired by hand, and updates of nodes by hand.
+  proxmox-pools:
+    files: [orchestration/ansible/roles/proxmox_access, scripts/proxmox_config.py]
+    checks: [tests/test_installation_values.py, tests/test_pve_replicate.py]
+    unchecked: >-
+      That every identity gets VM write rights only on a pool (tested only for nodes with replicated templates),
+      and that VMs not built by the framework are in no such pool.
+  infrastructure-workflow:
+    files: [iac/terraform/modules/proxmox-vm/main.tf]
+    checks: [tests/test_ansible_login.py]
+    unchecked: >-
+      That the module makes a full clone. It is set in the module, but no test looks at it.
+  podman-workflow:
+    files: [orchestration/ansible/roles/ufw_firewall, scripts/config_check.py, scripts/pinned_images.py]
+    checks: [tests/test_ufw_containers.py, tests/test_ufw_shared_rules.py, tests/test_pinned_images.py]
+    unchecked: >-
+      That an image is pinned by its digest (the test only requires that its version can be read), and that each
+      service's playbook runs again after a firewall was turned on.
+  operator-toolbox-prerequisites:
+    files: [scripts/toolbox, services/containers/bootstrap/podman-compose, Makefile]
+    checks: [tests/test_bootstrap_preflight.py]
+    unchecked: >-
+      That every bootstrap command runs in the toolbox and needs nothing outside it, and that checkouts on
+      Windows lie in WSL's own file system.
+  execution-environment:
+    files: [scripts/toolbox, services/containers/bootstrap/podman-compose/Containerfile]
+    checks: []
+    unchecked: >-
+      That agents run Terraform, Ansible, OctoDNS and secret tooling from the toolbox image.
+docs/data-specification.md:
+  publication:
+    files: [scripts/publication_check.py, scripts/checkout_paths.py, .gitleaks.toml]
+    checks:
+      - tests/test_publication_check.py
+      - tests/test_gitleaks_config.py
+      - tests/test_example_names.py
+      - make publication-check
+    unchecked: >-
+      That a designation does not decide what is published, whether a new file belongs in the core, and habits,
+      weaknesses and undated quotes.
+  publication-check:
+    files: [scripts/publication_check.py, Makefile]
+    checks: [tests/test_publication_check.py]
+    unchecked: >-
+      That nobody posts the output of make publication-list or gives a public CI the real values.
+  names-that-sound-public:
+    files: [scripts/publication_check.py, scripts/checkout_paths.py]
+    checks: []
+    unchecked: >-
+      That the two directories are not published as they are. The specification itself says so.
+  document-kinds:
+    files: [tests/test_document_kinds.py, docs/templates]
+    checks: [tests/test_document_kinds.py]
+    unchecked: >-
+      That agents follow the specifications.
+  metadata-directories:
+    files: [scripts/commit_identity.py]
+    checks: [tests/test_commit_identity.py, make identity-check]
+  configuration-tree:
+    files: [scripts/checkout_paths.py, scripts/config_check.py, scripts/validate-config.py, Makefile]
+    checks: [tests/test_checkout_paths.py, tests/test_configuration_files.py, tests/test_ansible_config_lookup.py]
+    unchecked: >-
+      That each tool that reaches a live system refuses an example configuration.
+  inheritance-and-override-order:
+    files: [scripts/vm_size_classes.py]
+    checks: [tests/test_vm_size_classes.py]
+    unchecked: >-
+      The order itself. Only for VM sizes a test shows that a host's own value wins over the general one.
+  required-operational-metadata:
+    files: [scripts/validate-config.py]
+    checks: [tests/test_validate_config_services.py, make config-validate]
+  service-classification-guidance:
+    files: []
+    checks: []
+    unchecked: >-
+      That an exception from the usual designation or runtime is documented with its reason.
+docs/access-specification.md:
+  grumpylab-access-specification:
+    files: []
+    checks: []
+    unchecked: >-
+      The introduction has no MUST of its own; that a rule stays in force until the operator decides is for
+      people to follow.
+  principles:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it, namely public logins without LDAP, least privilege, MFA where it exists, and documented
+      break-glass access.
+  logins-on-hosts:
+    files:
+      - orchestration/ansible/playbooks/converge-base.yml
+      - orchestration/ansible/roles/agent_accounts
+      - orchestration/ansible/layers.yml
+    checks: [tests/test_agent_accounts.py, tests/test_ansible_layers.py, tests/test_baseline_family_maps.py]
+    unchecked: >-
+      No LDAP logins on directory servers and agent VMs, the lock of root, device administrators while LDAP is
+      down, and password hashes in a configuration outside the core.
+  operators:
+    files:
+      - scripts/operators_config.py
+      - orchestration/ansible/roles/local_users
+      - orchestration/ansible/playbooks/set-operator-password.yml
+    checks: [tests/test_operators.py, make config-check]
+    unchecked: >-
+      That the operator stores the sudo password nowhere else, and a directory person whose operator account is
+      there already.
+  ansibles-login-and-rundeck:
+    files: [scripts/env_set.py]
+    checks: [tests/test_env_set.py]
+    unchecked: >-
+      Everything but the making of the first key, so who uses Ansible's login, Rundeck's logins, one key per
+      place, scoped service tokens, and the automation hosts.
+  first-login-on-a-node:
+    files: [scripts/node-first-login]
+    checks: [tests/test_node_first_login.py]
+    unchecked: >-
+      That root's password differs per host and no agent gets it, that people really compare the fingerprint,
+      and that Ansible's login is on no node.
+  the-directory-ldap:
+    files:
+      - scripts/identity_server_config.py
+      - orchestration/ansible/roles/openldap_server/templates/config.ldif.j2
+      - orchestration/ansible/playbooks/validate-identity-server.yml
+    checks: [tests/test_identity_server.py, make config-validate, make ansible-validate-identity]
+    unchecked: >-
+      Closing port 389 after the move, which account the clients really use, other uses of the replication
+      account, and weak password hashes.
+  account-uid-and-gid-allocation:
+    files:
+      - orchestration/ansible/roles/local_users/tasks/checks.yml
+      - orchestration/ansible/roles/agent_access/tasks/main.yml
+      - scripts/operators_config.py
+    checks: [tests/test_operators.py, tests/test_ldap_ids.py, make config-check]
+    unchecked: >-
+      That agent accounts' UIDs are in 65536-99999 and equal their GIDs, that no retired UID but 70000 comes
+      back, and the collision check in agent_access.
+  proxmox-api-identities:
+    files:
+      - scripts/proxmox_config.py
+      - orchestration/ansible/roles/proxmox_access
+      - orchestration/ansible/roles/qemu_guest_agent
+      - scripts/pve_api.py
+    checks:
+      - tests/test_proxmox_config.py
+      - tests/test_pve_api.py
+      - tests/test_guest_file_reads.py
+      - make config-validate
+    unchecked: >-
+      One user per automated job, holding the host-key-reader token like Tier 2, and that a new CA pin goes
+      through a pull request.
+  github-apps:
+    files: [orchestration/ansible/roles/agent_host/tasks/credentials.yml, scripts/coordinator_github.py]
+    checks: [tests/test_agent_host_github.py]
+    unchecked: >-
+      What each App may do on GitHub and that it equals the list; the test keeps only workflows and
+      administration out of the list.
+  github-from-the-toolbox:
+    files: [scripts/command_token.py, scripts/github_steps.py, scripts/coordinator_github.py]
+    checks: [tests/test_command_token.py, tests/test_github_steps.py, tests/test_coordinator_github.py]
+    unchecked: >-
+      That the coordinator's App key is on no agent host.
+  reads-as-agent-ro:
+    files: [scripts/agent-guard, scripts/agent-ssh, scripts/pending-prompt]
+    checks: [tests/test_agent_guard.py, tests/test_pending_prompt.py]
+    unchecked: >-
+      That output holds no secrets, that a read causes no noticeable load, that a denied action isn't tried
+      another way, and what a command does on the host itself.
+  the-sandbox-host:
+    files: [scripts/sandbox-rebuild]
+    checks: []
+    unchecked: >-
+      That nobody stops or resets the host while another session's guest has time left; the rebuild looks first,
+      but no test is mapped for that.
+  copies-to-the-agent-vms:
+    files: []
+    checks: []
+    unchecked: >-
+      That a session looks for uncommitted files and unmerged commits before it resets a checkout, and doesn't
+      read the sessions' configuration folder.
+  grants:
+    files: [.claude/settings.json, scripts/agent-guard]
+    checks: [tests/test_claude_settings.py]
+    unchecked: >-
+      Not every part of this section has a test.
+  grants-by-pr-approval:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it, namely the 24 hours and the look for later commits or edits; the section is not in force yet.
+  elevated-access:
+    files: [orchestration/ansible/roles/agent_access, scripts/agent-access-sudo, scripts/agent-access-sudo-grant.sh]
+    checks: [tests/test_agent_access_sudo.py]
+    unchecked: >-
+      That the expiry survives a reboot on a real host, and that its time is recorded in the work backlog.
+  agent-access-requirements:
+    files:
+      - orchestration/ansible/roles/agent_access
+      - orchestration/ansible/roles/agent_accounts
+      - scripts/agent_access_config.py
+      - scripts/agent-guard
+    checks:
+      - tests/test_agent_accounts.py
+      - tests/test_agent_access_keys.py
+      - tests/test_agent_jump.py
+      - tests/test_jump_host_accounts.py
+      - tests/test_agent_guard.py
+      - tests/test_claude_settings.py
+      - tests/test_certificates_bootstrap.py
+      - tests/test_makefile_host_keys.py
+      - tests/test_pve_host_key.py
+      - make config-validate
+    unchecked: >-
+      Not every part of this section has a test.
+  handling:
+    files: [.gitleaks.toml, .github/workflows/secret-scan.yml, .pre-commit-config.yaml]
+    checks: [make secret-scan, tests/test_gitleaks_config.py]
+    unchecked: >-
+      A plaintext secret that matches none of the scan's patterns.
+  reissuable-secrets:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it, namely that reissuable secrets exist only where they are used, and that the others are in the
+      secrets manager and the offline copy.
+  leakage-prevention:
+    files: [.gitleaks.toml, .github/workflows/secret-scan.yml, .pre-commit-config.yaml, Makefile]
+    checks: [tests/test_ci_workflows.py, tests/test_gitleaks_config.py, make secret-scan]
+    unchecked: >-
+      That the whole history is scanned and not only the newest commit, that the hook is installed and agrees
+      with CI, the report upload, and redacted output.
+  one-scan-per-push:
+    files: [.github/workflows/secret-scan.yml]
+    checks: [tests/test_ci_workflows.py]
+    unchecked: >-
+      Everything for a private repository that scans on push only, such as the second pass with main's rules,
+      accepted findings and rebases; the test sees only the core's events.
+  secrets-manager-integration:
+    files:
+      - scripts/env_set.py
+      - scripts/push-secrets-manager.py
+      - scripts/secrets-manager-env.py
+      - scripts/secrets_manager_catalog.py
+    checks:
+      - tests/test_env_set.py
+      - tests/test_secrets_manager_push.py
+      - tests/test_secrets_manager_env.py
+      - tests/test_secrets_manager_catalog.py
+    unchecked: >-
+      Decision records for sourcing, the machine accounts and their limits, token expiry, rotation and
+      revocation, recorded risks, and key names such as PATH.
+  secret-references:
+    files: [.gitleaks.toml, scripts/secrets_manager_catalog.py]
+    checks: [make secret-scan]
+    unchecked: >-
+      A secret value in metadata that matches none of the scan's patterns.
+  per-node-variable-names:
+    files: [Makefile]
+    checks: [tests/test_secrets_runtime.py, tests/test_proxmox_config.py]
+    unchecked: >-
+      Names outside the token families that the Makefile declares, such as a new key with the node's name first.
+  the-dns-update-key:
+    files: [scripts/dns_update_key.py, scripts/octodns, orchestration/ansible/roles/bind9_server]
+    checks: [tests/test_dns_update_key.py, tests/test_dns_server_config.py]
+    unchecked: >-
+      That nobody copies the key into .env, Secrets Manager or another file by hand.
+  the-dns-transfer-key:
+    files: [orchestration/ansible/roles/bind9_server/tasks/transfer-key.yml, scripts/dns_server_config.py]
+    checks: [tests/test_bind9_transfer_key.py, tests/test_dns_server_config.py, make config-validate]
+    unchecked: >-
+      That every secondary is converged after a rebuilt primary, and that nobody copies the key by hand.
+  ssh-key-handling:
+    files: [Makefile, scripts/env_set.py]
+    checks: [tests/test_make_env.py]
+    unchecked: >-
+      Private keys in home folders, that runtime key files stay untracked, and --sshkey at template creation,
+      which no script passes.
+  5-publishing:
+    files: [scripts/publication_check.py]
+    checks: [tests/test_publication_check.py, make publication-check]
+    unchecked: >-
+      That the operator accepts a finding in a pull request, and that open weaknesses aren't published; only a
+      person's review finds those.
+  guard-rules-for-two-repositories:
+    files: [scripts/agent-guard]
+    checks: [tests/test_agent_guard.py]
+    unchecked: >-
+      Not every part of this section has a test.
+docs/ai-pdlc-specification.md:
+  entry-gate:
+    files: [.claude/settings.json, scripts/agent-guard, scripts/private-tf, Makefile]
+    checks:
+      - tests/test_claude_settings.py
+      - tests/test_agent_guard.py
+      - tests/test_private_tf.py
+      - tests/test_makefile_host_keys.py
+    unchecked: >-
+      That the gate was passed before the work began, that no Make target mixes tiers, and that unknowns, Tier 3
+      steps and decisions are recorded.
+  in-the-loop:
+    files:
+      - scripts/agent-guard
+      - .claude/settings.json
+      - scripts/private-tf
+      - orchestration/ansible/playbooks/tasks/agent-host-settings.yml
+    checks:
+      - tests/test_agent_guard.py
+      - tests/test_claude_settings.py
+      - tests/test_private_tf.py
+      - tests/test_makefile_host_keys.py
+      - tests/test_sandbox_exec.py
+      - tests/test_agent_host_guardrails.py
+      - tests/test_guardrail_check.py
+      - tests/test_work_outside.py
+    unchecked: >-
+      Specifications first, no guessed values, make check before a push, check mode before a converge, a second
+      run without changes, what commits state.
+  work-backlog:
+    files: [scripts/work_ticket.py, scripts/work_next.py]
+    checks: [tests/test_work_ticket.py, tests/test_work_file.py]
+    unchecked: >-
+      That dependencies get marked at all, that DECIDE items and gated steps are complete, and that a closed
+      ticket has its date and result.
+  tickets:
+    files: [scripts/work_ticket.py, scripts/work_next.py]
+    checks: [tests/test_work_ticket.py, tests/test_work_next.py]
+    unchecked: >-
+      That an agent claims before it works and blocks when stuck, that it uses tickets only, and that a frozen
+      backlog says so and gets no new items.
+  new-work-gets-a-ticket:
+    files: [scripts/work_ticket.py, scripts/work_next.py]
+    checks: [tests/test_work_file.py, tests/test_work_next.py]
+    unchecked: >-
+      That new work is filed at once and without asking, that an open ticket is looked for first, that the text
+      is complete, and that other places link.
+  where-a-ticket-lives:
+    files:
+      - scripts/work_ticket.py
+      - scripts/commit_identity.py
+      - scripts/publication_check.py
+      - .github/workflows/validate.yml
+    checks:
+      - tests/test_work_file.py
+      - tests/test_work_ticket.py
+      - tests/test_commit_identity.py
+      - tests/test_work_outside.py
+      - make identity-check
+    unchecked: >-
+      The right repository, split tickets, links in texts, the example's follow-up, private weaknesses, texts
+      not filed by command, and PR titles and bodies.
+  outside-tickets:
+    files: [scripts/work_outside.py, scripts/work_ticket.py, scripts/work_next.py]
+    checks: [tests/test_work_outside.py, tests/test_work_ticket.py, tests/test_work_next.py]
+    unchecked: >-
+      What an agent does in triage, that the clean ticket has its label and line, that the outside ticket stays
+      open, and that outside code is not run.
+  creating-a-repository:
+    files: [scripts/github_check.py]
+    checks: [tests/test_agent_host_github.py, make github-check]
+    unchecked: >-
+      That the operator confirmed the repository first, that it started private, and that its name follows the
+      naming rule.
+  loop-disruptions:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. That each disruption is recorded in the backlog and fixed at its source before similar work
+      goes on.
+  when-a-ticket-needs-the-operator:
+    files: [scripts/work_ticket.py, scripts/work_next.py]
+    checks: [tests/test_work_ticket.py, tests/test_work_next.py]
+    unchecked: >-
+      That the agent pushes first, asks a complete question, takes the next ticket, does not work around a
+      refusal, and does not end too early.
+  a-file-edit-after-a-refusal:
+    files: [scripts/agent-guard]
+    checks: [tests/test_agent_guard.py]
+    unchecked: >-
+      Not every part of this section has a test.
+  identity:
+    files:
+      - scripts/commit_identity.py
+      - .github/workflows/validate.yml
+      - metadata/naming/ai-names.yaml
+      - scripts/work_ticket.py
+    checks:
+      - tests/test_commit_identity.py
+      - tests/test_ci_workflows.py
+      - tests/test_work_ticket.py
+      - tests/test_work_file.py
+      - make identity-check
+    unchecked: >-
+      The branch prefix, an agent's commit under the operator's name, names in tickets, PRs and documents, and
+      signatures of texts not written by the commands.
+  hand-off:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. That the branch, PR, validation record, backlog and open disruptions are handed over.
+  opening:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. That the PR is opened without asking, holds the hand-off record and the rules it touches, and
+      that no agent opens a guardrail PR.
+  scope-and-number:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. One ticket per PR, what may not share a PR, at most two PRs in review, and no PR that waits on
+      another.
+  holding:
+    files: [scripts/agent-guard]
+    checks: [tests/test_agent_guard.py]
+    unchecked: >-
+      The hold title and label, who takes the mark off and when, marking a PR that must wait, and not asking the
+      operator to wait. Only the draft is checked.
+  merging:
+    files: [scripts/agent-guard, scripts/github_check.py]
+    checks: [tests/test_agent_guard.py, make github-check]
+    unchecked: >-
+      Lifting a ready PR at once, how a merge request is written, closing a replaced PR with a link, and closing
+      the ticket with its result.
+  parallel-work:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. Own worktree and branch, one writer per file, asking the owner, and relaying decisions only in
+      the operator's words.
+  sessions:
+    files: [scripts/agent-guard]
+    checks: [tests/test_agent_guard.py]
+    unchecked: >-
+      Everything but merging and opening drafts, such as the review session's other limits, announced prompts
+      and the silence check.
+docs/repo-structure.md:
+  top-level-folders:
+    files: [.gitignore, metadata/configuration-layout.tsv, scripts/config_check.py]
+    checks: [tests/test_repo_structure.py, tests/test_config_check.py]
+    unchecked: >-
+      That a file is in the folder for its concern, that the operator approved a new folder, and that the key
+      folder is never committed (Git only ignores it).
+  placement-rules:
+    files: [metadata/configuration-layout.tsv, scripts/config_check.py]
+    checks: [tests/test_repo_structure.py, tests/test_config_check.py]
+    unchecked: >-
+      That roles configure nodes and orchestration coordinates, that a machine is described in one place only,
+      and that commands, services and facts are in their folders.
+docs/work-priority.md:
+  levels:
+    files: [scripts/work_next.py, scripts/work_ticket.py]
+    checks: [tests/test_work_next.py, tests/test_work_file.py]
+    unchecked: >-
+      That a ticket's level is chosen by these rules. A ticket without a level is only listed under PROBLEMS.
+  pulling-a-ticket:
+    files: [scripts/work_next.py, scripts/work_ticket.py, scripts/work_outside.py]
+    checks: [tests/test_work_next.py, tests/test_work_ticket.py, tests/test_work_outside.py]
+    unchecked: >-
+      That an agent takes the first READY row, and that it claims the ticket before it starts.
+  claims:
+    files: [scripts/work_ticket.py, scripts/work_comments.py, scripts/work_next.py]
+    checks: [tests/test_work_ticket.py, tests/test_work_next.py]
+    unchecked: >-
+      That an agent does no work on a ticket another agent holds. Only a second claim is refused.
+  blocked-tickets:
+    files: [scripts/work_ticket.py, .gitignore]
+    checks: [tests/test_work_ticket.py]
+    unchecked: >-
+      That the text is written with the editing tool, and that it holds no secret other than a private key.
+  the-operators-answer:
+    files: [scripts/work_comments.py, scripts/work_ticket.py, scripts/work_next.py]
+    checks: [tests/test_work_ticket.py, tests/test_work_next.py]
+    unchecked: >-
+      That the question is complete, that comments are read again before a step that can't be undone, and that a
+      session signs what it writes by hand.
+  the-projects-fields:
+    files: [scripts/work_ticket.py, scripts/work_comments.py, scripts/github_check.py]
+    checks: [tests/test_work_ticket.py, tests/test_work_next.py, make github-check]
+    unchecked: >-
+      That nobody edits Blocked by hand before an answer, or changes Status through the API. Only a later edit
+      or different options are noticed.
+docs/bootstrap-order.md:
+  build-from-scratch:
+    files: [scripts/agent-login-check]
+    checks: []
+    unchecked: >-
+      That each step ends with its check before a step that needs it starts. The order is the operator's to
+      keep.
+  levels:
+    files: [scripts/bootstrap_levels.py, scripts/github_check.py]
+    checks: [tests/test_bootstrap_levels.py, make github-check]
+    unchecked: >-
+      That something really shows a mature step to be mature, and that the operator accepted its level.
+  failure-recovery:
+    files: [scripts/recovery-bundles]
+    checks: [tests/test_recovery_bundles.py]
+    unchecked: >-
+      That the lowest failed layer is recovered first, that tools reach hosts by address while DNS is down, and
+      that the bundles are kept private.
+docs/toolbox-structure.md:
+  toolbox-structure:
+    files:
+      - services/containers/bootstrap/podman-compose/Containerfile
+      - services/containers/bootstrap/podman-compose/requirements.txt
+      - services/containers/bootstrap/podman-compose/compose.yaml
+      - Makefile
+    checks: [tests/test_toolbox.py]
+    unchecked: >-
+      That everything bootstrap needs is in the image, a listed mount or a recipe's place; the test names only
+      some tools and the two checkouts' mounts.
+  where-new-things-go:
+    files:
+      - services/containers/bootstrap/podman-compose/Containerfile
+      - services/containers/bootstrap/podman-compose/requirements.txt
+      - services/containers/bootstrap/podman-compose/compose.yaml
+      - .gitignore
+    checks: [tests/test_toolbox.py, tests/test_certificates.py, tests/test_certificates_bootstrap.py]
+    unchecked: >-
+      The rules for new things in general; the tests cover the downloads, certbot, the collections folder and
+      the certificate store, not other tools, state, secrets, mounts or table rows.
+  first-case-the-certificate-store:
+    files:
+      - Makefile
+      - orchestration/ansible/playbooks/certificates-bootstrap.yml
+      - orchestration/ansible/playbooks/filter_plugins/certificates_bootstrap.py
+      - scripts/agent-guard
+    checks: [tests/test_certificates_bootstrap.py]
+    unchecked: >-
+      That nobody copies the store to a repository, the secrets manager or another host.
+  what-the-local-runner-relies-on:
+    files:
+      - orchestration/ansible/playbooks/vars/certificates-bootstrap.yml
+      - orchestration/ansible/playbooks/certificates-bootstrap.yml
+      - services/containers/bootstrap/podman-compose/requirements.txt
+      - Makefile
+    checks: [tests/test_certificates_bootstrap.py, tests/test_toolbox.py]
+    unchecked: >-
+      Where certbot's work and log folders are, that its default folders stay unused, and the modes of the
+      credentials folder; a reviewer checks these.
+metadata/naming/standards.md:
+  directory-names:
+    files: [scripts/checkout_paths.py, scripts/vm_size_classes.py]
+    checks: [tests/test_repo_structure.py, tests/test_vm_size_classes.py]
+  repository-names:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. The names of component repositories, and that .github-private stays private and gets no code or
+      tickets.
+  dns-safety-rule:
+    files: []
+    checks: []
+    unchecked: >-
+      That no DNS name, record, alias or domain is renamed during a cleanup.

@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-25  
 **Status:** Accepted modeling baseline  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -95,6 +95,8 @@ Every Markdown document **MUST** name its kind in a `**Kind:**` line under its t
 4. `**Status:**` and `**Scope:**` (one sentence), each where it helps the reader.
 
 A specification **MUST** have Status and Scope, and **MUST** end the block with `**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required`. No other kind has that line. The test checks the block, except in documents under review.
+
+**What notices a breach.** Each section of a specification that has a MUST **MUST** have an entry in [`spec-trace.yaml`](./spec-trace.yaml): the files that carry its rules out, the tests and `make` targets that fail when one is broken, and, in plain words, what nothing notices. A change to a rule changes its entry in the same pull request. [`tests/test_spec_trace.py`](../tests/test_spec_trace.py) checks that each entry is there and that what it names exists; whether it is right, only a reader can tell. That something is unchecked is no permission.
 
 | Kind | What it is |
 |---|---|
