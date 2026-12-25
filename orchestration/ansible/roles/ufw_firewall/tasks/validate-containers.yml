@@ -38,9 +38,11 @@
         quiet: true
 
 - name: Read the host's name servers
-  ansible.builtin.shell: cat /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null | awk '$1 == "nameserver" && $2 !~ /^127|:/ {print $2}' | head -n 1
+  ansible.builtin.command:
+    argv: [awk, '$1 == "nameserver" && $2 !~ /^127|:/ {print $2; exit}', /etc/resolv.conf, /run/systemd/resolve/resolv.conf]
   register: ufw_validate_dns
   changed_when: false
+  failed_when: false  # a host without systemd-resolved has only the first file
 
 # A refused connection has arrived too; only silence means that the container is cut off.
 - name: Ask the name server from inside each container's network
