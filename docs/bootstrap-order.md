@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, agents  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-25  
 **Status:** Accepted  
 **Scope:** The platform's dependency layers, the order of the build with the level of each step, and the order of a recovery  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -38,7 +38,7 @@ Every bootstrap command runs in the toolbox ([rule](./technical-specification.md
 
 Where it runs:
 
-1. **Bootstrap pod** on any operator workstation, from the first step of every path. Production changes run from the operator's workstation, and the workstation pod stays the break-glass entry point for recovery.
+1. **Bootstrap pod** on any operator workstation, from the first step of every path. Production changes run in the toolbox on the operator's workstation, and the workstation pod stays the break-glass entry point for recovery.
 2. **The same container on the agent VMs** (`workbench01`, `workbench02`), once they are built, for agent sessions ([step 14](#path-3-ai-pdlc-enablement)).
 
 The toolbox has no VM of its own.

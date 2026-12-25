@@ -61,6 +61,20 @@ ifneq ($(and $(filter check,$(MAKECMDGOALS)),$(filter-out check,$(MAKECMDGOALS))
 $(error make check runs alone while GRUMPYLAB_CONFIG_DIR is set: it ignores the variable, another goal would not)
 endif
 GOALS := $(or $(MAKECMDGOALS),help)
+# What may run outside the toolbox (docs/technical-specification.md#operator-toolbox-prerequisites): what makes the
+# toolbox, the tickets, the offline checks, and commands that ask GitHub or a registry, not the lab. The last line starts
+# the toolbox itself where it needs it. A new target counts as one that runs only in the toolbox until it is listed here.
+HOST_TARGETS := $(filter-out dns-install,$(OFFLINE_TARGETS)) certificates-collection example-names example-names-check \
+	publication-check publication-list tb \
+	bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate \
+	work-next work-claim work-block work-release work-file \
+	pinned-images linux-releases github-check github-fetch github-update pins-pr host-key-repin coordinator-github-check \
+	coordinator-github-token command-token-check recovery-bundles recovery-bundles-check \
+	agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report sandbox-host-rebuild
+TOOLBOX_GOALS := $(if $(filter 1,$(GRUMPYLAB_TOOLBOX)),,$(filter-out $(HOST_TARGETS),$(GOALS)))
+ifneq ($(TOOLBOX_GOALS),)
+$(error $(TOOLBOX_GOALS): runs only in the toolbox. Use: scripts/toolbox make $(MAKECMDGOALS), with the same settings behind it)
+endif
 CONFIG_LOOKUP := $(if $(filter-out check,$(GOALS)),$(if $(filter-out $(NO_CONFIG_TARGETS),$(GOALS)),$(if \
 	$(filter-out $(OFFLINE_TARGETS),$(GOALS)),live-config-dir,config-dir),offline-config-dir),check-config-dir)
 CONFIG_DIR := $(shell $(if $(filter undefined,$(origin GRUMPYLAB_CONFIG_DIR)),,GRUMPYLAB_CONFIG_DIR='$(value GRUMPYLAB_CONFIG_DIR)') \
@@ -246,9 +260,9 @@ $(eval $(call restore_operator_environment,BWS_ACCESS_TOKEN))
 # (docs/technical-specification.md#runtime-retrieval). KEY@FILEVAR: only when the file in
 # FILEVAR is missing. PREFIX*: every .env name with that start, never fetched.
 # `private` keeps prerequisites from inheriting them. A caller can neither widen
-# a declaration nor turn the filter off: both variables are set here, whatever
-# the environment or the command line says. make 3.81 (macOS) lacks `private`,
-# so there GRUMPYLAB_ENV_ALL is set and every recipe gets all of .env.
+# a declaration: the variable is set here, whatever the environment or the
+# command line says. make 3.81 (macOS) lacks `private` and skips them all: what
+# needs a secret runs only in the toolbox (HOST_TARGETS), which has a newer make.
 TEMPLATE_TOKEN_TARGETS := template-refresh template-pending template-rollback template-plan template-build \
 	template-test template-promote template-prune template-list template-replicate
 SANDBOX_TOKEN_TARGETS := sandbox-list sandbox-gc sandbox-ssh-config sandbox-host-check sandbox-reset sandbox-host-key \
@@ -257,11 +271,9 @@ SANDBOX_TOKEN_TARGETS := sandbox-list sandbox-gc sandbox-ssh-config sandbox-host
 	sandbox-host-converge sandbox-firewall
 PROXMOX_TOKEN_PREFIXES := AGENT_RO_TOKEN_SECRET_* HOST_KEY_READER_TOKEN_SECRET_* SANDBOX_OPERATOR_TOKEN_SECRET_* \
 	SANDBOX_TOKEN_SECRET* TEMPLATE_BUILDER_TOKEN_SECRET_* TERRAFORM_TOKEN_SECRET_*
-ifeq ($(filter 3.80 3.81,$(MAKE_VERSION)),)
-override GRUMPYLAB_ENV_ALL :=
-unexport GRUMPYLAB_ENV_ALL
 override GRUMPYLAB_SECRETS :=
 export GRUMPYLAB_SECRETS
+ifeq ($(filter 3.80 3.81,$(MAKE_VERSION)),)
 ansible-keys-prepare: private export GRUMPYLAB_SECRETS = ANSIBLE_PRIVATE_KEY_B64@ANSIBLE_PRIVATE_KEY_FILE
 dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CLOUDFLARE_TOKEN
 # Only for an installation whose settings still name the key's variable; otherwise the primary has the only copy.
@@ -296,9 +308,6 @@ $(SANDBOX_TOKEN_TARGETS): private export GRUMPYLAB_SECRETS = SANDBOX_TOKEN_SECRE
 proxmox-access-bootstrap node-first-login: private export GRUMPYLAB_SECRETS = $(PROXMOX_TOKEN_PREFIXES) BWS_ACCESS_TOKEN
 # Container secrets come from Secrets Manager (the podman_bitwarden_secrets role).
 podman-deploy: private export GRUMPYLAB_SECRETS = BWS_ACCESS_TOKEN
-else
-# No per-target variables, so no declarations: every recipe gets all of .env, as before.
-export GRUMPYLAB_ENV_ALL := 1
 endif
 
 .PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-validate-nfs ansible-check foundation-converge

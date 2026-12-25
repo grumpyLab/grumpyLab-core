@@ -236,10 +236,8 @@ class MakefileTests(unittest.TestCase):
                     self.assertRegex(key[len(prefix) - 1:], r"^[A-Z0-9]*$", key)
 
     def test_a_caller_can_neither_widen_nor_unfilter(self):
-        self.assertIn("override GRUMPYLAB_ENV_ALL :=\nunexport GRUMPYLAB_ENV_ALL\n"
-                      "override GRUMPYLAB_SECRETS :=\nexport GRUMPYLAB_SECRETS\n", self.text)
+        self.assertIn("override GRUMPYLAB_SECRETS :=\nexport GRUMPYLAB_SECRETS\n", self.text)
         wrapper = (ROOT / "scripts/octodns").read_text()
-        self.assertIn("unset GRUMPYLAB_ENV_ALL", wrapper)
         self.assertNotIn("${GRUMPYLAB_SECRETS:-", wrapper)
 
     def test_every_secret_with_a_make_consumer_is_declared(self):

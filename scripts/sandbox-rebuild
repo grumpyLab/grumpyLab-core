@@ -67,8 +67,8 @@ def steps() -> list[Step]:
              [["rm", "-f", str(tree() / "metadata/config/private/proxmox/ca/sandbox.pem")],
               [*make, "sandbox-host-converge", "AGENT_SUDO_HOURS=72"]], not_if=NEW_TOKEN),
         Step("token", "Store the new inner API token in .env and Secrets Manager",
-             [["make", "env-set", "ENV_SET_ARGS=from-token --identity agent sandbox"],
-              ["make", "env-set", "ENV_SET_ARGS=push SANDBOX_TOKEN_SECRET --force"],
+             [[*make, "env-set", "ENV_SET_ARGS=from-token --identity agent sandbox"],
+              [*make, "env-set", "ENV_SET_ARGS=push SANDBOX_TOKEN_SECRET --force"],
               ["rm", NEW_TOKEN]], operator=True, only_if=NEW_TOKEN),
         # From here on the steps ask the new host's API, so they come after `token`.
         Step("boundary", "The new host cannot reach the private networks",

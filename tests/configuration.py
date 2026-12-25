@@ -104,7 +104,7 @@ def live_copy(owner, fakes: dict[str, str] | None = None) -> Path:
     so that the target's refusal of an example doesn't stop the test; with a
     configuration of its own, that one. For the rest of the test the environment
     holds no credential and no GRUMPYLAB_* variable except GRUMPYLAB_CONFIG_DIR, a
-    harmless env file and an unusable fetched set; and PATH starts with a folder
+    harmless env file, an unusable fetched set and the word that this is the toolbox; and PATH starts with a folder
     where every program in GUARDED fails, unless `fakes` gives a script for it.
 
     `owner` is the test (its enterContext) or a module's contextlib.ExitStack
@@ -133,6 +133,7 @@ def live_copy(owner, fakes: dict[str, str] | None = None) -> Path:
         checkout_paths.CONFIG_VARIABLE: str(config),
         "GRUMPYLAB_ENV_FILE": os.devnull,
         "GRUMPYLAB_AGENT_SECRETS": "/dev/null/grumpylab-agent-secrets",
+        "GRUMPYLAB_TOOLBOX": "1",  # outside the toolbox make refuses a live target
         "PATH": f"{guard}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
     })
     enter(mock.patch.dict(os.environ, environ, clear=True))
@@ -140,8 +141,10 @@ def live_copy(owner, fakes: dict[str, str] | None = None) -> Path:
 
 
 def child_env(**extra: str) -> dict[str, str]:
-    """For a child process of a live-target test: the guarded PATH and the configuration, nothing else."""
-    return {"PATH": os.environ["PATH"], checkout_paths.CONFIG_VARIABLE: os.environ[checkout_paths.CONFIG_VARIABLE],
+    """For a child process of a live-target test: the guarded PATH and the configuration, nothing else.
+
+    It counts as the toolbox, also where the tests run on the host: make refuses a live target there."""
+    return {"PATH": os.environ["PATH"], "GRUMPYLAB_TOOLBOX": "1", checkout_paths.CONFIG_VARIABLE: os.environ[checkout_paths.CONFIG_VARIABLE],
             **extra}
 
 

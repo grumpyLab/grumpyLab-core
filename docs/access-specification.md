@@ -575,7 +575,7 @@ The access each failure leaves. An installation records its own state, and what 
 | **LDAP is down** | Local accounts: Ansible's login (Ansible only), `agent-ro`, `agent-rw`. Hosts look in their local files first. | Personal LDAP logins. |
 | **A VM's SSH or network is down** | From its node: the guest agent, then its disk on another VM ([runbook](./runbooks/vm-without-ssh.md)), then a rebuild | Everything over SSH. |
 | **A node can't be reached either** | `root` at its own console, with its password | Its VMs. |
-| **Every jump host is down** | Ansible from the operator's workstation, with Ansible's login | All agent SSH: there is no path around the jump hosts. |
+| **Every jump host is down** | Ansible from the toolbox on the operator's workstation, with Ansible's login | All agent SSH: there is no path around the jump hosts. |
 | **`agent-rw`'s sudo has ended** | Its login. The operator [grants it again](./runbooks/grant-agent-sudo.md), on VMs through Ansible. | Root work by agents until then. |
 | **Secrets Manager is unavailable** | The workstation works from `.env`. | Fetching, storing and rotating secrets. Container deployments stop, unless each value is set in the environment. |
 | **The operator's workstation is lost** | The secrets in Bitwarden. A new workstation starts from the [bootstrap path](./bootstrap-order.md#path-1-build-from-scratch). | Production changes that run only from that workstation, and whatever has no copy elsewhere. |

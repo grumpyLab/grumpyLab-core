@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${GRUMPYLAB_TOOLBOX:-}" != 1 && "${1:-}" != "-h" && "${1:-}" != "--help" ]]; then
+  echo "octodns runs only in the toolbox. Use: scripts/toolbox ./scripts/octodns $*" >&2
+  exit 1
+fi
 if [[ "${1:-}" != "--operator-env-loaded" ]]; then
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   # It declares its own secret, whoever calls it: what services/dns/config.yaml reads,
   # fetched when missing. The internal DNS update key is not one of them (below).
   export GRUMPYLAB_SECRETS="CLOUDFLARE_TOKEN"
-  unset GRUMPYLAB_ENV_ALL
   exec python3 "$script_dir/operator_env.py" /bin/bash "$script_dir/octodns" --operator-env-loaded "$@"
 fi
 shift
@@ -80,17 +83,12 @@ if grep -qE '^[^#]*env/INTERNAL_DNS_KEY_SECRET([^A-Z0-9_]|$)' "$config_file"; th
   if [[ "$action" == "validate" ]]; then
     export INTERNAL_DNS_KEY_SECRET="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
   else
-    # It needs PyYAML, which outside the toolbox may be in the checkout's .venv only.
-    python="$core_dir/.venv/bin/python"
-    [[ -z "${GRUMPYLAB_TOOLBOX:-}" && -x "$python" ]] || python=python3
-    with_key=("$python" "$core_dir/scripts/dns_update_key.py" run)
+    with_key=(python3 "$core_dir/scripts/dns_update_key.py" run)
   fi
 fi
 
-if [[ -z "${GRUMPYLAB_TOOLBOX:-}" && -x "$core_dir/.venv/bin/$tool" ]]; then
-  tool="$core_dir/.venv/bin/$tool"
-elif ! command -v "$tool" >/dev/null 2>&1; then
-  echo "OctoDNS is not installed. Install dependencies from services/dns/requirements.txt first." >&2
+if ! command -v "$tool" >/dev/null 2>&1; then
+  echo "The toolbox image lacks $tool; run make bootstrap-recreate on the host." >&2
   exit 1
 fi
 # bash 3.2 (macOS) calls an empty array unset, hence the +.

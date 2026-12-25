@@ -17,11 +17,8 @@ gets only what it may use (grumpyLab-config-private#341):
 
 Every other .env value stays out of the recipe, the Bitwarden token included:
 it is used here to fetch, and not handed on. The caller's own environment is
-passed as it is. GRUMPYLAB_ENV_ALL=1 passes all of .env, as before: it is the
-switch for make 3.81 (macOS), which has no per-target variables, so no target
-can declare. Only the Makefile sets it there; on any other make the Makefile
-clears it and GRUMPYLAB_SECRETS, so a caller can't turn the filter off or
-widen a target's declaration.
+passed as it is. The Makefile clears GRUMPYLAB_SECRETS, so a caller can't widen
+a target's declaration.
 """
 
 import os
@@ -72,7 +69,6 @@ KEY_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # A prefix names one family: everything up to its _SECRET, nothing shorter.
 PREFIX_NAME = re.compile(r"^[A-Z][A-Z0-9_]*_SECRET_?$")
 TOKEN = "BWS_ACCESS_TOKEN"
-ALL = "GRUMPYLAB_ENV_ALL"
 
 # Settings in .env that every recipe may have: addresses, names, paths and public
 # keys, no secrets (.env.example). A new setting is added here, a new secret is
@@ -165,10 +161,9 @@ def recipe_environment(caller: dict[str, str], file_values: dict[str, str], chec
                        add_secrets=add_declared_secrets, command: Sequence[str] = ()) -> dict[str, str]:
     """The environment for `command`, a recipe line: the caller's, and from .env what it may use."""
     environment = dict(caller)
-    everything = caller.get(ALL, "") == "1"
     declared = declarations(environment)
     for name, value in file_values.items():
-        if not everything and not allowed(name, declared):
+        if not allowed(name, declared):
             continue
         if not present(environment.get(name, "")):
             if present(value):
