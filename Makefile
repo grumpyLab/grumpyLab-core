@@ -341,7 +341,7 @@ help:
 	@echo "  make operator-password OPERATOR=NAME OPERATOR_HOSTS='infra01 infra02'   (Tier 3, the operator's: their sudo password, at a hidden prompt)"
 	@echo "  make vm-converge [VM_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3 on production VMs)"
 	@echo "  make ansible-check [VM_LIMIT=app01]   (VM and Podman baselines in check mode; Tier 1 live read, not in make check)"
-	@echo "  make proxmox-converge [PROXMOX_LIMIT=node01] [ANSIBLE_CHECK=1] | ansible-validate-proxmox [PROXMOX_LIMIT=...]"
+	@echo "  make proxmox-converge PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1] | ansible-validate-proxmox [PROXMOX_LIMIT=...]"
 	@echo "  make proxmox-backup-jobs PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (the node's backup jobs from the configuration)"
 	@echo "  make proxmox-ldap-realm PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (a directory group as admins on the node)"
 	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
@@ -553,6 +553,7 @@ ansible-check: ansible-keys-prepare
 # As the agent's read-write account through the jump host (tasks/proxmox-agent-rw-connection.yml):
 # each run needs an elevated-access grant on the nodes it converges.
 proxmox-converge:
+	@[[ "$(PROXMOX_LIMIT)" =~ ^[A-Za-z0-9-]+$$ ]] || { echo "Usage: make proxmox-converge PROXMOX_LIMIT=NODE [ANSIBLE_CHECK=1]   (one node)" >&2; exit 1; }
 	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-proxmox-node.yml \

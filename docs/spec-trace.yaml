@@ -276,11 +276,11 @@ docs/technical-specification.md:
     files:
       - orchestration/ansible/roles/proxmox_access/files/ldap-realm.py
       - orchestration/ansible/playbooks/set-proxmox-ldap-realm.yml
+      - orchestration/ansible/playbooks/converge-proxmox-node.yml
       - Makefile
-    checks: [tests/test_proxmox_ldap_realm.py]
+    checks: [tests/test_proxmox_ldap_realm.py, tests/test_proxmox_playbooks.py]
     unchecked: >-
-      That a run on a real node names it (proxmox-converge accepts no limit), and that the realm run follows at
-      once when somebody leaves the group.
+      That the realm run follows at once when somebody leaves the group.
   vmid-allocation-policy:
     files:
       - scripts/proxmox_config.py
@@ -367,9 +367,9 @@ docs/technical-specification.md:
       its node.
   the-sandbox-hosts-reset:
     files: [scripts/sandbox, scripts/sandbox_vms.py]
-    checks: []
+    checks: [tests/test_sandbox_reset.py]
     unchecked: >-
-      That no reset runs while another session's guest has time left. The command does not look for guests.
+      That a session which says that the host is broken has asked whether another one has a guest there.
   the-sandbox-hosts-rebuild:
     files: [scripts/sandbox-rebuild, scripts/sandbox-host-tf]
     checks: [tests/test_sandbox_rebuild.py, tests/test_sandbox_host_tf.py]
@@ -487,10 +487,16 @@ docs/access-specification.md:
       - orchestration/ansible/playbooks/converge-base.yml
       - orchestration/ansible/roles/agent_accounts
       - orchestration/ansible/layers.yml
-    checks: [tests/test_agent_accounts.py, tests/test_ansible_layers.py, tests/test_baseline_family_maps.py]
+      - scripts/config_check.py
+    checks:
+      - tests/test_agent_accounts.py
+      - tests/test_ansible_layers.py
+      - tests/test_baseline_family_maps.py
+      - tests/test_config_check.py
+      - make config-check
     unchecked: >-
-      No LDAP logins on directory servers and agent VMs, the lock of root, device administrators while LDAP is
-      down, and password hashes in a configuration outside the core.
+      No LDAP logins on directory servers and agent VMs, the lock of root, and device administrators while LDAP
+      is down.
   operators:
     files:
       - scripts/operators_config.py
@@ -562,11 +568,11 @@ docs/access-specification.md:
       That output holds no secrets, that a read causes no noticeable load, that a denied action isn't tried
       another way, and what a command does on the host itself.
   the-sandbox-host:
-    files: [scripts/sandbox-rebuild]
-    checks: []
+    files: [scripts/sandbox-rebuild, scripts/sandbox]
+    checks: [tests/test_sandbox_reset.py]
     unchecked: >-
-      That nobody stops or resets the host while another session's guest has time left; the rebuild looks first,
-      but no test is mapped for that.
+      That nobody stops the host by hand while another session's guest has time left. The rebuild looks first, but
+      no test is mapped for that.
   copies-to-the-agent-vms:
     files: []
     checks: []

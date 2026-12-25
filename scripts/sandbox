@@ -28,7 +28,8 @@
                            (compare the host's outer firewall with agent-sandbox.yaml
                             and show its age; --empty: also fail while a guest has time left;
                             --boundary: also try, from the host, what must not be reachable)
-  sandbox reset            (operator: roll the sandbox host back to its baseline snapshot)
+  sandbox reset [--host-broken]  (roll the sandbox host back to its baseline snapshot; refused while another
+                            session's guest has time left. --host-broken: the host can't be asked, and you made sure)
   sandbox baseline [--replace]  (operator: snapshot the converged sandbox host as the reset point)
   sandbox host-key [--write [--replace]]
                            (operator: the sandbox host's SSH host key, read out of band
@@ -147,7 +148,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     host_check = sub.add_parser("host-check")
     host_check.add_argument("--empty", action="store_true", help="also fail while a guest has time left")
     host_check.add_argument("--boundary", action="store_true", help="also test the limits from the host itself")
-    sub.add_parser("reset")
+    reset = sub.add_parser("reset")
+    reset.add_argument("--host-broken", action="store_true",
+                       help="the host can't be asked for its guests, and nobody has one there")
     host_key = sub.add_parser("host-key")
     host_key.add_argument("--write", action="store_true", help="pin the key in known_hosts")
     host_key.add_argument("--replace", action="store_true", help="replace a different pinned key")
@@ -268,6 +271,22 @@ def check_host(config: Config, host, service, empty: bool, boundary: bool) -> in
     return 1 if wrong else 0
 
 
+def check_reset(host, service, owner: str, broken: bool) -> None:
+    """A reset loses every guest, so none of another session may have time left (technical specification, sandbox-reset)."""
+    # On a host that is off no guest runs: every guest's time was over.
+    if broken or host.status().get("status") == "stopped":
+        return
+    try:
+        others = [guest for guest in service().active() if guest.owner != owner]
+    except (ConfigError, SandboxError, RuntimeError, OSError) as exc:
+        raise SandboxError(f"can't see whether another session has a guest there ({exc}). If the host is broken, make sure that "
+                           "nobody has one, then add --host-broken") from exc
+    if others:
+        raise SandboxError("refusing to reset while others have guests with time left: "
+                           + ", ".join(f"{guest.name} of {guest.owner or 'an unknown session'}, until {guest.expires:%Y-%m-%d %H:%M}Z"
+                                       for guest in others))
+
+
 def main(argv: list[str]) -> int:
     try:
         argv, command = split_command(argv, dict(os.environ))
@@ -297,6 +316,9 @@ def main(argv: list[str]) -> int:
             target.identity = config.identity(outer["target"], "sandbox-operator")
             api = api_for(target)
             if args.command == "reset":
+                inner = config.target(SANDBOX_TARGET)
+                check_reset(sandbox_host(config), lambda: SandboxService(api_for(inner), inner, config),
+                            session_owner(config.root), args.host_broken)
                 reset_host(api, target.node, outer["vmid"], outer["baseline_snapshot"])
                 return 0
             if args.command == "baseline":

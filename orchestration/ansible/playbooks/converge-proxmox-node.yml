@@ -1,12 +1,22 @@
 ---
 # Platform layer: the standalone Proxmox VE hypervisors.
 # Runbook: docs/runbooks/converge-proxmox-node.md.
-#   make proxmox-converge [PROXMOX_LIMIT=node01] [ANSIBLE_CHECK=1]   (Tier 3 on production nodes)
+#   make proxmox-converge PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (Tier 3 on production nodes)
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-proxmox-node.yml'   (nested pve-9 guest)
 # A Proxmox node has no platform role yet, so this is the base, with its
 # conditions for Proxmox nodes. It ends with validate-proxmox.yml, so a converge
 # also checks bridges, the management address, and the storage (including the
 # shared NFS datastore).
+- name: Stop unless the run is for one node
+  hosts: proxmox
+  gather_facts: false
+  tasks:
+    - name: Require one node
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: "One node at a time (PROXMOX_LIMIT=NODE), not {{ ansible_play_hosts_all | join(', ') }}"
+        quiet: true
+
 - name: Reach the Proxmox nodes as the agent's read-write account
   hosts: localhost
   gather_facts: false
