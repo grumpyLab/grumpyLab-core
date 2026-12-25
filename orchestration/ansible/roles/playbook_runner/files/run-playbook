@@ -4,21 +4,27 @@
   run-playbook NAME [--limit HOSTS]            a preview: --check --diff, changes nothing
   run-playbook NAME [--limit HOSTS] --apply    changes the hosts
   run-playbook --prepare                       builds the image if it isn't there (the role runs it)
+  run-playbook --rebuild                       builds it again, with today's Debian packages (a timer runs it weekly)
+  run-playbook --hold, --release               no run starts in between (the role, while it changes the checkouts)
 
 NAME is a file in the core's orchestration/ansible/playbooks, with or without .yml.
+
+Without a terminal, as from a timer, only the first and the last line are printed (--show prints all).
 
 The exit code is Ansible's own. What this command refuses itself, before Ansible starts, ends
 with 64; a container that doesn't start ends with Podman's 125 to 127. Each run's output is kept
 in /var/log/playbook-runner, for root only.
 
-The container has Ansible and nothing else. It sees the two checkouts and the key read-only, gets
-no secret and no terminal, and checks every host's key against the configuration's pinned ones.
+The container has Ansible, the collection that the configuration names, and nothing else. It sees the
+two checkouts and the key read-only, gets no secret and no terminal, and checks every host's key
+against the configuration's pinned ones.
 Written by Ansible (role playbook_runner). Standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
@@ -29,6 +35,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 
 STATE = Path("/var/lib/playbook-runner")
 CORE = STATE / "core"
@@ -37,13 +44,19 @@ KEY = Path("/etc/playbook-runner/key")
 LOGS = Path("/var/log/playbook-runner")
 # In a folder that only root can enter: in /run/lock any login could hold it, and so stop every run.
 LOCK = STATE / "lock"
+# There from --hold to --release. A converge is many commands, so it can't keep the lock itself. One that breaks
+# off leaves it, and no run starts until a converge has ended well: the checkouts may be half changed.
+CONVERGING = STATE / "converging"
+REBUILDING = STATE / "rebuild-lock"
 
 IMAGE = "localhost/playbook-runner"
+CONTAINER = "playbook-runner"
 CONTAINERFILE = "services/containers/playbook-runner/Containerfile"
 CONTEXT = "services/containers/bootstrap/podman-compose"
 VERSIONS = f"{CONTEXT}/ansible-requirements.txt"
 
 PLAYBOOKS = "orchestration/ansible/playbooks"
+COLLECTIONS = "metadata/config/private/certificates-collection.yaml"
 KNOWN_HOSTS = "metadata/config/private/ssh/known_hosts"
 # Where the container sees them: the core and the configuration as in the toolbox.
 CORE_THERE, CONFIG_THERE, KEY_THERE = "/workspace/grumpyLab", "/workspace/config", "/etc/playbook-runner/key"
@@ -51,10 +64,18 @@ CORE_THERE, CONFIG_THERE, KEY_THERE = "/workspace/grumpyLab", "/workspace/config
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*(\.yml)?")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 REFUSED = 64
+OLD_DAYS = 14                 # the timer builds weekly, so an older image has missed one
+LOCK_WAITS = 60               # seconds, for a rebuild that looks at the checkouts or changes the image
+REBUILD_LOOKS = 5             # seconds between two looks
+REBUILD_WAITS = 2 * 60 * 60   # seconds, for a run or a converge to end
 
 
 class Refused(Exception):
     """The run can't start; the text says why, and what to do."""
+
+
+class Busy(Refused):
+    """The same, but only for now: a run, a converge or a container of an earlier run is there."""
 
 
 class Parser(argparse.ArgumentParser):
@@ -122,19 +143,105 @@ def check_pins() -> None:
         raise Refused(f"the pinned SSH host keys are missing or empty: {pins}")
 
 
+# The one form of the list: a comment, "---", "collections:", and entries of these three lines in this order.
+ENTRY = (re.compile(r"  - name: (https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+)"), re.compile(r"    type: git"),
+         re.compile(r"    version: ([0-9a-f]{40})"))
+
+
+def collections() -> Path | None:
+    """The configuration's list of collections, each at a full commit; None where it has no list.
+
+    Read line by line, and refused at the first line of any other form: YAML has many ways to write an entry, and one
+    that isn't understood here could be a branch.
+    """
+    path = CONFIG / COLLECTIONS
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise Refused(f"the configuration's {COLLECTIONS} can't be read") from None
+    if any(char != "\n" and not char.isprintable() for char in text):  # YAML takes some of these for a new line
+        raise Refused(f"the configuration's {COLLECTIONS} holds a tab or a control character")
+    lines = [(number, line.split(" #")[0].rstrip()) for number, line in enumerate(text.split("\n"), 1)]
+    lines = [(number, line) for number, line in lines if line and not line.startswith("#")]
+    if lines and lines[0][1] == "---":
+        lines = lines[1:]
+    wrong = lines[0][0] if lines and lines[0][1] != "collections:" else None
+    entries = lines[1:]
+    for place, (number, line) in enumerate(entries):
+        if wrong is None and not ENTRY[place % len(ENTRY)].fullmatch(line):
+            wrong = number
+    if wrong is not None or not entries or len(entries) % len(ENTRY):
+        where = f"line {wrong}" if wrong is not None else "its end"
+        raise Refused(f"the configuration's {COLLECTIONS}, {where}: each entry must be the three lines name (an https "
+                      "address), type: git and version (a full commit), and nothing else")
+    return path
+
+
 def image() -> str:
-    """The image's name. Its tag comes from its recipe and its versions, so another core gets another image."""
+    """The image's name. Its tag comes from its recipe, its versions and its collections: another list, another image."""
     digest = hashlib.sha256()
     for relative in (CONTAINERFILE, VERSIONS):
         try:
             digest.update((CORE / relative).read_bytes() + b"\0")
         except OSError:
             raise Refused(f"this core has no {relative}, so it is older than the runner; move the configuration's core.ref") from None
+    if listed := collections():
+        digest.update(listed.read_bytes() + b"\0")
     return f"{IMAGE}:{digest.hexdigest()[:16]}"
 
 
 def has_image(name: str) -> bool:
     return subprocess.run(["podman", "image", "exists", name], check=False).returncode == 0
+
+
+def image_age(name: str) -> int | None:
+    """Its age in days."""
+    made = subprocess.run(["podman", "image", "inspect", "--format", "{{.Created.Unix}}", name], capture_output=True, text=True, check=False)
+    return int((time.time() - int(made.stdout)) // 86400) if made.stdout.strip().isdigit() else None
+
+
+def image_id(name: str) -> str:
+    return subprocess.run(["podman", "image", "inspect", "--format", "{{.Id}}", name], capture_output=True, text=True, check=False).stdout.strip()
+
+
+def build(tag: str) -> int:
+    """A new image with today's base image and Debian packages; Ansible and the collections as listed."""
+    listed = collections()
+    if not listed:
+        print(f"the configuration has no {COLLECTIONS}, so the image has Ansible's own collections only")
+    base = re.search(r"^FROM (\S+)", (CORE / CONTAINERFILE).read_text(), re.M)
+    before = image_id(base[1]) if base else ""
+    # The host's network: its firewall forwards nothing for a container with a network of its own.
+    code = subprocess.run(["podman", "build", "--network=host", "--pull=always", "--no-cache", "--tag", tag,
+                           *([f"--volume={listed}:/tmp/collections.yaml:ro"] if listed else []),
+                           "--file", str(CORE / CONTAINERFILE), str(CORE / CONTEXT)], check=False).returncode
+    if base and before and image_id(base[1]) != before:
+        # The base image from before has no name any more. Podman keeps it while another image needs it.
+        subprocess.run(["podman", "image", "rm", before], capture_output=True, check=False)
+    return code
+
+
+def remove_old_images(name: str, waiting: bool = False) -> None:
+    """waiting: a rebuild is going on, whose half-built images have no name yet."""
+    for old in output("podman", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", IMAGE).splitlines():
+        # A rebuild may be waiting with its own.
+        if old not in (name, f"{IMAGE}:rebuild") and not old.endswith(":<none>"):
+            subprocess.run(["podman", "image", "rm", old], check=False)
+    if waiting:
+        return
+    # What lost its name to a newer build. The recipe gives the label, so nobody else's image goes.
+    subprocess.run(["podman", "image", "prune", "--force", "--filter=label=playbook-runner=image"], stdout=subprocess.DEVNULL, check=False)
+
+
+def rebuilding() -> bool:
+    with open(REBUILDING, "w", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
 
 
 def prepare() -> int:
@@ -144,23 +251,99 @@ def prepare() -> int:
     if has_image(name):
         print(f"{name} is there")
         return 0
-    # The host's network: its firewall forwards nothing for a container with a network of its own.
-    done = subprocess.run(["podman", "build", "--network=host", "--tag", name, "--file", str(CORE / CONTAINERFILE),
-                           str(CORE / CONTEXT)], check=False)
-    if done.returncode:
-        return done.returncode
-    for old in output("podman", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", IMAGE).splitlines():
-        if old != name:
-            subprocess.run(["podman", "image", "rm", old], check=False)
+    if code := build(name):
+        return code
+    remove_old_images(name, waiting=rebuilding())
     print(f"built {name}")
     return 0
+
+
+@contextlib.contextmanager
+def locked(patient: bool = False):
+    """The one lock. patient: a rebuild holds it for some seconds only, so that is no reason to refuse a run."""
+    until = time.monotonic() + LOCK_WAITS
+    with open(LOCK, "w", encoding="utf-8") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not patient or time.monotonic() > until or not rebuilding():
+                    raise Busy("another run is going on; one at a time") from None
+            time.sleep(0.5)
+        yield
+
+
+def clear_container() -> None:
+    """The container of an earlier run: gone after a run that ended, left over after a power cut, still going on
+    after a run whose command was killed. Only the second is removed."""
+    there = subprocess.run(["podman", "container", "exists", CONTAINER], check=False).returncode
+    if there == 1:
+        return
+    state = output("podman", "container", "inspect", "--format", "{{.State.Status}}", CONTAINER)
+    if state not in ("created", "configured", "initialized", "exited", "stopped"):
+        raise Busy(f"the container {CONTAINER} of an earlier run is still there ({state}), without its command; "
+                      f"wait until it ends, or look at it with: podman top {CONTAINER}")
+    output("podman", "container", "rm", CONTAINER)
+    print(f"run-playbook: removed the container of an earlier run that was cut off ({state})", file=sys.stderr)
+
+
+def no_converge() -> None:
+    if CONVERGING.exists():
+        raise Busy("a converge of this host is going on, or one broke off; if none is going on, converge this host again")
+
+
+def rebuild() -> int:
+    """Build the same image again beside the one in use, and take its place when nothing runs."""
+    with open(REBUILDING, "w", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("another rebuild is going on") from None
+        until = time.monotonic() + REBUILD_WAITS
+        while True:
+            try:
+                with locked():
+                    no_converge()
+                    checkouts()
+                    name = image()
+                break
+            except Busy as exc:
+                if time.monotonic() > until:
+                    raise Refused(f"nothing was built: {exc}") from None
+            time.sleep(REBUILD_LOOKS)
+        # Without the runner's lock, because it takes minutes and runs may start meanwhile.
+        fresh = f"{IMAGE}:rebuild"
+        if code := build(fresh):
+            print(f"run-playbook: the rebuild failed; {name} stays as it is", file=sys.stderr)
+            return code
+        until = time.monotonic() + REBUILD_WAITS
+        while True:
+            try:
+                with locked():
+                    no_converge()
+                    clear_container()
+                    if image() != name:  # converged meanwhile, which built its own
+                        subprocess.run(["podman", "image", "rm", fresh], stdout=subprocess.DEVNULL, check=False)
+                        print("the core or the configuration changed during the rebuild, so its image isn't used")
+                        return 0
+                    output("podman", "image", "tag", fresh, name)
+                    remove_old_images(name)
+                    print(f"rebuilt {name}")
+                    return 0
+            except Busy as exc:
+                if time.monotonic() > until:
+                    raise Refused(f"the new image was built but not taken into use: {exc}") from None
+            time.sleep(REBUILD_LOOKS)
 
 
 def container_command(name: str, relative: str, limit: str | None, apply: bool) -> list[str]:
     ssh = (f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={CONFIG_THERE}/{KNOWN_HOSTS} "
            "-o GlobalKnownHostsFile=/dev/null")
     return [
-        "podman", "run", "--rm", "--name=playbook-runner", "--pull=never", "--init",
+        "podman", "run", "--rm", f"--name={CONTAINER}", "--pull=never", "--init",
+        # Podman would write the output to the journal, which others than root may read.
+        "--log-driver=none",
         # The hosts accept the key from this host's address only.
         "--network=host",
         "--read-only", "--tmpfs=/root:rw,mode=0700", "--cap-drop=all", "--security-opt=no-new-privileges",
@@ -178,18 +361,27 @@ def container_command(name: str, relative: str, limit: str | None, apply: bool) 
     ]
 
 
-def keep(command: list[str], log: Path, heading: str) -> int:
-    """Run it, show its output and keep it. A signal to this command reaches Ansible, so none is left behind."""
+def watched() -> bool:
+    """Whether a person started this: only then is there a terminal. A timer's or a scheduler's output goes to a log
+    that others may read, and a preview can show what a file on a host holds."""
+    return sys.stdout.isatty()
+
+
+def keep(command: list[str], log: Path, heading: str, show: bool) -> int:
+    """Run it and keep its output; show it too, or only the first and the last line. A signal to this command reaches
+    Ansible, so none is left behind."""
     with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as kept:
-        def say(text: str) -> None:
+        def say(text: str, always: bool = False) -> None:
             kept.write(text)
             kept.flush()
+            if not (show or always):
+                return
             try:
                 print(text, end="", flush=True)
             except BrokenPipeError:  # nobody reads any more; the run and its log go on
                 sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
-        say(heading + "\n")
+        say(heading + "\n", always=True)
         # Of its own session: Ctrl-C reaches it once, through the handler.
         run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, encoding="utf-8", errors="replace", start_new_session=True)
@@ -199,7 +391,7 @@ def keep(command: list[str], log: Path, heading: str) -> int:
             say(line)
         code = run.wait()
         code = 128 - code if code < 0 else code
-        say(f"run-playbook: exit code {code}; output kept in {log}\n")
+        say(f"run-playbook: exit code {code}; output kept in {log}\n", always=True)
     return code
 
 
@@ -209,22 +401,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("name", nargs="?", help="the playbook, for example converge-base")
     parser.add_argument("--limit", help="only these hosts or groups, as in Ansible")
     parser.add_argument("--apply", action="store_true", help="change the hosts; without it, only show what would change")
-    parser.add_argument("--prepare", action="store_true", help="build the image if it isn't there, and run nothing")
+    parser.add_argument("--show", action="store_true", help="show Ansible's output also without a terminal; it can hold what a file on a host holds")
+    alone = parser.add_mutually_exclusive_group()
+    alone.add_argument("--prepare", action="store_true", help="build the image if it isn't there, and run nothing")
+    alone.add_argument("--rebuild", action="store_true", help="build the image again, with today's Debian packages, and run nothing")
+    alone.add_argument("--hold", action="store_true", help="let no run start until --release; refused while one is going on")
+    alone.add_argument("--release", action="store_true", help="let runs start again")
     args = parser.parse_args(argv)
-    if args.prepare == bool(args.name) or (args.prepare and (args.apply or args.limit is not None)):
-        parser.error("give a playbook's name, or --prepare alone")
+    task = next((name for name in ("prepare", "rebuild", "hold", "release") if getattr(args, name)), None)
+    if bool(task) == bool(args.name) or (task and (args.apply or args.show or args.limit is not None)):
+        parser.error("give a playbook's name, or one of --prepare, --rebuild, --hold and --release alone")
     try:
         if os.geteuid() != 0:
             raise Refused("only root can use the key; run it with sudo")
         if not LOCK.parent.is_dir():
             raise Refused(f"{LOCK.parent} is missing; converge this host first")
-        with open(LOCK, "w", encoding="utf-8") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Refused("another run is going on; one at a time") from None
-            if args.prepare:
+        if task == "rebuild":
+            return rebuild()
+        with locked(patient=True):
+            if task == "prepare":
                 return prepare()
+            if task == "release":
+                CONVERGING.unlink(missing_ok=True)
+                return 0
+            if task == "hold":
+                clear_container()
+                CONVERGING.touch(mode=0o600)
+                return 0
+            no_converge()
             if args.limit is not None and not args.limit.strip():
                 raise Refused("--limit is empty, which Ansible would take for every host")
             relative = playbook(args.name)
@@ -234,11 +438,16 @@ def main(argv: list[str] | None = None) -> int:
             name = image()
             if not has_image(name):
                 raise Refused(f"the image {name} isn't built; converge this host again")
+            clear_container()
             now = dt.datetime.now(dt.timezone.utc)
             log = LOGS / f"{now:%Y%m%dT%H%M%S.%fZ}-{Path(relative).stem}.log"
             heading = (f"run-playbook: {Path(relative).name}, {'APPLY' if args.apply else 'preview'}, "
                        f"hosts: {args.limit or 'all of the playbook'}, by {os.environ.get('SUDO_USER') or 'root'}, {commits}")
-            return keep(container_command(name, relative, args.limit, args.apply), log, heading)
+            age = image_age(name)
+            if age is not None and age >= OLD_DAYS:
+                heading += (f"\nrun-playbook: WARNING: the image is {age} days old, so its weekly rebuild fails; see: "
+                            "journalctl -u playbook-runner-image.service")
+            return keep(container_command(name, relative, args.limit, args.apply), log, heading, args.show or watched())
     except Refused as exc:
         print(f"run-playbook: {exc}", file=sys.stderr)
         return REFUSED
