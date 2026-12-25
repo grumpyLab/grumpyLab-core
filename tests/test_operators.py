@@ -141,12 +141,16 @@ class RoleTests(unittest.TestCase):
                 self.assertEqual((task["changed_when"], task["check_mode"]), (False, False), task["name"])
         for name in ("Refuse to guess who the operators are", "Refuse an entry for an account that is not this person's",
                      "Refuse an operator who already comes from the directory here", "Refuse UID or GID collisions",
-                     "Refuse new accounts while the directory gives no answer"):
+                     "Refuse a primary group that is there with another GID", "Refuse a supplementary group that the host lacks",
+                     "Require that sshd reads its drop-in folder", "Refuse new accounts while the directory gives no answer"):
             self.assertIn(name, [t["name"] for t in checks])
         # The directory's silence shows only after somebody asked it.
         self.assertLess(max(i for i, t in enumerate(checks) if "getent, passwd" in str(t).replace("'", "") or "getent, group" in str(t).replace("'", "")),
                         [t["name"] for t in checks].index("Ask whether this host's directory answers"))
         # Nothing is refused later, half-way through; the one assertion about the OS family comes first of all.
+        # operators-keys.yml still stops when sshd refuses the file that it just wrote, and takes it away again.
+        self.assertNotIn("ansible.builtin.assert", str(self.tasks("operators-keys.yml")))
+        self.assertNotIn("grep", str(self.tasks("operators-keys.yml")))
         for name in ("operators-removed.yml", "main.yml"):
             self.assertEqual([t["name"] for t in self.tasks(name) if "ansible.builtin.assert" in t],
                              ["Require a supported OS family"] if name == "main.yml" else [])
@@ -185,10 +189,11 @@ class RoleTests(unittest.TestCase):
 class DirectoryAnswersTests(unittest.TestCase):
     """directory-answers.sh, with a stand-in for sssctl."""
 
-    def silent(self, nsswitch, conf=True, sssctl="echo directory", online="Online status: Online"):
+    def silent(self, nsswitch, conf=True, sssctl="echo directory", online="Online status: Online", code=0):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "nsswitch.conf").write_text(nsswitch)
+            if nsswitch is not None:
+                (root / "nsswitch.conf").write_text(nsswitch)
             (root / "sssd/conf.d").mkdir(parents=True)
             if conf:
                 (root / "sssd/sssd.conf").touch()
@@ -198,7 +203,7 @@ class DirectoryAnswersTests(unittest.TestCase):
                 (root / "bin/sssctl").chmod(0o755)
             run = subprocess.run(["bash", str(ANSIBLE / "roles/local_users/files/directory-answers.sh"), str(root / "nsswitch.conf"), str(root / "sssd")],
                                  env={"PATH": f"{root / 'bin'}:/usr/bin:/bin"}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual((run.returncode, run.stderr == ""), (code, code == 0), run.stderr)
         return run.stdout.splitlines()
 
     SSSD = "passwd: files sss\ngroup:  files [NOTFOUND=continue] sss\nhosts: files dns\n"
@@ -220,6 +225,10 @@ class DirectoryAnswersTests(unittest.TestCase):
 
     def test_another_kind_of_directory_never_passes(self):
         self.assertEqual(self.silent("passwd: files ldap\ngroup: files ldap\n"), ["ldap, which can't be asked"])
+        self.assertEqual(self.silent("  passwd: files ldap\n\tgroup:\tfiles\n"), ["ldap, which can't be asked"])
+
+    def test_a_host_without_the_settings_file_never_passes(self):
+        self.silent(None, code=1)
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-core is needed")

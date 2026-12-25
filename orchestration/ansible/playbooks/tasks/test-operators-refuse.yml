@@ -19,6 +19,7 @@
       vars:
         managed_local_users: []
         local_users_operators: "{{ refusal.list }}"
+        local_users_skip_missing_groups: "{{ refusal.skip_missing_groups | default(true) }}"
 
     - name: Say that it was not refused
       ansible.builtin.set_fact:

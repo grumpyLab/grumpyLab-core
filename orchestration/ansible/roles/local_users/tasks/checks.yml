@@ -128,6 +128,78 @@
   loop_control:
     label: "{{ item.item.name }}"
 
+# A group of that name with another GID would get the new GID, and the files of the old one
+# would belong to no group any more.
+- name: Look up the primary groups by name
+  ansible.builtin.command:
+    argv: [getent, group, "{{ item.group }}"]
+  loop: "{{ local_users_accounts | selectattr('group', 'defined') | selectattr('group_id', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: local_users_group_ids
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: local_users_group_ids.rc not in [0, 2]
+
+- name: Refuse a primary group that is there with another GID
+  ansible.builtin.assert:
+    that: item.rc == 2 or _gid == item.item.group_id | string
+    fail_msg: >-
+      The group {{ item.item.group }} for {{ item.item.name }} is on {{ inventory_hostname }} with GID {{ _gid }},
+      not {{ item.item.group_id }}. Nothing was changed.
+    quiet: true
+  vars:
+    _gid: "{{ (item.stdout ~ ':::').split(':')[2] }}"  # empty when there is no such group
+  loop: "{{ local_users_group_ids.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# By default a supplementary group that the host lacks is left out (main.yml). Otherwise it
+# has to be there now, or be a primary group that this run makes.
+- name: Look up the supplementary groups that may not be missing
+  when: not local_users_skip_missing_groups | bool
+  ansible.builtin.command:
+    argv: [getent, group, "{{ item }}"]
+  vars:
+    _names: "{{ local_users_group_names[ansible_facts.os_family] }}"
+    _listed: "{{ local_users_accounts | selectattr('groups', 'defined') | map(attribute='groups') | flatten | unique }}"
+  loop: >-
+    {{ ((_listed | reject('in', _names) | list) + (_listed | select('in', _names) | map('extract', _names) | select | list))
+       | unique | difference(local_users_accounts | selectattr('group', 'defined') | map(attribute='group') | list) }}
+  register: local_users_listed_groups
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: local_users_listed_groups.rc not in [0, 2]
+
+- name: Refuse a supplementary group that the host lacks
+  when: not local_users_skip_missing_groups | bool
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: "{{ inventory_hostname }} has no group {{ item.item }}, and local_users_skip_missing_groups is false. Nothing was changed."
+    quiet: true
+  loop: "{{ local_users_listed_groups.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# The operators' keys and their rule against passwords are in a file of that folder.
+- name: Look whether sshd reads its drop-in folder
+  when: local_users_operators_present | length > 0
+  ansible.builtin.command:
+    argv: [grep, -Eq, '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf', /etc/ssh/sshd_config]
+  register: local_users_sshd_include
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false
+
+- name: Require that sshd reads its drop-in folder
+  when: local_users_operators_present | length > 0
+  ansible.builtin.assert:
+    that: local_users_sshd_include.rc == 0
+    fail_msg: >-
+      /etc/ssh/sshd_config on {{ inventory_hostname }} doesn't include /etc/ssh/sshd_config.d, so sshd would not read
+      the operators' keys. Nothing was changed.
+    quiet: true
+
 # The lookups above say the same for "no such person" and for "no answer". So a host that
 # also looks in a directory is asked whether that one answered. sssd notices a silent
 # directory only when somebody asks it, which the lookups have done by now. Accounts that

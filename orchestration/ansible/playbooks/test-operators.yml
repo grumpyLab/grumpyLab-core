@@ -86,6 +86,11 @@
         name: byhand
         uid: 1500
 
+    - name: A group with the name of an operator to come, under another GID
+      ansible.builtin.group:
+        name: opthree
+        gid: 1600
+
     - name: Read which login Ansible uses here
       ansible.builtin.command: printenv SUDO_USER
       register: rehearsal_login
@@ -98,10 +103,35 @@
         - {round: A system account, why: already an account with uid, list: ["{{ one | combine({'name': 'mail'}) }}"]}
         - {round: A hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand'}) }}"]}
         - {round: Removing a hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand', 'state': 'absent'}) }}"]}
+        - {round: A group under another GID, why: "with GID 1600, not 2003",
+           list: ["{{ one }}", "{{ two | combine({'name': 'opthree', 'uid': 2003, 'group': 'opthree', 'group_id': 2003}) }}"]}
+        - {round: A group that is not there and may not be missing, why: has no group nosuchgroup, skip_missing_groups: false,
+           list: ["{{ one | combine({'groups': ['adm', 'nosuchgroup']}) }}", "{{ two }}"]}
         - {round: No list at all, why: has operators, list: null}
       loop_control:
         loop_var: refusal
         label: "{{ refusal.round }}"
+
+    - name: With an sshd that doesn't read its drop-in folder
+      block:
+        - name: Take the line out, without a reload
+          ansible.builtin.replace:
+            path: /etc/ssh/sshd_config
+            regexp: '^(Include /etc/ssh/sshd_config\.d/)'
+            replace: '#rehearsal \1'
+          register: rehearsal_include
+          failed_when: rehearsal_include is not changed
+
+        - name: The list as it is, and one operator less
+          ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+          vars:
+            refusal: {round: No drop-in folder, why: "doesn't include /etc/ssh/sshd_config.d", list: ["{{ one }}"]}
+      always:
+        - name: Put the line back
+          ansible.builtin.replace:
+            path: /etc/ssh/sshd_config
+            regexp: '^#rehearsal '
+            replace: ''
 
     - name: One absent, one gone from the list
       ansible.builtin.include_tasks: tasks/test-operators-try.yml

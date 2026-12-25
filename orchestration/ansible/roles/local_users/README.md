@@ -16,7 +16,7 @@ Part of the [base](../../../../docs/technical-specification.md#base-configuratio
 
 ## What it does
 
-- checks first that every account can be made, and stops before the first change when one can't: a name, UID or GID that is somebody else's, on the host or in its directory
+- checks first that every account can be made, and stops before the first change when one can't: a name, UID or GID that is somebody else's, on the host or in its directory; a group of that name with another GID; an sshd that doesn't read its drop-in folder
 - on a host that takes accounts from a directory, also stops when an account is new and the directory gives no answer: `getent` says the same for "no such person" and "no answer". It asks sssd; another kind of directory can't be asked, so a new account stops there too. Accounts that are there already are converged without the directory
 - ensures each declared primary group exists
 - creates or updates local user accounts from `managed_local_users`

@@ -109,7 +109,8 @@ class FamilyMapTests(unittest.TestCase):
     def test_an_empty_list_renders_in_every_loop(self):
         variables = {**load(ROLES / "local_users/defaults/main.yml"), "managed_local_users": [], "local_users_accounts": [],
                      "local_users_uid_owner": {"results": []}, "local_users_gid_owner": {"results": []},
-                     "local_users_operators_present": [], "local_users_operators_known": {"results": []}}
+                     "local_users_operators_present": [], "local_users_operators_known": {"results": []},
+                     "local_users_group_ids": {"results": []}, "ansible_facts": {"os_family": "Debian"}}
         loops = [t for name in ("checks", "main") for t in load(ROLES / f"local_users/tasks/{name}.yml") if "loop" in t]
         self.assertGreater(len(loops), 8)
         for step in loops:

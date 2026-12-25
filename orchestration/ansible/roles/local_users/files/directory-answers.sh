@@ -23,7 +23,8 @@ ask_sssd() {
 }
 
 # "passwd: files [NOTFOUND=continue] sss" names files and sss.
-sources="$(sed -nE 's/^(passwd|group):(.*)/\2/p' "$nsswitch" | sed -E 's/\[[^]]*\]//g' | tr -s '[:space:]' '\n' | sort -u)" || exit 1
+set -o pipefail  # without its settings file nothing is known about the host
+sources="$(sed -nE 's/^[[:space:]]*(passwd|group):(.*)/\2/p' "$nsswitch" | sed -E 's/\[[^]]*\]//g' | tr -s '[:space:]' '\n' | sort -u)" || exit 1
 for source in $sources; do
   case "$source" in
     files | compat | db | systemd | altfiles) ;;
