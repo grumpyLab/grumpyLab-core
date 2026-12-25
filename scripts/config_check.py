@@ -6,7 +6,8 @@
 
 Refuses a link that doesn't lead to another of the configuration's files, before
 anything is read through it, a YAML file that isn't valid, a required path that is
-missing, and a file that matches no line of the list (unknown). Only the configuration's side is looked at (scripts/checkout_paths.py
+missing, a file that matches no line of the list (unknown), and firewall rules in the settings
+that all hosts share. Only the configuration's side is looked at (scripts/checkout_paths.py
 CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
 every file when the tree is not a Git checkout. The YAML is read here first, so that
 no later step prints a line of a file it can't read.
@@ -77,6 +78,14 @@ def unreadable(folder: Path) -> list[str]:
     return errors
 
 
+def shared_firewall_rules(folder: Path) -> list[str]:
+    """Host firewall rules come from the playbook of the service that needs them, never from this shared file."""
+    path = folder / "metadata/config/shared/defaults/legacy-baseline.yaml"
+    settings = yaml.safe_load(path.read_text()) if path.is_file() else {}
+    return [f"{path.name}: {key}: remove it; a host gets its firewall rules from the playbook of each service, with "
+            "that service's own settings" for key in ("ufw_rules", "ufw_application_rules") if key in (settings or {})]
+
+
 def check(folder: Path, layout: list | None = None) -> list[str]:
     if errors := unreadable(folder):
         return errors
@@ -86,7 +95,7 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
               if required and not any(regex.match(file) for file in files)]
     errors += [f"unknown path (not in metadata/configuration-layout.tsv): {file}" for file in files
                if not any(regex.match(file) for _, _, regex in layout)]
-    return errors
+    return errors + shared_firewall_rules(folder)
 
 
 def main(argv: list[str]) -> int:
