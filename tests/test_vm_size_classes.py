@@ -24,7 +24,7 @@ VMS_TF = configuration.path("iac/terraform/environments/private/vms.tf")
 
 def all_vms(root):
     return {vm["name"]: vm for path, key in vm_size_classes.VM_FILES.items()
-            for vm in yaml.safe_load((root / path).read_text())[key]}
+            if (root / path).exists() for vm in yaml.safe_load((root / path).read_text())[key]}
 
 
 class VmSizeClassTests(unittest.TestCase):
@@ -32,8 +32,9 @@ class VmSizeClassTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         for path in (vm_size_classes.CLASSES, *vm_size_classes.VM_FILES):
-            (self.tmp / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(configuration.path(path), self.tmp / path)
+            if configuration.path(path).exists():  # not every installation has every kind of VM
+                (self.tmp / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(configuration.path(path), self.tmp / path)
         self.classes = yaml.safe_load(configuration.path(vm_size_classes.CLASSES).read_text())
         self.infra = yaml.safe_load(configuration.path(INFRA).read_text())
         self.vm = self.infra["infra_vms"][0]
@@ -140,6 +141,18 @@ class VmSizeClassTests(unittest.TestCase):
         self.assertEqual(resolved, expected)
 
 
+class AutomationVmTests(unittest.TestCase):
+    def test_their_file_is_known_and_checked_like_the_others(self):
+        path = Path("hosts/automation/automation-vms.yaml")
+        self.assertIn(f"{path}\toptional", (ROOT / "metadata/configuration-layout.tsv").read_text().splitlines())
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in (vm_size_classes.CLASSES, path):
+            (root / name).parent.mkdir(parents=True)
+        shutil.copy(configuration.path(vm_size_classes.CLASSES), root / vm_size_classes.CLASSES)
+        (root / path).write_text("automation_vms: [{name: runner01, size_class: nosuchclass}]\n")
+        self.assertIn(f"{path} runner01.size_class", "\n".join(vm_size_classes.validate(root)))
+
+
 class NodeCapacityTests(unittest.TestCase):
     """Each VM's sizes fit its node; invented nodes."""
 
@@ -147,8 +160,9 @@ class NodeCapacityTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         for path in (vm_size_classes.CLASSES, *vm_size_classes.VM_FILES):
-            (self.tmp / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(configuration.path(path), self.tmp / path)
+            if configuration.path(path).exists():  # not every installation has every kind of VM
+                (self.tmp / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(configuration.path(path), self.tmp / path)
         self.infra = yaml.safe_load(configuration.path(INFRA).read_text())
         self.vm = self.infra["infra_vms"][0]
         self.vm.update(node="node01", size_class="large")
