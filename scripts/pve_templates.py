@@ -36,6 +36,14 @@ TEST_PLAYBOOK = ROOT / "orchestration/ansible/playbooks/test-cloud-template.yml"
 # destroyed: (path, trailing lines to show, regex a line must match or None).
 DIAGNOSTIC_FILES = [
     ("/run/cloud-init/status.json", 40, None),
+    # Whether the interface got its name: the first interface's udev record, what the kernel
+    # and cloud-init said, and which names and routes there are now.
+    ("/run/udev/data/n2", 40, None),
+    ("/var/log/kern.log", 12, r"renamed from|virtio_net|: (eth|en)\w+: "),
+    ("/var/log/dmesg", 12, r"renamed from|virtio_net|: (eth|en)\w+: "),
+    ("/var/log/cloud-init.log", 8, r"(?i)renam"),
+    ("/proc/net/dev", 10, None),
+    ("/proc/net/route", 10, None),
     ("/var/log/cloud-init.log", 25, r"(?i)renderer|network|WARNING|ERROR|Traceback"),
     ("/var/log/cloud-init.log", 15, None),
     ("/etc/network/interfaces", 40, None),
@@ -295,6 +303,9 @@ class TemplateService:
             if image_id not in self.target.images:
                 items.append(PlanItem(image_id, "blocked", f"not enabled on target {self.target.name}"))
                 continue
+            if image_id in self.target.unrunnable:
+                items.append(PlanItem(image_id, "blocked", self.target.unrunnable[image_id]))
+                continue
             image = self.config.image(image_id)
             existing = self.templates(image_id)
             if image.get("base"):
@@ -308,8 +319,8 @@ class TemplateService:
             same = [t for t in existing if t.sha == resolved.digest[:12] and t.lifecycle != "retired"]
             match = [t for t in same if self._has_catalog_disk(t, image)]
             if match and not force:
-                items.append(PlanItem(image_id, "skip", f"template {match[0].name} ({match[0].vmid}) already built from "
-                                      f"this image", resolved, digest=resolved.digest, version=resolved.version))
+                items.append(PlanItem(image_id, "skip", f"{_already_built(match)} from this image", resolved,
+                                      digest=resolved.digest, version=resolved.version))
             else:
                 items.append(PlanItem(image_id, "build", f"{resolved.version} from {resolved.image_url}"
                                       + self._disk_reason(image, same, match), resolved,
@@ -330,7 +341,7 @@ class TemplateService:
         same = [t for t in existing if t.sha == digest[:12] and t.lifecycle != "retired"]
         match = [t for t in same if self._has_catalog_disk(t, image)]
         if match and not force:
-            return PlanItem(image["id"], "skip", f"template {match[0].name} already built from base {base.name}",
+            return PlanItem(image["id"], "skip", f"{_already_built(match)} from base {base.name}",
                             base=base, digest=digest, version=version)
         size, base_size = _catalog_disk_gib(image), self.disk_gib(base.vmid)
         if size and base_size and base_size > size:
@@ -847,6 +858,15 @@ class TemplateService:
                 self.destroy(template.vmid)
         return [t for t, _ in doomed.values()]
 
+    def not_kept(self) -> dict[str, list[TemplateVm]]:
+        """Templates of images that this target doesn't keep any more: they stay, and are never refreshed."""
+        kept = {ci.tag_safe(image_id) for image_id in self.target.images}
+        found: dict[str, list[TemplateVm]] = {}
+        for template in self.templates():
+            if template.image and template.image not in kept:
+                found.setdefault(template.image, []).append(template)
+        return found
+
     def stale_vms(self) -> list[tuple[int, str]]:
         """Build and test VMs left behind by interrupted runs, older than the target's stale age."""
         cutoff = self.now() - self.target.stale_vm_hours * 3600
@@ -899,6 +919,12 @@ def _created(meta: str | None) -> float | None:
         if values.get(key, "").isdigit():
             return int(values[key]) / scale
     return None
+
+
+def _already_built(templates: list[TemplateVm]) -> str:
+    """Names the one in use, else the newest that didn't fail; a failed one only when there is no other."""
+    shown = max(templates, key=lambda t: (t.lifecycle == "current", t.lifecycle != "failed", t.order))
+    return f"template {shown.name} ({shown.vmid}, {shown.lifecycle}) already built"
 
 
 def _catalog_disk_gib(image: dict) -> int | None:

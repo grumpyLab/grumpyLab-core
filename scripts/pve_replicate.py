@@ -84,6 +84,8 @@ class Replicator:
     def _plan_one(self, image_id: str, force: bool, planned: dict[str, ReplicaItem]) -> ReplicaItem:
         if image_id not in self.target.target.images:
             return ReplicaItem(image_id, "blocked", f"not enabled on target {self.target.target.name}")
+        if image_id in self.target.target.unrunnable:
+            return ReplicaItem(image_id, "blocked", self.target.target.unrunnable[image_id])
         source = self.source.current(image_id)
         if not source:
             return ReplicaItem(image_id, "blocked", f"no current template on {self.source.target.name}")

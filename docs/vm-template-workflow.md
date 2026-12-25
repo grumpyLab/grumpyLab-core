@@ -62,6 +62,24 @@ make template-list TEMPLATE_TARGET=node02
 - **An image is "blocked":** its last copy failed. `make template-prune TEMPLATE_TARGET=node02` removes it, then replicate again.
 - **A run was interrupted:** it can leave its dump on the shared store, a file `vzdump-qemu-91IG-*`. Remove by hand only the file with the source template's own number (`make template-list` shows it, for example `9101`) and the time of the interrupted run. Files with other numbers are backups of other VMs.
 
+### Change which Linux versions are kept
+
+1. Change `linux_versions` in the configuration's `proxmox-templates.yaml` ([what it can say](technical-specification.md#linux-versions)), in a pull request, and merge it. `make linux-releases` shows whether a vendor has a newer long-term release.
+2. Look at what would happen, then build:
+
+   ```bash
+   make template-plan
+   make template-refresh
+   ```
+
+   The first lines say what `LTS` stands for, and which templates are of versions that aren't kept any more.
+3. Copy the new templates [to the other nodes](#replicate-templates-to-the-other-nodes).
+4. When you no longer need the old version, remove its templates, on each node. It asks you to type the image's name:
+
+   ```bash
+   scripts/toolbox make template-prune TEMPLATE_TARGET=node01 TEMPLATE_IMAGE=ubuntu-24.04 TEMPLATE_ARGS=--not-kept
+   ```
+
 ## Phase 2: Provision running VMs with Terraform
 
 1. Describe the VM in the configuration, with its `template_image`. The [onboarding runbook](runbooks/onboard-standalone-host.md) has the fields.

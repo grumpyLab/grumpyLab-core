@@ -165,6 +165,8 @@ class TemplateServiceTests(unittest.TestCase):
             self.service.build(item)
         joined = "\n".join(messages)
         self.assertIn('"stage": "modules-final"', joined)
+        for path in ("/run/udev/data/n2", "/proc/net/dev", "/var/log/kern.log"):  # how the interface got its name
+            self.assertIn(path, joined)
         self.assertLess(joined.index("diagnostics:"), joined.index("destroying"))
 
     def test_image_not_on_target_is_blocked(self):
@@ -188,6 +190,17 @@ class TemplateServiceTests(unittest.TestCase):
         self.assertIn(f"base-{base.vmid}", self.api.tags(derived.vmid))
         [again] = self.service.plan(["pve-9"])
         self.assertEqual(again.action, "skip")
+
+    def test_the_plan_names_the_template_in_use_not_a_failed_one(self):
+        failed = self.build()
+        self.service._record_test(failed, "failed", "no address")
+        self.assertIn(f"({failed.vmid}, failed) already built", self.service.plan(["debian-13"])[0].reason)
+        [outcome] = self.service.refresh(["debian-13"], force=True)
+        self.assertEqual(outcome.result, "promoted")
+        self.assertIn(f"({outcome.vmid}, current) already built", self.service.plan(["debian-13"])[0].reason)
+        [forced] = self.service.plan(["debian-13"], force=True)
+        self.service.build(forced)  # a newer candidate beside it
+        self.assertIn(f"({outcome.vmid}, current) already built", self.service.plan(["debian-13"])[0].reason)
 
     # Disk size ----------------------------------------------------------------
 

@@ -49,12 +49,14 @@ def validate_secrets_catalog(root: Path | Tree) -> list[str]:
     return []
 
 
-def validate_proxmox(root: Tree) -> tuple[list[str], list[str]]:
-    """Image catalog, template placement, access model, and sandbox config."""
+def validate_proxmox(root: Tree) -> tuple[list[str], list[str], list[str]]:
+    """Image catalog, template placement, access model, and sandbox config: (errors, pending, warnings)."""
     try:
-        return Config(root.core, root.config).validate()
+        config = Config(root.core, root.config)
+        errors, pending = config.validate()
+        return errors, pending, [] if errors else config.warnings()
     except (ConfigError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
-        return [f"proxmox configuration: {reason(exc)}"], []
+        return [f"proxmox configuration: {reason(exc)}"], [], []
 
 
 def validate_jump_hosts(root: Path | Tree) -> list[str]:
@@ -150,10 +152,12 @@ def main() -> int:
         errors.extend(operators_config.validate(root))
     except yaml.YAMLError as exc:
         errors.append(f"operators.yaml, or the inventory it is compared with: {reason(exc)}")
-    proxmox_errors, proxmox_pending = validate_proxmox(root)
+    proxmox_errors, proxmox_pending, proxmox_warnings = validate_proxmox(root)
     errors.extend(proxmox_errors)
     for item in proxmox_pending:
         print(f"pending (DISCOVER: find it on the live system; DECIDE: the operator chooses): {item}")
+    for item in proxmox_warnings:
+        print(f"warning: {item}")
     try:
         dns_errors, dns_pending = dns_server_config.validate(root)
     except (KeyError, TypeError, ValueError, yaml.YAMLError) as exc:

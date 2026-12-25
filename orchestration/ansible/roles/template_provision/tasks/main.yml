@@ -17,6 +17,28 @@
   failed_when: template_provision_cloud_init.rc not in [0, 2]
   timeout: "{{ template_provision_cloud_init_timeout }}"
 
+# Ubuntu 26.04 builds its initramfs with dracut, and that one starts the network: the
+# interface is up before cloud-init can give it the name that its settings use, so the
+# clone's address is never set. A root disk needs no network. This is the setting that dracut
+# ships as its option no-network; as a file here it also holds for each later kernel.
+- name: Ask whether dracut builds the initramfs (apt)
+  when: template_provision_package_manager == 'apt'
+  ansible.builtin.command: dpkg-query --show --showformat=${db:Status-Status} dracut
+  register: template_provision_dracut
+  changed_when: false
+  failed_when: false
+
+- name: Keep the network out of the initramfs
+  when: template_provision_dracut.stdout | default('') == 'installed'
+  ansible.builtin.copy:
+    dest: /etc/dracut.conf.d/90-grumpylab-no-network.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by the template build (template_provision). cloud-init sets up the network.
+      omit_dracutmodules+=" net-lib systemd-networkd "
+
 - name: Upgrade packages (apt)
   when: template_provision_upgrade and template_provision_package_manager == 'apt'
   ansible.builtin.apt:
@@ -36,6 +58,34 @@
   ansible.builtin.package:
     name: "{{ template_provision_packages }}"
     state: present
+
+- name: Build every kernel's initramfs without the network
+  when: template_provision_dracut.stdout | default('') == 'installed'
+  ansible.builtin.command: dracut --force --regenerate-all
+  changed_when: true
+
+- name: Look for a network service in every initramfs
+  when: template_provision_dracut.stdout | default('') == 'installed'
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      for image in /boot/initrd.img-*; do
+        files="$(lsinitrd "$image")"
+        # Every initramfs has its init. Without it in the list, the list says nothing.
+        if ! grep -qE '(^|[ /])init( -> .*)?$' <<<"$files"; then echo "$image: no list of its files"; continue; fi
+        echo "$image: $(grep -cE '/(systemd-networkd|NetworkManager|dhclient|dhcpcd)$' <<<"$files" || true)"
+      done
+    executable: /bin/bash
+  register: template_provision_initramfs
+  changed_when: false
+
+- name: Require that none has one
+  when: template_provision_dracut.stdout | default('') == 'installed'
+  ansible.builtin.assert:
+    that:
+      - template_provision_initramfs.stdout_lines | length > 0
+      - "template_provision_initramfs.stdout_lines | reject('match', '.*: 0$') | length == 0"
+    fail_msg: "An initramfs has a network service, so clones would lose their address, or its files can't be listed: {{ template_provision_initramfs.stdout_lines }}"
 
 - name: Enable template services
   ansible.builtin.service:

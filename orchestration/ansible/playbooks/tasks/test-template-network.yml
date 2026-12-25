@@ -1,0 +1,48 @@
+---
+# Part of test-cloud-template.yml, once after the first start and once after a restart: the
+# clone's interface has the name that its network settings give it, by its MAC address, in the
+# copy of them that cloud-init keeps. Prints what it read, also
+# when all is well, so that a later fault can be compared.
+- name: "Read how the interface got its name: {{ start }}"
+  ansible.builtin.shell:
+    cmd: |
+      set -uo pipefail
+      name="$(ip -o route show default | sed -nE 's/.* dev ([^ ]+).*/\1/p' | head -1)"
+      # A build network may have no gateway.
+      [ -n "$name" ] || name="$(ip -o link show up | sed -nE 's/^[0-9]+: ([^:@]+).*/\1/p' | grep -vx lo | head -1)"
+      echo "interface: $name"
+      python3 - "$name" <<'PY' || echo "wanted: "
+      import json, pathlib, sys
+      mac = pathlib.Path(f"/sys/class/net/{sys.argv[1]}/address").read_text().strip().lower()
+      settings = json.loads(pathlib.Path("/var/lib/cloud/instance/network-config.json").read_text())
+      settings = settings.get("network", settings)
+      first = [(e.get("mac_address"), e.get("name")) for e in settings.get("config", []) if e.get("type") == "physical"]
+      second = [((e.get("match") or {}).get("macaddress"), e.get("set-name", key)) for key, e in settings.get("ethernets", {}).items()]
+      print("wanted:", *[name for its, name in first + second if its and its.lower() == mac])
+      PY
+      ip -br address show dev "$name"
+      echo "kernel:"; dmesg | grep -E 'renamed from' || true
+      echo "udev:"; udevadm info --query=property --path="/sys/class/net/$name" | grep -E '^(ID_NET_|ID_RENAMING|INTERFACE|SYSTEMD_ALIAS)' || true
+      echo "cloud-init:"; grep -hE 'Unable to rename|Failed to rename' /var/log/cloud-init.log | cut -c1-200 || true
+      echo "initramfs:"
+      image="/boot/initrd.img-$(uname -r)"; [ -e "$image" ] || image="/boot/initramfs-$(uname -r).img"
+      { lsinitrd "$image" 2>/dev/null || lsinitramfs "$image" 2>/dev/null; } | grep -oE '[^ ]*/(systemd-networkd|NetworkManager|dhclient|dhcpcd|ipconfig)$' || true
+    executable: /bin/bash
+  register: template_test_network
+  changed_when: false
+
+- name: "Show it: {{ start }}"
+  ansible.builtin.debug:
+    msg: "{{ template_test_network.stdout_lines }}"
+
+- name: "Require that the interface has the name that its settings give it: {{ start }}"
+  ansible.builtin.assert:
+    that:
+      - "template_test_network.stdout_lines[0] is match('interface: .+')"
+      - template_test_network.stdout_lines[1] == 'wanted' ~ template_test_network.stdout_lines[0] | regex_replace('^interface', '')
+      - "'to rename' not in template_test_network.stdout"
+    fail_msg: >-
+      {{ "The interface's settings can't be read, so its name can't be checked: " ~ (template_test_network.stderr_lines | last)
+         if template_test_network.stdout_lines[1] == 'wanted: ' and template_test_network.stderr_lines | length > 0
+         else "The interface doesn't have the name that its settings give it (interface, wanted), so they don't apply:" }}
+      {{ template_test_network.stdout_lines }}

@@ -11,6 +11,8 @@
   pve-template rollback --image I [--target T]                                  (Tier 3)
   pve-template prune    [--target T | --all-targets] [--image I ...] [--dry-run] (Tier 2)
       retired beyond retention, failed, superseded candidates, leftover VMs
+  pve-template prune    --image I --not-kept [--target T] [--dry-run]            (the operator)
+      every template of a version that linux_versions no longer keeps; asks at the terminal
   pve-template plan     [--target T] [--image I ...] [--force]
   pve-template build    [--target T] [--image I ...] [--force] [--keep-failed] [--dry-run]
   pve-template test     --image I [--target T] [--vmid N] [--keep]
@@ -39,6 +41,7 @@ from proxmox_config import Config, ConfigError, api_for  # noqa: E402
 from pve_replicate import Replicator  # noqa: E402
 from pve_templates import AnsibleProvisioner, TemplateService  # noqa: E402
 from sandbox_host import sandbox_host  # noqa: E402
+from typed_confirmation import ask  # noqa: E402
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="pve-template", description=__doc__,
@@ -55,6 +58,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--keep-failed", action="store_true", help="keep a failed build VM for debugging")
     parser.add_argument("--keep", action="store_true", help="keep the test clone")
     parser.add_argument("--no-promote", action="store_true", help="refresh: leave passing templates tested")
+    parser.add_argument("--not-kept", action="store_true",
+                        help="prune: remove every template of one image that the target no longer keeps; asks first")
     parser.add_argument("--dry-run", action="store_true", help="show what would change without changing it")
     return parser.parse_args(argv)
 
@@ -94,6 +99,8 @@ def run(args: argparse.Namespace, config: Config, target_name: str) -> int:
     api = api_for(target)
     service = TemplateService(api, target, config, provisioner=AnsibleProvisioner(target))
     images = args.image or None
+    if args.command in ("plan", "refresh", "replicate"):
+        show_versions(target, service)
     if target.replica and args.command in ("refresh", "replicate", "plan", "build", "test"):
         return run_replica(args, config, target, service, images)
     if args.command == "replicate":
@@ -134,11 +141,41 @@ def run(args: argparse.Namespace, config: Config, target_name: str) -> int:
             return 1 if any(p.blocked for p in plan) else 0
     elif args.command == "rollback":
         service.rollback(args.image[0])
+    elif args.command == "prune" and args.not_kept:
+        return remove_not_kept(args, config, target, service)
     elif args.command == "prune":
         for image_id in images or target.images:
             service.prune(image_id, dry_run=args.dry_run)
         if not images:
             service.prune_stale(dry_run=args.dry_run)
+    return 0
+
+
+def remove_not_kept(args: argparse.Namespace, config: Config, target, service: TemplateService) -> int:
+    """Remove a version that `linux_versions` dropped, its current template too: only by a person's word."""
+    if len(args.image) != 1:
+        raise ConfigError("prune --not-kept needs exactly one --image")
+    [image_id] = args.image
+    if image_id in target.images:
+        raise ConfigError(f"{image_id} is kept on {target.name}; --not-kept removes only what isn't")
+    users = config.vms_from(image_id, target.node)
+    if users:
+        raise ConfigError(f"{image_id} is still named by {', '.join(users)}, and building one again needs its template")
+    # Only a name exactly as the templates' tags have it: elsewhere `Debian-13` finds debian-13's templates.
+    dropped = service.not_kept()
+    if image_id not in dropped:
+        raise ConfigError(f"{target.name} has no templates of an image named exactly {image_id!r} that it doesn't keep; "
+                          f"it has: {', '.join(dropped) or 'none'}")
+    templates = dropped[image_id]
+    for template in templates:
+        print(f"{'would remove' if args.dry_run else 'to remove'}: {template.name} ({template.vmid}), {template.lifecycle}")
+    if args.dry_run:
+        return 0
+    if (ask(f"\nType '{image_id}' to remove these from {target.name}: ") or "").strip() != image_id:
+        raise ConfigError("not confirmed by a person at a terminal; nothing was removed")
+    for template in templates:
+        service.destroy(template.vmid)
+        print(f"removed {template.name} ({template.vmid})")
     return 0
 
 
@@ -169,6 +206,16 @@ def run_replica(args: argparse.Namespace, config: Config, target, service: Templ
         print(f"rollback if a promoted template misbehaves: make template-rollback TEMPLATE_TARGET={target.name} "
               f"TEMPLATE_IMAGE=<image>")
     return 1 if any(o.result in ("copy failed", "test failed", "blocked") for o in outcomes) else 0
+
+
+def show_versions(target, service: TemplateService) -> None:
+    """What `linux_versions` came to, and the templates of versions that aren't kept any more."""
+    for note in target.version_notes:
+        print(f"version  {note}")
+    for image, templates in service.not_kept().items():
+        print(f"not kept {image}: no longer refreshed; {', '.join(f'{t.name} ({t.vmid})' for t in templates)} stay until "
+              f"the operator removes them: make template-prune TEMPLATE_TARGET={target.name} TEMPLATE_IMAGE={image} "
+              "TEMPLATE_ARGS=--not-kept")
 
 
 def _require_complete(target) -> None:

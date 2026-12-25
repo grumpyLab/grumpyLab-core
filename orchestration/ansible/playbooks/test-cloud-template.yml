@@ -14,6 +14,8 @@
     # accounts the template must not carry (the build user).
     template_test_login_user: ""
     template_test_absent_users: []
+    # How long each wait for cloud-init may take.
+    template_test_cloud_init_seconds: 600
     template_test_families:
       debian: Debian
       rhel: RedHat
@@ -21,7 +23,7 @@
     # Clones get no ciuser (its `user:` string is deprecated), so cloud-init
     # must finish clean: rc 2, "done with recoverable errors", fails too.
     - name: Wait for cloud-init to finish
-      ansible.builtin.command: cloud-init status --wait
+      ansible.builtin.command: "timeout {{ template_test_cloud_init_seconds }} cloud-init status --wait"
       register: template_test_cloud_init
       changed_when: false
       failed_when: false
@@ -36,7 +38,9 @@
     - name: Require cloud-init to finish without errors or deprecations
       ansible.builtin.assert:
         that: template_test_cloud_init.rc == 0
-        fail_msg: "{{ (template_test_cloud_init_long.stdout_lines | default([])) | join('; ') }}"
+        fail_msg: >-
+          {{ 'cloud-init was not done after ' ~ template_test_cloud_init_seconds ~ ' seconds. ' if template_test_cloud_init.rc == 124 else '' }}{{
+          (template_test_cloud_init_long.stdout_lines | default([])) | join('; ') }}
         quiet: true
 
     - name: Check the operating system family
@@ -109,3 +113,32 @@
           {% for s in ['networking', 'systemd-networkd', 'NetworkManager'] %}{{ s }}:
           {{ (ansible_facts.services[s ~ '.service'] | default({})).state | default('absent') }};
           {% endfor %}
+
+    - name: Check the network after the first start
+      ansible.builtin.include_tasks: tasks/test-template-network.yml
+      vars:
+        start: first start
+
+    # A host keeps its name and address at every start, not only at the first one.
+    - name: Restart the clone
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+
+    # SSH answers earlier. cloud-init names the interface again at each start.
+    - name: Wait for cloud-init's run after the restart
+      ansible.builtin.command: "timeout {{ template_test_cloud_init_seconds }} cloud-init status --wait"
+      register: template_test_second_run
+      changed_when: false
+      failed_when: false
+
+    - name: Require that it finished after the restart too
+      ansible.builtin.assert:
+        that: template_test_second_run.rc in [0, 2]
+        fail_msg: >-
+          {{ 'After the restart cloud-init was not done after ' ~ template_test_cloud_init_seconds ~ ' seconds'
+             if template_test_second_run.rc == 124 else 'After the restart cloud-init failed: ' ~ template_test_second_run.stdout }}
+
+    - name: Check the network after a restart
+      ansible.builtin.include_tasks: tasks/test-template-network.yml
+      vars:
+        start: restart

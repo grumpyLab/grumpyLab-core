@@ -16,9 +16,44 @@
 # before its digest is trusted; Proxmox then downloads the image itself and
 # checks it against that digest.
 #
+# `distributions` and each plain image's `distribution`, `release`, `lts`,
+# `cpu_level` and `supported_until` decide what `linux_versions` in
+# proxmox-templates.yaml can ask for (docs/technical-specification.md#linux-versions).
+# An image without a distribution is no plain Linux, and a target lists it itself.
+#
 # DISCOVER markers are facts that must be confirmed out of band before the
 # first build.
 schema_version: 2
+
+# Slots of templates that are built elsewhere, with who uses them. No image may take one.
+reserved_slots:
+  4: the sandbox's firewall template (scripts/sandbox_firewall.py)
+
+# `lts_means` says what LTS means for the distribution. `releases` is where
+# `make linux-releases` looks for newer ones, and `not_offered` are releases that
+# exist and are left out on purpose, with the reason that it shows.
+distributions:
+  debian:
+    name: Debian
+    lts_means: the newest stable release, because each one gets long-term support later
+    releases:
+      url: https://deb.debian.org/debian/dists/stable/Release
+      match: '(?m)^Version: (?P<release>[0-9]+)'
+  ubuntu:
+    name: Ubuntu
+    lts_means: the newest LTS release, one in April of every even year
+    releases:
+      url: https://cloud-images.ubuntu.com/releases/
+      match: 'href="(?P<release>[0-9][02468]\.04)/"'
+  rocky:
+    name: Rocky Linux
+    lts_means: the newest major version
+    releases:
+      url: https://dl.rockylinux.org/pub/rocky/
+      match: 'href="(?P<release>[0-9]+)/"'
+    not_offered:
+      "10": >-
+        It needs a CPU of the level x86-64-v3, and nobody has built and tested its template yet.
 
 images:
   - id: debian-13
@@ -26,8 +61,12 @@ images:
     vmid_slot: 0
     enabled: true
     description: Debian 13 (trixie) generic cloud image
+    distribution: debian
     os_family: debian
     release: "13"
+    lts: true
+    cpu_level: x86-64-v1
+    supported_until: 2030-06-30
     arch: x86_64
     source:
       index_url: https://cloud.debian.org/images/cloud/trixie/
@@ -68,8 +107,12 @@ images:
     vmid_slot: 1
     enabled: true
     description: Rocky Linux 9 GenericCloud Base image (RHEL-compatible)
+    distribution: rocky
     os_family: rhel
     release: "9"
+    lts: true
+    cpu_level: x86-64-v2
+    supported_until: 2032-05-31
     arch: x86_64
     source:
       index_url: https://dl.rockylinux.org/pub/rocky/9/images/x86_64/
@@ -134,14 +177,16 @@ images:
       memory_mib: 4096
       disk_gib: 16
 
-  # Kept for a planned Podman VM (iac/terraform/environments/private);
-  # disabled until a target enables it in proxmox-templates.yaml.
   - id: ubuntu-24.04
     vmid_slot: 3
     enabled: true
     description: Ubuntu 24.04 LTS (noble) server cloud image
+    distribution: ubuntu
     os_family: debian
     release: "24.04"
+    lts: true
+    cpu_level: x86-64-v1
+    supported_until: 2029-05-31
     arch: x86_64
     source:
       index_url: https://cloud-images.ubuntu.com/releases/noble/
@@ -149,6 +194,51 @@ images:
       version_fields: [build]
       pin: null
       image_path: 'release-{build}/ubuntu-24.04-server-cloudimg-amd64.img'
+      checksums_path: 'release-{build}/SHA256SUMS'
+      checksum_algorithm: sha256
+      image_format: qcow2
+      # Canonical's "UEC Image Automatic Signing Key"; see keys/README.md.
+      signature:
+        type: gpg-detached
+        path: 'release-{build}/SHA256SUMS.gpg'
+        keyring: ubuntu-cloud-image.asc
+        fingerprints: [D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81]
+    guest:
+      default_user: ubuntu
+      ostype: l26
+      bios: seabios
+      machine: q35
+      cpu: x86-64-v2-AES
+      scsihw: virtio-scsi-single
+      citype: nocloud
+      serial_console: true
+    provision:
+      package_manager: apt
+      packages: [qemu-guest-agent]
+      services: [qemu-guest-agent]
+      upgrade: true
+    defaults:
+      cores: 2
+      memory_mib: 2048
+      disk_gib: 16
+
+  - id: ubuntu-26.04
+    vmid_slot: 5
+    enabled: true
+    description: Ubuntu 26.04 LTS (resolute) server cloud image
+    distribution: ubuntu
+    os_family: debian
+    release: "26.04"
+    lts: true
+    cpu_level: x86-64-v1
+    supported_until: 2031-05-29
+    arch: x86_64
+    source:
+      index_url: https://cloud-images.ubuntu.com/releases/resolute/
+      match: 'release-(?P<build>[0-9]{8}(\.[0-9]+)?)/'
+      version_fields: [build]
+      pin: null
+      image_path: 'release-{build}/ubuntu-26.04-server-cloudimg-amd64.img'
       checksums_path: 'release-{build}/SHA256SUMS'
       checksum_algorithm: sha256
       image_format: qcow2

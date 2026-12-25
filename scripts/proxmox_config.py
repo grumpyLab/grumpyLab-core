@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import atexit
 from dataclasses import dataclass, field
+import datetime as dt
 import ipaddress
 import os
 from pathlib import Path
@@ -27,6 +28,9 @@ from urllib import parse
 
 import yaml
 
+import linux_versions as lv
+import vm_size_classes
+from cloud_images import tag_safe
 from checkout_paths import (agent_keys_dir, inside, named_file, require_live, secrets_dir, tree,  # noqa: F401 (secrets_dir: tests)
                             yaml_problem)
 
@@ -143,6 +147,11 @@ class Target:
     # default user (/etc/cloud/cloud.cfg.d), so its VMs need no ciuser. None
     # on a replicated target, whose templates carry their source's.
     login_user: str | None = None
+    # What `linux_versions` came to, for the previews: what each LTS stands
+    # for, and which images are here only as the base of another.
+    version_notes: list[str] = field(default_factory=list)
+    # Images that the node's CPU can't run, with the reason.
+    unrunnable: dict[str, str] = field(default_factory=dict)
 
     @property
     def replica(self) -> bool:
@@ -234,6 +243,122 @@ class Config:
 
     def jump_sources(self) -> list[str]:
         return list(self.agent_access.get("agent_access_key_sources") or [])
+
+    # Linux versions ------------------------------------------------------------
+
+    def cpu_level(self, target_name: str) -> str | None:
+        """The CPU level of the node that a target's VMs run on; the sandbox's is its outer node's."""
+        targets = self.placement.get("targets") or {}
+        raw = targets.get(target_name) or {}
+        if raw.get("kind") == "sandbox":
+            raw = targets.get((self.sandbox.get("outer") or {}).get("target")) or {}
+        return self.hypervisor(raw["hypervisor"]).get("cpu_level") if raw.get("hypervisor") else None
+
+    def _versions(self, name: str) -> tuple[list[str], list[str]]:
+        """(images, notes) of a target: the Linux versions that are kept, and what the target lists itself."""
+        raw = self.placement["targets"][name]
+        listed = list(raw.get("images") or [])
+        wanted, own = self.placement.get(lv.SETTING), raw.get(lv.SETTING)
+        if wanted is None:
+            if own is not None:
+                raise ConfigError(f"{lv.SETTING} here only narrows the one at the top of the file, which is missing")
+            return listed, []
+        images = self.images()
+        try:
+            chosen, stands_for = lv.choose(self.catalog, wanted)
+            if own is not None:
+                fewer, stands_for = lv.choose(self.catalog, own, f"target {name}: {lv.SETTING}")
+                more = [image_id for image_id in fewer if image_id not in chosen]
+                if more:
+                    raise ConfigError(f"{lv.SETTING} names {', '.join(more)}, which the one at the top of the file "
+                                      "doesn't keep; a target can only name fewer")
+                chosen = fewer
+        except lv.VersionError as exc:
+            raise ConfigError(str(exc)) from None
+        plain = [i for i in listed if (images.get(i) or {}).get("distribution")]
+        if plain:
+            raise ConfigError(f"images lists {', '.join(plain)}: with {lv.SETTING} a plain Linux version stands only there")
+        notes = [f"{distribution}: {lv.LTS} is {release}" for distribution, release in stands_for.items()]
+        for image_id in listed:
+            base = (images.get(image_id) or {}).get("base")
+            if base and base not in chosen:
+                chosen.append(base)
+                notes.append(f"{base} is kept only as the base of {image_id}")
+        return chosen + [i for i in listed if i not in chosen], notes
+
+    def _unrunnable(self, name: str, image_ids: list[str]) -> dict[str, str]:
+        """The target's images whose version needs a newer CPU than its node has, with what to write instead."""
+        node_level = lv.level(self.cpu_level(name))
+        if node_level is None:
+            return {}
+        found = {}
+        for image_id in image_ids:
+            image = self.images().get(image_id) or {}
+            needs = image.get("cpu_level")
+            if (lv.level(needs) or 1) <= node_level:
+                continue
+            distribution, own = image["distribution"], (self.placement["targets"][name].get(lv.SETTING) or {})
+            versions = (own or self.placement.get(lv.SETTING) or {}).get(distribution)
+            if versions is None:
+                advice = f"take {image_id} off this target's images"
+            else:
+                # The line at the top of the file is for every target, so the oldest CPU decides there.
+                levels = [node_level] if own else [n for t in self.target_names() if (n := lv.level(self.cpu_level(t)))]
+                advice = f"write {lv.runnable_line(self.catalog, distribution, versions, min(levels))} in " + (
+                    f"this target's {lv.SETTING}" if own else lv.SETTING)
+                newest = lv.newest_lts(self.catalog, distribution)
+                if lv.LTS in versions and newest and newest["id"] == image_id:
+                    needs = f"{needs}, and {lv.LTS} stands for it"
+            found[image_id] = f"{distribution} {image['release']} can't run on this node: its CPU has x86-64-v{node_level}, and it needs {needs}; {advice}"
+        return found
+
+    def _vm_images(self) -> list[tuple[str, object, str | None]]:
+        """(where, image id, node) of every VM in the host data, and of the sandbox's settings."""
+        found = []
+        for path, key in vm_size_classes.VM_FILES.items():
+            data = load_yaml(self.tree / path).get(key) if (self.tree / path).exists() else None
+            found += [(f"{path} {vm.get('name') or '?'}.template_image", vm["template_image"], vm.get("node"))
+                      for vm in data or [] if isinstance(vm, dict) and vm.get("template_image")]
+        outer, inner = self.sandbox.get("outer") or {}, self.sandbox.get("inner") or {}
+        outer_target = (self.placement.get("targets") or {}).get(outer.get("target")) or {}
+        if outer.get("image"):
+            found.append(("agent-sandbox.yaml outer.image", outer["image"], outer_target.get("hypervisor")))
+        if (inner.get("guest") or {}).get("default_image"):
+            found.append(("agent-sandbox.yaml inner.guest.default_image", inner["guest"]["default_image"], outer.get("name")))
+        return found
+
+    def vms_from(self, image_id: str, node: str) -> list[str]:
+        """The settings that name an image for a VM on a node."""
+        return [where for where, named, at in self._vm_images()
+                if tag_safe(str(named)) == tag_safe(image_id) and at == node]
+
+    def _validate_vm_images(self) -> list[str]:
+        """A VM names a real version, so that its host data say what it runs, also after it is built again."""
+        errors, images = [], self.images()
+        for where, image_id, _ in self._vm_images():
+            if re.search(r"(?i)(^|[^a-z])lts([^a-z]|$)", str(image_id)):
+                errors.append(f"{where}: {image_id} is no version; a VM names a real one, for example debian-13, "
+                              f"and {lv.LTS} stands only in {lv.SETTING}")
+            elif image_id not in images:
+                errors.append(f"{where}: unknown image {image_id}; the catalog has {', '.join(images)}")
+        return errors
+
+    def warnings(self, today: dt.date | None = None) -> list[str]:
+        """What needs somebody's attention, and is no error: nobody has to have changed anything for it."""
+        today = today or dt.date.today()
+        found, images = [], self.images()
+        kept: dict[str, set[str]] = {}
+        for name in self.target_names():
+            target = self.target(name)
+            kept[target.node] = kept.get(target.node, set()) | set(target.images)
+        for image_id in sorted(set().union(*kept.values())):
+            until = (images.get(image_id) or {}).get("supported_until")
+            if isinstance(until, dt.date) and until < today:
+                found.append(f"{image_id}: its vendor's support ended on {until}; keep a newer version in {lv.SETTING}")
+        for where, image_id, node in self._vm_images():
+            if image_id in images and node in kept and image_id not in kept[node]:
+                found.append(f"{where}: {image_id} is no longer kept as a template on {node}; its template isn't refreshed any more")
+        return found
 
     # Targets -----------------------------------------------------------------
 
@@ -332,6 +457,7 @@ class Config:
                     continue
                 jump = jump.replace("{sandbox_host}", address)
             jumps.append(jump)
+        images, version_notes = self._versions(name)
         return Target(
             name=name,
             kind=kind,
@@ -348,7 +474,9 @@ class Config:
             build_network=network,
             ssh_user=raw.get("ssh_user", defaults.get("ssh_user", "agent-rw")),
             ssh_jumps=jumps,
-            images=list(raw.get("images") or []),
+            images=images,
+            version_notes=version_notes,
+            unrunnable=self._unrunnable(name, images),
             retention=int(raw.get("retention", defaults.get("retention", 2))),
             api_via=raw.get("api_via"),
             stale_vm_hours=float(raw.get("stale_vm_hours", defaults.get("stale_vm_hours", 6))),
@@ -375,6 +503,7 @@ class Config:
         outer_blocks: list[tuple[str, Block]] = []
         for name, target in targets.items():
             pending.extend(target.pending)
+            errors.extend(f"target {name} ({target.node}): {reason}" for reason in target.unrunnable.values())
             for image_id in target.images:
                 if image_id not in images:
                     errors.append(f"target {name}: unknown image {image_id}")
@@ -402,12 +531,27 @@ class Config:
                 if a.start <= b.end and b.start <= a.end:
                     errors.append(f"VMID blocks overlap across outer targets (the node digit must differ): "
                                   f"{a_name} and {b_name}")
+        errors.extend(self._validate_vm_images())
+        level_errors, level_pending = self._validate_cpu_levels()
+        errors.extend(level_errors)
+        pending.extend(level_pending)
         errors.extend(self._validate_files())
         errors.extend(self._validate_access())
         sandbox_errors, sandbox_pending = self._validate_sandbox()
         errors.extend(sandbox_errors)
         pending.extend(sandbox_pending)
         return errors, sorted(set(pending))
+
+    def _validate_cpu_levels(self) -> tuple[list[str], list[str]]:
+        errors, pending = [], []
+        used = {raw.get("hypervisor") for raw in (self.placement.get("targets") or {}).values()}
+        for entry in self.hypervisors.get("hypervisors") or []:
+            where, value = f"proxmox-standalone-nodes.yaml {entry.get('name')}.cpu_level", entry.get("cpu_level")
+            if value is not None and lv.level(value) is None:
+                errors.append(f"{where}: must be x86-64-v1 to x86-64-v4, or null until known")
+            elif value is None and self.placement.get(lv.SETTING) and entry.get("name") in used:
+                pending.append(f"{where} (DISCOVER: read it on the node; {lv.SETTING} is not checked against its CPU)")
+        return errors, pending
 
     def _validate_files(self) -> list[str]:
         """Every file that these settings name is one of the configuration's own."""
@@ -462,7 +606,12 @@ class Config:
         if self.catalog.get("schema_version") != 2:
             errors.append("cloud-images.yaml: schema_version must be 2")
         seen: set[str] = set()
-        slots: dict[int, str] = {}
+        reserved = self.catalog.get("reserved_slots") or {}
+        if not isinstance(reserved, dict) or any(isinstance(slot, bool) or slot not in range(10) or not user
+                                                 for slot, user in reserved.items()):
+            errors.append("cloud-images.yaml: reserved_slots needs slots 0-9, each with who uses it")
+            reserved = {}
+        slots: dict[int, str] = {slot: f"{user} (reserved_slots)" for slot, user in reserved.items()}
         for image in self.catalog.get("images") or []:
             image_id = image.get("id", "")
             where = f"cloud-images.yaml image {image_id or '?'}"
@@ -529,7 +678,7 @@ class Config:
                 errors.append(f"cloud-images.yaml image {image.get('id')}: provision.package_manager must be apt or dnf")
             if image.get("base") and image["base"] not in seen:
                 errors.append(f"cloud-images.yaml image {image.get('id')}: unknown base {image['base']}")
-        return errors
+        return errors + lv.catalog_errors(self.catalog)
 
     def _validate_access(self) -> list[str]:
         errors: list[str] = []
