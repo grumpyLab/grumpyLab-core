@@ -166,3 +166,101 @@
         rehearsal_logins:
           - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
           - {user: optwo, key: b, works: false}
+
+    # Somebody else's mistake in sshd's settings: the run stops, and whoever could log in still can
+    # after sshd is repaired and restarted; who left in that run can't, whatever they put in their home.
+    - name: Two operators again
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: Two operators again
+        rehearsal_operators: ["{{ one }}", "{{ two }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+          - {user: optwo, key: b, works: true, groups: [optwo, adm]}
+
+    - name: The one who will leave puts a key of their own in their home
+      ansible.builtin.shell:
+        cmd: >-
+          install -d -m 700 -o optwo -g optwo /home/optwo/.ssh &&
+          install -m 600 -o optwo -g optwo /root/operators-test/b.pub /home/optwo/.ssh/authorized_keys
+      changed_when: true
+
+    - name: A fault elsewhere in sshd's settings, and a list that changes meanwhile
+      block:
+        - name: Read the operators' file before
+          ansible.builtin.slurp:
+            src: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
+          register: rehearsal_file_before
+
+        - name: Break sshd's settings, without a reload
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            content: "NoSuchSetting yes\n"
+            mode: "0644"
+
+        - name: One leaves and one comes
+          block:
+            - name: Apply the changed list
+              ansible.builtin.include_role:
+                name: local_users
+              vars:
+                managed_local_users: []
+                local_users_operators:
+                  - "{{ one }}"
+                  - "{{ two | combine({'name': 'opfour', 'uid': 2004, 'group': 'opfour', 'group_id': 2004, 'home': '/home/opfour', 'public_keys': [rehearsal_public.results[2].stdout]}) }}"
+
+            - name: Say that it was not refused
+              ansible.builtin.set_fact:
+                rehearsal_why: not refused
+          rescue:
+            - name: Keep why it stopped
+              ansible.builtin.set_fact:
+                rehearsal_why: "{{ ansible_failed_result.msg }}"
+
+        - name: Read the operators' file after
+          ansible.builtin.slurp:
+            src: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
+          register: rehearsal_file_after
+
+        - name: Require the stop, its reason and the earlier file
+          ansible.builtin.assert:
+            that:
+              - "'refuses its settings' in rehearsal_why"
+              - "'NoSuchSetting' in rehearsal_why"
+              - "'The earlier file for the operators is back' in rehearsal_why"
+              - rehearsal_file_after.content == rehearsal_file_before.content
+            fail_msg: "{{ rehearsal_why }}"
+      always:
+        - name: Repair sshd's settings
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            state: absent
+
+        - name: Restart sshd, as a restart of the host would
+          ansible.builtin.systemd_service:
+            name: "{{ 'sshd' if ansible_facts.os_family == 'RedHat' else 'ssh' }}"
+            state: restarted
+
+    - name: Try each login after the restart
+      ansible.builtin.command:
+        argv: [ssh, -i, "/root/operators-test/{{ item.key }}", -o, BatchMode=yes, -o, IdentitiesOnly=yes, -o,
+               StrictHostKeyChecking=accept-new, "{{ item.user }}@127.0.0.1", id, -nG]
+      loop:
+        - {user: opone, key: a, works: true}
+        - {user: optwo, key: b, works: false}
+        - {user: opfour, key: c, works: false}
+      register: rehearsal_after_restart
+      changed_when: false
+      failed_when: (rehearsal_after_restart.rc == 0) != item.works
+
+    - name: The same list once sshd is well
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The same list once sshd is well
+        rehearsal_operators:
+          - "{{ one }}"
+          - "{{ two | combine({'name': 'opfour', 'uid': 2004, 'group': 'opfour', 'group_id': 2004, 'home': '/home/opfour', 'public_keys': [rehearsal_public.results[2].stdout]}) }}"
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+          - {user: optwo, key: b, works: false}
+          - {user: opfour, key: c, works: true, groups: [opfour, adm]}

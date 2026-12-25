@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -148,9 +149,10 @@ class RoleTests(unittest.TestCase):
         self.assertLess(max(i for i, t in enumerate(checks) if "getent, passwd" in str(t).replace("'", "") or "getent, group" in str(t).replace("'", "")),
                         [t["name"] for t in checks].index("Ask whether this host's directory answers"))
         # Nothing is refused later, half-way through; the one assertion about the OS family comes first of all.
-        # operators-keys.yml still stops when sshd refuses the file that it just wrote, and takes it away again.
-        self.assertNotIn("ansible.builtin.assert", str(self.tasks("operators-keys.yml")))
-        self.assertNotIn("grep", str(self.tasks("operators-keys.yml")))
+        # operators-sshd.yml still stops when sshd refuses its settings with the new file, and puts the earlier one back.
+        for name in ("operators-keys.yml", "operators-sshd.yml"):
+            self.assertNotIn("ansible.builtin.assert", str(self.tasks(name)))
+            self.assertNotIn("grep", str(self.tasks(name)))
         for name in ("operators-removed.yml", "main.yml"):
             self.assertEqual([t["name"] for t in self.tasks(name) if "ansible.builtin.assert" in t],
                              ["Require a supported OS family"] if name == "main.yml" else [])
@@ -184,6 +186,47 @@ class RoleTests(unittest.TestCase):
         self.assertNotIn("hash", str(step["ansible.builtin.command"]["argv"]))  # it goes in on standard input
         order = [t["name"] for t in play["tasks"]]
         self.assertLess(order.index("Require that SSH takes no password for it"), order.index("Set it"))
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook") and os.geteuid() == 0, "ansible-core and root are needed, as in the toolbox")
+class SshdFileTests(unittest.TestCase):
+    """operators-sshd.yml with a stand-in for sshd that refuses, on files of this test only."""
+
+    EARLIER = "# earlier\nMatch User opone\n    AuthenticationMethods publickey\n"
+
+    def refused(self, before, present, whole=True):
+        """(the file afterwards or None, what the run says) when sshd refuses."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dropin, sshd, play = root / "11-operators.conf", root / "sshd", root / "play.yml"
+            if before is not None:
+                dropin.write_text(before)
+            # Its settings as a whole, or already the new file alone.
+            sshd.write_text('#!/bin/sh\n' + ('[ "$2" = -f ] && exit 0\n' if whole else "") + 'echo "line 1: Bad configuration option: NoSuch" >&2\nexit 255\n')
+            sshd.chmod(0o755)
+            play.write_text(yaml.safe_dump([{
+                "hosts": "all", "gather_facts": False, "connection": "local",
+                "vars": {"local_users_sshd_file": str(dropin), "local_users_sshd_program": str(sshd), "local_users_operators_present": present},
+                "tasks": [{"ansible.builtin.include_tasks": str(ANSIBLE / "roles/local_users/tasks/operators-sshd.yml")}]}]))
+            run = subprocess.run(["ansible-playbook", "-i", "app01,", str(play)], cwd=ANSIBLE, capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0, run.stdout)
+            return dropin.read_text() if dropin.exists() else None, " ".join((run.stdout + run.stderr).split())
+
+    def test_the_earlier_file_is_back(self):
+        for present in (["opone", "optwo"], []):  # one comes; the last one goes
+            for whole in (True, False):
+                with self.subTest(present=present, whole=whole):
+                    if not present and not whole:
+                        continue  # nothing is written, so there is no new file to refuse
+                    after, said = self.refused(self.EARLIER, present, whole)
+                    self.assertEqual(after, self.EARLIER)
+                    self.assertIn("The earlier file for the operators is back", said)
+                    self.assertIn("NoSuch", said)
+
+    def test_without_an_earlier_file_none_stays(self):
+        after, said = self.refused(None, ["opone"])
+        self.assertIsNone(after)
+        self.assertIn("There was no file for the operators before, and there is none now", said)
 
 
 class DirectoryAnswersTests(unittest.TestCase):

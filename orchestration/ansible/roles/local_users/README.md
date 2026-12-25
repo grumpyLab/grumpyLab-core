@@ -23,6 +23,7 @@ Part of the [base](../../../../docs/technical-specification.md#base-configuratio
 - applies UID, group, supplementary groups, shell and home when provided, and a password hash, which **MUST NOT** come from Git
 - for the operators, also:
   - installs their keys, exactly as listed, in root-owned files under `/etc/ssh/authorized_keys.d`, and has sshd read them only there and take no password (`/etc/ssh/sshd_config.d/11-grumpylab-operators.conf`)
+  - when sshd refuses its settings, wherever the fault is: puts that file back as it was, reloads nothing and stops. Accounts and keys may be changed by then; the message says so
   - gives them exactly the listed groups
   - removes one who is `absent` or no longer listed: key, groups and password go and the account expires; the account and its home stay. `/etc/grumpylab/operators` on the host records whom it made
   - never touches a password that is set. The operator sets it with `make operator-password`
