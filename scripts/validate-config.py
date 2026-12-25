@@ -140,6 +140,7 @@ def main() -> int:
             errors.append(f"{name}: private service must not define public dns")
 
     errors.extend(validate_operational_fields(services))
+    errors.extend(config_check.shared_firewall_rules(root.config))
 
     for scope_name, overrides in (("public", public_overrides), ("private", private_overrides)):
         for name in overrides:

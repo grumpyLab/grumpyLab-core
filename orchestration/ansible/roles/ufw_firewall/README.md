@@ -21,7 +21,7 @@ Active migration-oriented role for Linux hosts that still use UFW.
 - optionally manages `/etc/ufw/sysctl.conf`
 - applies default policies
 - applies application rules and explicit port rules
-- enables or disables the firewall
+- enables or disables the firewall, and refuses to enable it when no rule lets SSH in (TCP 22). A rule for one network is enough for that check: then only that network gets in, so it must be the one that Ansible comes from
 - lets containers with a network of their own through, if they are named, and refuses a host where one runs that isn't
 
 In check mode on a host without UFW, the role ends after the package step and says what was not previewed.

@@ -2,6 +2,20 @@
 - name: Refuse to cut off containers
   ansible.builtin.include_tasks: check-containers.yml
 
+# Otherwise the host would shut everyone out, Ansible included. A rule for one network (from_ip) is enough here:
+# then only that network gets in, and whether Ansible comes from it is not checked.
+- name: Refuse to turn the firewall on without a rule for SSH
+  when: ufw_firewall_enabled | bool
+  ansible.builtin.assert:
+    that: >-
+      ufw_application_rules | selectattr('name', 'equalto', 'OpenSSH') | map(attribute='rule', default='allow')
+      | select('in', ['allow', 'limit']) | list | length > 0
+      or (ufw_rules | rejectattr('proto', 'defined') | list + ufw_rules | selectattr('proto', 'defined') | selectattr('proto', 'in', ['any', 'tcp']) | list)
+      | selectattr('port', 'defined') | selectattr('port', 'in', [22, '22', 'ssh', 'OpenSSH'])
+      | map(attribute='rule', default='allow') | select('in', ['allow', 'limit']) | list | length > 0
+    fail_msg: No rule in ufw_application_rules or ufw_rules lets SSH in (TCP 22), so the firewall would shut everyone out. Add OpenSSH.
+    quiet: true
+
 - name: Install UFW packages
   ansible.builtin.package:
     name: "{{ ufw_packages }}"
