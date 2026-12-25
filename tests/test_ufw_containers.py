@@ -174,6 +174,13 @@ class RoleTests(unittest.TestCase):
             self.assertIn(f"podman_services.podman_container_{name}", role[f"ufw_container_{name}"])
             self.assertIn(f"podman_container_{name}", check[f"ufw_container_{name}"])
 
+    def test_the_lines_need_their_place(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        place = next(task for task in tasks if task["name"].startswith("Let others reach containers only"))["ansible.builtin.blockinfile"]["insertafter"]
+        refusal = yaml.safe_load((ROLE / "tasks/check-containers.yml").read_text())[-1]
+        self.assertEqual(re.search(r"search\('\(\?m\)([^']+)'\)", refusal["ansible.builtin.assert"]["that"])[1], place)
+        self.assertEqual(refusal["when"], "ufw_named_networks | length > 0 and ufw_before_rules.content is defined")
+
     def test_a_playbook_that_says_nothing_deletes_nothing(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         for start in ("Delete rules for containers", "Let others reach containers only"):

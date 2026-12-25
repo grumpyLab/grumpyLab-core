@@ -10,7 +10,7 @@ ContainerName=lab-watcher
 # The host's network, where Gatus listens on 127.0.0.1 only (config.yaml): nginx decides who sees the page.
 # A network of its own would need the host to forward packets, which its firewall refuses.
 Network=host
-User={{ lab_watcher_uid }}:{{ lab_watcher_uid }}
+User={{ lab_watcher_uid }}:{{ lab_watcher_gid }}
 ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true

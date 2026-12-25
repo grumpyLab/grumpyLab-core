@@ -91,7 +91,7 @@ exceptions:
     reason: The base has no host firewall yet; until it has, these playbooks add it
   converge-watcher.yml:
     roles: [podman_runtime, ufw_firewall]
-    reason: The watcher runs on one host of its choice, which needn't be in podman_hosts; the base has no host firewall yet
+    reason: The watcher runs on one host of its choice, which needn't be in podman_hosts; of the firewall it only adds its own rules
   bootstrap-agent-access.yml:
     roles: [agent_accounts, common_baseline]
     no_base: true

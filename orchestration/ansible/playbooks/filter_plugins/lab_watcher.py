@@ -20,7 +20,7 @@ DNS_NAME = re.compile(r"(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 MAIL = re.compile(r"[A-Za-z0-9._+-]+@[a-z0-9.-]+")
 FILE = re.compile(r"/[A-Za-z0-9/_.-]+")
-FIELDS = {"name", "port", "certificate", "page_from", "metrics", "email", "hosts", "not_watched", "dns", "directory", "checks"}
+FIELDS = {"name", "port", "certificate", "page_from", "metrics", "email", "watched", "not_watched", "dns", "directory", "checks"}
 CHECK_FIELDS = {"tcp": {"port"}, "tls": {"port", "server_name", "days"}, "https": {"port", "server_name", "days", "path"},
                 "dns": {"query", "record", "answer"}}
 # The groups of the checks that are made here; a check in the file can't use them.
@@ -66,7 +66,7 @@ def watcher_inventory(groups: dict, hostvars) -> dict[str, dict[str, str]]:
 def _hosts(watcher: dict, inventory: dict) -> dict[str, str]:
     """The hosts of the watched groups, with their addresses."""
     left_out = watcher.get("not_watched") or {}
-    return {host: address for group in (watcher.get("hosts") or {}).get("groups") or []
+    return {host: address for group in (watcher.get("watched") or {}).get("groups") or []
             for host, address in (inventory.get(group) or {}).items() if host not in left_out}
 
 
@@ -81,7 +81,7 @@ def _directory_servers(vms: list) -> list[dict]:
 def watcher_checks(watcher: dict, inventory: dict, vms: list, outside_dns: list) -> list[dict]:
     """Every check, those made from the configuration first. `inventory`: group -> host -> address."""
     found = [{"group": "host", "name": name.replace("_", "-"), "type": "tcp", "address": address,
-              "port": ((watcher["hosts"].get("ports") or {}).get(name, 22))}
+              "port": ((watcher["watched"].get("ports") or {}).get(name, 22))}
              for name, address in sorted(_hosts(watcher, inventory).items())]
     dns = watcher.get("dns")
     if dns:
@@ -195,16 +195,16 @@ def watcher_errors(watcher, inventory: dict, vms: list, outside_dns: list) -> li
         errors += [f"metrics.from: {value} must be one address (/32)" for value in metrics.get("from") or [] if not str(value).endswith("/32")]
     errors += _email_errors(watcher.get("email"))
 
-    hosts = watcher.get("hosts") or {}
+    hosts = watcher.get("watched") or {}
     groups, ports, left_out = hosts.get("groups") or [], hosts.get("ports") or {}, watcher.get("not_watched") or {}
     known = {host for members in inventory.values() for host in members}
-    errors += [f"hosts.groups: the inventory has no group {group}" for group in groups if group not in inventory]
-    errors += [f"hosts.ports: {host} must be a watched host with a port number" for host, port in ports.items()
+    errors += [f"watched.groups: the inventory has no group {group}" for group in groups if group not in inventory]
+    errors += [f"watched.ports: {host} must be a watched host with a port number" for host, port in ports.items()
                if host not in _hosts(watcher, inventory) or not _whole(port)]
     errors += [f"not_watched.{host}: " + ("the inventory has no such host" if host not in known else "say why")
                for host, reason in left_out.items() if host not in known or not str(reason or "").strip()]
     watched = _hosts(watcher, inventory)
-    errors += [f"{host} is neither in hosts.groups nor under not_watched" for host in sorted(known - set(watched) - set(left_out))]
+    errors += [f"{host} is neither in watched.groups nor under not_watched" for host in sorted(known - set(watched) - set(left_out))]
     errors += [f"{host} has no address in the inventory" for host, address in sorted(watched.items()) if not _address(address)]
     errors += _dns_errors(watcher.get("dns"), vms, outside_dns) + _directory_errors(watcher.get("directory"), vms)
     seen: set = set()

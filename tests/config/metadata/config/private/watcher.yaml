@@ -11,7 +11,7 @@ watcher:
   # E-mail is off until this has server, port 465, user, from, to and password_env.
   email:
   # Every host of these inventory groups gets a check; each other host needs a reason.
-  hosts:
+  watched:
     groups: [managed_linux, synology]
     ports: {nas01: 443}
   not_watched:

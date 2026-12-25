@@ -82,7 +82,7 @@ class ValidatorTests(Case):
 
     def test_a_forgotten_host(self):
         self.inventory["managed_other"] = {"new01": "203.0.113.77"}
-        self.refused("new01 is neither in hosts.groups nor under not_watched")
+        self.refused("new01 is neither in watched.groups nor under not_watched")
 
     def test_a_forgotten_host_in_no_group(self):
         root = self.copied()
@@ -90,7 +90,7 @@ class ValidatorTests(Case):
         inventory = yaml.safe_load(path.read_text())
         inventory["all"]["hosts"] = {"new01": {"ansible_host": "203.0.113.77"}}
         path.write_text(yaml.safe_dump(inventory))
-        self.assertEqual(watcher_config.validate(root), ["watcher.yaml: new01 is neither in hosts.groups nor under not_watched"])
+        self.assertEqual(watcher_config.validate(root), ["watcher.yaml: new01 is neither in watched.groups nor under not_watched"])
 
     def test_servers_without_an_address(self):
         for address in ("DISCOVER", None, "infra01.lab.example.net"):
@@ -121,11 +121,11 @@ class ValidatorTests(Case):
         self.assertIn("not_watched.gone01: the inventory has no such host", errors)
 
     def test_an_unknown_group_and_port(self):
-        self.watcher["hosts"]["groups"].append("nothing")
-        self.watcher["hosts"]["ports"]["gone01"] = 22
+        self.watcher["watched"]["groups"].append("nothing")
+        self.watcher["watched"]["ports"]["gone01"] = 22
         errors = self.errors()
         self.assertIn("the inventory has no group nothing", errors)
-        self.assertIn("hosts.ports: gone01", errors)
+        self.assertIn("watched.ports: gone01", errors)
 
     def test_ansibles_own_kinds_of_values_are_fine(self):
         # Ansible marks each value with where it comes from; the marked ones are subclasses.
@@ -275,7 +275,7 @@ class RoleTests(Case):
     def render(self, template: str, **values) -> str:
         env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROLE / "templates")), undefined=jinja2.StrictUndefined, trim_blocks=True)
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-        return env.get_template(template).render({**defaults, "lab_watcher_name": self.watcher["name"], "lab_watcher_page_from": ["192.0.2.0/24"],
+        return env.get_template(template).render({**defaults, "lab_watcher_uid": 987, "lab_watcher_gid": 986, "lab_watcher_name": self.watcher["name"], "lab_watcher_page_from": ["192.0.2.0/24"],
                                                   "lab_watcher_certificate": self.watcher["certificate"], "lab_watcher_settings": self.gatus(),
                                                   "lab_watcher_hosts": rules.watcher_names(self.checks()), **values})
 
@@ -284,12 +284,38 @@ class RoleTests(Case):
 
     def test_the_container_has_little(self):
         text = self.render("lab-watcher.container.j2")
-        for line in ("Network=host", "User=62080:62080", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true",
+        for line in ("Network=host", "User=987:986", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true",
                      "AddHost=infra01.lab.example.net:192.0.2.53"):
             self.assertIn(f"{line}\n", text)
         self.assertNotIn("mail.env", text)
         self.watcher["email"] = dict(EMAIL)
         self.assertIn("EnvironmentFile=/etc/lab-watcher/mail.env\n", self.render("lab-watcher.container.j2"))
+
+    def test_the_watcher_has_a_system_account_of_its_own(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        account = next(task for task in tasks if "ansible.builtin.user" in task)["ansible.builtin.user"]
+        self.assertEqual((account["name"], account["system"], account["shell"], account["create_home"]), ("lab-watcher", True, "/usr/sbin/nologin", False))
+        self.assertNotIn("uid", account)  # the distribution chooses it, so nobody else gets it
+        self.assertEqual(account["group"], account["name"])
+        self.assertFalse([key for key in yaml.safe_load((ROLE / "defaults/main.yml").read_text()) if key.endswith(("_uid", "_gid"))])
+        refusal = next(task for task in tasks if task["name"].startswith("Refuse an account"))
+        check = jinja2.Environment(undefined=jinja2.StrictUndefined).compile_expression(refusal["ansible.builtin.assert"]["that"])
+        ours = ["x", "987", "986", "The lab watcher's container", "/var/lib/lab-watcher", "/usr/sbin/nologin"]
+        self.assertTrue(check(_account=None) and check(_account=ours))
+        for place, value in ((1, "1001"), (4, "/home/lab-watcher"), (5, "/bin/bash")):
+            self.assertFalse(check(_account=[*ours[:place], value, *ours[place + 1:]]))
+
+    def test_a_folder_that_outlived_its_account_is_handed_over(self):
+        found = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [task["name"] for task in found]
+        handing = next(task for task in found if "block" in task and task["name"].startswith("Hand the folder"))
+        _, stop, change = handing["block"]
+        self.assertEqual((stop["ansible.builtin.systemd_service"]["name"], stop["ansible.builtin.systemd_service"]["state"]), ("lab-watcher", "stopped"))
+        self.assertTrue(change["ansible.builtin.command"].startswith("chown --recursive --no-dereference -P "))
+        self.assertEqual(change["notify"], "Restart the watcher")
+        # After the account, and before anything else gives the folder its owner and hides what is inside.
+        self.assertLess(names.index("Create the watcher's account, without a login"), names.index(handing["name"]))
+        self.assertLess(names.index(handing["name"]), names.index("Create the watcher's folders"))
 
     def test_gatus_listens_on_its_host_alone(self):
         port = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["lab_watcher_local_port"]
@@ -307,8 +333,11 @@ class RoleTests(Case):
         self.watcher["metrics"]["enabled"] = True
         self.assertEqual(sources(), ["192.0.2.0/24", "198.51.100.9/32"])
         plays = yaml.safe_load((PLAYBOOKS / "converge-watcher.yml").read_text())
-        firewall = next(role for role in plays[1]["roles"] if isinstance(role, dict) and role["role"] == "ufw_firewall")
-        self.assertEqual({rule["comment"] for rule in rules.watcher_firewall(self.watcher)}, {firewall["ufw_prune_comment"]})
+        firewall = next(task for task in plays[1]["pre_tasks"] if task.get("ansible.builtin.include_role", {}).get("name") == "ufw_firewall")
+        self.assertEqual({rule["comment"] for rule in rules.watcher_firewall(self.watcher)}, {firewall["vars"]["ufw_prune_comment"]})
+        # Only its own rules: never the whole role, which turns the firewall on.
+        self.assertEqual(firewall["ansible.builtin.include_role"]["tasks_from"], "own-rules")
+        self.assertNotIn("ufw_firewall", str(plays[1]["roles"]))
 
     def test_nginx_refuses_everyone_else(self):
         page, metrics = self.render("nginx.conf.j2").split("location ~* ^/metrics")

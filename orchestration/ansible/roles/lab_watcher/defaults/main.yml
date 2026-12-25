@@ -10,6 +10,4 @@ lab_watcher_certificate: {}   # chain and key, two files on the host
 lab_watcher_page_from: []     # networks that may open the page
 lab_watcher_metrics_from: []  # addresses that may read /metrics; empty: nobody
 lab_watcher_mail_password: ""  # empty: no e-mail
-# The account that the container runs as. It exists nowhere else and owns only the container's data.
-lab_watcher_uid: 62080
 lab_watcher_local_port: 8087  # where Gatus listens, on this machine only; lab_watcher_settings has it too
