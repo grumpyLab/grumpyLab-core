@@ -19,6 +19,7 @@ watcher:
     fw01b: Its page is checked below
   # Each DNS server, those outside our management too: a host of our own zone, which it must answer with this
   # address, and a name outside that it looks up each minute; leave `outside` out to ask nothing outside.
+  # The host has one single A record: of several, Gatus compares only the last one in the answer.
   dns:
     inside: {name: infra01.lab.example.net, address: 192.0.2.53}
     outside: www.example.com

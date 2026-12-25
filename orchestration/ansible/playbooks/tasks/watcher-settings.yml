@@ -19,7 +19,9 @@
       metrics: "{{ {'enabled': true, 'from': ['127.0.0.2/32']} if watcher_sandbox_metrics | default(false) | bool else {'enabled': false} }}"
       checks:
         - {group: test, name: ssh, type: tcp, address: "{{ ansible_facts.default_ipv4.address }}", port: 22}
+        # Nothing listens on these two, so they fail; validate-watcher.yml looks for that.
         - {group: test, name: stopped, type: tcp, address: "{{ ansible_facts.default_ipv4.address }}", port: 9}
+        - {group: test, name: silent-dns, type: dns, address: "{{ ansible_facts.default_ipv4.address }}", query: host.sandbox.test, answer: 192.0.2.1}
     watcher_vms: []
     watcher_outside_dns: []
     watcher_inventory: {}

@@ -219,6 +219,13 @@ class GatusTests(Case):
         self.assertEqual(found["web_whoami"]["url"], "https://whoami.lab.example.net:443/health")
         self.assertEqual(found["web_whoami"]["conditions"], ["[STATUS] < 400", "[CERTIFICATE_EXPIRATION] > 504h"])
 
+    def test_days_of_its_own(self):
+        for kind in ("tls", "https"):
+            self.setUp()
+            self.add(type=kind, port=443, server_name="a.example.net", days=5)
+            self.assertEqual(self.errors(), "")
+            self.assertIn("[CERTIFICATE_EXPIRATION] > 120h", self.gatus()["endpoints"][-1]["conditions"])
+
     def test_a_redirect_leads_nowhere(self):
         for endpoint in self.gatus()["endpoints"]:
             wanted = {"ignore-redirect": True} if endpoint["url"].startswith("https://") else None
@@ -306,6 +313,18 @@ class RoleTests(Case):
         writing = next(task for task in using if "ansible.builtin.copy" in task)
         self.assertEqual((writing["ansible.builtin.copy"]["mode"], writing["ansible.builtin.copy"]["owner"], writing["diff"]), ("0600", "root", False))
 
+    def test_no_page_without_both_certificate_files(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [task["name"] for task in tasks]
+        look, stop = (next(task for task in tasks if task["name"] == name) for name in ("Look for the page's certificate", "Stop without a certificate"))
+        self.assertEqual(look["loop"], ["{{ lab_watcher_certificate.chain }}", "{{ lab_watcher_certificate.key }}"])
+        self.assertEqual((look["register"], stop.get("when")), ("lab_watcher_certificate_files", None))
+        self.assertLess(names.index(stop["name"]), names.index("Install nginx"))
+        condition = jinja2.Environment(undefined=jinja2.StrictUndefined).compile_expression(stop["ansible.builtin.assert"]["that"])
+        for chain, key in ((True, True), (True, False), (False, True), (False, False)):
+            found = {"results": [{"stat": {"exists": chain}}, {"stat": {"exists": key}}]}
+            self.assertEqual(condition(lab_watcher_certificate_files=found), chain and key)
+
     def test_a_message_is_never_hidden(self):
         for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()):
             if "ansible.builtin.assert" in task:
@@ -321,6 +340,7 @@ class RoleTests(Case):
         watcher["metrics"] = {"enabled": False}
         for check in watcher["checks"]:
             check["address"] = "192.0.2.80"
+        self.assertEqual([check["name"] for check in watcher["checks"]], ["ssh", "stopped", "silent-dns"])
         self.assertEqual(rules.watcher_errors(watcher, {}, [], []), [])
 
     def test_make_asks_only_for_the_secret_that_is_named(self):

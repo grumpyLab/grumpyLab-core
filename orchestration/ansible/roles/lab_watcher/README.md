@@ -24,7 +24,10 @@ The role is for the Debian family. The playbook fills the variables from `metada
 
 ## When a check fails
 
-The page and Gatus' log (`journalctl -u lab-watcher`) say which check failed and which condition, never the error's text: it can hold addresses. A DNS check with a fixed answer doesn't show its conditions either. The reason shows when you ask by hand from the watcher's host, for example for a TLS check:
+- **The page** says which check failed and shows its conditions, but no error text. A DNS check with a fixed answer hides its conditions too, because the address is one of them.
+- **Gatus' log** on the host (`journalctl -u lab-watcher`) says for each check whether it succeeded and how many errors there were. Only for a DNS server that doesn't answer it has the error's text, with the address.
+
+The reason shows when you ask by hand from the watcher's host, for example for a TLS check:
 
 ```bash
 openssl s_client -connect <address>:636 -servername <name> -verify_hostname <name> -verify_return_error </dev/null

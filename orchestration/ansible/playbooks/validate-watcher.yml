@@ -67,6 +67,15 @@
         _found: "{{ watcher_statuses.stdout | from_json | map(attribute='key') | sort }}"
         _wanted: "{{ watcher_all_checks | map(attribute='group') | zip(watcher_all_checks | map(attribute='name')) | map('join', '_') | sort }}"
 
+    # What the page shows comes from this answer.
+    - name: Assert that no address is in it
+      ansible.builtin.assert:
+        that: _addresses | length == 0
+        fail_msg: "The page would show: {{ _addresses | unique | join(', ') }}"
+        quiet: true
+      vars:
+        _addresses: "{{ watcher_statuses.stdout | regex_findall('[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+') }}"
+
     - name: Ask the page over TLS, and what it must refuse
       ansible.builtin.command:
         argv: "{{ page + trust + code + item.extra | default([]) + [address + item.path] }}"
@@ -88,12 +97,12 @@
       loop_control:
         label: "{{ item.item.what }}"
 
-    # A sandbox guest watches a port of its own where nothing listens, so exactly that one fails.
-    - name: Assert the sandbox's stopped service shows, and only that
+    # A sandbox guest watches two ports of its own where nothing listens, so exactly those fail.
+    - name: Assert the sandbox's stopped services show, and only those
       when: sandbox_guest | default(false) | bool
       ansible.builtin.assert:
-        that: _failed == ['test_stopped']
+        that: _failed == ['test_silent-dns', 'test_stopped']
         fail_msg: "Failing: {{ _failed | join(', ') }}"
         quiet: true
       vars:
-        _failed: "{{ watcher_statuses.stdout | from_json | rejectattr('results.0.success') | map(attribute='key') | list }}"
+        _failed: "{{ watcher_statuses.stdout | from_json | rejectattr('results.0.success') | map(attribute='key') | sort }}"
