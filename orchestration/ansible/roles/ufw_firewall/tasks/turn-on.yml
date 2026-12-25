@@ -1,0 +1,26 @@
+---
+# The firewall never comes on without a way back that has its whole time before it. What was true when the run began may no
+# longer be: a run can take longer than the way back waits, for example while the workstation sleeps.
+- name: Read again whether it is on, and whether a way back is waiting
+  ansible.builtin.include_tasks: state.yml
+
+- name: Start the way back's time anew
+  when: not ansible_check_mode and (not ufw_is_on or ufw_way_back_waiting)
+  block:
+    - name: Arm it
+      ansible.builtin.include_tasks: way-back.yml
+
+    # Before the firewall comes on, so that no way back waits without it. way-back-check.yml compares it with the time at
+    # which its own login began.
+    - name: Note when
+      ansible.builtin.file:
+        path: /var/lib/ufw-way-back/on
+        state: touch
+        owner: root
+        group: root
+        mode: "0600"
+
+- name: Turn the firewall on
+  when: not ufw_is_on
+  community.general.ufw:
+    state: enabled

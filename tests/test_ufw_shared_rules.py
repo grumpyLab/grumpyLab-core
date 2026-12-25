@@ -52,11 +52,9 @@ class Playbooks(unittest.TestCase):
                     self.assertNotEqual(role, "ufw_firewall", path.name)
         self.assertGreaterEqual(found, 3)
 
-    def test_only_container_hosts_get_one_with_the_mounts(self):
+    def test_the_mounts_playbook_touches_no_firewall(self):
         play = yaml.safe_load((ANSIBLE / "playbooks/converge-firewall-and-mounts.yml").read_text())[-1]
-        firewall = next(role for role in play["roles"] if isinstance(role, dict))
-        self.assertEqual(firewall["when"], "'podman_hosts' in group_names")
-        self.assertIn("autofs_client", play["roles"])
+        self.assertEqual(play["roles"], ["autofs_client"])
 
 
 class WithoutSsh(unittest.TestCase):

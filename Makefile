@@ -349,6 +349,8 @@ help:
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
+	@echo "  make podman-firewall-converge FIREWALL_HOST=app01 [ANSIBLE_CHECK=1]   (Tier 3: turns one container host's firewall on, and checks it)"
+	@echo "  make ansible-validate-podman-firewall FIREWALL_HOST=app01   (that check alone; without it a new firewall goes off again)"
 	@echo "  make podman-logs PODMAN_SERVICE=whoami [ANSIBLE_LIMIT=app01]"
 	@echo "  make dns-key-rotate [ANSIBLE_CHECK=1]   (Tier 3, the operator's: a new DNS update key on the primary; asks for a word)"
 	@echo "  make dns-server-converge [DNS_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the DNS VMs from dns-server.yaml)"
@@ -602,6 +604,20 @@ podman-deploy: ansible-keys-prepare
 
 podman-validate: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
+
+# One container host's firewall, then its check with a login of its own; without that check the firewall goes off again.
+.PHONY: podman-firewall-converge ansible-validate-podman-firewall
+FIREWALL_HOST ?=
+firewall_host_given = @[[ "$(FIREWALL_HOST)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make $@ FIREWALL_HOST=<one container host>" >&2; exit 1; }
+podman-firewall-converge: ansible-keys-prepare
+	$(firewall_host_given)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-podman-firewall.yml --limit "localhost,$(FIREWALL_HOST)" \
+		-e podman_firewall_host=$(FIREWALL_HOST) $(ANSIBLE_CHECK_ARGS)
+	$(if $(ANSIBLE_CHECK),@echo "Only a preview; nothing was changed.",$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-firewall.yml --limit "$(FIREWALL_HOST)")
+
+ansible-validate-podman-firewall: ansible-keys-prepare
+	$(firewall_host_given)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-firewall.yml --limit "$(FIREWALL_HOST)"
 
 podman-logs: ansible-keys-prepare
 	$(PINNED_ANSIBLE) podman_hosts --limit "$(ANSIBLE_LIMIT)" -b -m ansible.builtin.command -a "journalctl -u $(PODMAN_SERVICE).service -n 100 --no-pager"

@@ -341,7 +341,8 @@ class RoleTests(Case):
         self.watcher["metrics"]["enabled"] = True
         self.assertEqual(sources(), ["192.0.2.0/24", "198.51.100.9/32"])
         plays = yaml.safe_load((PLAYBOOKS / "converge-watcher.yml").read_text())
-        firewall = next(task for task in plays[1]["pre_tasks"] if task.get("ansible.builtin.include_role", {}).get("name") == "ufw_firewall")
+        self.assertIn("tasks/watcher-firewall.yml", [task.get("ansible.builtin.include_tasks") for task in plays[1]["pre_tasks"]])
+        [firewall] = yaml.safe_load((PLAYBOOKS / "tasks/watcher-firewall.yml").read_text())
         self.assertEqual({rule["comment"] for rule in rules.watcher_firewall(self.watcher)}, {firewall["vars"]["ufw_prune_comment"]})
         # Only its own rules: never the whole role, which turns the firewall on.
         self.assertEqual(firewall["ansible.builtin.include_role"]["tasks_from"], "own-rules")

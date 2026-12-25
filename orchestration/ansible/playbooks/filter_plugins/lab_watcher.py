@@ -11,7 +11,9 @@ lower-case words, which Gatus takes over unchanged, and the names made here MUST
 
 from __future__ import annotations
 
+import datetime
 import ipaddress
+import json
 import re
 
 WORD = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
@@ -271,7 +273,28 @@ def watcher_names(checks: list) -> dict[str, str]:
     return {check["server_name"]: check["address"] for check in checks if "server_name" in check}
 
 
+def watcher_worse(now: str, before: str, since: float) -> list[str]:
+    """The checks that passed in `before` and have no good result since `since`. Both are answers of Gatus' API."""
+    def last(text):
+        try:
+            return {entry["key"]: (entry.get("results") or [{}])[-1] for entry in json.loads(text)}
+        except (ValueError, TypeError, KeyError):
+            return {}
+
+    def when(result):
+        stamp = re.sub(r"[.]\d+", "", str(result.get("timestamp") or "")).replace("Z", "+00:00")
+        try:
+            return datetime.datetime.fromisoformat(stamp).timestamp()
+        except ValueError:
+            return 0.0
+
+    newest = last(now)
+    return sorted(key for key, result in last(before).items() if result.get("success")
+                  and not (newest.get(key, {}).get("success") and when(newest[key]) >= float(since)))
+
+
 class FilterModule:
     def filters(self):
         return {"watcher_checks": watcher_checks, "watcher_errors": watcher_errors, "watcher_gatus": watcher_gatus,
-                "watcher_names": watcher_names, "watcher_firewall": watcher_firewall, "watcher_inventory": watcher_inventory}
+                "watcher_names": watcher_names, "watcher_firewall": watcher_firewall, "watcher_inventory": watcher_inventory,
+                "watcher_worse": watcher_worse}

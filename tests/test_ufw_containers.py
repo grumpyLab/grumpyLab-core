@@ -167,11 +167,11 @@ class RoleTests(unittest.TestCase):
         self.assertNotIn("when", first)
 
     def test_the_playbooks_pass_what_the_configuration_names(self):
-        play = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/converge-firewall-and-mounts.yml").read_text())[-1]
+        play = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/converge-podman-firewall.yml").read_text())[-1]
         role = next(role for role in play["roles"] if isinstance(role, dict) and role["role"] == "ufw_firewall")
         check = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-podman-services.yml").read_text())[0]["tasks"][-1]["vars"]
         for name in ("networks", "ports"):
-            self.assertIn(f"podman_services.podman_container_{name}", role[f"ufw_container_{name}"])
+            self.assertIn(f"podman_container_{name}", role[f"ufw_container_{name}"])
             self.assertIn(f"podman_container_{name}", check[f"ufw_container_{name}"])
 
     def test_the_lines_need_their_place(self):

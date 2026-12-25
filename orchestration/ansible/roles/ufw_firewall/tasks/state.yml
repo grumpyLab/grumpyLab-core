@@ -1,0 +1,19 @@
+---
+# Reading only, for a playbook that turns a firewall on for the first time: whether it is on now (ufw_is_on), and whether a
+# way back is waiting (ufw_way_back_waiting; tasks/way-back.yml).
+- name: Read whether the firewall is on
+  ansible.builtin.command: ufw status
+  register: ufw_state
+  changed_when: false
+  failed_when: false  # not installed yet
+  check_mode: false
+
+- name: Look for the way back's timer
+  ansible.builtin.stat:
+    path: /etc/systemd/system/ufw-way-back.timer
+  register: ufw_way_back_timer
+
+- name: Note both
+  ansible.builtin.set_fact:
+    ufw_is_on: "{{ 'Status: active' in ufw_state.stdout | default('') }}"
+    ufw_way_back_waiting: "{{ ufw_way_back_timer.stat.exists }}"

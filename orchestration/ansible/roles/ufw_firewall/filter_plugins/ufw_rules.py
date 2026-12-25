@@ -82,6 +82,42 @@ def ufw_foreign_rules(user_rules: str, wanted: list, comment: str) -> list[str]:
     return found
 
 
+def ufw_unnamed_listeners(listening: str, added: str, container_ports: list, closed: list) -> list[str]:
+    """TCP listeners that other machines reach and that no incoming rule names, as "port (program)".
+
+    listening: `ss --no-header --listening --tcp --numeric --processes`; added: `ufw show added`, which also lists the
+    rules while the firewall is off. A published port of a container has its rule under the port inside the container, so
+    it counts by its name in container_ports. closed: ports that nobody needs.
+    """
+    named = {str(entry["port"]) for entry in container_ports or []} | {str(port) for port in closed or []}
+    for line in (added or "").splitlines():
+        words = line.split()
+        if words[:1] != ["ufw"] or "route" in words[1:2] or words[1:2] not in (["allow"], ["limit"]) or "out" in words[2:3]:
+            continue
+        if "OpenSSH" in words:
+            named.add("22")
+        text = line.split(" comment ")[0]
+        if re.search(r"\bproto (?!tcp\b)", text):
+            continue
+        if found := re.search(r"\bto \S+ port (\S+)", text) or re.match(r"ufw \w+ (?:in )?(\d[\d:,]*)(?:/tcp)?$", text.strip()):
+            for part in found[1].split(","):
+                first, _, last = part.partition(":")
+                named |= {str(port) for port in range(int(first), int(last or first) + 1)}
+    unnamed = {}
+    for line in (listening or "").splitlines():
+        words = line.split()
+        if len(words) < 4:
+            continue
+        address, _, port = words[3].rpartition(":")
+        address = address.strip("[]").split("%")[0]
+        if address in ("::1", "") or address.startswith(("127.", "::ffff:127.")) or port in named:
+            continue
+        program = re.search(r'\(\("([^"]+)"', line)
+        unnamed[int(port)] = f"{port} ({program[1] if program else 'unknown'})"
+    return [unnamed[port] for port in sorted(unnamed)]
+
+
 class FilterModule:
     def filters(self):
-        return {"ufw_stale_rules": ufw_stale_rules, "ufw_foreign_rules": ufw_foreign_rules}
+        return {"ufw_stale_rules": ufw_stale_rules, "ufw_foreign_rules": ufw_foreign_rules,
+                "ufw_unnamed_listeners": ufw_unnamed_listeners}

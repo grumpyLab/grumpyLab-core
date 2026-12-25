@@ -60,6 +60,17 @@ A container with a network of its own needs its host to forward packets, and thi
 
 `tasks_from: own-rules` is for the playbook of one service: it adds that service's rules and deletes its old ones, and changes nothing else, not even whether the firewall is on.
 
+## Turning a firewall on for the first time
+
+`converge-podman-firewall.yml` does this for a container host, with these parts of the role:
+
+- `tasks_from: way-back` writes and starts a timer on the host that turns the firewall off again after `ufw_way_back_minutes` (15). It starts at boot too, so it also works after a restart, and when nobody can log in any more.
+- `tasks_from: listeners` refuses while a TCP service listens for other machines and no rule names it, and says its port and program. A port that nobody needs goes into `ufw_closed_ports`; the name service for a link (5355) is in there.
+- `tasks_from: turn-on` starts the timer's time anew, stops if the timer doesn't run, notes the time, and only then turns the firewall on. So the firewall never comes on without its whole time to be checked, however long the run took before. The role itself leaves the firewall as it is with `ufw_leave_state: true`.
+- `tasks_from: way-back-check` fails for a login that is older than that, because an open connection survives a new firewall. `tasks_from: way-back-end` takes the timer away.
+
+It doesn't see UDP services, nor a service that is stopped at that moment.
+
 For a validation, `tasks_from: validate-containers` compares the rules and asks from inside each container's network.
 
 > This role uses `community.general.ufw` for rule management.
