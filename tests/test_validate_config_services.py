@@ -4,12 +4,14 @@ import importlib.machinery
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import checkout_paths  # noqa: E402
 _loader = importlib.machinery.SourceFileLoader("validate_config", str(ROOT / "scripts/validate-config.py"))
 _spec = importlib.util.spec_from_loader("validate_config", _loader)
 validate_config = importlib.util.module_from_spec(_spec)
@@ -37,6 +39,44 @@ class OperationalFieldsTests(unittest.TestCase):
     def test_the_test_data_passes(self):
         services = yaml.safe_load((ROOT / "tests/config/metadata/config/shared/services.yaml").read_text())["services"]
         self.assertEqual(validate_config.validate_operational_fields(services), [])
+
+
+class RunbookTests(unittest.TestCase):
+    """A runbook field names a document of the core or the configuration (core#419)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        core, config = Path(folder.name) / "core", Path(folder.name) / "config"
+        (core / "docs/runbooks").mkdir(parents=True)
+        (core / "docs/runbooks/app.md").write_text("# App\n")
+        (config / "docs").mkdir(parents=True)
+        (config / "docs/own.md").write_text("# Own\n")
+        self.tree = checkout_paths.Tree(core, config)
+
+    def errors(self, relative, data):
+        path = self.tree.config / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(data))
+        return validate_config.validate_runbooks(self.tree)
+
+    def test_a_document_that_is_there_passes(self):
+        for name in ("docs/runbooks/app.md", "docs/runbooks/app.md#a-section", "docs/own.md"):
+            self.assertEqual(self.errors("metadata/config/shared/services.yaml", {"services": {"app": {"runbook": name}}}), [])
+
+    def test_anything_else_is_refused(self):
+        for value in ("docs/runbooks/gone.md", "docs/../docs/runbooks/app.md", "/etc/hosts", "docs/runbooks", "", None, ["x"]):
+            with self.subTest(value=value):
+                [error] = self.errors("metadata/config/shared/services.yaml", {"services": {"app": {"runbook": value}}})
+                self.assertIn("services.yaml: services.app.runbook", error)
+
+    def test_a_host_is_named_at_any_depth(self):
+        [error] = self.errors("hosts/infra/infra-vms.yaml",
+                              {"infra_vms": [{"name": "infra01", "observability": {"runbook": "docs/runbooks/gone.md"}}]})
+        self.assertIn("infra-vms.yaml: infra01.observability.runbook", error)
+
+    def test_the_test_data_passes(self):
+        self.assertEqual(validate_config.validate_runbooks(checkout_paths.Tree(ROOT, ROOT / "tests/config")), [])
 
 
 if __name__ == "__main__":

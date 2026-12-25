@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -111,6 +112,31 @@ def validate_operational_fields(services: dict) -> list[str]:
     return errors
 
 
+def runbooks(node, where: str = ""):
+    """(where, value) of every field called runbook, at any depth."""
+    if isinstance(node, dict):
+        where = f"{where}{node['name']}." if isinstance(node.get("name"), str) else where
+        for key, value in node.items():
+            if key == "runbook":
+                yield f"{where}{key}", value
+            else:
+                yield from runbooks(value, where if isinstance(value, list) else f"{where}{key}.")
+    elif isinstance(node, list):
+        for item in node:
+            yield from runbooks(item, where)
+
+
+def validate_runbooks(root) -> list[str]:
+    """Each runbook that a service or a host names is there, in the core or the configuration, so nobody looks for it in an outage."""
+    errors = []
+    for path in [root / "metadata/config/shared/services.yaml", *sorted((root.config / "hosts").rglob("*.yaml"))]:
+        for where, value in runbooks(load_yaml(path)):
+            name = value.split("#", 1)[0] if isinstance(value, str) else ""
+            if not re.fullmatch(r"docs/[\w./-]+\.md", name) or ".." in name or not any((side / name).is_file() for side in (root.core, root.config)):
+                errors.append(f"{path.name}: {where}: {value!r} is no document of the core or the configuration; give its path, docs/….md")
+    return errors
+
+
 def main() -> int:
     root = tree()  # the configuration tree: GRUMPYLAB_CONFIG_DIR, or this checkout
     if unreadable := config_check.unreadable(root.config):  # before anything else is read
@@ -141,6 +167,7 @@ def main() -> int:
 
     errors.extend(validate_operational_fields(services))
     errors.extend(config_check.shared_firewall_rules(root.config))
+    errors.extend(validate_runbooks(root))
 
     for scope_name, overrides in (("public", public_overrides), ("private", private_overrides)):
         for name in overrides:
