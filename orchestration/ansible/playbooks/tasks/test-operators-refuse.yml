@@ -3,7 +3,10 @@
 # sshd setting changed.
 - name: "Read the accounts before: {{ refusal.round }}"
   ansible.builtin.shell: &state
-    cmd: set -o pipefail; cat /etc/passwd /etc/group /etc/shadow /etc/grumpylab/operators /etc/ssh/authorized_keys.d/* /etc/ssh/sshd_config.d/* | sha256sum
+    # The names too: a file that isn't there yet, like the record before the first operator, is a state as well.
+    cmd: >-
+      set -o pipefail; for f in /etc/passwd /etc/group /etc/shadow /etc/grumpylab /etc/grumpylab/operators /etc/ssh/authorized_keys.d/* /etc/ssh/sshd_config.d/*; do
+      if [ -f "$f" ]; then echo "$f"; cat "$f"; elif [ -e "$f" ]; then echo "$f"; fi; done | sha256sum
     executable: /bin/bash
   register: rehearsal_before
   changed_when: false
@@ -16,6 +19,7 @@
       vars:
         managed_local_users: []
         local_users_operators: "{{ refusal.list }}"
+        local_users_skip_missing_groups: "{{ refusal.skip_missing_groups | default(true) }}"
 
     - name: Say that it was not refused
       ansible.builtin.set_fact:

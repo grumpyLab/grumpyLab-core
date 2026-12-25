@@ -7,45 +7,11 @@
       {{ inventory_hostname }} is {{ ansible_facts.os_family }}.
     quiet: true
 
+- name: Check that every account can be made, before anything changes
+  ansible.builtin.import_tasks: checks.yml
+
 - name: Remove operators who are absent or no longer in the list
   ansible.builtin.import_tasks: operators-removed.yml
-
-- name: Look up the owners of managed UIDs
-  ansible.builtin.command:
-    argv: [getent, passwd, "{{ item.uid }}"]
-  loop: "{{ local_users_accounts | selectattr('uid', 'defined') | list }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: local_users_uid_owner
-  changed_when: false
-  check_mode: false  # read-only lookup; must run in check mode too
-  failed_when: local_users_uid_owner.rc not in [0, 2]
-
-- name: Look up the owners of managed GIDs
-  ansible.builtin.command:
-    argv: [getent, group, "{{ item.group_id }}"]
-  loop: "{{ local_users_accounts | selectattr('group_id', 'defined') | list }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: local_users_gid_owner
-  changed_when: false
-  check_mode: false  # read-only lookup; must run in check mode too
-  failed_when: local_users_gid_owner.rc not in [0, 2]
-
-# Never take over another account's UID or another group's GID
-# (docs/access-specification.md#account-uid-and-gid-allocation).
-- name: Refuse UID or GID collisions
-  ansible.builtin.assert:
-    that: >-
-      item.rc == 2 or item.stdout.split(':')[0] ==
-      (item.item.name if 'passwd' in item.cmd else item.item.group | default(item.item.name))
-    fail_msg: >-
-      {{ 'UID ' ~ item.item.uid if 'passwd' in item.cmd else 'GID ' ~ item.item.group_id }}
-      for {{ item.item.name }} already belongs to {{ item.stdout.split(':')[0] }} on {{ inventory_hostname }}.
-    quiet: true
-  loop: "{{ local_users_uid_owner.results + local_users_gid_owner.results }}"
-  loop_control:
-    label: "{{ item.item.name }}"
 
 - name: Ensure primary groups exist
   ansible.builtin.group:

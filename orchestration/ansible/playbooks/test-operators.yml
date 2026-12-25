@@ -8,6 +8,8 @@
   become: true
   gather_facts: true
   vars:
+    # The list says sudo on every host; the role takes Red Hat's name for it there.
+    admins: "{{ 'wheel' if ansible_facts.os_family == 'RedHat' else 'sudo' }}"
     one: {name: opone, uid: 2001, group: opone, group_id: 2001, groups: [sudo, adm], shell: /bin/bash, home: /home/opone,
           public_keys: ["{{ rehearsal_public.results[0].stdout | default('') }}"], state: present}
     two: {name: optwo, uid: 2002, group: optwo, group_id: 2002, groups: [adm], shell: /bin/bash, home: /home/optwo,
@@ -36,7 +38,7 @@
         round: Two operators
         rehearsal_operators: ["{{ one }}", "{{ two }}"]
         rehearsal_logins:
-          - {user: opone, key: a, works: true, groups: [opone, sudo, adm]}
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
           - {user: optwo, key: b, works: true, groups: [optwo, adm]}
           - {user: opone, key: b, works: false}
 
@@ -84,6 +86,11 @@
         name: byhand
         uid: 1500
 
+    - name: A group with the name of an operator to come, under another GID
+      ansible.builtin.group:
+        name: opthree
+        gid: 1600
+
     - name: Read which login Ansible uses here
       ansible.builtin.command: printenv SUDO_USER
       register: rehearsal_login
@@ -93,13 +100,38 @@
       ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
       loop:
         - {round: Ansible's own login, why: is the login Ansible uses, list: ["{{ one | combine({'name': rehearsal_login.stdout}) }}"]}
-        - {round: A system account, why: already an account with uid, list: ["{{ one | combine({'name': 'backup'}) }}"]}
+        - {round: A system account, why: already an account with uid, list: ["{{ one | combine({'name': 'mail'}) }}"]}
         - {round: A hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand'}) }}"]}
         - {round: Removing a hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand', 'state': 'absent'}) }}"]}
+        - {round: A group under another GID, why: "with GID 1600, not 2003",
+           list: ["{{ one }}", "{{ two | combine({'name': 'opthree', 'uid': 2003, 'group': 'opthree', 'group_id': 2003}) }}"]}
+        - {round: A group that is not there and may not be missing, why: has no group nosuchgroup, skip_missing_groups: false,
+           list: ["{{ one | combine({'groups': ['adm', 'nosuchgroup']}) }}", "{{ two }}"]}
         - {round: No list at all, why: has operators, list: null}
       loop_control:
         loop_var: refusal
         label: "{{ refusal.round }}"
+
+    - name: With an sshd that doesn't read its drop-in folder
+      block:
+        - name: Take the line out, without a reload
+          ansible.builtin.replace:
+            path: /etc/ssh/sshd_config
+            regexp: '^(Include /etc/ssh/sshd_config\.d/)'
+            replace: '#rehearsal \1'
+          register: rehearsal_include
+          failed_when: rehearsal_include is not changed
+
+        - name: The list as it is, and one operator less
+          ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+          vars:
+            refusal: {round: No drop-in folder, why: "doesn't include /etc/ssh/sshd_config.d", list: ["{{ one }}"]}
+      always:
+        - name: Put the line back
+          ansible.builtin.replace:
+            path: /etc/ssh/sshd_config
+            regexp: '^#rehearsal '
+            replace: ''
 
     - name: One absent, one gone from the list
       ansible.builtin.include_tasks: tasks/test-operators-try.yml
@@ -110,10 +142,11 @@
           - {user: opone, key: c, works: false}
           - {user: optwo, key: b, works: false}
 
+    # Red Hat's family writes !! for an account that never had a password; both are locked.
     - name: Read what is left of them
       ansible.builtin.shell:
         cmd: >-
-          set -o pipefail; for u in opone optwo; do id -nG $u; getent shadow $u | cut -d: -f2,8; done;
+          set -o pipefail; for u in opone optwo; do id -nG $u; getent shadow $u | cut -d: -f2,8 | sed 's/^!!:/!:/'; done;
           ls -d /home/opone /home/optwo; ls /etc/ssh/authorized_keys.d | grep -c '^op' || true;
           ls /etc/ssh/sshd_config.d | grep -c operators || true; wc -c < /etc/grumpylab/operators
         executable: /bin/bash
@@ -131,5 +164,5 @@
         round: One returns
         rehearsal_operators: ["{{ one }}"]
         rehearsal_logins:
-          - {user: opone, key: a, works: true, groups: [opone, sudo, adm]}
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
           - {user: optwo, key: b, works: false}

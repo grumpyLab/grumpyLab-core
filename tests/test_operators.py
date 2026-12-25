@@ -128,17 +128,35 @@ class RoleTests(unittest.TestCase):
     def tasks(self, name):
         return yaml.safe_load((ANSIBLE / "roles/local_users/tasks" / name).read_text())
 
-    def test_removal_comes_first_and_the_record_before_any_account(self):
+    def test_every_refusal_comes_before_the_first_change(self):
         names = [t["name"] for t in self.tasks("main.yml")]
-        self.assertLess(names.index("Remove operators who are absent or no longer in the list"),
-                        names.index("Ensure managed local users exist"))
-        steps = self.tasks("operators-removed.yml")
-        self.assertEqual(steps[-1]["name"], "Record the operators on this host")
-        # Both refusals come before the first step that can change something.
-        reads = ("ansible.builtin.slurp", "ansible.builtin.command", "ansible.builtin.assert", "ansible.builtin.set_fact")
-        first_change = next(i for i, t in enumerate(steps) if not any(m in t for m in reads))
-        for name in ("Refuse to guess who the operators are", "Refuse an entry for an account that is not this person's"):
-            self.assertLess([t["name"] for t in steps].index(name), first_change)
+        order = [names.index(name) for name in ("Check that every account can be made, before anything changes",
+                                                "Remove operators who are absent or no longer in the list", "Ensure managed local users exist")]
+        self.assertEqual(order, sorted(order))
+        checks = self.tasks("checks.yml")
+        reads = {"ansible.builtin.slurp", "ansible.builtin.command", "ansible.builtin.script", "ansible.builtin.assert", "ansible.builtin.set_fact"}
+        for task in checks:
+            self.assertTrue(reads & set(task), task["name"])
+            if {"ansible.builtin.command", "ansible.builtin.script"} & set(task):
+                self.assertEqual((task["changed_when"], task["check_mode"]), (False, False), task["name"])
+        for name in ("Refuse to guess who the operators are", "Refuse an entry for an account that is not this person's",
+                     "Refuse an operator who already comes from the directory here", "Refuse UID or GID collisions",
+                     "Refuse a primary group that is there with another GID", "Refuse a supplementary group that the host lacks",
+                     "Require that sshd reads its drop-in folder", "Refuse new accounts while the directory gives no answer"):
+            self.assertIn(name, [t["name"] for t in checks])
+        # The directory's silence shows only after somebody asked it.
+        self.assertLess(max(i for i, t in enumerate(checks) if "getent, passwd" in str(t).replace("'", "") or "getent, group" in str(t).replace("'", "")),
+                        [t["name"] for t in checks].index("Ask whether this host's directory answers"))
+        # Nothing is refused later, half-way through; the one assertion about the OS family comes first of all.
+        # operators-keys.yml still stops when sshd refuses the file that it just wrote, and takes it away again.
+        self.assertNotIn("ansible.builtin.assert", str(self.tasks("operators-keys.yml")))
+        self.assertNotIn("grep", str(self.tasks("operators-keys.yml")))
+        for name in ("operators-removed.yml", "main.yml"):
+            self.assertEqual([t["name"] for t in self.tasks(name) if "ansible.builtin.assert" in t],
+                             ["Require a supported OS family"] if name == "main.yml" else [])
+
+    def test_the_record_comes_before_any_account(self):
+        self.assertEqual(self.tasks("operators-removed.yml")[-1]["name"], "Record the operators on this host")
 
     def test_a_removed_operator_keeps_nothing_that_lets_them_in(self):
         task = next(t for t in self.tasks("operators-removed.yml") if t["name"].startswith("Take their groups"))
@@ -166,6 +184,51 @@ class RoleTests(unittest.TestCase):
         self.assertNotIn("hash", str(step["ansible.builtin.command"]["argv"]))  # it goes in on standard input
         order = [t["name"] for t in play["tasks"]]
         self.assertLess(order.index("Require that SSH takes no password for it"), order.index("Set it"))
+
+
+class DirectoryAnswersTests(unittest.TestCase):
+    """directory-answers.sh, with a stand-in for sssctl."""
+
+    def silent(self, nsswitch, conf=True, sssctl="echo directory", online="Online status: Online", code=0):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            if nsswitch is not None:
+                (root / "nsswitch.conf").write_text(nsswitch)
+            (root / "sssd/conf.d").mkdir(parents=True)
+            if conf:
+                (root / "sssd/sssd.conf").touch()
+            (root / "bin").mkdir()
+            if sssctl:
+                (root / "bin/sssctl").write_text(f'#!/bin/sh\n[ "$1" = domain-list ] && {{ {sssctl}; exit; }}\necho "{online}"\necho\n')
+                (root / "bin/sssctl").chmod(0o755)
+            run = subprocess.run(["bash", str(ANSIBLE / "roles/local_users/files/directory-answers.sh"), str(root / "nsswitch.conf"), str(root / "sssd")],
+                                 env={"PATH": f"{root / 'bin'}:/usr/bin:/bin"}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((run.returncode, run.stderr == ""), (code, code == 0), run.stderr)
+        return run.stdout.splitlines()
+
+    SSSD = "passwd: files sss\ngroup:  files [NOTFOUND=continue] sss\nhosts: files dns\n"
+
+    def test_a_host_without_a_directory(self):
+        self.assertEqual(self.silent("passwd: files systemd\ngroup: compat\nhosts: files dns\n", sssctl=None), [])
+
+    def test_red_hats_default_names_sss_where_nothing_is_set_up(self):
+        self.assertEqual(self.silent("passwd: sss files systemd\ngroup: sss files systemd\n", conf=False, sssctl=None), [])
+
+    def test_sssd_whose_directory_answers_or_does_not(self):
+        self.assertEqual(self.silent(self.SSSD), [])
+        self.assertEqual(self.silent(self.SSSD, online="Online status: Offline"), ["sssd, domain directory"])
+        self.assertEqual(self.silent(self.SSSD, sssctl="echo one; echo two", online=""), ["sssd, domain one", "sssd, domain two"])
+
+    def test_sssd_that_is_stopped_or_cannot_be_asked(self):
+        self.assertEqual(self.silent(self.SSSD, sssctl="exit 1"), ["sssd"])
+        self.assertEqual(self.silent(self.SSSD, sssctl=None), ["sssd"])
+
+    def test_another_kind_of_directory_never_passes(self):
+        self.assertEqual(self.silent("passwd: files ldap\ngroup: files ldap\n"), ["ldap, which can't be asked"])
+        self.assertEqual(self.silent("  passwd: files ldap\n\tgroup:\tfiles\n"), ["ldap, which can't be asked"])
+
+    def test_a_host_without_the_settings_file_never_passes(self):
+        self.silent(None, code=1)
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-core is needed")
