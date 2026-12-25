@@ -1,0 +1,145 @@
+---
+# Sandbox rehearsal of ufw_firewall on a host with containers (core#403): it refuses while a container isn't
+# named, lets the named ones through, and the validation notices one that is cut off.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-container-firewall.yml --group sandbox_guests -e rehearsal_client=<address>'
+# rehearsal_client is the one machine that may use the published port 8080. What another machine gets, and that the
+# host doesn't pass packets between its own networks, is tried from a second guest.
+- name: Rehearse the firewall and containers on a sandbox guest
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    rehearsal_networks: [{name: podman, interface: podman0, subnet: 10.88.0.0/16}]
+    rehearsal_ports: [{name: web, network: podman, port: 8080, container_port: 80, from: ["{{ rehearsal_client }}/32"]}]
+    rehearsal_ssh: [{name: OpenSSH, rule: allow}]
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that:
+          - sandbox_guest | default(false) | bool
+          - rehearsal_client | default('') is match('^[0-9]+([.][0-9]+){3}$')
+        fail_msg: Run this only through make sandbox-converge, with -e rehearsal_client=<address>.
+
+    - name: Install Podman
+      ansible.builtin.apt:
+        name: podman
+        update_cache: true
+
+    - name: Define two containers, one with a published port and one that asks others
+      ansible.builtin.copy:
+        dest: "/etc/containers/systemd/{{ item.name }}.container"
+        content: |
+          [Container]
+          Image={{ item.image }}
+          ContainerName={{ item.name }}
+          {{ item.line }}
+          [Service]
+          Restart=always
+          TimeoutStartSec=300
+          [Install]
+          WantedBy=multi-user.target
+        owner: root
+        group: root
+        mode: "0644"
+      loop: &containers
+        - {name: web, image: "docker.io/traefik/whoami:v1.11.0", line: "PublishPort=8080:80"}
+        - {name: asker, image: "docker.io/library/python:3.13-slim", line: "Exec=sleep infinity"}
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Start them
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}"
+        state: started
+        daemon_reload: true
+      loop: *containers
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Look whether the firewall is on
+      ansible.builtin.command: ufw status
+      register: rehearsal_before
+      changed_when: false
+      failed_when: false
+
+    - name: Apply the role without naming the containers
+      when: "'Status: active' not in rehearsal_before.stdout | default('')"
+      block:
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: ufw_firewall
+          vars:
+            ufw_application_rules: "{{ rehearsal_ssh }}"
+        - name: Remember that it wasn't refused
+          ansible.builtin.set_fact:
+            rehearsal_accepted: true
+      rescue:
+        - name: Show the refusal
+          ansible.builtin.debug:
+            var: ansible_failed_result.msg
+
+    - name: Look whether the firewall is still as it was
+      ansible.builtin.command: ufw status
+      register: rehearsal_after
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that it was refused and nothing changed
+      ansible.builtin.assert:
+        that:
+          - not rehearsal_accepted | default(false)
+          - rehearsal_after.rc == rehearsal_before.rc
+          - rehearsal_after.stdout | default('') == rehearsal_before.stdout | default('')
+        quiet: true
+
+    - name: Apply the role with the containers named
+      ansible.builtin.include_role:
+        name: ufw_firewall
+      vars: &named
+        ufw_application_rules: "{{ rehearsal_ssh }}"
+        ufw_container_networks: "{{ rehearsal_networks }}"
+        ufw_container_ports: "{{ rehearsal_ports }}"
+
+    - name: Reload the firewall now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Validate
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: validate-containers
+      vars: *named
+
+    - name: Cut the containers off behind the configuration's back
+      ansible.builtin.command: ufw route delete allow in on podman0 from 10.88.0.0/16
+      changed_when: true
+
+    - name: Validate again
+      block:
+        - name: Validate
+          ansible.builtin.include_role:
+            name: ufw_firewall
+            tasks_from: validate-containers
+          vars: *named
+        - name: Remember that it noticed nothing
+          ansible.builtin.set_fact:
+            rehearsal_unnoticed: true
+      rescue:
+        - name: Show what it noticed
+          ansible.builtin.debug:
+            var: ansible_failed_result.msg
+
+    - name: Assert that it was noticed
+      ansible.builtin.assert:
+        that: not rehearsal_unnoticed | default(false)
+        quiet: true
+
+    - name: Apply the role once more
+      ansible.builtin.include_role:
+        name: ufw_firewall
+      vars: *named
+
+    - name: Validate that all is well again
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: validate-containers
+      vars: *named

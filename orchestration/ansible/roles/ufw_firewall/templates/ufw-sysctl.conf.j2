@@ -1,4 +1,10 @@
 # Managed by Ansible for UFW
 {% for key, value in ufw_sysctl.items() %}
+{% if not (ufw_container_networks and key == 'net/ipv4/ip_forward') %}
 {{ key }}={{ value }}
+{% endif %}
 {% endfor %}
+{% if ufw_container_networks %}
+# Containers need it. The policy for forwarded packets stays "deny", so only what a rule names passes.
+net/ipv4/ip_forward=1
+{% endif %}

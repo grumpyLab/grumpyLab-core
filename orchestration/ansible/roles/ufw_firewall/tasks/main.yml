@@ -1,4 +1,7 @@
 ---
+- name: Refuse to cut off containers
+  ansible.builtin.include_tasks: check-containers.yml
+
 - name: Install UFW packages
   ansible.builtin.package:
     name: "{{ ufw_packages }}"
@@ -72,8 +75,21 @@
   loop: "{{ ufw_rules }}"
   when: ufw_rules | length > 0
 
+# The policy refuses every forwarded packet; these let the named containers through (filter_plugins/ufw_containers.py).
+- name: Let containers out, and in to their published ports
+  community.general.ufw:
+    rule: allow
+    route: true
+    interface_in: "{{ item.interface_in | default(omit) }}"
+    interface_out: "{{ item.interface_out | default(omit) }}"
+    from_ip: "{{ item.from_ip }}"
+    to_ip: "{{ item.to_ip }}"
+    to_port: "{{ item.port if item.port != 'any' else omit }}"
+    proto: "{{ item.proto }}"
+    comment: containers (ufw_container_networks)
+  loop: "{{ ufw_container_networks | ufw_container_rules(ufw_container_ports) }}"
+
 - name: Read the current UFW rules
-  when: ufw_prune_comment | length > 0
   ansible.builtin.slurp:
     src: /etc/ufw/user.rules
   register: ufw_user_rules
@@ -94,6 +110,21 @@
        | ufw_stale_rules(ufw_rules, ufw_prune_comment) }}
   loop_control:
     label: "{{ item.rule }} {{ item.proto }}/{{ item.port }} from {{ item.from_ip }}"
+
+- name: Delete rules for containers that are no longer named
+  community.general.ufw:
+    rule: allow
+    route: true
+    interface_in: "{{ item.interface_in | default(omit) }}"
+    interface_out: "{{ item.interface_out | default(omit) }}"
+    from_ip: "{{ item.from_ip }}"
+    to_ip: "{{ item.to_ip }}"
+    to_port: "{{ item.port if item.port != 'any' else omit }}"
+    proto: "{{ item.proto }}"
+    delete: true
+  loop: >-
+    {{ (ufw_user_rules.content | default('') | b64decode)
+       | ufw_container_stale(ufw_container_networks | ufw_container_rules(ufw_container_ports)) }}
 
 - name: Enable or disable UFW
   community.general.ufw:

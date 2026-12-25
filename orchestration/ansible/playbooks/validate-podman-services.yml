@@ -34,3 +34,11 @@
       loop: "{{ podman_quadlet_services }}"
       loop_control:
         label: "{{ item.name }}"
+
+    - name: Check that the firewall lets each container through, and nothing else
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: validate-containers
+      vars:
+        ufw_container_networks: "{{ podman_container_networks | default([], true) }}"
+        ufw_container_ports: "{{ podman_container_ports | default([], true) }}"

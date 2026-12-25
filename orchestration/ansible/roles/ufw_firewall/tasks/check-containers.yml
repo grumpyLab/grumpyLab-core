@@ -1,0 +1,34 @@
+---
+# Refuses, and changes nothing. main.yml and validate-containers.yml start with it.
+- name: Check the settings for containers
+  vars:
+    _errors: "{{ ufw_container_networks | ufw_container_errors(ufw_container_ports) }}"
+  ansible.builtin.assert:
+    that:
+      - _errors | length == 0
+      - ufw_manage_sysctl | bool or ufw_container_networks | length == 0
+    fail_msg: "{{ _errors | join('; ') if _errors else 'ufw_container_networks needs ufw_manage_sysctl: containers need forwarding, which that turns on.' }}"
+    quiet: true
+
+- name: Look for Podman
+  ansible.builtin.stat:
+    path: /usr/bin/podman
+  register: ufw_podman
+
+- name: Read the running containers
+  when: ufw_podman.stat.exists
+  ansible.builtin.command: podman ps --format json
+  register: ufw_running_containers
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Refuse to cut off containers that the configuration doesn't name
+  vars:
+    _unnamed: "{{ (ufw_running_containers.stdout | default('[]', true) | from_json) | ufw_container_unnamed(ufw_container_networks, ufw_container_ports) }}"
+  ansible.builtin.assert:
+    that: _unnamed | length == 0
+    fail_msg: >-
+      This firewall would cut off containers on {{ inventory_hostname }}, so it is left as it is. {{ _unnamed | join('; ') }}.
+      Name each network and published port in podman/services.yaml (podman_container_networks, podman_container_ports),
+      or stop the container, and run again.
+    quiet: true

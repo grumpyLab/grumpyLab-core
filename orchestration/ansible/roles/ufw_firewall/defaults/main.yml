@@ -17,6 +17,12 @@ ufw_sysctl:
   net/ipv4/icmp_echo_ignore_broadcasts: 1
   net/ipv4/icmp_ignore_bogus_error_responses: 1
 ufw_application_rules: []
+# For containers with a network of their own (filter_plugins/ufw_containers.py). Empty, the default, forwards
+# nothing, and the role refuses a host where such a container runs. Example:
+#   ufw_container_networks: [{name: podman, interface: podman0, subnet: 10.88.0.0/16}]
+#   ufw_container_ports: [{name: web, network: podman, port: 8080, container_port: 80, from: [192.0.2.0/24]}]
+ufw_container_networks: []
+ufw_container_ports: []
 ufw_rules: []
 # When set, port rules carrying exactly this comment that are no longer in
 # ufw_rules are deleted, so changed sources do not leave old rules behind.
