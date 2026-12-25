@@ -18,6 +18,7 @@ import time
 import unittest
 from unittest import mock
 
+import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,6 +222,23 @@ class RunPlaybook(unittest.TestCase):
         folders = next(task for task in yaml.safe_load((role / "main.yml").read_text()) if task["name"] == "Create the runner's folders")
         self.assertIn(str(fresh.LOCK.parent), folders["loop"])
         self.assertEqual((folders["ansible.builtin.file"]["mode"], folders["ansible.builtin.file"]["owner"]), ("0700", "root"))
+
+    def test_a_preview_on_a_new_host_skips_what_needs_git_or_the_folder(self):
+        """It only pretends to make both, and then can't open the lock: that would look like a run going on."""
+        tasks = yaml.safe_load((COMMAND.parents[1] / "tasks/main.yml").read_text())
+        say, do = (next(task for task in tasks if task["name"] == name) for name in (
+            "Say what a preview on a new host can't show", "Set up the checkouts and the image"))
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.tests["changed"] = lambda result: result["changed"]
+        for preview, git_new, folder, skipped, reason in (
+                (True, True, False, True, "Git is not installed yet"), (True, False, False, True, "no folder here yet"),
+                (True, False, True, False, None), (False, True, True, False, None), (False, False, True, False, None)):
+            values = {"ansible_check_mode": preview, "playbook_runner_git": {"changed": git_new}, "playbook_runner_folder": {"stat": {"exists": folder}}}
+            with self.subTest(preview=preview, git_new=git_new, folder=folder):
+                self.assertEqual(env.compile_expression(say["when"])(**values), skipped)
+                self.assertEqual(env.compile_expression(do["when"])(**values), not skipped)
+                if reason:
+                    self.assertIn(reason, env.from_string(say["ansible.builtin.debug"]["msg"]).render(**values))
 
     def test_an_empty_limit_is_refused(self):
         self.refused("converge-base", "--limit", "", because="every host")

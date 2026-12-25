@@ -59,11 +59,17 @@
   ansible.builtin.debug:
     msg: "NO KEY YET: /etc/playbook-runner/key is missing, so run-playbook refuses every run."
 
+# A preview only pretends to install Git and to create the folder; the lock is in there.
+- name: Look for the runner's folder
+  ansible.builtin.stat:
+    path: /var/lib/playbook-runner
+  register: playbook_runner_folder
+
 - name: Say what a preview on a new host can't show
-  when: ansible_check_mode and playbook_runner_git is changed
+  when: ansible_check_mode and (playbook_runner_git is changed or not playbook_runner_folder.stat.exists)
   ansible.builtin.debug:
-    msg: "NOT PREVIEWED: the checkouts and the image, because Git is not installed yet."
+    msg: "NOT PREVIEWED: the checkouts and the image, because {{ 'Git is not installed yet' if playbook_runner_git is changed else 'the runner has no folder here yet' }}."
 
 - name: Set up the checkouts and the image
-  when: not (ansible_check_mode and playbook_runner_git is changed)
+  when: not (ansible_check_mode and (playbook_runner_git is changed or not playbook_runner_folder.stat.exists))
   ansible.builtin.include_tasks: checkouts.yml
