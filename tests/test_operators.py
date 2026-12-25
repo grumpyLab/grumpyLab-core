@@ -303,6 +303,17 @@ class SshdFileTests(unittest.TestCase):
             self.assertNotEqual(self.run_role(*present)[0], 0)
             self.assert_roots()
 
+    def test_a_link_in_its_place_becomes_a_real_file(self):
+        self.assertEqual(self.run_role("opone")[0], 0)
+        target = self.root / "elsewhere.conf"
+        self.file.rename(target)
+        target.chmod(0o666)
+        self.file.symlink_to(target)
+        self.assertEqual(self.run_role("opone")[::2], (0, False))  # the content is right already
+        self.assertFalse(self.file.is_symlink())
+        self.assertEqual(self.file.read_text(), target.read_text())
+        self.assertEqual((self.file.stat().st_mode & 0o777, target.stat().st_mode & 0o777), (0o644, 0o666))
+
     def test_a_broken_off_run_leaves_no_untested_file_as_the_earlier_one(self):
         for earlier in (self.EARLIER, ""):  # as a run leaves it that is killed after it wrote the new file
             with self.subTest(earlier=earlier):

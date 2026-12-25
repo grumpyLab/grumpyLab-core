@@ -43,13 +43,14 @@
     _wanted: "{{ (_lines | join('\n')) ~ '\n' if local_users_operators_present | length > 0 else '' }}"
 
 # Whoever owns the file could change who gets in. The tasks below set this when they write it.
+# copy puts a real file in the place of a link; the file module would follow the link and leave it.
 - name: Keep the settings root's when they need no change
   when:
     - not local_users_sshd_due | bool
     - local_users_sshd_wanted | length > 0
-  ansible.builtin.file:
-    path: "{{ local_users_sshd_file }}"
-    state: file
+  ansible.builtin.copy:
+    dest: "{{ local_users_sshd_file }}"
+    content: "{{ local_users_sshd_wanted }}"
     owner: root
     group: root
     mode: "0644"
