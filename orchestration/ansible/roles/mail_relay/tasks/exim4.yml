@@ -13,6 +13,19 @@
     mode: "0644"
   notify: Restart the relay
 
+# exim would offer it with a certificate it makes itself. A program that checks certificates, as Gatus does,
+# then sends nothing. The way is on this machine only: from its own programs and containers.
+- name: Offer no encryption to the host's own programs and containers
+  ansible.builtin.copy:
+    dest: /etc/exim4/exim4.conf.localmacros
+    content: |
+      # Written by Ansible (role mail_relay).
+      tls_advertise_hosts =
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the relay
+
 # Debian's own settings file, from which update-exim4.conf makes exim's at every start.
 - name: Send everything through the hub
   ansible.builtin.template:

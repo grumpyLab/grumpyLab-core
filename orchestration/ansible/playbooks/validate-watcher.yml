@@ -53,6 +53,10 @@
         _listening: "{{ watcher_doors.results[0].stdout_lines }}"
         _open: "{{ watcher_doors.results[1].stdout_lines | default([]) | select('search', '^' ~ watcher.port | default(443) ~ '/tcp ') | list }}"
 
+    - name: Look for the host's own mail relay, where e-mail is on
+      when: watcher.email | default(none) is not none
+      ansible.builtin.include_tasks: tasks/watcher-mail-relay.yml
+
     # Past nginx, on the machine itself: the page's own rule doesn't let this machine in everywhere.
     - name: Ask the watcher for its checks
       ansible.builtin.command:

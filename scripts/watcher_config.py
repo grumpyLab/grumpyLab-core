@@ -12,13 +12,11 @@ from pathlib import Path
 
 import yaml
 
-from secrets_manager_catalog import catalog_keys
-
-CATALOG = Path("metadata/config/shared/secrets-manager-catalog.yaml")
 CONFIG = Path("metadata/config/private/watcher.yaml")
 INVENTORY = Path("metadata/inventory/private/hosts.yml")
 VMS = Path("hosts/infra/infra-vms.yaml")
 DNS = Path("metadata/config/private/dns-server.yaml")
+MAIL = Path("metadata/config/private/mail.yaml")
 
 _spec = importlib.util.spec_from_file_location(
     "lab_watcher", Path(__file__).resolve().parents[1] / "orchestration/ansible/playbooks/filter_plugins/lab_watcher.py")
@@ -64,15 +62,22 @@ def checks(root) -> list[dict]:
     return rules.watcher_checks(*_inputs(root))
 
 
+def _mail_errors(to: str, groups: dict, mail: dict) -> list[str]:
+    """An alert goes out through the host's own relay and the hub, so both must take it."""
+    without = sorted(set(groups.get("lab_watcher") or {}) - set(groups.get("mail_relays") or {}))
+    errors = [f"email: {host} has no mail relay; put it into the inventory group mail_relays" for host in without]
+    if to not in (mail.get("recipients") or []):
+        errors.append(f"email.to: {to} is not in the hub's recipients (mail.yaml), so the hub would refuse it")
+    return errors
+
+
 def validate(root) -> list[str]:
     if not (root / CONFIG).exists():
         return []
     watcher, groups, vms, outside = _inputs(root)
     errors = rules.watcher_errors(watcher, groups, vms, outside)
-    # make watcher-converge fetches the secret of this name, so it must be one that the catalog has.
-    secret = (watcher.get("email") or {}).get("password_env") if not errors else None
-    if secret and secret not in catalog_keys(root / CATALOG):
-        errors.append(f"email.password_env: {secret} is not in the secrets catalog")
+    if not errors and watcher.get("email"):
+        errors += _mail_errors(watcher["email"]["to"], groups, _load(root / MAIL).get("mail") or {})
     if len(groups.get("lab_watcher") or {}) != 1:
         errors.append("the inventory needs a group lab_watcher with exactly one host")
     return [f"watcher.yaml: {error}" for error in errors]

@@ -4,7 +4,6 @@ import copy
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,8 +21,7 @@ ROLE = ROOT / "orchestration/ansible/roles/lab_watcher"
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 # The tests' own invented configuration (tests/config), never this installation's.
 CONFIG = ROOT / "tests/config"
-EMAIL = {"server": "mail.example.net", "port": 465, "user": "watcher", "from": "watcher@example.net",
-         "to": "admin@example.net", "password_env": "WATCHER_MAIL"}
+EMAIL = {"from": "watcher@example.net", "to": "alerts@example.net"}
 
 
 class Case(unittest.TestCase):
@@ -185,17 +183,16 @@ class ValidatorTests(Case):
         self.watcher["metrics"] = {"enabled": True, "from": ["192.0.2.9/32"]}
         self.assertEqual(self.errors(), "")
 
-    def test_email_is_encrypted_or_refused(self):
+    def test_email_needs_two_addresses_and_nothing_else(self):
         self.watcher["email"] = dict(EMAIL)
         self.assertEqual(self.errors(), "")
-        for field, value, message in (("port", 587, "must be 465"), ("port", 25, "must be 465"), ("server", "192.0.2.5", "full name"),
-                                      ("user", "", "plain login"), ("to", "a@example.net,b@example.net", "one address"),
-                                      ("password_env", "not a name", "never hold it")):
+        for field, value in (("to", "a@example.net,b@example.net"), ("to", ""), ("from", "watcher")):
             with self.subTest(field=field, value=value):
                 self.watcher["email"] = {**EMAIL, field: value}
-                self.refused(message)
-        self.watcher["email"] = {**EMAIL, "password": "x"}
-        self.refused("email: give server")
+                self.refused(f"email.{field}: must be one address")
+        for more in ({"password": "x"}, {"server": "mail.example.net"}):
+            self.watcher["email"] = {**EMAIL, **more}
+            self.refused("email: give from and to")
 
     def test_an_unknown_setting(self):
         self.watcher["ntfy"] = {}
@@ -214,13 +211,24 @@ class ValidatorTests(Case):
         path.write_text(yaml.safe_dump(inventory))
         self.assertEqual(watcher_config.validate(root), ["watcher.yaml: the inventory needs a group lab_watcher with exactly one host"])
 
-    def test_the_mail_password_is_in_the_catalog(self):
+    def test_the_relay_and_the_hub_take_the_mail(self):
         root = self.copied()
-        for name, wanted in (("WATCHER_MAIL", ["watcher.yaml: email.password_env: WATCHER_MAIL is not in the secrets catalog"]),
-                             ("LDAP_BIND_PASSWORD", [])):
-            self.watcher["email"] = {**EMAIL, "password_env": name}
+
+        def found(email):
+            self.watcher["email"] = email
             (root / watcher_config.CONFIG).write_text(yaml.safe_dump({"watcher": self.watcher}))
-            self.assertEqual(watcher_config.validate(root), wanted)
+            return watcher_config.validate(root)
+        self.assertEqual(found(dict(EMAIL)), [])
+        refused = "is not in the hub's recipients (mail.yaml), so the hub would refuse it"
+        self.assertEqual(found({**EMAIL, "to": "other@example.net"}), [f"watcher.yaml: email.to: other@example.net {refused}"])
+        path = root / watcher_config.INVENTORY
+        inventory = yaml.safe_load(path.read_text())
+        del inventory["all"]["children"]["mail_relays"]["children"]["podman_hosts"]
+        path.write_text(yaml.safe_dump(inventory))
+        self.assertEqual(found(dict(EMAIL)), ["watcher.yaml: email: app01 has no mail relay; put it into the inventory group mail_relays"])
+        self.assertEqual(found(None), [])
+        (root / watcher_config.MAIL).unlink()
+        self.assertIn(refused, " ".join(found(dict(EMAIL))))
 
 
 class GatusTests(Case):
@@ -260,11 +268,13 @@ class GatusTests(Case):
         self.assertNotIn("alerting", config)
         self.assertFalse([endpoint for endpoint in config["endpoints"] if "alerts" in endpoint])
 
-    def test_email_leaves_no_password_in_the_settings(self):
+    def test_email_goes_to_the_hosts_own_relay_without_a_login(self):
         self.watcher["email"] = dict(EMAIL)
         config = self.gatus()
         self.assertEqual(list(config["alerting"]), ["email"])
-        self.assertEqual(config["alerting"]["email"]["password"], "${WATCHER_MAIL_PASSWORD}")
+        email = config["alerting"]["email"]
+        self.assertEqual((email["host"], email["port"], email["from"], email["to"]), ("127.0.0.1", 25, *EMAIL.values()))
+        self.assertFalse({"username", "password"} & set(email))
         self.assertTrue(all(endpoint["alerts"] == [{"type": "email"}] for endpoint in config["endpoints"]))
 
     def test_nothing_turns_certificate_checks_off(self):
@@ -287,9 +297,7 @@ class RoleTests(Case):
         for line in ("Network=host", "User=987:986", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true",
                      "AddHost=infra01.lab.example.net:192.0.2.53"):
             self.assertIn(f"{line}\n", text)
-        self.assertNotIn("mail.env", text)
-        self.watcher["email"] = dict(EMAIL)
-        self.assertIn("EnvironmentFile=/etc/lab-watcher/mail.env\n", self.render("lab-watcher.container.j2"))
+        self.assertNotIn("EnvironmentFile", text)  # it has no secret
 
     def test_the_watcher_has_a_system_account_of_its_own(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
@@ -339,6 +347,24 @@ class RoleTests(Case):
         self.assertEqual(firewall["ansible.builtin.include_role"]["tasks_from"], "own-rules")
         self.assertNotIn("ufw_firewall", str(plays[1]["roles"]))
 
+    def test_the_relay_is_told_from_debians_own_mail_program(self):
+        """Debian installs exim with the base, and it answers at port 25 too, but keeps all mail on the host."""
+        for name in ("converge-watcher.yml", "validate-watcher.yml"):
+            play = yaml.safe_load((PLAYBOOKS / name).read_text())[-1]
+            [look] = [task for task in play.get("pre_tasks", []) + play.get("tasks", [])
+                      if task.get("ansible.builtin.include_tasks") == "tasks/watcher-mail-relay.yml"]
+            self.assertEqual(look["when"], "watcher.email | default(none) is not none")
+        tasks = yaml.safe_load((PLAYBOOKS / "tasks/watcher-mail-relay.yml").read_text())
+        require = next(task for task in tasks if "ansible.builtin.assert" in task)["ansible.builtin.assert"]["that"]
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None
+        for exim, postfix, wanted in ((0, {}, True), (1, {}, False), (2, {"stdout": "[mail01.lab.example.net]:8025"}, True), (2, {"stdout": ""}, False)):
+            self.assertEqual(env.compile_expression(require)(watcher_relay_exim={"rc": exim}, watcher_relay_postfix=postfix), wanted)
+        # What it looks for in exim's settings is what the relay's role writes there.
+        pattern = tasks[0]["ansible.builtin.command"]["argv"][1]
+        written = (ROOT / "orchestration/ansible/roles/mail_relay/templates/update-exim4.conf.conf.j2").read_text()
+        self.assertRegex(written, re.compile(pattern, re.M))
+
     def test_nginx_refuses_everyone_else(self):
         page, metrics = self.render("nginx.conf.j2").split("location ~* ^/metrics")
         self.assertRegex(page, r"allow 192\.0\.2\.0/24;\n\s*deny all;")
@@ -349,14 +375,6 @@ class RoleTests(Case):
         metrics = self.render("nginx.conf.j2", lab_watcher_metrics_from=["192.0.2.9/32"]).split("location ~* ^/metrics")[1]
         self.assertRegex(metrics, r"allow 192\.0\.2\.9/32;\n\s*deny all;")
         self.assertNotIn("192.0.2.0/24", metrics)
-
-    def test_the_password_is_never_shown(self):
-        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
-        using = [task for task in tasks if re.search(r"lab_watcher_mail_password\b(?!_)", str(task))]
-        self.assertEqual(len(using), 2)
-        self.assertTrue(all(task.get("no_log") is True for task in using))
-        writing = next(task for task in using if "ansible.builtin.copy" in task)
-        self.assertEqual((writing["ansible.builtin.copy"]["mode"], writing["ansible.builtin.copy"]["owner"], writing["diff"]), ("0600", "root", False))
 
     def test_no_page_without_both_certificate_files(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
@@ -386,23 +404,11 @@ class RoleTests(Case):
         self.assertEqual(set(real["ansible.builtin.set_fact"]), set(sandbox["ansible.builtin.set_fact"]))
         self.assertNotIn("lookup", str(sandbox))
         watcher = sandbox["ansible.builtin.set_fact"]["watcher"]
-        watcher["metrics"] = {"enabled": False}
+        watcher["metrics"], watcher["email"] = {"enabled": False}, None
         for check in watcher["checks"]:
             check["address"] = "192.0.2.80"
         self.assertEqual([check["name"] for check in watcher["checks"]], ["ssh", "stopped", "silent-dns"])
         self.assertEqual(rules.watcher_errors(watcher, {}, [], []), [])
-
-    def test_make_asks_only_for_the_secret_that_is_named(self):
-        line = next(line for line in (ROOT / "Makefile").read_text().splitlines() if line.startswith("watcher_mail_secret = "))
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / watcher_config.CONFIG
-            path.parent.mkdir(parents=True)
-            makefile = Path(folder) / "Makefile"
-            makefile.write_text(f"CONFIG_DIR = {folder}\nshow:\n\t@echo '[{line.split(' = ', 1)[1]}]'\n")
-            for watcher, wanted in ((self.watcher, "[]"), ({**self.watcher, "email": EMAIL}, "[WATCHER_MAIL]")):
-                path.write_text(yaml.safe_dump({"watcher": watcher}))
-                shown = subprocess.run(["make", "-s", "-f", str(makefile), "show"], capture_output=True, text=True, check=True)
-                self.assertEqual(shown.stdout.strip(), wanted)
 
 
 if __name__ == "__main__":

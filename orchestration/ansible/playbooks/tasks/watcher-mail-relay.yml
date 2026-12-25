@@ -1,0 +1,31 @@
+---
+# Whether the watcher's host has the mail relay (role mail_relay). An answer at port 25 alone doesn't
+# say it: Debian installs a mail program with the base, which keeps all mail on the host. Reads only.
+- name: Read whether exim hands everything to the hub
+  ansible.builtin.command:
+    argv: [grep, "^dc_eximconfig_configtype='smarthost'", /etc/exim4/update-exim4.conf.conf]
+  register: watcher_relay_exim
+  changed_when: false
+  failed_when: false  # another mail program, or none
+  check_mode: false
+
+- name: Read whether postfix does
+  ansible.builtin.command:
+    argv: [postconf, -h, relayhost]
+  register: watcher_relay_postfix
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Require the relay
+  ansible.builtin.assert:
+    that: watcher_relay_exim.rc == 0 or watcher_relay_postfix.stdout | default('') is match('^\[')
+    fail_msg: "E-mail is on (watcher.yaml), but this host has no mail relay, so no alert would go out. Converge it first: make mail-relay-converge."
+    quiet: true
+
+- name: Require that it runs
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 25
+    timeout: 5
+    msg: The mail relay of this host doesn't answer at 127.0.0.1:25, so no alert goes out.

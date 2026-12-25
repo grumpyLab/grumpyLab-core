@@ -269,9 +269,6 @@ dns_key_from_env = $(if $(shell grep -E '^[^\#]*secret_env:' "$(CONFIG_DIR)/meta
 dns-server-converge: private export GRUMPYLAB_SECRETS = $(dns_key_from_env)
 identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-client-converge proxmox-ldap-realm: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
-# The mail password, once watcher.yaml names one; make config-validate checks that the catalog has it.
-watcher-converge: private export GRUMPYLAB_SECRETS = $(watcher_mail_secret)
-watcher_mail_secret = $(shell awk '$$1 == "password_env:" {print $$2}' "$(CONFIG_DIR)/metadata/config/private/watcher.yaml" 2>/dev/null)
 # The login for the mail provider, under the names that mail.yaml gives; make config-validate checks that the catalog has them.
 mail-hub-converge: private export GRUMPYLAB_SECRETS = $(mail_provider_secrets)
 mail_provider_secrets = $(shell awk '$$1 == "user_env:" || $$1 == "password_env:" {print $$2}' "$(CONFIG_DIR)/metadata/config/private/mail.yaml" 2>/dev/null)

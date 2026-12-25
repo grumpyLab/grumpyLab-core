@@ -105,6 +105,14 @@ class RoleTests(unittest.TestCase):
         self.assertEqual((postfix["inet_interfaces"], postfix["mynetworks"]), ("127.0.0.1", "127.0.0.0/8, 10.88.0.0/16"))
         self.assertIn("{{ item }}:smtp inet n - n - - smtpd", (ROLE / "tasks/postfix.yml").read_text())
 
+    def test_no_encryption_is_offered_on_the_machine_itself(self):
+        """A program that checks certificates refuses the relay's own, and then sends nothing (core#411)."""
+        tasks = yaml.safe_load((ROLE / "tasks/exim4.yml").read_text())
+        [macros] = [task for task in tasks if task.get("ansible.builtin.copy", {}).get("dest") == "/etc/exim4/exim4.conf.localmacros"]
+        self.assertRegex(macros["ansible.builtin.copy"]["content"], r"(?m)^tls_advertise_hosts =$")
+        self.assertEqual(macros["notify"], "Restart the relay")
+        self.assertEqual(self.postfix()["smtpd_tls_security_level"], "none")
+
     def test_every_run_looks_that_the_relay_runs(self):
         last = yaml.safe_load((ROLE / "tasks/main.yml").read_text())[-1]
         self.assertEqual((last["ansible.builtin.systemd_service"]["state"], last["when"]), ("started", "not ansible_check_mode"))

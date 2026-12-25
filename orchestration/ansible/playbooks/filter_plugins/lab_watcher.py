@@ -17,7 +17,6 @@ import re
 WORD = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # The last part starts with a letter, so an address is no name.
 DNS_NAME = re.compile(r"(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?")
-ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 MAIL = re.compile(r"[A-Za-z0-9._+-]+@[a-z0-9.-]+")
 FILE = re.compile(r"/[A-Za-z0-9/_.-]+")
 FIELDS = {"name", "port", "certificate", "page_from", "metrics", "email", "watched", "not_watched", "dns", "directory", "checks"}
@@ -156,21 +155,9 @@ def _directory_errors(directory, vms: list) -> list[str]:
 def _email_errors(email) -> list[str]:
     if email is None:
         return []
-    if not isinstance(email, dict) or set(email) != {"server", "port", "user", "from", "to", "password_env"}:
-        return ["email: give server, port, user, from, to and password_env, or leave it out"]
-    errors = []
-    # Gatus starts with TLS only on port 465, and only with a password. Otherwise it goes on in clear
-    # text when the server offers no TLS (alerting/provider/email and its mail library).
-    if email["port"] != 465:
-        errors.append("email.port: must be 465, the only one where the connection is always encrypted")
-    if not DNS_NAME.fullmatch(str(email["server"])):
-        errors.append("email.server: must be the server's full name, which its certificate has")
-    if not str(email["user"] or "").strip() or re.search(r"[\s$]", str(email["user"])):
-        errors.append("email.user: must be a plain login name")
-    errors += [f"email.{field}: must be one address" for field in ("from", "to") if not MAIL.fullmatch(str(email[field]))]
-    if not ENV_NAME.fullmatch(str(email["password_env"])):
-        errors.append("email.password_env: must name the secret, never hold it")
-    return errors
+    if not isinstance(email, dict) or set(email) != {"from", "to"}:
+        return ["email: give from and to, or leave it out; the host's own mail relay does the rest"]
+    return [f"email.{field}: must be one address" for field in ("from", "to") if not MAIL.fullmatch(str(email[field]))]
 
 
 def watcher_errors(watcher, inventory: dict, vms: list, outside_dns: list) -> list[str]:
@@ -238,7 +225,7 @@ def _conditions(check: dict) -> list[str]:
 
 
 def watcher_gatus(watcher: dict, checks: list) -> dict:
-    """Gatus' settings file. No secret is in it: the mail password is a variable that the container has."""
+    """Gatus' settings file. No secret is in it."""
     email = watcher.get("email")
     config = {
         "metrics": bool((watcher.get("metrics") or {}).get("enabled")),
@@ -249,8 +236,9 @@ def watcher_gatus(watcher: dict, checks: list) -> dict:
     }
     if email:
         config["alerting"] = {"email": {
-            "from": email["from"], "to": email["to"], "host": email["server"], "port": email["port"],
-            "username": email["user"], "password": "${WATCHER_MAIL_PASSWORD}",
+            # The host's own mail relay (role mail_relay), which asks no login of the host itself. The mail
+            # leaves this machine only through it, so Gatus' own way with encryption doesn't matter.
+            "from": email["from"], "to": email["to"], "host": "127.0.0.1", "port": 25,
             # Three failures in a row, about three minutes: a restart stays silent. Then one message a day.
             "default-alert": {"failure-threshold": 3, "success-threshold": 2, "send-on-resolved": True, "minimum-reminder-interval": "24h"}}}
     for check in checks:

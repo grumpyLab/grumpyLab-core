@@ -13,5 +13,7 @@ mail_relay_postfix_settings:
   inet_interfaces: 127.0.0.1
   inet_protocols: ipv4
   mynetworks: "{{ (['127.0.0.0/8'] + mail_relay_container_networks) | join(', ') }}"
+  # No encryption for the host's own programs and containers: its certificate is one that none of them trusts.
+  smtpd_tls_security_level: none
   alias_maps: hash:/etc/aliases
   alias_database: hash:/etc/aliases

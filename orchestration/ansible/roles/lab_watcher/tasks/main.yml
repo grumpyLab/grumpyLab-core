@@ -16,24 +16,6 @@
     fail_msg: The role is written and tried for the Debian family. Elsewhere SELinux would keep nginx from the container.
     quiet: true
 
-# Gatus puts it into the text of its settings before it reads them, so other characters could change their meaning.
-# The hidden task only says yes or no, so that the next one can say what is wrong.
-- name: Look at the mail password
-  when: lab_watcher_settings.alerting is defined
-  ansible.builtin.set_fact:
-    lab_watcher_mail_password_given: "{{ lab_watcher_mail_password | length > 0 }}"
-    lab_watcher_mail_password_plain: "{{ lab_watcher_mail_password | regex_replace('[A-Za-z0-9+/=_.-]', '') | length == 0 }}"
-  no_log: true
-
-- name: Take a mail password of plain characters only
-  when: lab_watcher_settings.alerting is defined
-  ansible.builtin.assert:
-    that: lab_watcher_mail_password_given and lab_watcher_mail_password_plain
-    fail_msg: >-
-      {{ 'The mail password has a character other than letters, digits and + / = _ . -; make another one.' if lab_watcher_mail_password_given
-         else 'E-mail is on, but the mail password is not in the environment (email.password_env in watcher.yaml).' }}
-    quiet: true
-
 - name: Look for the page's certificate
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -151,24 +133,6 @@
     group: root
     mode: "0644"
   notify: Restart the watcher
-
-- name: Write the mail password for the container
-  when: lab_watcher_settings.alerting is defined
-  ansible.builtin.copy:
-    dest: /etc/lab-watcher/mail.env
-    content: "WATCHER_MAIL_PASSWORD={{ lab_watcher_mail_password }}\n"
-    owner: root
-    group: root
-    mode: "0600"
-  no_log: true
-  diff: false
-  notify: Restart the watcher
-
-- name: Remove the mail password when there is no e-mail
-  when: lab_watcher_settings.alerting is not defined
-  ansible.builtin.file:
-    path: /etc/lab-watcher/mail.env
-    state: absent
 
 - name: Define the container
   ansible.builtin.template:

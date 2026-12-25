@@ -15,9 +15,6 @@ ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true
 Environment=GATUS_CONFIG_PATH=/config/config.yaml
-{% if lab_watcher_settings.alerting is defined %}
-EnvironmentFile=/etc/lab-watcher/mail.env
-{% endif %}
 Volume=/etc/lab-watcher/config.yaml:/config/config.yaml:ro,Z
 Volume=/var/lib/lab-watcher:/data:Z
 # Certificates are checked by name; the names come from here, so that DNS may be down.
