@@ -1,0 +1,108 @@
+---
+# Sandbox rehearsal of the operators (role local_users) on a host that takes accounts from the
+# directory, with invented people. The guest is a converged directory client of a sandbox LDAP
+# server (converge-ldap-client.yml), whose people are sbx1 to sbx600 with the IDs 80001 to 80600.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-operators-directory.yml --group ldap_clients \
+#     -e identity_server_peer=<server guest>:<its address>'
+- name: Rehearse the operators on a directory client
+  hosts: ldap_clients
+  become: true
+  gather_facts: true
+  vars:
+    directory_address: "{{ identity_server_peer.split(':') | last }}"
+    one: {name: opone, uid: 2001, group: opone, group_id: 2001, groups: [adm], shell: /bin/bash, home: /home/opone,
+          public_keys: ["{{ rehearsal_public.stdout | default('') }}"], state: present}
+    two: {name: optwo, uid: 2002, group: optwo, group_id: 2002, groups: [adm], shell: /bin/bash, home: /home/optwo,
+          public_keys: ["{{ rehearsal_public.stdout | default('') }}"], state: present}
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Make a throwaway key
+      ansible.builtin.shell:
+        cmd: mkdir -p -m 700 /root/operators-test && cd /root/operators-test && ssh-keygen -q -t ed25519 -N '' -f a
+        creates: /root/operators-test/a
+
+    - name: Read its public half
+      ansible.builtin.command: cat /root/operators-test/a.pub
+      register: rehearsal_public
+      changed_when: false
+
+    - name: Require the directory's people here
+      ansible.builtin.command: getent passwd sbx1
+      changed_when: false
+
+    - name: A person, a UID and a GID of the directory
+      ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+      loop:
+        - {round: A person of the directory, why: comes from the directory, list: ["{{ one | combine({'name': 'sbx2'}) }}"]}
+        - {round: A UID of the directory, why: UID 80002 for opone already belongs to sbx2, list: ["{{ one | combine({'uid': 80002}) }}"]}
+        - {round: A GID of the directory, why: GID 80002 for opone already belongs to sbx2, list: ["{{ one | combine({'group_id': 80002}) }}"]}
+      loop_control:
+        loop_var: refusal
+        label: "{{ refusal.round }}"
+
+    - name: Somebody whom the directory doesn't know
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: Somebody whom the directory doesn't know
+        rehearsal_operators: ["{{ one }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, adm]}
+
+    - name: Require that the directory's people are still found
+      ansible.builtin.command: getent passwd sbx1
+      changed_when: false
+
+    - name: With the directory out of reach and nothing remembered of it
+      block:
+        - name: Drop everything to the directory, without an answer
+          ansible.builtin.shell:
+            cmd: >-
+              nft add table inet rehearsal && nft add chain inet rehearsal out '{ type filter hook output priority 0; }' &&
+              nft add rule inet rehearsal out ip daddr {{ directory_address }} drop
+          changed_when: true
+
+        - name: Stop sssd
+          ansible.builtin.systemd_service:
+            name: sssd
+            state: stopped
+
+        - name: Forget what it remembers
+          ansible.builtin.command:
+            argv: [find, /var/lib/sss/db, /var/lib/sss/mc, -type, f, -delete]
+          changed_when: true
+
+        - name: Start sssd
+          ansible.builtin.systemd_service:
+            name: sssd
+            state: started
+
+        - name: The operator who is here already
+          ansible.builtin.include_tasks: tasks/test-operators-try.yml
+          vars:
+            round: The operator who is here already, without the directory
+            rehearsal_operators: ["{{ one }}"]
+            rehearsal_logins:
+              - {user: opone, key: a, works: true, groups: [opone, adm]}
+
+        - name: New operators, of whom nobody can say whether the directory knows them
+          ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+          loop:
+            - {round: A person of the directory without the directory, why: no answer, list: ["{{ one }}", "{{ two | combine({'name': 'sbx3'}) }}"]}
+            - {round: Somebody unknown without the directory, why: no answer, list: ["{{ one }}", "{{ two }}"]}
+          loop_control:
+            loop_var: refusal
+            label: "{{ refusal.round }}"
+      always:
+        - name: Let the directory answer again
+          ansible.builtin.command:
+            argv: [nft, delete, table, inet, rehearsal]
+          changed_when: true
+
+        - name: Let sssd ask it at once
+          ansible.builtin.systemd_service:
+            name: sssd
+            state: restarted

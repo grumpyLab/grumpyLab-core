@@ -60,6 +60,7 @@ outside:
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
     test-operators.yml: Rehearsal in the sandbox
+    test-operators-directory.yml: Rehearsal in the sandbox
     test-agent-host-github.yml: Rehearsal in the sandbox
     test-agent-host-secrets.yml: Rehearsal in the sandbox
     test-agent-rw-sudo.yml: Rehearsal in the sandbox

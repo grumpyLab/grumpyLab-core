@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-25
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
@@ -16,6 +16,8 @@ Part of the [base](../../../../docs/technical-specification.md#base-configuratio
 
 ## What it does
 
+- checks first that every account can be made, and stops before the first change when one can't: a name, UID or GID that is somebody else's, on the host or in its directory
+- on a host that takes accounts from a directory, also stops when an account is new and the directory gives no answer: `getent` says the same for "no such person" and "no answer". It asks sssd; another kind of directory can't be asked, so a new account stops there too. Accounts that are there already are converged without the directory
 - ensures each declared primary group exists
 - creates or updates local user accounts from `managed_local_users`
 - applies UID, group, supplementary groups, shell and home when provided, and a password hash, which **MUST NOT** come from Git
@@ -26,7 +28,7 @@ Part of the [base](../../../../docs/technical-specification.md#base-configuratio
   - never touches a password that is set. The operator sets it with `make operator-password`
 - skips supplementary groups the host does not have, and reports them (`local_users_skip_missing_groups`, default `true`; set `false` to fail instead)
 
-Supplementary group names in host data use Debian names. On RHEL-family hosts `local_users_group_names` maps `sudo` to `wheel` and drops `plugdev` and `lpadmin`, which have no equivalent there. The RedHat path is checked by unit tests only and has not yet run against a RHEL-family host.
+Supplementary group names in host data use Debian names. On RHEL-family hosts `local_users_group_names` maps `sudo` to `wheel` and drops `plugdev` and `lpadmin`, which have no equivalent there. Rehearsed on Rocky 9, with SELinux enforcing.
 
 ## Main variables
 

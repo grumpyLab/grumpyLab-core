@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-25  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -51,7 +51,9 @@ An operator is a person with their own local login on managed hosts. It doesn't 
 - An operator **MUST NOT** be in a group that gives root another way, such as `docker` or `lxd` (`make config-check` refuses the known ones).
 - There **MUST NOT** be an operator on an agent host.
 - **Removing one:** set `state: absent`, or take the entry or the host out of the list. The next converge removes the key, the groups and the password, and expires the account. The home and the account stay, so that files keep an owner. It doesn't end a session that is already open.
-- **An entry never takes over another account.** `make config-check` refuses Ansible's login, at any level of the inventory, and the agents'. The converge stops before it changes anything when the name is the login it uses, or exists on the host with another UID or GID, or comes from the directory there: a local account would hide the directory's entry.
+- **An entry never takes over another account.** `make config-check` refuses Ansible's login, at any level of the inventory, and the agents'. The converge stops before it changes anything when the name is the login it uses, or exists on the host with another UID or GID, or comes from the directory there: a local account would hide the directory's entry. The same goes for a UID or GID that is somebody else's there.
+- **A new operator on a host with a directory client needs the directory to answer.** While it is down, the converge stops before it changes anything, because nobody can say whether it knows the name or the IDs. Operators who are there already are converged, and log in, without it. Where the client isn't `sssd`, the role can't ask, and a new operator is refused.
+- **A person who comes from the directory on a host MUST NOT be an operator there:** take the host out of their `hosts`. They log in with the directory account.
 - Only `operators: []` says that there are none. With nothing after `operators:` the converge stops. It also stops when the file is missing and the host has operators.
 - `make operators-converge` applies only the operators' accounts to running hosts.
 

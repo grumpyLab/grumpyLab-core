@@ -1,0 +1,153 @@
+---
+# Reads only. Every refusal of this role is here, and main.yml runs it before the first
+# change: a run that is refused leaves the accounts, the keys and the record as they were.
+- name: Read which operators an earlier run made
+  ansible.builtin.slurp:
+    src: "{{ local_users_operators_record }}"
+  register: local_users_record
+  failed_when: false
+
+- name: Look for the local accounts
+  ansible.builtin.command:
+    argv: [getent, -s, files, passwd]
+  register: local_users_passwd
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Refuse to guess who the operators are
+  ansible.builtin.assert:
+    that: >-
+      local_users_operators is not none
+      or (local_users_record.content | default('') | b64decode).splitlines() | select | list | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} has operators, but the configuration has no operators.yaml. Nothing was changed.
+      To remove them all, write `operators: []`.
+    quiet: true
+
+# ansible_user is not always set: ssh's configuration may name the login instead.
+- name: Ask the host which login this run came in with
+  ansible.builtin.command:
+    argv: [printenv, SUDO_USER]
+  register: local_users_sudo_user
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false
+
+# An entry must never take over an account that is something else's: Ansible's own login,
+# the system's, or one that a person made by hand under another ID.
+- name: Refuse an entry for an account that is not this person's
+  ansible.builtin.assert:
+    that:
+      - item.name not in _logins
+      - _there | length == 0 or _ids == [item.uid | string, item.group_id | string]
+    fail_msg: >-
+      {{ item.name }} on {{ inventory_hostname }} is
+      {{ "the login Ansible uses" if item.name in _logins else
+         "already an account with uid " ~ _ids[0] ~ " and gid " ~ _ids[1] ~ ", not " ~ item.uid ~ " and " ~ item.group_id }}; it was left as it is. Nothing was changed.
+    quiet: true
+  vars:
+    _logins: >-
+      {{ ['root', ansible_user | default('root'), ansible_ssh_user | default('root'),
+          local_users_sudo_user.stdout | default('root', true)] }}
+    _there: "{{ local_users_passwd.stdout_lines | select('match', item.name ~ ':') | list }}"
+    _ids: "{{ (_there | first | default('::none:none')).split(':')[2:4] }}"
+  loop: "{{ local_users_operators | default([], true) }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Work out who is here, who is new and who goes
+  ansible.builtin.set_fact:
+    local_users_operators_present: "{{ _present }}"
+    local_users_operators_gone: >-
+      {{ (_recorded + _absent) | unique | difference(_present) | intersect(_local) | difference(_never) | sort }}
+    local_users_new: "{{ local_users_accounts | map(attribute='name') | difference(_local) | sort }}"
+  vars:
+    _present: "{{ local_users_operators | default([], true) | rejectattr('state', 'equalto', 'absent') | map(attribute='name') | sort }}"
+    _absent: "{{ local_users_operators | default([], true) | selectattr('state', 'equalto', 'absent') | map(attribute='name') | list }}"
+    _recorded: "{{ (local_users_record.content | default('') | b64decode).splitlines() | select | list }}"
+    _local: "{{ local_users_passwd.stdout_lines | map('split', ':') | map('first') | list }}"
+    # Whatever the record says: never the login this run uses, or root.
+    _never: "{{ ['root', ansible_user | default('root'), local_users_sudo_user.stdout | default('root', true)] }}"
+
+# A person who comes from the directory on this host would get a second, hidden identity.
+- name: Look the operators up wherever the host does
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item }}"]
+  loop: "{{ local_users_operators_present }}"
+  register: local_users_operators_known
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: local_users_operators_known.rc not in [0, 2]
+
+- name: Refuse an operator who already comes from the directory here
+  ansible.builtin.assert:
+    that: item.rc == 2 or item.item in (local_users_passwd.stdout_lines | map('split', ':') | map('first') | list)
+    fail_msg: >-
+      {{ item.item }} comes from the directory on {{ inventory_hostname }}; a local account would hide that entry.
+      Take this host out of the operator's hosts. Nothing was changed.
+    quiet: true
+  loop: "{{ local_users_operators_known.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Look up the owners of managed UIDs
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ item.uid }}"]
+  loop: "{{ local_users_accounts | selectattr('uid', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: local_users_uid_owner
+  changed_when: false
+  check_mode: false  # read-only lookup; must run in check mode too
+  failed_when: local_users_uid_owner.rc not in [0, 2]
+
+- name: Look up the owners of managed GIDs
+  ansible.builtin.command:
+    argv: [getent, group, "{{ item.group_id }}"]
+  loop: "{{ local_users_accounts | selectattr('group_id', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: local_users_gid_owner
+  changed_when: false
+  check_mode: false  # read-only lookup; must run in check mode too
+  failed_when: local_users_gid_owner.rc not in [0, 2]
+
+# Never take over another account's UID or another group's GID
+# (docs/access-specification.md#account-uid-and-gid-allocation).
+- name: Refuse UID or GID collisions
+  ansible.builtin.assert:
+    that: >-
+      item.rc == 2 or item.stdout.split(':')[0] ==
+      (item.item.name if 'passwd' in item.cmd else item.item.group | default(item.item.name))
+    fail_msg: >-
+      {{ 'UID ' ~ item.item.uid if 'passwd' in item.cmd else 'GID ' ~ item.item.group_id }}
+      for {{ item.item.name }} already belongs to {{ item.stdout.split(':')[0] }} on {{ inventory_hostname }}.
+      Nothing was changed.
+    quiet: true
+  loop: "{{ local_users_uid_owner.results + local_users_gid_owner.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# The lookups above say the same for "no such person" and for "no answer". So a host that
+# also looks in a directory is asked whether that one answered. sssd notices a silent
+# directory only when somebody asks it, which the lookups have done by now. Accounts that
+# are here already don't need it, so they are converged while the directory is down.
+- name: Ask whether this host's directory answers
+  when: local_users_new | length > 0
+  ansible.builtin.script:
+    cmd: directory-answers.sh
+    executable: /bin/bash
+  register: local_users_directory
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Refuse new accounts while the directory gives no answer
+  ansible.builtin.assert:
+    that: _silent | length == 0
+    fail_msg: >-
+      {{ local_users_new | join(', ') }} on {{ inventory_hostname }}: no answer from the directory
+      ({{ _silent | join('; ') }}), so nobody can say whether a name or an ID is one of its own.
+      Nothing was changed. Run this again when the directory answers.
+    quiet: true
+  vars:
+    _silent: "{{ local_users_directory.stdout_lines | default([]) }}"
