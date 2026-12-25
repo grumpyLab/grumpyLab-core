@@ -358,6 +358,7 @@ help:
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
 	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
+	@echo "  make certificates-put-files CERTIFICATES_ONLY=name [ANSIBLE_CHECK=1]   (Tier 3: the files alone, before their service is set up)"
 	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
 	@echo "  make certificates-bootstrap [CERTIFICATES_ACME=staging|production] [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]"
 	@echo "      (Tier 3: from the toolbox, request what the targets serve as due, install and check it)"
@@ -673,7 +674,7 @@ ansible-validate-ldap-client: ansible-keys-prepare
 
 # Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
-.PHONY: certificates-collection certificates-get certificates-put certificates-check certificates-bootstrap certificates-store certificates-token-check
+.PHONY: certificates-collection certificates-get certificates-put certificates-put-files certificates-check certificates-bootstrap certificates-store certificates-token-check
 certificates-collection:
 	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections
 
@@ -684,6 +685,12 @@ certificates-get: certificates-collection ansible-keys-prepare
 # From the toolbox: install on the list's targets, one at a time, and check. Tier 3.
 certificates-put: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-put.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# One certificate's files, for a service that isn't set up yet: without them it can't start, and without
+# it certificates-put would take them away again. Touches no service. Tier 3 but a preview.
+certificates-put-files: certificates-collection ansible-keys-prepare
+	@[[ "$(CERTIFICATES_ONLY)" =~ ^[a-z0-9][a-z0-9._-]*$$ ]] || { echo "Usage: make certificates-put-files CERTIFICATES_ONLY=<one name of the list> [ANSIBLE_CHECK=1]   (then set the service up, then make certificates-put)" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-put-files.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # From the toolbox: request what the targets serve as due, install and check it
 # (docs/technical-specification.md#bootstrap-from-the-toolbox). Tier 3 but a preview.

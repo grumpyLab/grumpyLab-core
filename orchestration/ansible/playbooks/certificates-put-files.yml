@@ -1,0 +1,29 @@
+---
+# Install one certificate's files on its targets before the service that uses them is set up: the
+# cert_get_put collection's put, which then touches no service and asks none
+# (docs/technical-specification.md#certificates). The next certificates-put applies and checks it.
+#
+#   make certificates-put-files CERTIFICATES_ONLY=<name> ANSIBLE_CHECK=1      preview (Tier 1)
+#   make certificates-put-files CERTIFICATES_ONLY=<name>                      (Tier 3)
+- name: Name the hosts that receive certificates
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+    - name: Name the targets
+      ansible.builtin.import_tasks: tasks/certificates-targets.yml
+
+- name: Load the certificate settings on the targets and the get host
+  hosts: cert_get_put_targets:cert_get
+  gather_facts: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+- name: Install the files alone
+  ansible.builtin.import_playbook: grumpylab.cert_get_put.put
+  vars:
+    cert_get_put_hosts: cert_get_put_targets
+    cert_get_put_files_only: true
