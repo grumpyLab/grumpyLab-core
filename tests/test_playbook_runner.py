@@ -63,14 +63,17 @@ class OneListOfVersions(unittest.TestCase):
 
     def test_both_images_start_from_the_same_base(self):
         # With the line above it, which tells make pinned-images why this Python stays.
-        base = [re.search(r"^# stays: .+\nFROM \S+$", path.read_text(), re.M).group(0) for path in (TOOLBOX / "Containerfile", RUNNER)]
+        base = [re.search(r"^# stays: .+\nFROM \S+", path.read_text(), re.M).group(0) for path in (TOOLBOX / "Containerfile", RUNNER)]
         self.assertEqual(base[0], base[1])
 
     def test_the_runner_takes_nothing_that_is_not_in_the_list(self):
         recipe = RUNNER.read_text()
         self.assertIn("--no-deps", recipe)
         self.assertIn("pip check", recipe)
-        self.assertEqual(re.findall(r"^COPY (\S+)", recipe, re.M), ["ansible-requirements.txt"])
+        self.assertEqual(re.findall(r"^COPY (\S+)", recipe, re.M), ["ansible-requirements.txt", "--from=collections"])
+        # Git is only in the stage that fetches the collections, and the last one doesn't start from it.
+        self.assertEqual(re.findall(r"^FROM (\S+)", recipe, re.M)[1:], ["ansible", "ansible"])
+        self.assertNotRegex(recipe[recipe.rindex("\nFROM "):], r"\bgit\b")
         for other in ("curl", "terraform", "bws", "https://"):
             self.assertNotIn(other, recipe)
 
@@ -94,6 +97,9 @@ class RunPlaybook(unittest.TestCase):
 
         core, config = self.tmp / "core", self.tmp / "config"
         (self.tmp / "logs").mkdir()
+        converging = mock.patch.multiple(self.module, CONVERGING=self.tmp / "converging", REBUILDING=self.tmp / "rebuild-lock", REBUILD_WAITS=0, LOCK_WAITS=5)
+        converging.start()
+        self.addCleanup(converging.stop)
         for relative in (self.module.CONTAINERFILE, self.module.VERSIONS, f"{self.module.PLAYBOOKS}/converge-base.yml"):
             (core / relative).parent.mkdir(parents=True, exist_ok=True)
             (core / relative).write_text("text\n")
@@ -122,9 +128,10 @@ class RunPlaybook(unittest.TestCase):
         path.start()
         self.addCleanup(path.stop)
 
-    def podman(self, path, run, image="exit 0"):
-        path.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > {self.tmp}/argv.$1\n'
-                        f'case "$1" in image) {image} ;; run) {run} ;; build) echo building ;; esac\n')
+    def podman(self, path, run, image="exit 0", container="exit 1", build="echo building"):
+        """container: exit 1 is podman's word for "there is none"."""
+        path.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > {self.tmp}/argv.$1\necho "$*" >> {self.tmp}/calls\n'
+                        f'case "$1" in image) {image} ;; container) {container} ;; run) {run} ;; build) {build} ;; esac\n')
         path.chmod(0o755)
 
     def git(self, folder, *argv):
@@ -149,6 +156,10 @@ class RunPlaybook(unittest.TestCase):
             for number, handler in saved.items():
                 signal.signal(number, handler)
         return code, out.getvalue(), err.getvalue()
+
+    def calls(self):
+        path = self.tmp / "calls"
+        return path.read_text().splitlines() if path.exists() else []
 
     def started(self):
         path = self.tmp / "argv.run"
@@ -192,13 +203,24 @@ class RunPlaybook(unittest.TestCase):
 
     def test_the_exit_code_is_ansibles_and_the_output_is_kept(self):
         self.podman(self.tmp / "bin/podman", "echo out; echo problem >&2; exit 4")
-        code, out, _ = self.run_command("converge-base")
+        code, out, _ = self.run_command("converge-base", "--show")
         self.assertEqual(code, 4)
         log = next((self.tmp / "logs").iterdir())
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)
         self.assertEqual(log.read_text(), out)
         for text in ("out\n", "problem\n", "exit code 4"):
             self.assertIn(text, out)
+
+    def test_without_a_terminal_the_output_is_only_in_roots_log(self):
+        """A preview can show what a file holds, and a timer's output goes to the journal."""
+        self.podman(self.tmp / "bin/podman", "echo what a file holds; exit 0")
+        code, out, _ = self.run_command("converge-base")
+        self.assertEqual((code, out.count("\n")), (0, 2), out)
+        self.assertNotIn("what a file holds", out)
+        self.assertIn("what a file holds", next((self.tmp / "logs").iterdir()).read_text())
+        self.assertIn("--log-driver=none", self.started())  # or podman itself writes it to the journal
+        with mock.patch.object(self.module, "watched", return_value=True):
+            self.assertIn("what a file holds", self.run_command("converge-base")[1])
 
     def test_a_wrong_name_is_refused(self):
         self.refused("converge-bas", because="there is no playbook converge-bas.yml")
@@ -220,6 +242,7 @@ class RunPlaybook(unittest.TestCase):
         self.assertEqual(fresh.LOCK, Path("/var/lib/playbook-runner/lock"))
         role = COMMAND.parents[1] / "tasks"
         self.assertIn(f"argv: [flock, --nonblock, {fresh.LOCK}, \"true\"]", (role / "checkouts.yml").read_text())
+        self.assertEqual({fresh.CONVERGING.parent, fresh.REBUILDING.parent}, {fresh.LOCK.parent})
         folders = next(task for task in yaml.safe_load((role / "main.yml").read_text()) if task["name"] == "Create the runner's folders")
         self.assertIn(str(fresh.LOCK.parent), folders["loop"])
         self.assertEqual((folders["ansible.builtin.file"]["mode"], folders["ansible.builtin.file"]["owner"]), ("0700", "root"))
@@ -292,12 +315,149 @@ class RunPlaybook(unittest.TestCase):
         code, out, _ = self.run_command("--prepare")
         self.assertEqual(code, 0)
         self.assertIn("built localhost/playbook-runner:", out)
-        self.assertEqual((self.tmp / "argv.image").read_text().split(), ["image", "rm", "localhost/playbook-runner:old"])
+        self.assertIn("image rm localhost/playbook-runner:old", self.calls())
 
     def test_the_image_changes_with_its_recipe_and_its_versions(self):
         before = self.module.image()
         (self.tmp / "core" / self.module.VERSIONS).write_text("other\n")
         self.assertNotEqual(before, self.module.image())
+
+    ENTRY = "  - name: https://example.net/x.git\n    type: git\n    version: " + "a" * 40 + "\n"
+
+    def test_a_collection_comes_at_a_full_commit_or_the_image_isnt_built(self):
+        listed = self.tmp / "config" / self.module.COLLECTIONS
+        plain, ours = self.module.image(), "# Why.\n---\ncollections:\n" + self.ENTRY
+        others = {
+            "a branch": ours.replace("a" * 40, "main"), "a short commit": ours.replace("a" * 40, "d616066"), "no version": ours[:ours.rindex("    version")],
+            "nothing": "", "no entry": "collections:\n", "an empty list": "collections: []\n",
+            "a second entry on one line": ours + "  - {name: https://example.net/y.git, type: git, version: main}\n",
+            "a branch in the address": ours + "  - name: https://example.net/y.git,main\n    type: git\n    version: " + "b" * 40 + "\n",
+            "a plain address": ours + "  - https://example.net/y.git,main\n", "a source only": ours + "  - source: https://example.net/y.git\n",
+            "quoted keys": ours + '  - "name": https://example.net/y.git\n    "type": git\n    "version": main\n',
+            "the version twice": ours + "    version: main\n", "another key": ours + "    signatures: []\n", "another type": ours.replace("type: git", "type: galaxy"),
+            "a second list": ours + "roles:\n" + self.ENTRY, "a second document": ours + "---\n" + ours, "a tab": ours.replace("    type", "\ttype"),
+            "a hidden line end": ours + "  # x\u2028  - https://example.net/y.git,main\n", "a carriage return": ours + "  # x\r  - https://example.net/y.git,main\n",
+            "an alias": ours.replace("a" * 40, "*a"), "a commit in quotation marks": ours.replace("a" * 40, f"'{'a' * 40}'"),
+        }
+        for name, text in others.items():
+            with self.subTest(name):
+                listed.write_text(text, newline="")
+                self.refused("converge-base", because="each entry must be|control character")
+                self.assertEqual(self.run_command("--prepare")[0], 64)
+        listed.write_text(ours.replace("a" * 40, "a" * 40 + "  # v1") + "\n  # and another\n" + self.ENTRY)
+        first = self.module.image()
+        listed.write_text(ours.replace("a" * 40, "b" * 40))
+        self.assertEqual(len({plain, first, self.module.image()}), 3)
+        self.podman(self.tmp / "bin/podman", "exit 0", image='[ "$2" = exists ] && exit 1; exit 0')
+        self.assertEqual(self.run_command("--prepare")[0], 0)
+        self.assertIn(f"--volume={listed}:/tmp/collections.yaml:ro", (self.tmp / "argv.build").read_text())
+
+    def test_what_a_power_cut_left_is_removed(self):
+        for state in ("exited", "created", "stopped"):
+            self.podman(self.tmp / "bin/podman", "exit 0", container=f'[ "$2" = inspect ] && echo {state}; exit 0')
+            self.assertEqual(self.run_command("converge-base")[0], 0, state)
+            self.assertIn("container rm playbook-runner", self.calls())
+            (self.tmp / "calls").unlink()
+
+    def test_a_container_that_still_runs_is_never_removed(self):
+        """Its command was killed, so nobody holds the lock."""
+        for state in ("running", "paused", "removing", "anything new"):
+            self.podman(self.tmp / "bin/podman", "exit 0", container=f'[ "$2" = inspect ] && echo {state}; exit 0')
+            self.refused("converge-base", because="of an earlier run is still there")
+            self.assertEqual(self.run_command("--hold")[0], 64)
+            self.assertFalse((self.tmp / "converging").exists())
+        self.assertFalse([call for call in self.calls() if call.startswith("container rm")])
+
+    def test_no_run_starts_between_hold_and_release(self):
+        self.assertEqual(self.run_command("--hold")[0], 0)
+        self.refused("converge-base", because="a converge of this host is going on, or one broke off")
+        self.assertEqual(self.run_command("--prepare")[0], 0)  # the converge itself
+        self.assertEqual(self.run_command("--hold")[0], 0)     # the next converge, after one that broke off
+        self.assertEqual(self.run_command("--release")[0], 0)
+        self.assertEqual(self.run_command("converge-base")[0], 0)
+
+    def test_a_converge_waits_for_no_run(self):
+        with open(self.tmp / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.run_command("--hold")[0], 64)
+
+    def test_the_role_holds_before_it_changes_a_checkout_and_releases_last(self):
+        tasks = yaml.safe_load((COMMAND.parents[1] / "tasks/checkouts.yml").read_text())
+        argv = [(task.get("ansible.builtin.command") or {}).get("argv", []) for task in tasks]
+        holds = argv.index(["/usr/local/sbin/run-playbook", "--hold"])
+        self.assertLess(holds, next(n for n, task in enumerate(tasks) if "block" in task))
+        self.assertEqual(argv[-1], ["/usr/local/sbin/run-playbook", "--release"])
+
+    def test_a_rebuild_takes_the_images_place_only_when_it_is_built(self):
+        name = self.module.image()
+        code, out, _ = self.run_command("--rebuild")
+        self.assertEqual(code, 0, out)
+        calls = self.calls()
+        built = next(call for call in calls if call.startswith("build "))
+        self.assertIn("--pull=always --no-cache --tag localhost/playbook-runner:rebuild", built)
+        self.assertLess(calls.index(built), calls.index(f"image tag localhost/playbook-runner:rebuild {name}"))
+        (self.tmp / "calls").unlink()
+        self.podman(self.tmp / "bin/podman", "exit 0", build="exit 1")
+        code, _, err = self.run_command("--rebuild")
+        self.assertEqual(code, 1)
+        self.assertIn(f"{name} stays as it is", err)
+        self.assertFalse([call for call in self.calls() if call.startswith(("image tag", "image rm", "image prune"))])
+
+    def test_a_rebuild_never_changes_the_image_under_a_run(self):
+        self.podman(self.tmp / "bin/podman", "exit 0", build=f"touch {self.tmp}/converging")
+        code, _, err = self.run_command("--rebuild")
+        self.assertEqual(code, 64)
+        self.assertIn("built but not taken into use", err)
+        self.assertFalse([call for call in self.calls() if call.startswith("image tag")])
+
+    def test_a_converge_leaves_a_waiting_rebuild_its_image(self):
+        with open(self.tmp / "rebuild-lock", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.podman(self.tmp / "bin/podman", "exit 0", image='[ "$2" = exists ] && exit 1; echo localhost/playbook-runner:rebuild; echo localhost/playbook-runner:old')
+            self.assertEqual(self.run_command("--prepare")[0], 0)
+        self.assertIn("image rm localhost/playbook-runner:old", self.calls())
+        self.assertFalse([call for call in self.calls() if call.endswith("rm localhost/playbook-runner:rebuild") or call.startswith("image prune")])
+
+    def test_a_rebuild_ends_well_when_a_converge_has_built_another_image(self):
+        # The converge comes during the build, and the rebuild's own image is already gone.
+        versions = self.tmp / "core" / self.module.VERSIONS
+        self.podman(self.tmp / "bin/podman", "exit 0", build=f"echo other > {versions}", image='[ "$2" = rm ] && exit 1; exit 0')
+        code, out, err = self.run_command("--rebuild")
+        self.assertEqual(code, 0, err)
+        self.assertIn("isn't used", out)
+
+    def test_a_rebuild_doesnt_take_an_error_for_a_run(self):
+        self.podman(self.tmp / "bin/podman", "exit 0", image='[ "$2" = tag ] && { echo no space >&2; exit 125; }; exit 0')
+        with mock.patch.object(self.module, "REBUILD_WAITS", 60):
+            started = time.monotonic()
+            code, _, err = self.run_command("--rebuild")
+        self.assertEqual(code, 64)
+        self.assertIn("no space", err)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_rebuild_that_starts_during_a_run_waits(self):
+        with open(self.tmp / "lock", "w") as lock, mock.patch.multiple(self.module, REBUILD_WAITS=20, REBUILD_LOOKS=0.2):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            free = threading.Timer(1, fcntl.flock, (lock, fcntl.LOCK_UN))
+            free.start()
+            self.assertEqual(self.run_command("--rebuild")[0], 0)
+            free.join()
+
+    def test_a_run_waits_for_the_seconds_that_a_rebuild_holds_the_lock(self):
+        with open(self.tmp / "rebuild-lock", "w") as other, open(self.tmp / "lock", "w") as lock:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            free = threading.Timer(1, fcntl.flock, (lock, fcntl.LOCK_UN))
+            free.start()
+            self.assertEqual(self.run_command("converge-base")[0], 0)
+            free.join()
+
+    def test_a_run_says_when_the_rebuild_has_failed_for_long(self):
+        for days, warned in ((13, False), (15, True)):
+            made = int(time.time()) - days * 86400 - 60
+            self.podman(self.tmp / "bin/podman", "exit 0", image=f'[ "$2" = inspect ] && echo {made}; exit 0')
+            code, out, _ = self.run_command("converge-base")
+            self.assertEqual((code, f"the image is {days} days old" in out), (0, warned))
 
     def test_one_run_at_a_time(self):
         with open(self.tmp / "lock", "w") as lock:

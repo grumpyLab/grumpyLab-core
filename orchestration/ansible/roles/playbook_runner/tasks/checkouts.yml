@@ -1,6 +1,7 @@
 ---
-# A run holds this lock, and must not see its playbooks change.
-- name: Stop while a run is going on
+# A run must not see its playbooks change, and none may start before all of them have changed.
+- name: Look whether a run is going on
+  when: ansible_check_mode
   ansible.builtin.command:
     argv: [flock, --nonblock, /var/lib/playbook-runner/lock, "true"]
   register: playbook_runner_lock
@@ -9,10 +10,17 @@
   check_mode: false
 
 - name: Say that a run is going on
+  when: ansible_check_mode
   ansible.builtin.assert:
     that: playbook_runner_lock.rc == 0
     fail_msg: "A playbook is running on this host (run-playbook); converge again when it is done. {{ playbook_runner_lock.stderr }}"
     quiet: true
+
+- name: Let no run start until the end, and stop while one is going on
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/run-playbook, --hold]
+  changed_when: false
 
 - name: Check out the configuration
   when: playbook_runner_config_repository | length > 0
@@ -75,3 +83,54 @@
       register: playbook_runner_image
       changed_when: "'built localhost/playbook-runner' in playbook_runner_image.stdout"
       when: not ansible_check_mode
+
+- name: Rebuild the image each week, for Debian's security updates
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    content: "{{ item.content }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - name: playbook-runner-image.service
+      content: |
+        # Written by Ansible (role playbook_runner).
+        [Unit]
+        Description=Build the Ansible runner's image again, with today's Debian packages
+        After=network-online.target
+        Wants=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/run-playbook --rebuild
+        TimeoutStartSec=4h
+    - name: playbook-runner-image.timer
+      content: |
+        # Written by Ansible (role playbook_runner).
+        [Unit]
+        Description=Build the Ansible runner's image again each week
+
+        [Timer]
+        OnCalendar=Sun 05:00
+        RandomizedDelaySec=2h
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Start the timer, now and at boot
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    name: playbook-runner-image.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# Not after a failure: then the checkouts may be half changed, and the next converge ends it.
+- name: Let runs start again
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/run-playbook, --release]
+  changed_when: false
