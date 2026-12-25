@@ -556,7 +556,7 @@ proxmox-ldap-realm:
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/set-proxmox-ldap-realm.yml \
 		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
-# Read-only NFS checks: the storage hosts' export table against hosts/storage/nfs-server.yaml
+# Read-only NFS checks: the storage hosts' export table against hosts/storage/nfs-server.yaml, both ways
 # (configure-synology.yml changes nothing). It logs in with the inventory's login and the
 # pinned host key, so it is Tier 3 by identity where that login is root.
 ansible-validate-nfs: ansible-keys-prepare

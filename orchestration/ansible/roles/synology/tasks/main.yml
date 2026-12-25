@@ -4,17 +4,13 @@
   register: synology_exports_raw
   changed_when: false
 
-- name: Ensure expected export paths are present
+- name: Compare the export table with the listed exports, both ways
   ansible.builtin.assert:
-    that:
-      - synology_exports_raw.stdout is search(item.path | regex_escape)
-    fail_msg: >-
-      Missing expected export {{ item.path }} in {{ synology_exports_file }}
-      on {{ inventory_hostname }}.
-    success_msg: Found expected export {{ item.path }}.
-  loop: "{{ synology_nfs_exports }}"
-  loop_control:
-    label: "{{ item.path }}"
+    that: synology_export_differences | length == 0
+    fail_msg: "{{ synology_export_differences }}"
+    success_msg: The {{ synology_nfs_exports | length }} exports and their clients are as listed, none missing and none too many.
+  vars:
+    synology_export_differences: "{{ synology_exports_raw.stdout | nfs_export_differences(synology_nfs_exports) }}"
 
 - name: Ensure required NFS clients are still authorized
   ansible.builtin.assert:
