@@ -1,0 +1,64 @@
+---
+# Sandbox only: an invented mail provider on a guest, for the trials of converge-mail-hub.yml. It sends nothing on.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-mail-provider.yml --group sandbox_guests'
+# What it heard is in /opt/mail-provider/heard.jsonl on the guest.
+- name: Start an invented mail provider on a sandbox guest
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+
+    - name: Make the throwaway certificates
+      ansible.builtin.import_tasks: tasks/mail-sandbox-ca.yml
+
+    - name: Create its folder
+      ansible.builtin.file:
+        path: /opt/mail-provider
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Install its certificates
+      ansible.builtin.copy:
+        src: "{{ mail_sandbox_dir }}/{{ item }}"
+        dest: "/opt/mail-provider/{{ item }}"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: [good.crt, good.key, othername.crt, othername.key, unknown.crt, unknown.key]
+      diff: false
+
+    - name: Install the program
+      ansible.builtin.copy:
+        src: mail-provider-stand-in.py
+        dest: /opt/mail-provider/provider.py
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Define the service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mail-provider.service
+        content: |
+          [Unit]
+          Description=An invented mail provider for the sandbox
+          [Service]
+          ExecStart={{ ansible_facts.python.executable }} /opt/mail-provider/provider.py
+          Restart=always
+          [Install]
+          WantedBy=multi-user.target
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Start it
+      ansible.builtin.systemd_service:
+        name: mail-provider
+        state: restarted
+        enabled: true
+        daemon_reload: true

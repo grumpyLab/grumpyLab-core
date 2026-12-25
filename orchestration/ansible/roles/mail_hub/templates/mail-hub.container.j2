@@ -1,0 +1,33 @@
+# Written by Ansible (role mail_hub).
+[Unit]
+Description=The lab's mail hub (exim)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image={{ mail_hub_image }}
+ContainerName=mail-hub
+Exec={{ mail_hub_command }}
+# The host's network: one port in and one connection out need no network of its own, which the host's firewall
+# would have to forward. exim listens on named addresses only, and takes mail from named hosts only.
+Network=host
+User={{ mail_hub_uid }}:{{ mail_hub_gid }}
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+Volume=/etc/mail-hub/exim.conf:{{ mail_hub_settings_path }}:ro
+Volume=/etc/mail-hub/login:/run/mail-hub:ro
+Volume=/etc/mail-hub/log:/log:ro
+Volume=/etc/ssl/certs:/ca:ro
+Volume=/var/lib/mail-hub:/spool
+{% for name, address in mail_hub_hosts | dictsort %}
+AddHost={{ name }}:{{ address }}
+{% endfor %}
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

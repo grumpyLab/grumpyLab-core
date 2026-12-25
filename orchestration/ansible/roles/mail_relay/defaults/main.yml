@@ -1,0 +1,13 @@
+---
+# The hub that takes this host's mail. The role stops without it.
+mail_relay_hub: ""            # the hub's full name
+mail_relay_hub_port: 8025      # where the role mail_hub listens
+mail_relay_hostname: "{{ ansible_facts.fqdn }}"  # the senders' domain: root@<this name>
+# Where mail for root goes, and with it that of cron, at and the package updates. Empty: it stays on the host.
+mail_relay_root_to: ""
+# Addresses of the host in its containers' networks, and those networks: containers may send through the
+# relay there. Nobody else reaches it: it listens on 127.0.0.1 and on these addresses only.
+mail_relay_container_addresses: []
+mail_relay_container_networks: []
+# exim4 is Debian's own; Proxmox VE comes with postfix, and postfix was chosen for Rocky.
+mail_relay_program: "{{ 'exim4' if ansible_facts.os_family == 'Debian' and 'proxmox' not in group_names else 'postfix' }}"

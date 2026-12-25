@@ -63,6 +63,25 @@ def ufw_stale_rules(user_rules: str, wanted: list, comment: str) -> list[dict]:
     return stale
 
 
+def ufw_foreign_rules(user_rules: str, wanted: list, comment: str) -> list[str]:
+    """Rules that are there already for the same port, protocol, sender and destination, but aren't `comment`'s.
+
+    UFW has only one rule for these: adding ours would replace the other one, its action too, and later we would
+    delete it as our own.
+    """
+    keys = {_key("", r.get("proto"), r.get("port"), r.get("to_ip"), r.get("from_ip"))[1:]: r.get("rule") or "allow" for r in wanted or []}
+    found = []
+    for line in (user_rules or "").splitlines():
+        match = _TUPLE.match(line.strip())
+        if not match or match["direction"] != "in":
+            continue
+        key = _key("", match["proto"], match["port"], match["to"], match["src"])[1:]
+        theirs = bytes.fromhex(match["comment"] or "").decode(errors="replace")
+        if key in keys and (theirs != comment or match["rule"] != keys[key]):
+            found.append(f"{match['rule']} {match['proto']}/{match['port']} from {key[3]}" + (f" ({theirs})" if theirs else " (without a comment)"))
+    return found
+
+
 class FilterModule:
     def filters(self):
-        return {"ufw_stale_rules": ufw_stale_rules}
+        return {"ufw_stale_rules": ufw_stale_rules, "ufw_foreign_rules": ufw_foreign_rules}

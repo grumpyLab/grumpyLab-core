@@ -1,0 +1,95 @@
+---
+- name: Check what the role was given
+  ansible.builtin.assert:
+    that:
+      - mail_relay_hub is match('^[a-z0-9-]+([.][a-z0-9-]+)+$')
+      - mail_relay_hub != mail_relay_hostname
+      - mail_relay_hostname is match('^[a-z0-9-]+([.][a-z0-9-]+)+$')
+      - mail_relay_root_to is match('^([A-Za-z0-9._+-]+@[a-z0-9.-]+)?$')
+      - (mail_relay_container_addresses | length > 0) == (mail_relay_container_networks | length > 0)
+      - mail_relay_container_addresses | reject('match', '^[0-9]+([.][0-9]+){3}$') | list | length == 0
+      - mail_relay_container_networks | reject('match', '^[0-9]+([.][0-9]+){3}/[0-9]+$') | list | length == 0
+      - mail_relay_program in ['exim4', 'postfix']
+    fail_msg: >-
+      The relay needs the hub's full name, another host than this one, and this host's own full name. mail_relay_root_to is one
+      address or empty. Containers need both the host's addresses in their networks and the networks.
+    quiet: true
+
+# A container network's address exists only while a container uses it, and the relay starts before that.
+- name: Let the relay listen on its containers' addresses before they exist
+  when: mail_relay_container_addresses | length > 0
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_nonlocal_bind
+    value: "1"
+    sysctl_file: /etc/sysctl.d/60-mail-relay.conf
+
+- name: Look whether an earlier run let it listen there
+  when: mail_relay_container_addresses | length == 0
+  ansible.builtin.stat:
+    path: /etc/sysctl.d/60-mail-relay.conf
+  register: mail_relay_nonlocal
+
+- name: Take that back when no container network is named
+  when: mail_relay_container_addresses | length == 0 and mail_relay_nonlocal.stat.exists
+  block:
+    - name: Delete the setting
+      ansible.builtin.file:
+        path: /etc/sysctl.d/60-mail-relay.conf
+        state: absent
+
+    # Another service may need it too, and has a file of its own for that.
+    - name: Look whether another file sets it
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -rlsE
+          - --exclude=60-mail-relay.conf
+          - '^[[:space:]]*-?net[./]ipv4[./]ip_nonlocal_bind[[:space:]]*=[[:space:]]*1'
+          - /etc/sysctl.conf
+          - /etc/sysctl.d
+          - /run/sysctl.d
+          - /usr/local/lib/sysctl.d
+          - /usr/lib/sysctl.d
+      register: mail_relay_others
+      changed_when: false
+      failed_when: false  # nothing found, or a folder is missing
+      check_mode: false  # read-only
+
+    - name: Turn it off now, if no other file sets it
+      when: mail_relay_others.stdout | length == 0
+      ansible.builtin.command: sysctl -w net.ipv4.ip_nonlocal_bind=0
+      changed_when: true
+
+- name: Set the relay up
+  ansible.builtin.include_tasks: "{{ mail_relay_program }}.yml"
+
+- name: Send root's mail on
+  when: mail_relay_root_to | length > 0
+  ansible.builtin.lineinfile:
+    path: /etc/aliases
+    regexp: '^root:'
+    line: "root: {{ mail_relay_root_to }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Rebuild the aliases
+
+- name: Keep root's mail on the host
+  when: mail_relay_root_to | length == 0
+  ansible.builtin.lineinfile:
+    path: /etc/aliases
+    regexp: '^root: .*@'
+    state: absent
+  notify: Rebuild the aliases
+
+- name: Apply the changes now
+  ansible.builtin.meta: flush_handlers
+
+# Also when nothing changed: an earlier run may have stopped before the relay ran.
+- name: Start the relay, now and at boot
+  when: not ansible_check_mode  # a preview on a new host has no such service yet
+  ansible.builtin.systemd_service:
+    name: "{{ mail_relay_program }}"
+    state: started
+    enabled: true

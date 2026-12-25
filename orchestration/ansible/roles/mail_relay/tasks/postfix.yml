@@ -1,0 +1,54 @@
+---
+- name: Install postfix
+  ansible.builtin.package:
+    name: postfix
+    state: present
+  register: mail_relay_postfix
+
+# Only these settings are ours; the rest of main.cf stays as the package or Proxmox VE wrote it.
+- name: Read postfix' settings
+  when: not (ansible_check_mode and mail_relay_postfix is changed)
+  ansible.builtin.command:
+    argv: "{{ ['postconf', '-h'] + mail_relay_postfix_settings.keys() | list }}"
+  register: mail_relay_postfix_now
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Send everything through the hub
+  when:
+    - mail_relay_postfix_now is not skipped
+    - mail_relay_postfix_now.stdout_lines != mail_relay_postfix_settings.values() | list
+  ansible.builtin.command:
+    argv: "{{ ['postconf', '-e'] + mail_relay_postfix_settings | dictsort(false, 'key') | map('join', '=') | list }}"
+  changed_when: true
+  notify: Restart the relay
+
+# A service of its own for each address in a container network: that one may be missing while postfix starts.
+- name: Read postfix' services
+  when: mail_relay_postfix_now is not skipped
+  ansible.builtin.command: postconf -M
+  register: mail_relay_postfix_services
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Listen on the containers' addresses
+  when: mail_relay_postfix_now is not skipped and mail_relay_postfix_services.stdout is not search('(?m)^' ~ (item | regex_escape) ~ ':smtp ')
+  ansible.builtin.command:
+    argv: [postconf, -M, "{{ item }}:smtp/inet={{ item }}:smtp inet n - n - - smtpd"]
+  loop: "{{ mail_relay_container_addresses }}"
+  changed_when: true
+  notify: Restart the relay
+
+- name: Stop listening on addresses that are no longer named
+  when: mail_relay_postfix_now is not skipped
+  ansible.builtin.command:
+    argv: [postconf, -MX, "{{ item }}:smtp/inet"]
+  loop: >-
+    {{ mail_relay_postfix_services.stdout | default('') | regex_findall('(?m)^([0-9.]+):smtp +inet') | difference(mail_relay_container_addresses) }}
+  changed_when: true
+  notify: Restart the relay
+
+- name: Say what a preview on a new host can't show
+  when: ansible_check_mode and mail_relay_postfix is changed
+  ansible.builtin.debug:
+    msg: "NOT PREVIEWED: postfix' settings, because it is not installed yet."

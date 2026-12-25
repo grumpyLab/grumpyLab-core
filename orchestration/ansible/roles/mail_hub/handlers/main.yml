@@ -1,0 +1,7 @@
+---
+- name: Restart the mail hub
+  ansible.builtin.systemd_service:
+    name: mail-hub
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode  # a preview on a new host has no such service yet

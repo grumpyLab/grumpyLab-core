@@ -23,6 +23,8 @@
 - `udhcpd_server/`
 - `nginx_webserver/`
 - `lab_watcher/` — Gatus behind nginx: the page that shows which hosts and services fail
+- `mail_relay/` — each host's own mail program, which hands everything to the mail hub
+- `mail_hub/` — the one way out for the lab's mail: exim in a container, to an outside provider over verified TLS
 - `synology/`
 - `podman_runtime/`
 - `podman_bitwarden_secrets/`

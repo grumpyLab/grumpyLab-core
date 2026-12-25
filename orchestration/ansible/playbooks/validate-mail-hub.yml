@@ -1,0 +1,66 @@
+---
+# The mail hub as it runs, reading only.
+#   make ansible-validate-mail-hub
+#   make sandbox-converge SANDBOX_ARGS='sbx-hub validate-mail-hub.yml --group mail_hub -e mail_sandbox_provider=... -e mail_sandbox_senders=...'
+- name: Validate the mail hub
+  hosts: mail_hub
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Load the hub's settings
+      ansible.builtin.import_tasks: tasks/mail-hub-settings.yml
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert the hub runs
+      ansible.builtin.assert:
+        that: ansible_facts.services['mail-hub.service'].state | default('') == 'running'
+        fail_msg: "mail-hub.service doesn't run"
+        quiet: true
+
+    - name: Read where it listens, its firewall and its waiting mail
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      register: mail_hub_seen
+      changed_when: false
+      failed_when: mail_hub_seen.rc | default(0) != 0 and item[0] != 'ufw'  # a host may have no ufw
+      loop:
+        - [ss, --no-header, --listening, --tcp, --numeric, "sport = :{{ mail_hub_now.port }}"]
+        - [ufw, status]
+        - [podman, exec, mail-hub, exim, -bp]
+      loop_control:
+        label: "{{ item[0] }}"
+
+    - name: Say that only the hub itself limits who reaches it
+      when: "'Status: active' not in mail_hub_seen.results[1].stdout | default('')"
+      ansible.builtin.debug:
+        msg: "WARNING: the host's firewall is off, so every network that reaches this host reaches the hub, which alone refuses hosts that aren't in mail_relays."
+
+    - name: Assert that only the named hosts reach it
+      vars:
+        _listening: "{{ mail_hub_seen.results[0].stdout_lines | map('split') | map(attribute=3) | sort }}"
+        _open: "{{ mail_hub_seen.results[1].stdout_lines | default([]) | select('match', mail_hub_now.port ~ '/tcp ') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _listening == mail_hub_now.listen | map('regex_replace', '$', ':' ~ mail_hub_now.port) | sort
+          - "'Status: active' not in mail_hub_seen.results[1].stdout | default('') or _open | length == mail_hub_now.senders | length"
+        fail_msg: "It listens on {{ _listening | join(', ') }}. The firewall's rules for it: {{ _open | join('; ') }}"
+        quiet: true
+
+    # exim sets a returned mail aside ("frozen") when the provider refuses that too. Then nobody has heard of the failure.
+    - name: Assert that every failed mail was reported
+      vars:
+        _aside: "{{ mail_hub_seen.results[2].stdout_lines | select('search', '[*]{3} frozen [*]{3}') | map('trim') | list }}"
+      ansible.builtin.assert:
+        that: _aside | length == 0
+        fail_msg: >-
+          {{ _aside | length }} failed mails could not be reported to {{ mail_hub_now.return_address }}, so nobody knows of them:
+          {{ _aside | join('; ') }}. Why is in the journal: journalctl -u mail-hub
+        quiet: true
+
+    - name: Say how much mail waits
+      vars:
+        _waiting: "{{ mail_hub_seen.results[2].stdout_lines | select('match', '^ *[0-9]+[mhd] ') | list }}"
+      ansible.builtin.debug:
+        msg: "{{ _waiting | length }} mails wait{{ ': ' ~ _waiting | map('trim') | join('; ') if _waiting else '' }}"

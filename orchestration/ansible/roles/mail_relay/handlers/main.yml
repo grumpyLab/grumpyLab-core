@@ -1,0 +1,12 @@
+---
+- name: Restart the relay
+  ansible.builtin.systemd_service:
+    name: "{{ mail_relay_program }}"
+    state: restarted
+    enabled: true
+  when: not ansible_check_mode  # a preview on a new host has no such service yet
+
+- name: Rebuild the aliases
+  ansible.builtin.command: newaliases
+  changed_when: true
+  when: not ansible_check_mode

@@ -13,6 +13,7 @@ import agent_access_config
 import config_check
 import dns_server_config
 import identity_server_config
+import mail_config
 import operators_config
 import vm_size_classes
 import watcher_config
@@ -184,6 +185,10 @@ def main() -> int:
         errors.extend(watcher_config.validate(root))
     except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
         errors.append(f"watcher.yaml: {reason(exc)}")
+    try:
+        errors.extend(mail_config.validate(root))
+    except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        errors.append(f"mail.yaml: {reason(exc)}")
     agent_errors, agent_pending = validate_agent_hosts(root)
     errors.extend(agent_errors)
     for item in agent_pending:

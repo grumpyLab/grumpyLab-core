@@ -1,0 +1,17 @@
+---
+mail_relay_postfix_settings:
+  myhostname: "{{ mail_relay_hostname }}"
+  myorigin: $myhostname
+  mydestination: $myhostname, localhost
+  # In brackets: the hub itself, not the mail server that DNS names for its domain.
+  relayhost: "[{{ mail_relay_hub }}]:{{ mail_relay_hub_port }}"
+  # A Proxmox node's postfix is installed as "Local only", which sets both to "error".
+  default_transport: smtp
+  relay_transport: relay
+  smtp_host_lookup: dns, native  # /etc/hosts too, as exim does
+  # Not the containers' addresses: postfix wouldn't start while one of them doesn't exist yet (tasks/postfix.yml).
+  inet_interfaces: 127.0.0.1
+  inet_protocols: ipv4
+  mynetworks: "{{ (['127.0.0.0/8'] + mail_relay_container_networks) | join(', ') }}"
+  alias_maps: hash:/etc/aliases
+  alias_database: hash:/etc/aliases

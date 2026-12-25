@@ -1,0 +1,91 @@
+# Written by Ansible (role mail_hub). These are all of exim's settings; nothing of the image's own is used.
+primary_hostname = {{ mail_hub_name }}
+local_interfaces = <; {{ mail_hub_listen | join(' ; ') }}
+daemon_smtp_ports = {{ mail_hub_port }}
+disable_ipv6 = true
+spool_directory = /spool
+# main, reject and panic: links to the container's output, in a folder that the role makes and mounts.
+log_file_path = /log/%s
+# It runs without root from the start, as an account of its own and not as the image's.
+exim_user = {{ mail_hub_uid }}
+exim_group = {{ mail_hub_gid }}
+deliver_drop_privilege = true
+keep_environment =
+add_environment =
+tls_advertise_hosts =
+host_lookup =
+rfc1413_hosts =
+message_size_limit = 10M
+smtp_accept_max = 50
+smtp_accept_max_per_host = 10
+# A returned mail that is refused too makes no further mail. It is set aside ("frozen") for two weeks, so that
+# validate-mail-hub.yml can say that nobody has heard of the failure.
+ignore_bounce_errors_after = 14d
+timeout_frozen_after = 14d
+
+hostlist senders = <; {{ mail_hub_senders | join(' ; ') }}
+addresslist recipients = <; {{ mail_hub_recipients | join(' ; ') }}
+
+acl_smtp_connect = check_host
+acl_smtp_rcpt = check_recipient
+acl_smtp_data = accept
+
+begin acl
+
+check_host:
+  accept hosts = +senders
+  deny   message = this host may not send through the hub
+
+# Without a list of recipients nobody is on it, so nothing goes out.
+check_recipient:
+  accept hosts = +senders
+         recipients = +recipients
+  deny   message = the hub doesn't send to this address
+
+begin routers
+
+provider:
+  driver = manualroute
+  transport = provider
+  route_list = * "{{ mail_hub_provider }}" byname
+  # Where a failed mail goes. The visible sender stays the host's own. Never for a mail that has no sender: it is
+  # itself about a failed mail, and one about that one would go round and round, several a second.
+  errors_to = ${if def:sender_address {{ '{' }}{{ mail_hub_return_address }}} fail}
+  host_find_failed = defer
+  self = defer
+  no_more
+
+begin transports
+
+# Encrypted, to the right server, and logged in, or not at all: the mail then waits.
+provider:
+  driver = smtp
+  port = {{ mail_hub_provider_port }}
+  hosts_require_tls = *
+  tls_verify_hosts = *
+  tls_verify_cert_hostnames = *
+  tls_verify_certificates = /ca/ca-certificates.crt
+  tls_sni = {{ mail_hub_provider }}
+  hosts_require_auth = *
+  # For a failed mail too, which has no sender of its own: a provider may refuse such a mail.
+  return_path = {{ mail_hub_return_address }}
+
+begin retry
+
+*  *  F,2h,10m; G,16h,1h,1.5; F,4d,6h
+
+begin authenticators
+
+# User and password are read from their files at each use and are never in these settings. In a PLAIN login a ^
+# separates the two, so one that belongs to them is doubled.
+provider_plain:
+  driver = plaintext
+  public_name = PLAIN
+  client_condition = ${if def:tls_out_cipher}
+  client_send = ^${sg{${readfile{/run/mail-hub/user}{}}}{\N\^\N}{^^}}^${sg{${readfile{/run/mail-hub/password}{}}}{\N\^\N}{^^}}
+
+provider_login:
+  driver = plaintext
+  public_name = LOGIN
+  client_condition = ${if def:tls_out_cipher}
+  client_send = : ${sg{${readfile{/run/mail-hub/user}{}}}{\N\^\N}{^^}} : ${sg{${readfile{/run/mail-hub/password}{}}}{\N\^\N}{^^}}

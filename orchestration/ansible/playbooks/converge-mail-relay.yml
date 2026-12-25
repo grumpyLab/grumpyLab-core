@@ -1,0 +1,64 @@
+---
+# Platform layer: each host of the inventory group mail_relays sends its mail through the hub (role
+# mail_relay), from metadata/config/private/mail.yaml. Tier 3 in production.
+#   make mail-relay-converge [MAIL_RELAY_LIMIT=app01] [ANSIBLE_CHECK=1]
+#   make sandbox-converge SANDBOX_ARGS='sbx-app converge-mail-relay.yml --group mail_relays -e mail_relay_sandbox_hub=<the hub guest>:<its address>'
+
+# An unknown name would match no host and the run would pass without changing anything.
+- name: Check the limit
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Require a host of mail_relays in the limit
+      when: mail_relay_limit | default('') | length > 0
+      ansible.builtin.assert:
+        that: mail_relay_limit in groups['mail_relays'] | default([])
+        fail_msg: "MAIL_RELAY_LIMIT={{ mail_relay_limit }} is not a host of the inventory group mail_relays"
+
+- name: Converge the base
+  ansible.builtin.import_playbook: converge-base.yml
+  vars:
+    base_hosts: "{{ 'mail_relays:&' ~ mail_relay_limit if mail_relay_limit | default('') else 'mail_relays' }}"
+
+- name: Converge the mail relay
+  hosts: "{{ 'mail_relays:&' ~ mail_relay_limit if mail_relay_limit | default('') else 'mail_relays' }}"
+  become: true
+  gather_facts: false  # the base gathered them
+  vars:
+    mail: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/mail.yaml')) | from_yaml).mail }}"
+    mail_containers: "{{ (mail.containers | default({}, true))[inventory_hostname] | default({}) }}"
+    mail_sandbox: "{{ sandbox_guest | default(false) | bool }}"
+    mail_address: "{{ '10.88.0.1' if mail_sandbox else mail_containers.address | default('') }}"
+    mail_network: "{{ ('10.88.0.0/16' if mail_sandbox_containers | default(true) | bool else '') if mail_sandbox else mail_containers.network | default('') }}"
+  pre_tasks:
+    # A guest never gets the real hub's name, so its mail can't leave the sandbox.
+    - name: Require the sandbox's own hub on a guest
+      when: mail_sandbox
+      ansible.builtin.assert:
+        that: mail_relay_sandbox_hub | default('') is match('^sbx-[a-z0-9-]+:([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+        fail_msg: Pass -e mail_relay_sandbox_hub=<the hub guest>:<its address>.
+
+    - name: Map the sandbox hub's name to its address
+      when: mail_sandbox
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '\shub[.]sandbox[.]test$'
+        line: "{{ mail_relay_sandbox_hub.split(':') | last }} hub.sandbox.test"
+
+    # A container's mail comes to the host's own address in the container network, which a firewall would refuse.
+    - name: Let the host's containers reach the relay
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: own-rules
+      vars:
+        ufw_rules: "{{ [{'port': '25', 'proto': 'tcp', 'from_ip': mail_network, 'to_ip': mail_address}] if mail_network else [] }}"
+        ufw_prune_comment: mail relay (mail.yaml)
+        ufw_own_open: The relay itself takes mail only from this host and its named container network.
+  roles:
+    - role: mail_relay
+      mail_relay_hub: "{{ 'hub.sandbox.test' if mail_sandbox else mail.hub.name }}"
+      mail_relay_hub_port: "{{ 8025 if mail_sandbox else mail.hub.port | default(8025) }}"
+      mail_relay_hostname: "{{ inventory_hostname ~ '.sandbox.test' if mail_sandbox else ansible_facts.fqdn }}"
+      mail_relay_root_to: "{{ 'root-trial@sandbox.test' if mail_sandbox else mail.root_to | default('', true) }}"
+      mail_relay_container_addresses: "{{ [mail_address] if mail_network else [] }}"
+      mail_relay_container_networks: "{{ [mail_network] if mail_network else [] }}"
