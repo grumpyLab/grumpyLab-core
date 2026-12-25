@@ -103,6 +103,8 @@ Gives agents what the [AI-PDLC entry gate](./ai-pdlc-specification.md#entry-gate
 | 15 | **The agents' GitHub Apps:** one per agent, installed on all the organization's repositories, with the permissions in `agent-hosts.yaml` and neither workflows nor administration; each key root-only on its VM (`make agent-github-key`); the token helper from the `agent_host` role. A lost key is replaced by a new one | 2, 14 | Operator for the Apps (organization admin); 3 for the keys and helper | `gh auth status` names the App on each agent VM; a test pull request shows the App as its author | Tactical |
 | 16 | **Build pipeline** (planned, [grumpyLab-core#120](https://github.com/grumpyLab/grumpyLab-core/issues/120)): its host, service and settings as code; it runs the same `make` targets in the same toolbox image | 1, 2, 9 | 3 | It runs `make check` on a commit | Tactical |
 
+From step 10 on, `make preflight` asks whether what these steps build on is there: each hypervisor, the shared gateway, each NFS export from the storage segment, and each host of the inventory. It reads as `agent-ro` and changes nothing. While hosts of the inventory aren't built yet, `PREFLIGHT_ARGS=--without-hosts` leaves them out.
+
 Step 11 can run at any time after step 3. Step 14 can run in parallel with step 17. No step needs the pipeline: every step before it, and every recovery, works from the toolbox alone.
 
 ### Services

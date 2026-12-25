@@ -257,7 +257,7 @@ A command's tier is the higher of the class of what it touches and the identity 
 
 ### Reads as `agent-ro`
 
-Reads as `agent-ro` have the operator's standing approval, so that discovery costs as little as possible, and need no grant. They are logins with `scripts/agent-ssh agent-ro@<host>` on every host that has the account, and reads that use its Proxmox token or login, such as `make pve-read`, `make agent-access-sudo-report` and `make agent-host-status`. The account has no sudo, so the host's own permissions are the limit. These rules hold for every such read:
+Reads as `agent-ro` have the operator's standing approval, so that discovery costs as little as possible, and need no grant. They are logins with `scripts/agent-ssh agent-ro@<host>` on every host that has the account, and reads that use its Proxmox token or login, such as `make pve-read`, `make agent-access-sudo-report`, `make agent-host-status` and `make preflight`. The account has no sudo, so the host's own permissions are the limit. These rules hold for every such read:
 
 - output **MUST NOT** contain secret values or private keys: do not read a file that may hold one, or remove the value on the host before it is printed
 - a read **MUST NOT** put noticeable load on a production service, for example by scanning, flooding or repeating heavy queries
