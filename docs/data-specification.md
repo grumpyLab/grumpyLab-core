@@ -121,6 +121,25 @@ The private network is divided into these segments. The CIDRs are the example la
 | DMZ | `198.51.100.0/24` | Lower trust | Reverse proxies, relays, intentionally exposed edge services |
 | IoT | `198.18.168.0/24` | Untrusted | NAT’d IoT estate and isolated device traffic |
 
+<a id="address-plan"></a>
+### The address plan
+
+An installation **MAY** write down what the last octet of its addresses says, in `address_plan` in its `metadata/networks/segments.yaml`. `make config-check` then compares every fixed address with it: the A records of the zones, the inventory, and the host files.
+
+```yaml
+address_plan:
+  segments: [primary, fs, private, dmz]          # the /24 networks that follow the plan
+  ranges:
+    - {first: 11, last: 19, use: Hypervisors, files: ["hosts/hypervisors/*.yaml"]}
+    - {first: 170, last: 189, use: DHCP, dhcp: true, segments: [primary]}
+  outside:                                       # known exceptions, each with its reason
+    old-host: it moves with the next rebuild
+```
+
+- A fixed address **MUST NOT** be in a range with `dhcp: true`; no exception is accepted, because two machines could get the same address. Ranges **MUST NOT** overlap on a segment.
+- An address in no range gives a warning that names the gap. So does a machine in the range of another kind; `files` says which host files' machines belong in a range.
+- A new address **SHOULD** come from the range of its use.
+
 ### Observed gateway and host values
 
 The hosts that the network and storage depend on, with the example lab's values. An installation records its own in `metadata/networks/segments.yaml` and the host files under `hosts/`.
@@ -158,7 +177,7 @@ The hosts that the network and storage depend on, with the example lab's values.
 | `metadata/config/private/agent-sandbox.yaml` | Agent sandbox host, firewall, NAT network, guest limits |
 | `metadata/config/private/terraform-private.yaml` | Private Terraform root: provider node and identity |
 | `metadata/config/private/commit-identity.yaml` | Agent identities, and the names that branches and commits **MUST NOT** hold ([identity](ai-pdlc-specification.md#identity)) |
-| `metadata/networks/segments.yaml` | Segment CIDRs, firewall gateways, VM resolvers and search domain, Proxmox bridges |
+| `metadata/networks/segments.yaml` | Segment CIDRs, the [address plan](#address-plan), firewall gateways, VM resolvers and search domain, Proxmox bridges |
 | `metadata/publication/` | In a configuration: the accepted findings of the [publication check](#publication-check) |
 | `docs/records/` | In a configuration: dated readings kept as data, such as a list of guests. Nothing builds on them, but the publication check looks for their names and addresses |
 
