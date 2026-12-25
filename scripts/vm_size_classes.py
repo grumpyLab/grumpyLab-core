@@ -22,6 +22,7 @@ CLASSES = Path("metadata/virtual-machines/size-classes.yaml")
 # Host data whose VMs the private Terraform root sizes by class: file -> list key.
 VM_FILES = {
     Path("hosts/agents/agent-vms.yaml"): "agent_vms",
+    Path("hosts/automation/automation-vms.yaml"): "automation_vms",
     Path("hosts/infra/infra-vms.yaml"): "infra_vms",
     Path("hosts/podman/hosts.yaml"): "podman_hosts",
 }

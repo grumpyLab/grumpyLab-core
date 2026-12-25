@@ -1,0 +1,127 @@
+---
+# One marked block at the end of the login's own authorized_keys. Everything else in that file, the
+# first key from cloud-init above all, stays as it is: this never changes or removes it, and the new
+# file takes the old one's place in one step, so a run that breaks off leaves one of the two whole.
+# Every refusal comes before the change, also when the list is empty.
+- name: Refuse a list with anything but one IPv4 address for each key
+  ansible.builtin.assert:
+    that: _refused | length == 0
+    fail_msg: >-
+      ansible_login_keys, entry {{ _refused | join(', ') }}: not a plain name, one public key and exactly one IPv4 address, so it could
+      let other addresses in. Nothing was changed. `make config-check` says what is wrong with it.
+    quiet: true
+  vars:
+    _refused: "{{ ansible_login_keys | login_keys_refused }}"
+
+- name: Find the login's home
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ansible_login_keys_login }}"
+  check_mode: false  # read-only
+
+- name: Note its own file
+  ansible.builtin.set_fact:
+    ansible_login_keys_file: "{{ ansible_facts.getent_passwd[ansible_login_keys_login][4] }}/.ssh/authorized_keys"
+
+- name: Read its keys as they are
+  ansible.builtin.slurp:
+    src: "{{ ansible_login_keys_file }}"
+  register: ansible_login_keys_now
+  failed_when: false
+
+- name: Refuse a file whose block is damaged
+  ansible.builtin.assert:
+    that: _damage | length == 0
+    fail_msg: >-
+      {{ ansible_login_keys_file }} on {{ inventory_hostname }}: the block of the extra keys is damaged, {{ _damage }}. Nothing was
+      changed, because a repair by guess could take the first key away or leave an old one in. By hand: delete every line that has
+      "extra keys (ansible_login_keys)" in it, and every key line with from= that isn't yours. Leave the first key where it is. Then run this again.
+    quiet: true
+  vars:
+    _damage: "{{ ansible_login_keys_now.content | default('') | b64decode | login_keys_damage }}"
+
+- name: Refuse a block with a line that this role didn't write
+  ansible.builtin.assert:
+    that: _foreign | length == 0
+    fail_msg: >-
+      {{ ansible_login_keys_file }} on {{ inventory_hostname }}: line {{ _foreign | join(', ') }} stands in the block of the extra keys, and this
+      role can't have written it. It may be the first key of {{ ansible_login_keys_login }}, which would be lost with the block. Nothing was
+      changed. Move that line out of the block, above its BEGIN line, or delete it if nobody needs it. Then run this again.
+    quiet: true
+  vars:
+    _foreign: "{{ ansible_login_keys_now.content | default('') | b64decode | login_keys_foreign }}"
+
+- name: Refuse a change that would leave no key of the login's own
+  ansible.builtin.assert:
+    that: not (_text | login_keys_others | length == 0 and ansible_login_keys | login_keys_change(_text))
+    fail_msg: >-
+      {{ ansible_login_keys_file }} on {{ inventory_hostname }} has no key outside the block of the extra keys, so this is not where the
+      first key of {{ ansible_login_keys_login }} is, or it was moved into the block. Nothing was changed. If it is in the block, move its line out.
+    quiet: true
+  vars:
+    _text: "{{ ansible_login_keys_now.content | default('') | b64decode }}"
+
+- name: Look at every file that sshd reads for this login
+  when: ansible_login_keys | length > 0
+  block:
+    - name: Ask sshd which files those are, for each key's address
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T, -C, "user={{ ansible_login_keys_login }},host={{ item.address }},addr={{ item.address }}"]
+      loop: "{{ ansible_login_keys }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: ansible_login_keys_sshd
+      changed_when: false
+      check_mode: false  # read-only
+
+    - name: Require that the login's own file is one of them, for each address
+      ansible.builtin.assert:
+        that: ansible_login_keys_file in ([item.stdout] | login_keys_files(ansible_login_keys_login, _home))
+        fail_msg: >-
+          sshd on {{ inventory_hostname }} doesn't read {{ ansible_login_keys_file }} for {{ ansible_login_keys_login }}, so
+          the key {{ item.item.name }} would do nothing there. Nothing was changed.
+        quiet: true
+      vars:
+        _home: "{{ ansible_facts.getent_passwd[ansible_login_keys_login][4] }}"
+      loop: "{{ ansible_login_keys_sshd.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Read the other ones, such as authorized_keys2
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: >-
+        {{ ansible_login_keys_sshd.results | map(attribute='stdout') | list
+           | login_keys_files(ansible_login_keys_login, ansible_facts.getent_passwd[ansible_login_keys_login][4]) | difference([ansible_login_keys_file]) }}
+      register: ansible_login_keys_other
+      failed_when: false
+
+    - name: Refuse a key that also stands where any address may use it
+      ansible.builtin.assert:
+        that: _twice | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }} already accepts {{ _twice | join(', ') }} for {{ ansible_login_keys_login }} outside the block that this role
+          writes, in {{ ([ansible_login_keys_file] + (ansible_login_keys_other.results | map(attribute='item') | list)) | join(' or ') }}, where another
+          address may use it. Nothing was changed. Remove that line first.
+        quiet: true
+      vars:
+        _twice: >-
+          {{ ansible_login_keys | login_keys_twice(ansible_login_keys_now.content | default('') | b64decode,
+             ansible_login_keys_other.results | map(attribute='content', default='') | map('b64decode') | list) }}
+
+- name: Write the extra keys, each accepted from its own address only
+  when: ansible_login_keys | length > 0
+  ansible.builtin.blockinfile:
+    path: "{{ ansible_login_keys_file }}"
+    marker: "# {mark} extra keys (ansible_login_keys)"
+    insertafter: EOF
+    block: "{{ ansible_login_keys | login_keys_lines | join('\n') }}"
+
+- name: Take away the extra keys, because this host gets none
+  when:
+    - ansible_login_keys | length == 0
+    - ansible_login_keys_now.content is defined
+  ansible.builtin.blockinfile:
+    path: "{{ ansible_login_keys_file }}"
+    marker: "# {mark} extra keys (ansible_login_keys)"
+    state: absent

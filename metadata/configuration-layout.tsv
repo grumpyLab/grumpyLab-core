@@ -5,6 +5,7 @@
 **/README.md	optional
 grumpylab-config.yaml	optional
 hosts/agents/agent-vms.yaml	optional
+hosts/automation/automation-vms.yaml	optional
 hosts/firewalls/*.yaml	optional
 hosts/hypervisors/proxmox-standalone-nodes.yaml	required
 hosts/infra/infra-vms.yaml	required

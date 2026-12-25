@@ -1,0 +1,24 @@
+---
+# One round of test-ansible-login-keys.yml: `try` has the list, and the logins to try after it.
+- name: "Apply the list: {{ try.round }}"
+  ansible.builtin.include_role:
+    name: ansible_login_keys
+  vars:
+    ansible_login_keys: "{{ try.list }}"
+
+- name: "Open a new connection with the first key: {{ try.round }}"
+  ansible.builtin.meta: reset_connection
+
+- name: "The first key still works: {{ try.round }}"
+  ansible.builtin.ping:
+
+- name: "Try each login: {{ try.round }}"
+  ansible.builtin.command:
+    argv: [ssh, -i, "/root/login-keys-test/{{ item.key }}", -o, BatchMode=yes, -o, IdentitiesOnly=yes, -o,
+           StrictHostKeyChecking=accept-new, "{{ rehearsal_login.stdout }}@{{ item.to }}", sudo, -n, id, -u]
+  loop: "{{ try.logins }}"
+  register: rehearsal_tries
+  changed_when: false
+  failed_when: >-
+    (rehearsal_tries.rc == 0 and rehearsal_tries.stdout == '0') != item.works
+    or (not item.works and 'Permission denied' not in rehearsal_tries.stderr)

@@ -1,0 +1,24 @@
+---
+- name: Read which login this run uses, when the inventory doesn't name it
+  when: ansible_login_keys_user | length == 0
+  ansible.builtin.command: printenv SUDO_USER
+  register: ansible_login_keys_sudo
+  changed_when: false
+  failed_when: false
+  check_mode: false  # read-only
+
+- name: Note Ansible's login on this host
+  ansible.builtin.set_fact:
+    ansible_login_keys_login: "{{ ansible_login_keys_user or (ansible_login_keys_sudo.stdout | default('') | trim) }}"
+
+- name: Say why nothing is done
+  when: ansible_login_keys is none or ansible_login_keys_login in ([''] + ansible_login_keys_not_for)
+  ansible.builtin.debug:
+    msg: >-
+      Extra keys for Ansible's login: nothing done on {{ inventory_hostname }}, because
+      {{ 'the configuration has no ansible-login-keys.yaml' if ansible_login_keys is none
+         else 'this run logs in as ' ~ (ansible_login_keys_login or 'nobody it names') ~ ', which is not that login' }}.
+
+- name: Bring the login's extra keys in line with the list
+  when: ansible_login_keys is not none and ansible_login_keys_login not in ([''] + ansible_login_keys_not_for)
+  ansible.builtin.include_tasks: keys.yml
