@@ -379,9 +379,13 @@ class TemplateServiceTests(unittest.TestCase):
 
     NOW = 1_800_000_000
 
-    def leave(self, vmid, minutes, *tags, **more):
+    BUILD, TEST = "tmpl-debian-13-20261208-5edd7292", "test-tmpl-debian-13-20261208-5edd7292"
+
+    def leave(self, vmid, minutes, *tags, name=None, status="running", **more):
         self.service.now = lambda: self.NOW
-        self.api.add_vm(vmid, "debian-13-other", tags=tags, status="running", meta=f"ctime={self.NOW - minutes * 60}", **more)
+        name = name or (self.TEST if vmid in self.target.test_vmid_block else self.BUILD)
+        self.api.add_vm(vmid, name, tags=tags, status=status, meta=f"ctime={self.NOW - minutes * 60}", **more)
+        return name
 
     def changes(self):
         return [c for c in self.api.calls if c[0] != "GET"]
@@ -391,12 +395,12 @@ class TemplateServiceTests(unittest.TestCase):
         for vmid, tags, kind in ((build, ("building", "img-debian-13"), "build VM"), (build, (), "build VM"),
                                  (test, ("template-test", "img-debian-13"), "test clone")):
             with self.subTest(vmid=vmid, tags=tags):
-                self.leave(vmid, 4, *tags)
+                name = self.leave(vmid, 4, *tags)
                 self.api.calls.clear()
                 for force in (False, True):
                     [outcome] = self.service.refresh(["debian-13"], force=force)
                     self.assertEqual(outcome.result, "blocked")
-                    self.assertIn(f"another run is probably at work: {kind} debian-13-other ({vmid}, running, 4 min old) is there", outcome.detail)
+                    self.assertIn(f"another run is probably at work: {kind} {name} ({vmid}, running, 4 min old) is there", outcome.detail)
                     self.assertIn("once it is 6 h old", outcome.detail)
                 with self.assertRaisesRegex(RuntimeError, "debian-13: another run is probably at work"):
                     self.build()
@@ -410,7 +414,6 @@ class TemplateServiceTests(unittest.TestCase):
 
     def test_a_leftover_gives_the_command_that_removes_it(self):
         for vmid, tags in ((self.target.vmid_block.start, ("building", "img-debian-13")), (self.target.vmid_block.start, ()),
-                           (self.target.vmid_block.start, ("template", "img-debian-13", "current")),  # a base's clone
                            (self.target.test_vmid_block.start, ("template-test", "img-debian-13"))):
             with self.subTest(vmid=vmid, tags=tags):
                 self.leave(vmid, 7 * 60, *tags)
@@ -422,9 +425,60 @@ class TemplateServiceTests(unittest.TestCase):
 
     def test_a_vm_that_has_no_configuration_yet_counts_as_another_run(self):
         vmid = self.target.vmid_block.start
-        self.api.add_vm(vmid, "")
+        self.api.add_vm(vmid, "", lock="create")
         self.api.fail_on = rf"GET .*/qemu/{vmid}/config"
         self.assertIn("another run is probably at work", self.service.other_run("debian-13"))
+
+    def test_somebody_elses_vm_is_never_removed_and_no_command_is_named(self):
+        block, tests = self.target.vmid_block.start, self.target.test_vmid_block.start
+        for vmid, name, tags in ((block, "my-own-test", ()), (block, "my-own-test", ("building",)), (block + 1, "", ()), (block, "tmpl-debian-13", ()),
+                                 (block, "my-clone", ("template", "img-debian-13", "current")), (block, self.BUILD, ("mine",)), (tests, "my-own-test", ())):
+            for status in ("running", "stopped"):
+                with self.subTest(vmid=vmid, name=name, tags=tags, status=status):
+                    self.leave(vmid, 7 * 60, *tags, name=name or " ", status=status)
+                    self.api.vms[vmid]["name"] = name
+                    [outcome] = self.service.refresh(["debian-13"])
+                    self.assertEqual(outcome.result, "blocked")
+                    self.assertIn("none of them made it", outcome.detail)
+                    self.assertNotIn("template-prune", outcome.detail)
+                    self.assertEqual(self.service.prune_stale(), [])
+                    self.assertIn(vmid, self.api.vms)
+                    del self.api.vms[vmid]
+
+    def test_a_copy_that_is_no_template_yet_is_no_leftover(self):
+        """It has its source's name, tags and creation time; so has a person's clone of a template."""
+        block, tests = self.target.vmid_block.start, self.target.test_vmid_block.start
+        for vmid, lock, said in ((block, "create", "another run is probably at work"), (block, None, "template-prune never removes it"),
+                                 (tests, "clone", "another run is probably at work"), (tests, None, "template-prune never removes it")):
+            with self.subTest(vmid=vmid, lock=lock):
+                self.leave(vmid, 14 * 24 * 60, "template", "img-debian-13", "current", status="stopped", **({"lock": lock} if lock else {}))
+                [outcome] = self.service.refresh(["debian-13"])
+                self.assertEqual(outcome.result, "blocked")
+                self.assertIn(said, outcome.detail)
+                self.assertNotIn("left from a broken-off run; remove it", outcome.detail)
+                self.assertEqual(self.service.prune_stale(), [])
+                del self.api.vms[vmid]
+
+    def test_a_lock_counts_as_at_work_whatever_the_age(self):
+        self.leave(self.target.vmid_block.start, 7 * 60, "building", "img-debian-13", lock="clone")
+        self.assertIn("another run is probably at work", self.service.other_run("debian-13"))
+        self.assertEqual(self.service.prune_stale(), [])
+
+    def test_what_was_kept_on_purpose_is_never_pruned_but_named(self):
+        said = []
+        self.service.log = said.append
+        for vmid, tags in ((self.target.vmid_block.start, ("building", "kept")), (self.target.test_vmid_block.start, ("template-test", "kept"))):
+            self.leave(vmid, 7 * 24 * 60, *tags)
+        self.assertEqual(self.service.prune_stale(), [])
+        self.assertEqual(len([line for line in said if "kept on purpose" in line]), 2, said)
+        self.assertEqual(self.service.other_run("debian-13"), "")
+
+    def test_the_names_it_looks_for_are_the_names_it_gives(self):
+        from pve_templates import BUILD_NAME, TEST_NAME
+        for image_id in ("debian-13", "rocky-9", "ubuntu-24.04", "pve-9"):
+            name = ci.template_name(image_id, dt.date(2026, 12, 8), DIGEST)
+            self.assertTrue(BUILD_NAME.fullmatch(name), name)
+            self.assertTrue(TEST_NAME.fullmatch(f"test-{name}"[:63]), name)
 
     def test_a_refresh_tests_and_promotes_its_own_template(self):
         original, others = self.service.build, []

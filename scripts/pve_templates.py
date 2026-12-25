@@ -29,6 +29,9 @@ from pve_guest import read_host_key
 
 # On a VM that --keep or --keep-failed left, so that it doesn't look like a run at work.
 KEPT = "kept"
+# The names that build() and test() give (cloud_images.template_name): only a VM with such a name is this tool's.
+BUILD_NAME = re.compile(r"tmpl-[a-z0-9.-]+-\d{8}-[0-9a-f]{8}")
+TEST_NAME = re.compile(r"test-tmpl-[a-z0-9.-]+")
 BUILDER_VERSION = "1"
 VENDOR_SNIPPET = "grumpylab-template-vendor.yaml"
 PROVISION_PLAYBOOK = ROOT / "orchestration/ansible/playbooks/build-cloud-template.yml"
@@ -308,20 +311,53 @@ class TemplateService:
         builds = ci.image_vmids(self.target.vmid_block, self.config.image(image_id)["vmid_slot"])
         tests = [ci.test_vmid(vmid, self.target.vmid_block, self.target.test_vmid_block) for vmid in builds]
         for vm in self._vms():
-            if int(vm["vmid"]) in {*builds, *tests} and not vm.get("template") and KEPT not in ci.parse_tags(vm.get("tags")):
-                return self._other_run(vm, "build VM" if int(vm["vmid"]) in builds else "test clone")
+            if int(vm["vmid"]) in {*builds, *tests} and self.vm_kind(vm) not in ("template", "kept"):
+                return self._other_run(vm)
         return ""
 
-    def _other_run(self, vm: dict, kind: str) -> str:
-        """Whose VM that probably is, and what to do."""
-        hours = self.target.stale_vm_hours
-        prune = f"make template-prune TEMPLATE_TARGET={self.target.name}"
-        what = f"{kind} {vm.get('name', '')} ({vm['vmid']}, {vm.get('status', 'unknown')}"
+    def vm_kind(self, vm: dict) -> str:
+        """What a VM in this target's template or test numbers is. Whatever isn't clearly this tool's is "foreign".
+
+        "copy": it has a template's lifecycle tag and is none. A restored template is that until it is a template
+        again, and so is a clone that somebody made of one. Its creation time can be its source's, so its age says nothing.
+        """
+        tags, name = ci.parse_tags(vm.get("tags")), str(vm.get("name") or "")
+        if vm.get("template"):
+            return "template"
+        if KEPT in tags:
+            return "kept"
+        if vm.get("lock"):  # Proxmox is creating, cloning or restoring it
+            return "locked"
+        if int(vm["vmid"]) in self.target.test_vmid_block:
+            return "test" if "template-test" in tags else "copy" if TEST_NAME.fullmatch(name) else "foreign"
+        if not BUILD_NAME.fullmatch(name):
+            return "foreign"
+        # A build VM has no tag at first, then `building`.
+        return "copy" if tags & set(ci.LIFECYCLE) else "build" if not tags or "building" in tags else "foreign"
+
+    def _age(self, vm: dict) -> float | None:
         try:
             created = _created((self.api.get(f"/nodes/{self.node}/qemu/{vm['vmid']}/config") or {}).get("meta"))
         except Exception:  # it may be gone by now, or not be complete yet
             created = None
-        age = None if created is None else max(0, self.now() - created)
+        return None if created is None else max(0, self.now() - created)
+
+    def _other_run(self, vm: dict) -> str:
+        """Whose VM that probably is, and what to do."""
+        kind, hours = self.vm_kind(vm), self.target.stale_vm_hours
+        prune = f"make template-prune TEMPLATE_TARGET={self.target.name}"
+        what = f"{vm.get('name') or 'without a name'} ({vm['vmid']}, {vm.get('status', 'unknown')}"
+        if kind == "foreign":
+            return (f"VM {what}) has a number that only this image's builds and tests use, and none of them made it. "
+                    "Nothing was changed. Find out whose it is; it has to get another number")
+        if kind == "copy":
+            return (f"VM {what}) has a template's name and tags and is none: another run is restoring or cloning it, or was broken off, "
+                    "or somebody cloned a template. Wait until no other run is at work. If it is still there then, a person has to look at it: "
+                    "its age can't be told, so template-prune never removes it")
+        if kind == "locked":
+            return f"another run is probably at work: VM {what}, Proxmox is at work on it: {vm['lock']}) is there. Wait until it has ended, then run this again"
+        what = f"{'test clone' if kind == 'test' else 'build VM'} {what}"
+        age = self._age(vm)
         if age is not None and age > hours * 3600:
             return f"{what}, {age / 3600:.0f} h old) is left from a broken-off run; remove it with {prune}, then run this again"
         since = "" if age is None else f", {age / 60:.0f} min old"
@@ -338,7 +374,7 @@ class TemplateService:
             if int(vm["vmid"]) == clone_id:
                 if KEPT in ci.parse_tags(vm.get("tags")):
                     raise RuntimeError(f"test clone {clone_id} was kept by an earlier --keep; destroy it first")
-                raise RuntimeError(self._other_run(vm, "test clone"))
+                raise RuntimeError(self._other_run(vm))
 
     def keep(self, vmid: int, *tags: str) -> None:
         """Mark a VM that --keep or --keep-failed leaves: nobody is at work on it."""
@@ -927,27 +963,22 @@ class TemplateService:
         return found
 
     def stale_vms(self) -> list[tuple[int, str]]:
-        """Build and test VMs left behind by interrupted runs, older than the target's stale age."""
-        cutoff = self.now() - self.target.stale_vm_hours * 3600
+        """Build and test VMs left behind by interrupted runs, older than the target's stale age. Never anybody else's."""
         stale = []
         for vm in self._vms():
             vmid = int(vm["vmid"])
-            tags = ci.parse_tags(vm.get("tags"))
-            if vm.get("template"):
-                continue
-            # A build VM has no tag at first, then `building`; a clone of a base has the base's until then.
-            is_build = vmid in self.target.vmid_block and (not tags or tags & {"building", "template"})
-            is_test = vmid in self.target.test_vmid_block and "template-test" in tags
-            if not (is_build or is_test):
-                continue
-            config = self.api.get(f"/nodes/{self.node}/qemu/{vmid}/config") or {}
-            created = _created(config.get("meta"))
-            if created is not None and created < cutoff:
-                stale.append((vmid, vm.get("name", "")))
+            if (vmid in self.target.vmid_block or vmid in self.target.test_vmid_block) and self.vm_kind(vm) in ("build", "test"):
+                age = self._age(vm)
+                if age is not None and age > self.target.stale_vm_hours * 3600:
+                    stale.append((vmid, vm.get("name", "")))
         return stale
 
     def prune_stale(self, dry_run: bool = False) -> list[int]:
         stale = self.stale_vms()
+        for vm in self._vms():
+            vmid = int(vm["vmid"])
+            if (vmid in self.target.vmid_block or vmid in self.target.test_vmid_block) and self.vm_kind(vm) == "kept":
+                self.log(f"left alone: {vm.get('name', '')} ({vmid}), kept on purpose with --keep or --keep-failed")
         if not stale:
             self.log(f"no leftover build or test VMs older than {self.target.stale_vm_hours:g}h")
         for vmid, name in stale:

@@ -75,7 +75,9 @@ class ReplicateTests(unittest.TestCase):
                                     (self.target.test_vmid_block.start, 4, "another run is probably at work: test clone"),
                                     (self.target.test_vmid_block.start, 420, "is left from a broken-off run")):
             with self.subTest(said):
-                self.api.add_vm(vmid, "other", meta=f"ctime={1765400000 - minutes * 60}")
+                name = "tmpl-debian-13-20261209-5edd7292"
+                test = vmid in self.target.test_vmid_block
+                self.api.add_vm(vmid, f"test-{name}" if test else name, tags=("template-test",) if test else ("building",), meta=f"ctime={1765400000 - minutes * 60}")
                 self.api.calls.clear()
                 self.source_api.calls.clear()
                 [item] = self.replicator.plan(["debian-13"])
