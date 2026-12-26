@@ -953,15 +953,16 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 
 | Path | What |
 |---|---|
-| `/vol/pods/<service>` | Everything of a container, on network storage. This is the rule |
+| `/vol/pods/<service>` | Everything of a container that has to be kept, on network storage. This is the rule |
+| `/vol/scratch/<service>` | What can be fetched or made again, such as a package cache or thumbnails, on network storage without a backup |
 | `/local/pods/<service>` | Only what has to be local, on a disk of the host. This is the exception |
 | `/etc/containers` | Podman's own settings and the quadlets |
 
 - A container's files **MUST NOT** lie anywhere else on the host. The host's own web server is no container; its settings and certificates stay in `/etc`.
-- **A folder has only the parts that the service needs:** `config/`, `secrets/`, `data/`, `cache/`, and `export/` for finished copies of a database. A container gets the parts that it needs, **MUST NOT** get the service's whole folder, and gets `config/` and `secrets/` read-only.
+- **A folder has only the parts that the service needs:** `config/`, `secrets/`, `data/`, `cache/`, and `export/` for finished copies of a database. **The part's name says where it is:** `cache/` is the folder in `/vol/scratch`, `secrets/` is in `/local/pods`, and the others in `/vol/pods` unless there is a reason below. A container gets the parts that it needs, **MUST NOT** get the service's whole folder, and gets `config/` and `secrets/` read-only.
 - **Who owns each part:**
 
-  | Part | On `/vol/pods` | In `/local/pods` |
+  | Part | On network storage | In `/local/pods` |
   |---|---|---|
   | `config/` | the service's account | root |
   | `secrets/` | never there | root; only the service may read it |
@@ -972,12 +973,18 @@ Where the files of a container lie, on every Podman host in the same way, so tha
   - `cannot-run-from-nas`: the program can't reliably run from network storage. The entry names the proof, the program's own documentation or a test of ours. That it is a database, or needs file locks, is not enough. SQLite is such a case, unless a test of ours shows otherwise: its write-ahead log [does not work over a network file system](https://www.sqlite.org/wal.html), and without it that is [at your own risk](https://www.sqlite.org/useovernet.html).
   - `runs-without-nas`: the service has to run while the network storage is down.
 - **A local part that may grow past 10 GB SHOULD** have a disk of its own, so that it can't fill the host's.
-- **A database on network storage** needs a mount that waits for the storage (`hard`) and a share that confirms a write only when it is stored. It **MUST** have a regular export, made with its own tool, in `export/`. A copy of the files of a running database is no backup.
-- **An image that keeps everything in one folder** gets that whole folder from one place. When a part of it can't run from network storage, all of it is local, and single folders that can be replaced **MAY** be mounted into it from `/vol/pods`. A single database file **MUST NOT** be mounted, because its log files belong beside it.
+- **A database on network storage** needs a mount that waits for the storage (`hard`). It **MUST** have a regular export, made with its own tool, in `export/`. A copy of the files of a running database is no backup.
+- **An image that keeps everything in one folder** gets that whole folder from one place. When a part of it can't run from network storage, all of it is local, and single folders that can be made again **MAY** be mounted into it from `/vol/scratch`. A single database file **MUST NOT** be mounted, because its log files belong beside it.
 
-**The share.** One share for all Podman hosts, with no host's name in a path, open to their addresses only, with root squashed. It **MUST** be in the storage's own backup before the first data that can't be made again lies on it. Each host mounts it once at `/vol/pods`, with a systemd unit. Because root has no rights there, Ansible writes as the service's account. Each service with files there, and each that can move, **MUST** have a fixed account number, the same on every host ([allocation](./access-specification.md#account-uid-and-gid-allocation)). All Podman hosts trust each other: NFS version 3 believes the number that a host sends.
+**What can be lost.** `/vol/scratch` **MUST NOT** hold the only copy of anything, or a secret.
+- Its folder **MAY** be emptied by anybody while the service is stopped, and the service **MUST** start with an empty one. While it runs, only the service itself takes files away.
+- Each service with a `cache/` **MUST** have a limit of its own for it. The share's quota is for all of them together, so one could otherwise fill it for the others.
+- Its entry **MUST** say what the service does while the storage doesn't answer: not start, or start with an empty local folder.
+- What is written all the time and gone after an hour, such as a film that is being converted, belongs into memory or on a local disk, and not here.
 
-**SELinux.** The option `:Z` **MUST NOT** be used under `/vol/pods`, because NFS version 3 carries no labels.
+**The shares.** Two for all Podman hosts, `/vol/pods` and `/vol/scratch`, because two mounts of one share have the options of the first. No host's name is in a path; they are open to the hosts' addresses only, with root squashed, and confirm a write only when it is stored. The first **MUST** be in the storage's own backup before the first data that can't be made again lies on it. The second has a quota, no snapshots and no backup. **Room:** before the first data lies on a share, its volume **MUST** have enough free space for it, counted with everything else that shares the volume, and a check **MUST** warn before the volume is full. A database that can't write stops, or is damaged. Each host mounts each of them once, with a systemd unit. Because root has no rights there, Ansible writes as the service's account. Each service with files there, and each that can move, **MUST** have a fixed account number, the same on every host ([allocation](./access-specification.md#account-uid-and-gid-allocation)). All Podman hosts trust each other: NFS version 3 believes the number that a host sends.
+
+**SELinux.** The option `:Z` **MUST NOT** be used under `/vol/pods` and `/vol/scratch`, because NFS version 3 carries no labels.
 
 **One host at a time.** A service **MUST NOT** run on two hosts at once. Its entry names its host, and the note `/vol/pods/<service>/holder` names the one that may run it now. Before each start of a container the note **MUST** be read, and that **MUST NOT** wait for a silent storage server. The first row that fits decides:
 
@@ -986,7 +993,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 | a part with the reason `cannot-run-from-nas` that isn't on a local file system | refuses, always |
 | the note names this host | starts |
 | the note names another host | refuses |
-| no network storage, and the service has a part there | refuses, tries again |
+| no network storage, and the service has a part there; a `cache/` alone doesn't count if its entry says that an empty local folder takes its place | refuses, tries again |
 | no network storage, local parts only, and the entry says that running twice does no harm | starts, whatever the name says |
 | no network storage, local parts only, this host held it last, and its name still points here | starts |
 | no network storage, any other case: the name points elsewhere, or can't be looked up | refuses, tries again |
