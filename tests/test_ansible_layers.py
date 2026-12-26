@@ -200,16 +200,33 @@ class LimitTests(unittest.TestCase):
             with self.subTest(playbook=playbook, args=args):
                 self.assertTrue(all(found == expected for found in self.hosts(playbook, *args)))
 
+    def base(self, inventory, limit):
+        """The base with its checks alone, on this machine."""
+        return subprocess.run(
+            ["ansible-playbook", "-i", inventory, "-c", "local", "--limit", limit, "--tags", "nothing",
+             "-e", "base_hosts=all", "-e", "ansible_become=false", str(PLAYBOOKS / BASE)],
+            capture_output=True, text=True, check=False,
+            env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"), "ANSIBLE_NOCOLOR": "1"})
+
     def test_an_unknown_name_next_to_a_known_one_stops_the_run(self):
         """Ansible itself only warns about it."""
         for limit, status in (("here", 0), ("here,typo01", 2)):
-            result = subprocess.run(
-                ["ansible-playbook", "-i", "here,", "-c", "local", "--limit", limit, "--tags", "nothing",
-                 "-e", "base_hosts=all", "-e", "ansible_become=false", str(PLAYBOOKS / BASE)],
-                capture_output=True, text=True, check=False,
-                env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg")})
+            result = self.base("here,", limit)
             self.assertEqual(result.returncode, status, result.stdout)
         self.assertIn("Not in the inventory: typo01", result.stdout)
+
+    def test_the_limit_that_a_make_target_gives_passes_the_check_of_names(self):
+        """Two targets put localhost beside the host; an inventory doesn't list it."""
+        for target, host in ((["podman-firewall-converge", "FIREWALL_HOST=app01"], "app01"), (["proxmox-converge", "PROXMOX_LIMIT=node01"], "node01")):
+            made = subprocess.run(["make", "-n", *target], cwd=ROOT, capture_output=True, text=True, check=False,
+                                  env={**os.environ, "GRUMPYLAB_ENV_FILE": os.devnull})
+            limits = re.findall(r'--limit "(localhost,[^"]+)"', made.stdout)
+            self.assertEqual(limits, [f"localhost,{host}"], made.stdout + made.stderr)
+            for limit, status in ((limits[0], 0), (limits[0] + ",typo01", 2)):
+                with self.subTest(target=target[0], limit=limit):
+                    result = self.base(f"{host},", limit)
+                    self.assertEqual(result.returncode, status, result.stdout)
+                    self.assertRegex(result.stdout, rf"{host} +: ok=[1-9]" if status == 0 else "Not in the inventory: typo01\\b")
 
     def test_the_base_alone_reaches_every_managed_host(self):
         [found] = self.hosts(BASE)

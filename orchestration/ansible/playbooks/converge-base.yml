@@ -36,7 +36,8 @@
     # so unattended upgrades stay off there.
     common_baseline_manage_unattended_upgrades: "{{ 'proxmox' not in group_names }}"
   pre_tasks:
-    # Ansible only warns about an unknown name next to a known one, and passes.
+    # Ansible only warns about an unknown name next to a known one, and passes. localhost is always there without being
+    # listed; a limit names it where a playbook's first play runs on it.
     - name: Require known names in the limit
       ansible.builtin.assert:
         that: _unknown | length == 0
@@ -45,7 +46,7 @@
       vars:
         _unknown: >-
           {{ (ansible_limit | default('')).split(',') | map('split', ':') | flatten | map('regex_replace', '^[&!]', '')
-             | select('match', '^[A-Za-z0-9_.-]+$') | difference(groups.keys() | list + groups['all']) }}
+             | select('match', '^[A-Za-z0-9_.-]+$') | difference(['localhost'] + groups.keys() | list + groups['all']) }}
       run_once: true
       tags: [always]
 
