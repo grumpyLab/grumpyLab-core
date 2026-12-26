@@ -286,28 +286,32 @@
       loop_control:
         label: "{{ item.item.item.0.name }} @{{ item.item.item.1 }}"
 
+    # Over numbers: a failure prints its whole item, and an answer holds the whole zone three times.
     - name: Assert the secondary serves its primaries' records
-      when: dns_server_my_role == 'secondary' and item.rc is defined
+      when: dns_server_my_role == 'secondary' and dns_server_transfer.rc is defined
       vars:
+        dns_server_transfer: "{{ dns_server_primary_axfr.results[item] }}"
+        dns_server_transfer_of: "{{ dns_server_transfer.item.item }}"
         dns_server_local_records: >-
-          {{ (dns_server_axfr.results | selectattr('item.name', 'equalto', item.item.item.0.name)
+          {{ (dns_server_axfr.results | selectattr('item.name', 'equalto', dns_server_transfer_of.0.name)
               | map(attribute='stdout_lines') | first) | map('regex_replace', '\s+', ' ') | sort | unique | list }}
         dns_server_primary_records: >-
-          {{ item.stdout_lines | map('regex_replace', '\s+', ' ') | sort | unique | list }}
+          {{ dns_server_transfer.stdout_lines | map('regex_replace', '\s+', ' ') | sort | unique | list }}
       ansible.builtin.assert:
         that:
-          - item.rc == 0
+          - dns_server_transfer.rc == 0
           - dns_server_primary_records | length > 0
           - dns_server_primary_records == dns_server_local_records
         fail_msg: >-
-          {{ item.item.item.0.name }}: primary {{ item.item.item.1 }}
-          {{ ('failed the transfer (exit ' ~ item.rc ~ '): ' ~ item.stderr ~ item.stdout) if item.rc != 0 else
+          {{ dns_server_transfer_of.0.name }}: primary {{ dns_server_transfer_of.1 }}
+          {{ ('failed the transfer (exit ' ~ dns_server_transfer.rc ~ '): ' ~ dns_server_transfer.stderr ~ dns_server_transfer.stdout) if dns_server_transfer.rc != 0 else
              'serves other records. Only on the primary: '
              ~ (dns_server_primary_records | difference(dns_server_local_records) | join('; '))
              ~ '. Only here: ' ~ (dns_server_local_records | difference(dns_server_primary_records) | join('; ')) }}
-      loop: "{{ dns_server_primary_axfr.results | default([]) }}"
+        quiet: true
+      loop: "{{ range(dns_server_primary_axfr.results | default([]) | length) | list }}"
       loop_control:
-        label: "{{ item.item.item.0.name }} @{{ item.item.item.1 }}"
+        label: "{{ dns_server_transfer_of.0.name }} @{{ dns_server_transfer_of.1 }}"
 
     - name: Query a name outside the served zones
       when: not (dns_server.recursion | bool)
