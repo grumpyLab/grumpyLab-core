@@ -488,7 +488,7 @@ Keys and accounts:
 - Each sensitive value **MUST** be one Secrets Manager secret. The key is the **exact, case-sensitive environment variable name** consumed by the relevant workflow.
 - **Two machine accounts:** one that can read and write, `grumpylab-bootstrap`, for the operator's workstation, and one that can only read the agents project, `grumpylab-agents-read`, for the agent hosts. Another one **MUST** have the operator's approval.
 - **The write token** is typed at a hidden prompt on each push. `BWS_ACCESS_TOKEN` is the read token, and a push **MUST NOT** use it. Where the stored read token belongs to an account that can write, the installation **MUST** record that risk, its conditions and the ticket that ends it in its private records.
-- Rotation, revocation and offline recovery of the tokens **MUST** be defined and tried.
+- Rotation, revocation and offline recovery of the tokens **MUST** be defined and tried. The steps are in the runbook [Get back into the secrets manager](./runbooks/get-back-into-the-secrets-manager.md); an installation records when it tried each part, and the result.
 - Keys **MUST NOT** be duplicated, each machine account **MUST** be restricted to the projects it needs, and secret keys that could alter shell or program behavior (for example `PATH` or `LD_PRELOAD`) **MUST NOT** be created.
 
 While the stored token can write, a leak of `.env` exposes the whole project, survives rotation of individual secrets until the token is revoked, and allows secrets to be changed. So `.env` **MUST** be kept at mode `0600`, the token **MUST** have an expiry, and it **MUST** be revoked immediately if `.env` may have been exposed.
