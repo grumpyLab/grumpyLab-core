@@ -85,6 +85,36 @@ $(error The configuration lookup failed (see above); nothing falls back to anoth
 endif
 override GRUMPYLAB_CONFIG_DIR := $(CONFIG_DIR)
 export GRUMPYLAB_CONFIG_DIR
+# The core's commit (docs/technical-specification.md#the-core-commit). A goal that changes a live system needs the core
+# that this configuration was tested with, core.ref, or CORE_COMMIT with the full commit that is checked out. What is
+# listed here changes none; a new target counts as one that does until it is listed (tests/test_core_commit.py).
+CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-grant agent-access-sudo-revoke,$(HOST_TARGETS)) \
+	agent-host-status ansible-keys-prepare ansible-keys-check ansible-keys-clean ansible-ping-private \
+	ansible-validate-agent-host ansible-validate-dns ansible-validate-identity ansible-validate-ldap-client \
+	ansible-validate-mail-hub ansible-validate-nfs ansible-validate-opnsense ansible-validate-package-cache \
+	ansible-validate-podman-firewall ansible-validate-proxmox ansible-validate-watcher automation-host-key-read \
+	certificates-check certificates-store certificates-token-check dns-migrate dns-serials dns-validate env-set \
+	podman-logs podman-validate preflight pve-host-key pve-notes-check pve-read secrets-check template-list tf-init-private \
+	sandbox-baseline sandbox-converge sandbox-copy sandbox-create sandbox-destroy sandbox-down sandbox-exec sandbox-extend \
+	sandbox-firewall sandbox-gc sandbox-host-check sandbox-host-converge sandbox-host-init sandbox-host-key \
+	sandbox-host-patch-test sandbox-list sandbox-reset sandbox-ssh-config sandbox-up
+# These only preview: always, or with ANSIBLE_CHECK=1. They are warned and go on.
+CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-plan template-pending template-plan tf-plan-private
+CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
+	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
+	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge \
+	playbook-runner-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
+	proxmox-ldap-realm vm-converge watcher-converge
+CORE_COMMIT ?=
+export CORE_COMMIT
+CORE_GOALS := $(filter-out $(CORE_FREE_TARGETS) $(if $(filter sandbox,$(TEMPLATE_TARGET)),template-%),$(GOALS))
+ifneq ($(CORE_GOALS),)
+CORE_KIND := $(if $(filter-out $(CORE_PLAN_TARGETS) $(if $(ANSIBLE_CHECK),$(CORE_CHECKED_TARGETS)),$(CORE_GOALS)),change,preview)
+ifneq ($(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" core-commit $(CORE_KIND) \
+	"$(CONFIG_DIR)" '$(value CORE_COMMIT)'),ok)
+$(error $(CORE_GOALS): not started (see above))
+endif
+endif
 # yes in a checkout with an installation's configuration of its own, no in a core
 # alone (checkout_paths.own_configuration): only there may a check skip.
 OWN_CONFIGURATION := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" own-configuration)

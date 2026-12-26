@@ -53,6 +53,7 @@ from __future__ import annotations
 import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
 from typing import Mapping
 
@@ -309,6 +310,14 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 COMMIT_VARIABLE = "CORE_COMMIT"
 
 
+class CoreError(ConfigError):
+    """The core isn't the one that this configuration was tested with. Raised, never caught to go on, but for a preview."""
+
+    def __init__(self, message: str):
+        SystemExit.__init__(self, f"core.ref: {message}")
+        self.message = message
+
+
 def core_state(core: Path) -> tuple[str, bool]:
     """(commit, whether every file is as that commit has it) of a core.
 
@@ -321,14 +330,14 @@ def core_state(core: Path) -> tuple[str, bool]:
                                      "-c", f"core.hooksPath={os.devnull}", "-C", str(core), *words],
                                     capture_output=True, text=True)
         except OSError as exc:
-            raise ConfigError(f"the core's commit can't be read: {exc}") from None
+            raise CoreError(f"the core's commit can't be read: {exc}") from None
         if result.returncode != 0:
-            raise ConfigError(f"the core's commit can't be read in {core}: {result.stderr.strip()[:300]}")
+            raise CoreError(f"the core's commit can't be read in {core}: {result.stderr.strip()[:300]}")
         return result.stdout.strip()
 
     commit, above = git("rev-parse", "HEAD"), git("rev-parse", "--show-prefix")
     if above or not COMMIT.fullmatch(commit):
-        raise ConfigError(f"the core's commit can't be read: {core} is no checkout of its own")
+        raise CoreError(f"the core's commit can't be read: {core} is no checkout of its own")
     return commit, not git("status", "--porcelain", "--untracked-files=normal")
 
 
@@ -368,17 +377,17 @@ def require_core_commit(config: Path | Tree | None = None, core: Path | None = N
     named = os.environ.get(COMMIT_VARIABLE) if named is None else named
     problem = core_commit_problem(config, CORE if core is None else Path(core), named)
     if problem:
-        raise ConfigError(problem)
+        raise CoreError(problem)
 
 
 def core_commit(kind: str, config: str, named: str) -> None:
     """The same for make. A preview changes nothing, so it is warned and goes on."""
     try:
         require_core_commit(Path(config), named=named)
-    except ConfigError as exc:
+    except CoreError as exc:
         if kind == "change":
-            raise ConfigError(f"nothing was changed: {exc}") from None
-        print(f"WARNING: this only previews and goes on; the run itself would stop: {exc}", file=sys.stderr)
+            raise CoreError(f"nothing was changed: {exc.message}") from None
+        print(f"WARNING: this only previews and goes on; the run itself would stop: {exc.message}", file=sys.stderr)
 
 
 def core_dir_from(root: str | os.PathLike, core: str | os.PathLike | None = None) -> str:
@@ -529,6 +538,9 @@ def main(argv: list[str]) -> int:
         print(require_live() if command == "live-config-dir" else config_dir())
     elif command == "core-dir-from" and len(args) == 1:
         print(core_dir_from(args[0]))
+    elif command == "core-commit" and len(args) in (2, 3) and args[0] in ("change", "preview") and args[1]:
+        core_commit(args[0], args[1], args[2] if len(args) == 3 else "")
+        print("ok")  # make reads this: no answer at all is no yes
     elif command == "key-path" and len(args) == 2 and args[0]:
         print(key_path(args[0], Path(args[1])))
     elif command == "path" and len(args) == 1:
