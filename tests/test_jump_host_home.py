@@ -176,6 +176,60 @@ class DisableTests(JumpHostTestCase):
         self.assertEqual((self.elsewhere / "authorized_keys").read_text(), "root's own\n")
 
 
+class PipedRunTests(unittest.TestCase):
+    """The whole script over `bash -s`, as the runbook runs it over ssh. A preview (--dry-run) with stand-ins; nothing is written."""
+
+    NAME = "bootstrap-agent-jump-host.sh"
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.tmp / "bin").mkdir()
+        for name in ("sshd", "systemctl", "visudo", "getent"):
+            (self.tmp / "bin" / name).write_text("#!/bin/sh\nexit 0\n")
+            (self.tmp / "bin" / name).chmod(0o755)
+        (self.tmp / "sshd_config").write_text(INCLUDE)
+        (self.tmp / "homes").mkdir()
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(self.tmp / "key")], check=True)
+
+    def piped(self, *arguments: str) -> subprocess.CompletedProcess:
+        text = SCRIPT.read_text()
+        # It asks for root and reads the machine's own sshd_config; a preview changes nothing, so the test needs neither.
+        for old, new in (("[[ $EUID -eq 0 ]]", "[[ 0 -eq 0 ]]"), ('SSHD_CONFIG="/etc/ssh/sshd_config"', f'SSHD_CONFIG="{self.tmp}/sshd_config"')):
+            self.assertEqual(text.count(old), 1)
+            text = text.replace(old, new)
+        return subprocess.run(["bash", "-s", "--", *arguments], input=text, capture_output=True, text=True, check=False, cwd=self.tmp,
+                              env={**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"})
+
+    def setup_run(self) -> subprocess.CompletedProcess:
+        return self.piped("--role", "rw", "--user", "agent-test", "--uid", "70999", "--skip-ldap-check", "--pubkey", str(self.tmp / "key.pub"),
+                          "--source", "192.0.2.10/32", "--home-base", str(self.tmp / "homes"), "--sudo-hours", "1", "--dry-run")
+
+    def test_it_runs_to_its_summary_and_writes_nothing(self):
+        result = self.setup_run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"[{self.NAME}] Summary", result.stdout)
+        self.assertEqual(list((self.tmp / "homes").iterdir()), [])
+
+    def test_messages_commands_and_files_carry_its_own_name(self):
+        result = self.setup_run()
+        said = result.stdout + result.stderr
+        self.assertNotRegex(said, r"\[bash\]|sudo bash|grumpyLab bash")
+        for option in ("--revoke-sudo", "--disable"):
+            self.assertRegex(result.stdout, rf"run this script again, the way you ran it now, with:\n(.*\n)?.*:  +--role rw {option} --user agent-test\n")
+        # After a piped run the script isn't on the host, so no line may offer it as a command there.
+        self.assertNotIn(f"sudo {self.NAME}", said)
+        # The key file, sshd's drop-in, the timer's two units and the sudo grant.
+        self.assertEqual(result.stdout.count(f"# Managed by grumpyLab {self.NAME}"), 5, result.stdout)
+        self.assertIn(f"Usage: {self.NAME} --role", self.piped("--help").stdout)
+        refused = self.piped("--nonsense")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f"[{self.NAME}] ERROR: unknown option: --nonsense", refused.stderr)
+
+    def test_run_as_a_file_it_says_the_same(self):
+        result = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout, self.piped("--help").stdout)
+
+
 class ScriptTextTests(unittest.TestCase):
     def test_a_new_home_is_filled_by_root_before_the_account_owns_it(self):
         text = SCRIPT.read_text()
