@@ -40,6 +40,12 @@ class RoleTests(unittest.TestCase):
         self.assertLess(self.names.index("Keep the open services open"),
                         self.names.index("Start firewalld, now and at every boot"))
 
+    def test_the_default_zone_is_checked_before_anything_changes(self):
+        stop = self.names.index("Stop if the rules would go into another zone")
+        self.assertEqual(self.names[stop - 2:stop + 1], ["See whether firewalld runs", "Read the default zone", "Stop if the rules would go into another zone"])
+        changing = ("ansible.posix.firewalld", "ansible.builtin.template", "ansible.builtin.systemd_service")
+        self.assertGreater(min(n for n, task in enumerate(self.tasks) if any(key in task for key in changing)), stop)
+
     def test_firewalld_reads_the_sets_before_a_rule_names_one(self):
         order = ["Write each set of sources", "Start firewalld, now and at every boot",
                  "Read the sets before the rules name them", "Open each port to its sources"]
@@ -68,15 +74,19 @@ class RunningFirewallTests(unittest.TestCase):
             f'#!/bin/sh\ncd {self.tmp}\ncase "$*" in\n  --reload) echo reload >> reloads;;\n'
             "  --get-default-zone) cat zone;;\n  *--get-entries) test -e entries || exit 1; cat entries;;\nesac\n")
         (self.tmp / "firewall-cmd").chmod(0o755)
+        (self.tmp / "firewall-offline-cmd").write_text(f"#!/bin/sh\ncat {self.tmp}/zone-stopped\n")
+        (self.tmp / "firewall-offline-cmd").chmod(0o755)
+        (self.tmp / "zone-stopped").write_text("public\n")
         (self.tmp / "zone").write_text("public\n")
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         names = [task["name"] for task in tasks]
-        self.tasks = tasks[names.index("Read the sets before the rules name them"):names.index("Open each port to its sources")]
+        self.zone = tasks[names.index("Read the default zone"):names.index("Stop if the rules would go into another zone") + 1]
+        self.tasks = self.zone + tasks[names.index("Read the sets before the rules name them"):names.index("Open each port to its sources")]
 
-    def play(self, sources=("192.0.2.0/24", "198.51.100.7", "192.0.2.0/24"), zone="public"):
+    def play(self, sources=("192.0.2.0/24", "198.51.100.7", "192.0.2.0/24"), zone="public", runs=True, tasks=None):
         (self.tmp / "play.yml").write_text(yaml.safe_dump([{
-            "hosts": "two", "connection": "local", "gather_facts": False, "tasks": self.tasks,
-            "vars": {"firewalld_firewall_zone": zone, "firewalld_firewall_state": {"rc": 0},
+            "hosts": "two", "connection": "local", "gather_facts": False, "tasks": tasks or self.tasks,
+            "vars": {"firewalld_firewall_zone": zone, "firewalld_firewall_state": {"rc": 0 if runs else 252},
                      "firewalld_firewall_sources": [{"name": "dns", "sources": list(sources), "ports": []}]}}]))
         (self.tmp / "ansible.cfg").write_text("[defaults]\n")
         done = subprocess.run(["ansible-playbook", "-i", "two,", "play.yml"], cwd=self.tmp, capture_output=True, text=True, check=False,
@@ -109,6 +119,15 @@ class RunningFirewallTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("the default zone of two is internal", said)
         self.assertEqual(self.play(zone="internal")[0], 0)
+
+    def test_a_stopped_firewalld_is_asked_through_its_settings(self):
+        (self.tmp / "zone-stopped").write_text("drop\n")
+        code, said, _ = self.play(runs=False, tasks=self.zone)
+        self.assertNotEqual(code, 0)
+        self.assertIn("the default zone of two is drop", said)
+        self.assertEqual(self.play(runs=True, tasks=self.zone)[0], 0)
+        (self.tmp / "zone-stopped").write_text("public\n")
+        self.assertEqual(self.play(runs=False, tasks=self.zone)[0], 0)
 
 
 class DnsPlaybookTests(unittest.TestCase):

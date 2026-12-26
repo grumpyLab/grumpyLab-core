@@ -45,6 +45,22 @@
   failed_when: false
   check_mode: false
 
+# Before anything changes: a stopped firewalld whose default zone is drop, for example, would close SSH when it starts.
+- name: Read the default zone
+  ansible.builtin.command: "{{ 'firewall-cmd' if firewalld_firewall_state.rc == 0 else 'firewall-offline-cmd' }} --get-default-zone"
+  register: firewalld_firewall_default_zone
+  changed_when: false
+  check_mode: false  # read-only
+
+# Interfaces are in the default zone unless somebody moved them: rules elsewhere would do nothing.
+- name: Stop if the rules would go into another zone
+  ansible.builtin.assert:
+    that: firewalld_firewall_default_zone.stdout == firewalld_firewall_zone
+    fail_msg: >-
+      This role sets the zone {{ firewalld_firewall_zone }}, but the default zone of {{ inventory_hostname }}
+      is {{ firewalld_firewall_default_zone.stdout }}. Set firewalld_firewall_zone, or the host's default zone.
+    quiet: true
+
 # Before the firewall starts, so that it never starts without ssh.
 - name: Keep the open services open
   ansible.posix.firewalld:
@@ -101,23 +117,6 @@
   loop: "{{ firewalld_firewall_running_sets.results | default([]) }}"
   loop_control:
     label: "{{ item.item.name }}"
-
-- name: Read the default zone
-  when: not ansible_check_mode or firewalld_firewall_state.rc == 0
-  ansible.builtin.command: firewall-cmd --get-default-zone
-  register: firewalld_firewall_default_zone
-  changed_when: false
-  check_mode: false
-
-# Interfaces are in the default zone unless somebody moved them: rules elsewhere would do nothing.
-- name: Stop if the rules would go into another zone
-  when: firewalld_firewall_default_zone is not skipped
-  ansible.builtin.assert:
-    that: firewalld_firewall_default_zone.stdout == firewalld_firewall_zone
-    fail_msg: >-
-      This role sets the zone {{ firewalld_firewall_zone }}, but the default zone of {{ inventory_hostname }}
-      is {{ firewalld_firewall_default_zone.stdout }}. Set firewalld_firewall_zone, or the host's default zone.
-    quiet: true
 
 - name: Open each port to its sources
   ansible.posix.firewalld:
