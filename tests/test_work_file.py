@@ -130,6 +130,14 @@ class FilingTests(Case):
         self.assertEqual(self.hub.writes, [])
         self.assertIn("is filed", self.filing().file("widget-private", "t", BODY, "1", "agent"))
 
+    def test_a_private_ticket_is_not_named_in_a_public_one(self):
+        for text in ("See widget-private#7.", "See https://github.com/example/widget-private/issues/7", "After example/widget-private/pull/8"):
+            for title, body in (("t", f"{BODY}\n\n{text}"), (text, BODY)):
+                with self.subTest(title=title, text=text), self.assertRaisesRegex(wn.WorkError, "widget-core is public.*names a private ticket"):
+                    self.filing().file("widget-core", title, body, "1", "agent")
+        self.assertEqual(self.hub.writes, [])
+        self.assertIn("is filed", self.filing().file("widget-private", "t", "See widget-private#7.", "1", "agent"))
+
     def test_a_failure_after_the_issue_exists_says_what_is_left(self):
         self.hub.fail = lambda query: query == wt.SET_OPTION
         with self.assertRaisesRegex(wn.WorkError, r"widget-core#100 is filed \(added to the Project\), "
@@ -283,6 +291,13 @@ class PriorityTests(Case):
         self.assertEqual(self.hub.writes, [])
         self.filing().set_priority("widget-private#2", "3", "why")
         self.assertEqual(self.level(PRIVATE), PRIORITIES[2])
+
+    def test_a_private_ticket_stays_off_a_public_one(self):
+        for note in ("widget-private#2 needs it first", "see https://github.com/example/widget-private/issues/2"):
+            with self.subTest(note), self.assertRaisesRegex(wn.WorkError, "widget-core#1 is public, and the reason names a private ticket"):
+                self.filing().set_priority("widget-core#1", "3", note)
+        self.assertEqual((self.hub.writes, self.level()), ([], PRIORITIES[1]))
+        self.filing().set_priority("widget-private#2", "3", "widget-private#2 needs it first")
 
     def test_a_comment_that_fails_is_said(self):
         self.hub.fail = lambda query: query == wt.COMMENT

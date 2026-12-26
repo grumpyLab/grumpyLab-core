@@ -28,8 +28,8 @@ The need goes into the Project, which is private, and onto the ticket only in a
 
 work-file opens the issue, adds it to the Project with Status Todo, its Priority
 and Who, and marks the tickets it waits for. In a repository that isn't
-"-private" it first scans the title and the text for the lab's values
-(publication_check.py) and refuses them. It checks everything it can before it
+"-private" it first looks in the title and the text for private tickets and the
+lab's values (publication_check.py) and refuses them, and so does work-priority. It checks everything it can before it
 writes; if a write fails after the issue exists, it says what is left to set.
 
 work-priority sets the ticket's own level, and says on the ticket what it was, what
@@ -500,6 +500,16 @@ class Filing(Desk):
         super().__init__(*args, **kwargs)
         self.lab_check = lab_check or lab_values_in
 
+    def fit_for_public(self, place: str, what: str, text: str) -> None:
+        """Refuse a text for a public ticket that names a private one or holds a lab value."""
+        advice = ("; write it with invented names, or file it in the private repository "
+                  "(docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+        if named := commit_identity.private_tickets(commit_identity.load_general_rules(), text):
+            raise WorkError(f"{place} is public, and the {what} names a private ticket ({', '.join(map(clean, named))}). "
+                            "Links go only from private to public" + advice)
+        if found := self.lab_check(text):
+            raise WorkError(f"{place} is public, and the {what} holds lab values ({', '.join(found)})" + advice)
+
     def set_priority(self, ticket: str, priority: str, note: str | None) -> str:
         """Another level for an open ticket, with the reason on it."""
         level = wn.level_of(priority)
@@ -509,9 +519,8 @@ class Filing(Desk):
             raise WorkError("say why the level changes: NOTE_FILE=.ticket-text/NAME.txt or NOTE='...'")
         key = self.key(ticket)
         name = self.short(key)
-        if not is_private(key) and (found := self.lab_check(note)):
-            raise WorkError(f"{name} is public, and the reason holds lab values ({', '.join(found)}); write it "
-                            "without them (docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+        if not is_private(key):
+            self.fit_for_public(name, "reason", note)
         state = self.read(key)
         if not state.open:
             raise WorkError(f"{name} is closed")
@@ -544,11 +553,7 @@ class Filing(Desk):
             raise WorkError("PRIORITY is a level, 1 to 4 (docs/work-priority.md#levels)")
         key = f"{self.settings.owner}/{repository}#0"
         if not is_private(key):
-            found = self.lab_check(f"{title}\n{body}")
-            if found:
-                raise WorkError(f"{repository} is public, and the text holds lab values ({', '.join(found)}); "
-                                "file it in the private repository, or write it with invented names "
-                                "(docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+            self.fit_for_public(repository, "text", f"{title}\n{body}")
         waits_for = [self.key(name.strip()) for name in (by or "").split(",") if name.strip()]
         # Links go only from private to public: a public ticket never names a private one.
         if not is_private(key) and (hidden := [self.short(k) for k in waits_for if is_private(k)]):

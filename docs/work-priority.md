@@ -106,7 +106,7 @@ make work-file REPO=NAME TITLE='One line' BODY_FILE=.ticket-text/NAME.md PRIORIT
 - **It files it complete:** the issue, signed like the other commands' texts, its item in the Project with Status Todo, the [level](#levels) and Who, and GitHub's "blocked by" for each ticket in `BY`.
 - **It checks before it writes:** the repository, the level (1 to 4), Who and the tickets in `BY`, which must be open, and in a public repository never private, because links go only from private to public. If a write fails once the issue exists, it says what is left to set.
 - **The text** comes from a file in `.ticket-text/`, by the same rules as `NEED_FILE` [above](#blocked-tickets), up to 8000 characters. It says why, "Done when", "Who" and what it depends on.
-- **Lab facts:** in a repository whose name doesn't end in `-private`, it scans the title and the text for the lab's values, the way `make publication-check` does, and refuses to file them; it names the kinds it found, never the values. It can't recognize everything, so whoever writes the text still [follows the rules](./ai-pdlc-specification.md#where-a-ticket-lives).
+- **Lab facts:** in a repository whose name doesn't end in `-private`, it scans the title and the text for private tickets and for the lab's values, the way `make publication-check` does, and refuses to file them; of the values it names the kinds it found, never the values themselves. It can't recognize everything, so whoever writes the text still [follows the rules](./ai-pdlc-specification.md#where-a-ticket-lives).
 - It runs on the host like the other commands, and needs a login that may write the Project. Deadline is set by hand.
 
 ## Changing a level
@@ -117,7 +117,7 @@ make work-priority TICKET=REPO#N PRIORITY=3 NOTE_FILE=.ticket-text/why.txt
 
 - **It sets the ticket's own [level](#levels),** 1 to 4, and writes a comment on the ticket with the old level, the new one and the reason. The reason **MUST** be given, with `NOTE='why'` or in a file, by the same rules as `NEED_FILE` [above](#blocked-tickets).
 - **Before that, look whether it is needed:** a blocker already counts as much as what waits for it, and a deadline raises a ticket by itself ([two rules](#two-rules)).
-- **It refuses** a closed ticket, one that isn't in the Project, the level that the ticket has already, and in a public repository a reason with one of the lab's values. If the comment fails after the level is set, it says so.
+- **It refuses** a closed ticket, one that isn't in the Project, the level that the ticket has already, and in a public repository a reason that names a private ticket or holds one of the lab's values. If the comment fails after the level is set, it says so.
 - It needs no claim, and runs on the host like the other commands.
 
 ## The Project's fields
