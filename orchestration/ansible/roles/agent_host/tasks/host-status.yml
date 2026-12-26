@@ -52,6 +52,7 @@
           'claude': agent_host_home ~ '/.local/bin/claude',
           'units': _agent_host_autostart | map(attribute='unit') | list,
           'files': _agent_host_status_files,
+          'secrets': {'settings': agent_host_secrets_config_dir ~ '/config.json', 'status': agent_host_secrets_dir ~ '-status.json'},
           'checkouts': agent_host_github_checkouts | map(attribute='path')
                        | map('regex_replace', '^', agent_host_home ~ '/') | list} | to_nice_json }}
   vars:

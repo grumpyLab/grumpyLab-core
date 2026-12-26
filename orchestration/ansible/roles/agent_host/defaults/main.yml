@@ -60,6 +60,7 @@ agent_host_secrets_keys: []
 agent_host_secrets_config_dir: /etc/grumpylab/agent-secrets
 agent_host_secrets_token_dir: /etc/grumpylab/agent-secrets-token
 agent_host_secrets_dir: /run/grumpylab-agent/secrets
+agent_host_secrets_max_age_days: 2  # the timer runs once a day; the validation fails when none has worked for longer
 # The one replaceable part: a command that prints the project's secrets as JSON.
 agent_host_secrets_source: "{{ agent_host_libexec_dir }}/grumpylab-agent-secrets-bws"
 # The same release and checksums as the toolbox's Containerfile.

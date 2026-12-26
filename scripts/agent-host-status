@@ -16,6 +16,7 @@ warning, 2 wrong use.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from pathlib import Path
 import subprocess
@@ -42,6 +43,8 @@ RUNS_BEFORE_STALE = 3
 DEFAULT_INTERVAL = 120
 LONGEST_INTERVAL = 86400
 GROUP = "agent_hosts"
+# The role's default, agent_host_secrets_max_age_days (tests check that they agree).
+SECRETS_MAX_AGE_DAYS = 2
 SERVICE_NAMES = {"grumpylab-remote-control.service": "remote-control", "grumpylab-toolbox.service": "toolbox"}
 
 
@@ -153,6 +156,31 @@ def duration(seconds) -> str:
     return (f"{days} d " if days else "") + f"{rest // 3600} h {rest % 3600 // 60} min"
 
 
+def fetched(now: int, status: dict) -> tuple[str, str]:
+    """The last fetch of the host's secrets: its line, and its warning if there is one."""
+    if "secrets" not in status:
+        return "? (not in the status: converge the host)", ""
+    noted = status["secrets"]
+    if noted is None:
+        return "not set up", ""
+    if not isinstance(noted, dict):
+        return "? (unreadable)", ""
+    good, error = str(noted.get("last_success") or ""), str(noted.get("last_error") or "")
+    try:
+        since = now - int(dt.datetime.strptime(good, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp())
+    except ValueError:
+        since = None
+    line = (f"fetched {good[:10]} ({duration(since)} ago)" if since is not None else "no good fetch since the last start") \
+        + f", token expires {noted.get('token_expires') or '? (not noted)'}"
+    if error:
+        return line, f"the last fetch of the secrets failed: {error}"
+    if since is None:
+        return line, "no fetch of the secrets has worked since the last start"
+    if since > SECRETS_MAX_AGE_DAYS * 86400:
+        return line, f"no fetch of the secrets has worked for more than {SECRETS_MAX_AGE_DAYS} days"
+    return line, ""
+
+
 def warnings(now: int, status: dict) -> list[str]:
     found = []
     if age(now, status) > stale_after(status):
@@ -168,6 +196,8 @@ def warnings(now: int, status: dict) -> list[str]:
     for name, digest in (status.get("files") or {}).items():
         if digest is None:
             found.append(f"{name} is missing or unreadable")
+    if fetched(now, status)[1]:
+        found.append(f"{fetched(now, status)[1]} (docs/runbooks/converge-agent-host.md)")
     for entry in status.get("checkouts") or []:
         if entry.get("error"):
             found.append(f"{entry['path']}: {entry['error']}")
@@ -208,6 +238,7 @@ def report(host: str, now: int, status: dict) -> list[str]:
     lines.append(f"  first use   {'WAITING for its question' if status.get('remote_control_question') else 'ok'}")
     for name, digest in (status.get("files") or {}).items():
         lines.append(f"  sha256      {name}: {digest[:16] if digest else 'missing'}")
+    lines.append(f"  secrets     {fetched(now, status)[0]}")
     for entry in status.get("checkouts") or []:
         if entry.get("error"):
             lines.append(f"  checkout    {entry['path']}: {entry['error']}")

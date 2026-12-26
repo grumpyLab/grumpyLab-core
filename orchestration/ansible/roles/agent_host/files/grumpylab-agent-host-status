@@ -3,8 +3,8 @@
 
 Runs as the account, from its user timer (tasks/host-status.yml), and only
 reads: Claude Code's version, the user services, Remote Control's first-use
-question, checksums of the guardrails and of the folder's files, the
-checkouts, tmux and the uptime. The account's home is private (0700), so it
+question, checksums of the guardrails and of the folder's files, when the
+secrets were last fetched, the checkouts, tmux and the uptime. The account's home is private (0700), so it
 writes what it found to a file outside it, which root created and the account
 owns (/etc/grumpylab/agent-host-status.json names it). No secret is read.
 
@@ -122,6 +122,20 @@ def tmux_sessions(runner=subprocess.run) -> list[dict]:
     return sessions
 
 
+def secrets_fetch(config: dict | None) -> dict | None:
+    """What the secrets fetch noted of itself: dates and the reason of a failure, no secret. None: it isn't set up here;
+    empty: it noted nothing since the last start."""
+    if not config or not Path(config["settings"]).exists():
+        return None
+    try:
+        noted = json.loads(Path(config["status"]).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(noted, dict):
+        return {}
+    return {name: str(noted[name]) for name in ("last_attempt", "last_success", "last_error", "token_expires") if noted.get(name)}
+
+
 def uptime(path: Path = Path("/proc/uptime")) -> int | None:
     try:
         return int(float(path.read_text().split()[0]))
@@ -148,6 +162,7 @@ def status(config: dict, runner=subprocess.run, now=time.time) -> dict:
         "services": found,
         "remote_control_question": remote_control_question(found.get(REMOTE_CONTROL), runner),
         "files": {name: sha256(Path(path)) for name, path in config.get("files", {}).items()},
+        "secrets": secrets_fetch(config.get("secrets")),
         "checkouts": [checkout(Path(path), runner) for path in config.get("checkouts", [])],
         "tmux": tmux_sessions(runner),
     }
