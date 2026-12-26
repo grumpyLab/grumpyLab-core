@@ -614,7 +614,7 @@ VMs are sized by class, not one by one. The classes and their figures (vCPU, max
 
 1. Every VM of the private Terraform root **MUST** name a class in its host data. The agent sandbox host, its guests, and template build and test VMs are sized by their own configuration.
 2. A VM **MAY** depart from its class only through an override in its host data that records the reason; `make config-validate` rejects one without it.
-3. Root disks hold the operating system, packages, logs, and container images. Non-ephemeral data **SHOULD** live on NFS.
+3. Root disks hold the operating system, packages, logs, and container images. Non-ephemeral data **SHOULD** live on NFS; for containers the [pod layout](#the-pod-layout) says which.
 4. Memory balloons between the class's minimum and maximum. A VM starts at its minimum, so the minimum **MUST** be enough to run its workload. Turning ballooning on or off restarts a running VM.
 5. A VM's sizes, its class with its overrides, **MUST** fit its node: no more vCPUs than the node has CPU threads (Proxmox refuses to start such a VM) and no more maximum memory than the node has. The node's capacity is in its host data ([fields](./data-specification.md#vm-size-fields)). `make config-validate` refuses a VM that doesn't fit unless its overrides bring it within, and lists an unknown capacity as pending, unchecked until it is read.
 
@@ -946,6 +946,68 @@ A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `m
 - `make podman-validate` notices a container that runs but is cut off: it asks from inside the container's network, because the service itself still looks healthy.
 
 **Secrets of a service** are looked up where Ansible runs: `podman_bitwarden_enabled: true` turns that on, and `podman_bitwarden_secret_entries` names each key and its file on the host. Only the values reach the host, never the access token ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)). The operator's steps are in the runbook [Podman VM workflow](./podman-vm-workflow.md).
+
+#### The pod layout
+
+Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. **It holds from [#460](https://github.com/grumpyLab/grumpyLab-core/issues/460) on.** Until then a new service keeps its paths as settings, on the host's own disk. Nothing sets the layout up or checks it yet; what is missing has its ticket: the mount and the check before a start ([#460](https://github.com/grumpyLab/grumpyLab-core/issues/460)), the check of the configuration ([#461](https://github.com/grumpyLab/grumpyLab-core/issues/461)), and the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
+
+| Path | What |
+|---|---|
+| `/vol/pods/<service>` | Everything of a container that has to be kept, on network storage. This is the rule |
+| `/vol/scratch/<service>` | What can be fetched or made again, such as a package cache or thumbnails, on network storage without a backup |
+| `/local/pods/<service>` | Only what has to be local, on a disk of the host. This is the exception |
+| `/etc/containers` | Podman's own settings and the quadlets |
+
+- A container's files **MUST NOT** lie anywhere else on the host. The host's own web server is no container; its settings and certificates stay in `/etc`.
+- **A folder has only the parts that the service needs:** `config/`, `secrets/`, `data/`, `cache/`, and `export/` for finished copies of a database. **The part's name says where it is:** `cache/` is the folder in `/vol/scratch`, `secrets/` is in `/local/pods`, and the others in `/vol/pods` unless there is a reason below. `tmp/`, in `/local/pods`, is for temporary files of any service and needs no reason. A container gets the parts that it needs, **MUST NOT** get the service's whole folder, and gets `config/` and `secrets/` read-only.
+- **Who owns each part:**
+
+  | Part | On network storage | In `/local/pods` |
+  |---|---|---|
+  | `config/` | the service's account | root |
+  | `secrets/` | never there | root; only the service may read it ([modes](./access-specification.md#classes-of-secret)) |
+  | `data/`, `cache/`, `export/` | the service's account | the service's account |
+  | `tmp/` | never there | the service's account |
+
+- **Modes on network storage:** the service's folder **MUST** let others pass through but not list it (`0711`), and its parts **MUST** be closed to them (`0700`). Root starts the container and has no rights there, so Podman can't reach a part in a closed folder, and the container doesn't start. For the same reason everybody **MUST** be able to read the note `holder` below, which names a host and nothing else; only the service's account **MAY** change it, and a container **MUST NOT** see it.
+- **`secrets/` MUST be in `/local/pods`,** private keys among them.
+- **Any other part is in `/local/pods` only for one of two reasons,** which the service's entry in the configuration **MUST** name:
+  - `cannot-run-from-nas`: the program can't reliably run from network storage. The entry names the proof, the program's own documentation or a test of ours. That it is a database, or needs file locks, is not enough. SQLite is such a case, unless a test of ours shows otherwise: its write-ahead log [does not work over a network file system](https://www.sqlite.org/wal.html), and without it that is [at your own risk](https://www.sqlite.org/useovernet.html).
+  - `runs-without-nas`: the service has to run while the network storage is down.
+- **Shared drives with the operator's own large files,** such as films or photos, stay where they are, and the service's entry names each one that it uses.
+- **A local part that may grow past 10 GB SHOULD** have a disk of its own, so that it can't fill the host's.
+- **The copy in `export/`:** each database that has to be kept **MUST** have one, whether it is local or on network storage. It is made every hour with the database's own tool, so that at most one hour is lost. A copy of the files of a running database is no backup.
+- **A missing `export/` doesn't stop a start.** So the service's own container doesn't mount it; the job that writes the copy does. That job **MUST** first check that the share is mounted, and refuse without it, so that it never fills the host's own disk. A copy that wasn't made **MUST** be reported.
+- **SQLite files on network storage** (`-wal` and `-shm` under `/vol/pods`) are reported by the validation: a database that nobody has tested there.
+- **An image that keeps everything in one folder** gets that whole folder from one place. When a part of it can't run from network storage, all of it is local, and single folders that can be made again **MAY** be mounted into it from `/vol/scratch`. A single database file **MUST NOT** be mounted, because its log files belong beside it.
+
+**What can be lost.** `/vol/scratch` **MUST NOT** hold the only copy of anything, or a secret.
+- A service's folder there **MAY** be emptied only while its service is stopped: its content, never the folder itself. The service **MUST** start with an empty one. While it runs, only the service itself takes files away.
+- Each service with a `cache/` **MUST** have a limit of its own for it. The share's quota is for all of them together, so one could otherwise fill it for the others.
+- Without the mount of its `cache/` a service **MUST NOT** start. No local folder takes its place.
+- What is written all the time and gone after an hour, such as a film that is being converted, belongs into memory or into `/local/pods/<service>/tmp`, and not here. That folder may be lost at any time, isn't moved with the service and needs no backup, and it **MUST** have a limit.
+
+**The shares.** Two for all Podman hosts, `/vol/pods` and `/vol/scratch`, because two mounts of one share have the options of the first. No host's name is in a path; they are open to the hosts' addresses only, with root squashed, and confirm a write only when it is stored. The first **MUST** be in the storage's own backup before the first data that can't be made again lies on it. The second has a quota, no snapshots and no backup. **Room:** a check **SHOULD** warn before the volume of a share is full, because a database that can't write stops, or is damaged. **The top folder** of each share has the mode of `/tmp` (`1777`), so that each service's account makes its own folder there and changes no other. That **MUST** be tried on the storage server first; where it doesn't allow it, the operator makes each service's folder once. Each host mounts each of them once, with a systemd unit, as a mount that waits for the storage (`hard`), and with file locks kept on the host. That is enough, because a service runs on one host at a time. Because root has no rights there, Ansible writes as the service's account. Each service with files there, and each that can move, **MUST** have a fixed account number, the same on every host ([allocation](./access-specification.md#account-uid-and-gid-allocation)). All Podman hosts trust each other: NFS version 3 believes the number that a host sends.
+
+**SELinux.** The option `:Z` **MUST NOT** be used under `/vol/pods` and `/vol/scratch`, because NFS version 3 carries no labels.
+
+**One host at a time.** A service **MUST NOT** run on two hosts at once. Its entry names its host, and the note `/vol/pods/<service>/holder` names the one that may run it now. Before each start of a container the note **MUST** be read, and that **MUST NOT** wait for a silent storage server. The first row that fits decides:
+
+| It finds | It does |
+|---|---|
+| a part with the reason `cannot-run-from-nas` that isn't on a local file system | refuses, always |
+| the note names this host | starts |
+| the note names another host | refuses |
+| no network storage, and the service has a part there, `cache/` among them; an `export/` doesn't count | refuses, tries again |
+| no network storage, local parts only besides `export/`, and the entry says that running twice does no harm | starts, whatever the name says |
+| no network storage, local parts only besides `export/`, this host held it last, and its name still points here | starts |
+| no network storage, any other case: the name points elsewhere, or can't be looked up | refuses, tries again |
+
+**Names and addresses.** A service's name is a CNAME to its host with a lifetime of 300 seconds. It gets an address of its own only for a reason that its entry names: something points to a number, a firewall rule is for this service alone, or two services need the same port. Web pages share the host's web server on port 443, each with its own name and certificate. What a service asks for comes from its host's address, so a list or a firewall rule that names one Podman host **MUST** name all of them.
+
+**A move** is one command ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)). It leaves the old files, which are deleted only by a later command of its own.
+
+**Not there yet:** the lab watcher ([#462](https://github.com/grumpyLab/grumpyLab-core/issues/462)), the mail hub ([#463](https://github.com/grumpyLab/grumpyLab-core/issues/463)), secrets and environment files ([#464](https://github.com/grumpyLab/grumpyLab-core/issues/464)) and the certificate job ([#465](https://github.com/grumpyLab/grumpyLab-core/issues/465)). No build waits for them.
 
 ### Kubernetes workflow
 
