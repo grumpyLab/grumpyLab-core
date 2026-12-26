@@ -197,7 +197,7 @@ docs/technical-specification.md:
       the new key is confirmed.
   base-configuration:
     files: [orchestration/ansible/playbooks/converge-base.yml, orchestration/ansible/layers.yml]
-    checks: [tests/test_agent_accounts.py, tests/test_ansible_layers.py, tests/test_installation_values.py]
+    checks: [tests/test_agent_accounts.py, tests/test_ansible_layers.py, tests/test_installation_values.py, tests/test_no_snap.py]
     unchecked: >-
       That the base was really applied to each host, and that every MUST about Ansible names its check or says
       that it is unchecked.
