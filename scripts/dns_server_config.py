@@ -232,7 +232,8 @@ def load_physical(root: Path) -> list:
     path = root / HOSTS
     if not path.exists():
         return []
-    return (yaml.safe_load(path.read_text()) or {}).get("infra_physical_hosts") or []
+    data = yaml.safe_load(path.read_text()) or {}
+    return data.get("infra_physical_hosts") or [] if isinstance(data, dict) else []  # validate refuses another shape
 
 
 def load_machines(root: Path) -> list:
@@ -379,7 +380,10 @@ def _physical(root: Path) -> list[str]:
     """hosts/infra/infra-physical.yaml: physical hosts that serve as DNS secondaries."""
     if not (root / HOSTS).exists():
         return []
-    hosts = (yaml.safe_load((root / HOSTS).read_text()) or {}).get("infra_physical_hosts", "missing")
+    data = yaml.safe_load((root / HOSTS).read_text()) or {}
+    if not isinstance(data, dict):
+        return [f"{HOSTS}: the file must be a mapping with infra_physical_hosts, not a {type(data).__name__}"]
+    hosts = data.get("infra_physical_hosts", "missing")
     if not isinstance(hosts, list):
         return [f"{HOSTS}: infra_physical_hosts must be a list (or leave the file out)"]
     if not hosts:
@@ -417,9 +421,10 @@ def _physical(root: Path) -> list[str]:
             errors.append(f"{where}.host_type: must be physical; a VM belongs in {VMS}")
         if host.get("roles") != ["dns-secondary"]:
             errors.append(f"{where}.roles: a physical host is a secondary, so give [dns-secondary]")
-        if host.get("segment") not in segments:
+        segment = host.get("segment") if isinstance(host.get("segment"), str) else None
+        if segment not in segments:
             errors.append(f"{where}.segment: {host.get('segment')!r} is not in {SEGMENTS}")
-        cidr = (segments.get(host.get("segment")) or {}).get("cidr")
+        cidr = (segments.get(segment) or {}).get("cidr")
         service = host.get("service_addresses") or []
         if not isinstance(service, list):
             errors.append(f"{where}.service_addresses: must be a list of IPv4 addresses")

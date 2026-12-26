@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-26  
 **Status:** Accepted modeling baseline  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -137,8 +137,16 @@ address_plan:
 ```
 
 - A fixed address **MUST NOT** be in a range with `dhcp: true`; no exception is accepted, because two machines could get the same address. Ranges **MUST NOT** overlap on a segment.
-- An address in no range gives a warning that names the gap. So does a machine in the range of another kind; `files` says which host files' machines belong in a range.
+- An address in no range gives a warning that names the gap. So does a machine in the range of another kind; `files` says which host files' machines belong in a range. Only an address that stands at the machine's own `name` says its kind; one that a firewall pair answers for another machine doesn't.
 - A new address **SHOULD** come from the range of its use.
+- An exception in `outside` for a name that has no fixed address any more gives a warning.
+
+<a id="one-address-one-machine"></a>
+**One fixed address, one machine,** with or without a plan. Two machines **MUST NOT** have the same fixed address; `make config-check` refuses it and names both, with their files.
+
+- **A machine** is an entry in the inventory or a host file. In a host file its own addresses are those under `address`, `addresses`, `ansible_endpoint`, `storage_address` and `service_addresses`, at any depth, and the nearest `name` around them is the machine's. Addresses under other keys, such as an export's clients, aren't its own and aren't compared.
+- **Several names in a zone** may point to one machine.
+- **An address that two machines share on purpose,** or that one takes over from the other, stands in `shared_addresses` in `metadata/networks/segments.yaml`, with its reason: `shared_addresses: {192.0.2.13: infra02 takes it over from infra01}`. The shared gateway of a firewall pair needs no line: it belongs to the pair's own name.
 
 ### Observed gateway and host values
 
