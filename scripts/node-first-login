@@ -44,10 +44,26 @@ PLAYBOOKS = ("bootstrap-agent-access.yml", "bootstrap-proxmox-access.yml")
 CONSOLE_COMMAND = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
 # What ssh needs from the caller. Make loads secrets for the playbooks; none of them reaches ssh.
 SSH_ENVIRONMENT = ("HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER")
+ENDINGS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+# Closing the connection is a word between two programs on this machine.
+CLOSING_SECONDS = 10
 
 
 class Stop(Exception):
     """A reason to stop that the operator reads."""
+
+
+def ignore_endings() -> None:
+    """From here on this run only closes and tidies up. ssh inherits it, so a second Ctrl-C doesn't end its closing either."""
+    for number in ENDINGS:
+        signal.signal(number, signal.SIG_IGN)
+
+
+def end(received: int, _frame) -> None:
+    ignore_endings()
+    if received == signal.SIGINT:
+        raise KeyboardInterrupt
+    sys.exit(128 + received)
 
 
 def node_address(hosts_file: Path, node: str) -> str:
@@ -165,9 +181,14 @@ def open_connection(address: str, offered: Path, socket: Path) -> None:
 
 
 def close_connection(address: str, socket: Path) -> None:
-    if socket.exists():
+    if not socket.exists():
+        return
+    try:
         subprocess.run(["ssh", "-F", "/dev/null", "-o", f"ControlPath={socket}", "-O", "exit", f"root@{address}"],
-                       env=ssh_environment(), stdin=subprocess.DEVNULL, capture_output=True)
+                       env=ssh_environment(), stdin=subprocess.DEVNULL, capture_output=True, timeout=CLOSING_SECONDS)
+    except subprocess.TimeoutExpired:
+        print(f"node-first-login: root's connection to the node did not close within {CLOSING_SECONDS} seconds. End it by hand: "
+              f"pkill -f {socket}", file=sys.stderr)
 
 
 def playbook_argv(playbook: Path, inventory: Path, node: str, pins: Path, socket: Path, hours: int) -> list[str]:
@@ -208,8 +229,9 @@ def first_login(node: str, inventory: Path, hours: int) -> None:
                     raise Stop(f"{name} failed (exit {status}). The host key stays pinned. Correct the cause and "
                                "run this again")
         finally:
+            ignore_endings()
             close_connection(address, socket)
-    print(f"\n{node} has the agent accounts and its access model; the connection is closed.\n"
+    print(f"\n{node} has the agent accounts and its access model.\n"
           "Now commit the pins (SSH host key and API CA) in a pull request, and store each new token secret "
           "in the secrets manager.")
 
@@ -225,15 +247,15 @@ def main(argv: list[str]) -> int:
         parser.error("--sudo-hours must be from 0 to 72")
     require_live()
     # Closes the connection on a kill and with the terminal too: `finally` runs only for an exception.
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, lambda received, _frame: sys.exit(128 + received))
+    for number in ENDINGS:
+        signal.signal(number, end)
     try:
         first_login(args.node, args.inventory, args.sudo_hours)
     except (Stop, ValueError) as exc:
         print(f"node-first-login: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("\nnode-first-login: stopped; the connection is closed", file=sys.stderr)
+        print("\nnode-first-login: stopped", file=sys.stderr)
         return 130
     return 0
 

@@ -33,7 +33,10 @@ for word in "$@"; do
 done
 case "$*" in
   *PreferredAuthentications=none*) [ -e "$HOME/no-answer" ] || echo "192.0.2.11 $(cat "$HOME/key")" > "$known"; exit 255 ;;
-  *"-O exit"*) rm -f "$socket" ;;
+  *"-O exit"*)
+    [ ! -e "$HOME/slow-closing" ] || sleep 2
+    [ ! -e "$HOME/hangs" ] || exec sleep 60
+    rm -f "$socket"; echo closed >> "$HOME/calls" ;;
   *) [ ! -e "$HOME/wrong-password" ] || exit 255; : > "$socket" ;;
 esac
 '''
@@ -60,8 +63,9 @@ class NodeFirstLoginTests(unittest.TestCase):
         self.old = next(line for line in self.pins.read_text().splitlines() if "node01" in line)
         self.pins.write_text("\n".join(self.others) + "\n")
 
-    def run_script(self, answer, *arguments, node="node01", stop=None):
-        """The exit code and the output, with `answer` typed once the question is there."""
+    def run_script(self, answer, *arguments, node="node01", stop=None, again=()):
+        """The exit code and the output, with `answer` typed once the question is there. `stop` is sent during a playbook,
+        `again` while the connection is closing, to every program of the run, as a terminal does."""
         main, side = pty.openpty()
         process = subprocess.Popen(
             [sys.executable, str(SCRIPT), node, "--inventory", "inventory.yml", *arguments],
@@ -82,6 +86,11 @@ class NodeFirstLoginTests(unittest.TestCase):
                 time.sleep(0.5)  # until the script waits for it
                 process.send_signal(stop)
                 stop = None
+            if again and any("-O exit" in call for call in self.calls()):
+                for number in again:
+                    os.killpg(process.pid, number)
+                    time.sleep(0.1)
+                again = ()
             if not typed and "Type '" in output:
                 os.write(main, (answer + "\n").encode())
                 typed = True
@@ -104,7 +113,8 @@ class NodeFirstLoginTests(unittest.TestCase):
         calls = self.calls()
         self.assertEqual([call for call in calls if call.startswith("playbook")],
                          ["playbook bootstrap-agent-access.yml", "playbook bootstrap-proxmox-access.yml"])
-        self.assertIn("-O exit", calls[-1])
+        self.assertIn("-O exit", calls[-2])
+        self.assertEqual(calls[-1], "closed")
         self.assertIn(f"node01.lab.example.net,node01,192.0.2.11 {KEY}", self.pins.read_text().splitlines())
         for line in self.others:
             self.assertIn(line, self.pins.read_text().splitlines())
@@ -210,8 +220,35 @@ class NodeFirstLoginTests(unittest.TestCase):
                 (self.home / "calls").unlink(missing_ok=True)
                 status, output = self.run_script("yes", stop=number)
                 self.assertEqual(status, 128 + number, output)
-                self.assertIn("-O exit", self.calls()[-1])
+                self.assertEqual(self.calls()[-1], "closed")
                 self.assertEqual(list(folders.iterdir()), [])
+
+    def test_a_second_signal_does_not_cut_the_closing_short(self):
+        (self.home / "slow-closing").touch()
+        folders = self.home / "tmp"
+        folders.mkdir()
+        every = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        # None: the first signal comes while a run that worked is closing.
+        for first, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129), (None, 0)):
+            with self.subTest(first=first), unittest.mock.patch.dict(os.environ, {"TMPDIR": str(folders)}):
+                (self.home / "calls").unlink(missing_ok=True)
+                (self.home / "slow").unlink(missing_ok=True)
+                if first:
+                    (self.home / "slow").touch()
+                status, output = self.run_script("yes", stop=first, again=every)
+                self.assertEqual(status, code, output)
+                self.assertEqual(self.calls()[-1], "closed")
+                self.assertEqual(list(folders.iterdir()), [])
+
+    def test_a_closing_that_hangs_ends_and_says_what_is_left(self):
+        (self.home / "hangs").touch()
+        folders = self.home / "tmp"
+        folders.mkdir()
+        with unittest.mock.patch.dict(os.environ, {"TMPDIR": str(folders)}):
+            status, output = self.run_script("yes")
+        self.assertEqual(status, 0, output)
+        self.assertRegex(output, r"did not close within 10 seconds. End it by hand: pkill -f \S+/connection")
+        self.assertEqual(list(folders.iterdir()), [])
 
     def test_a_failed_playbook_stops_the_run_and_closes_the_connection(self):
         (self.home / "fails-bootstrap-agent-access.yml").touch()
@@ -219,7 +256,7 @@ class NodeFirstLoginTests(unittest.TestCase):
         self.assertEqual(status, 1, output)
         self.assertIn("bootstrap-agent-access.yml failed (exit 2)", output)
         self.assertNotIn("playbook bootstrap-proxmox-access.yml", self.calls())
-        self.assertIn("-O exit", self.calls()[-1])
+        self.assertEqual(self.calls()[-1], "closed")
 
     def test_a_node_that_does_not_answer_or_is_not_listed(self):
         (self.home / "no-answer").touch()
