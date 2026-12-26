@@ -31,6 +31,9 @@ from typing import Callable
 import cloud_images as ci
 from pve_templates import Outcome, TemplateService, TemplateVm
 
+# A dump and its restore take an hour or two at most; stale_vm_hours may be set lower, for VMs.
+LEAST_DUMP_HOURS = 3
+
 
 @dataclass
 class ReplicaItem:
@@ -196,20 +199,39 @@ class Replicator:
     def remove_leftovers(self, image_id: str) -> None:
         """Delete this image's dumps that an earlier run for this target made and didn't get to delete.
 
-        The storage holds other people's backups too. So a dump has to have our own note, a template number of
-        this image, and an age that no run at work has: before its restore, a run shows nowhere else.
+        The storage holds other people's backups too. So a dump has to have our own note and nothing else in it, a
+        template number of this image, no protection, and an age that no run at work has: before its restore, a run
+        shows nowhere else. What can't be read is left.
         """
+        base = f"/nodes/{self.source.node}/storage/{self.storage}/content"
         numbers = ci.image_vmids(self.source.target.vmid_block, self.source.config.image(image_id)["vmid_slot"])
-        content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content", {"content": "backup"}) or []
-        for entry in content:
-            made, hours = entry.get("ctime"), self.target.target.stale_vm_hours
-            if (entry.get("notes") or "").strip() != self.note or int(entry.get("vmid") or 0) not in numbers or not entry.get("volid"):
+        found = [entry for entry in self.source.api.get(base, {"content": "backup"}) or []
+                 if entry.get("volid") and (entry.get("notes") or "").strip() == self.note and int(entry.get("vmid") or 0) in numbers]
+        if not found:
+            return
+        try:  # the node's clock, by which the dumps have their times, not this machine's
+            now = int((self.source.api.get(f"/nodes/{self.source.node}/time") or {})["time"])
+        except Exception as exc:
+            self.log(f"leaving {len(found)} dump(s) of a broken-off run: the time on {self.source.node} is unknown ({_first_line(exc)})")
+            return
+        hours = max(self.target.target.stale_vm_hours, LEAST_DUMP_HOURS)
+        for entry in found:
+            volid, made = entry["volid"], entry.get("ctime")
+            if not made or now - int(made) <= hours * 3600:
+                self.log(f"leaving dump {volid}: not older than {hours:g}h, so another run may be at work")
                 continue
-            if not made or self.now() - int(made) <= hours * 3600:
-                self.log(f"leaving dump {entry['volid']}: not older than {hours:g}h, so another run may be at work")
+            try:  # the list has the first line of a note only
+                whole = self.source.api.get(f"{base}/{volid}") or {}
+            except Exception as exc:
+                self.log(f"leaving dump {volid}: its note can't be read ({_first_line(exc)})")
                 continue
-            self.log(f"dump {entry['volid']} is left from a run that broke off")
-            self.delete_dump(entry["volid"])
+            if whole.get("notes") not in (self.note, self.note + "\n"):
+                self.log(f"leaving dump {volid}: somebody wrote more into its note")
+            elif whole.get("protected") or entry.get("protected"):
+                self.log(f"leaving dump {volid}: it is protected")
+            else:
+                self.log(f"dump {volid} is left from a run that broke off")
+                self.delete_dump(volid)
 
     def _backups(self, vmid: int) -> set[str]:
         content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content",

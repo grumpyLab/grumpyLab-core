@@ -366,7 +366,7 @@ class ReplicateTests(unittest.TestCase):
                 self.assertRaises(KeyboardInterrupt):
             self.replicator.replicate(["debian-13"])
         self.assertEqual(len(self.shared), 1)
-        self.replicator.now = lambda: 1765400000 + 7 * 3600
+        self.source_api.time += 7 * 3600
         [outcome] = self.replicator.replicate(["debian-13"])
         self.assertEqual(outcome.result, "promoted", outcome.detail)
         self.assertEqual(self.shared, {})
@@ -383,11 +383,57 @@ class ReplicateTests(unittest.TestCase):
         self.assertEqual(sorted(self.shared), sorted(kept))
         self.assertIn("at-work.vma.zst: not older than 6h, so another run may be at work", "\n".join(self.logs))
 
+    def left_after(self, *names):
+        """Copies once, and says which of the dumps are still there."""
+        [outcome] = self.replicator.replicate(["debian-13"], force=True)
+        self.assertEqual(outcome.result, "promoted", outcome.detail)
+        return [name for name in names if name in self.shared]
+
+    def test_a_note_that_somebody_added_to_keeps_the_dump(self):
+        """The list shows the first line only, so it looks like ours there."""
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        kept = [self.leftover("line", note=self.replicator.note + "\nKEEP"), self.leftover("blank", note=self.replicator.note + "\n\nKEEP")]
+        ours = self.leftover("ours", note=self.replicator.note + "\n")
+        self.assertEqual(self.left_after(*kept, ours), kept)
+        self.assertIn("blank.vma.zst: somebody wrote more into its note", "\n".join(self.logs))
+        unread = self.leftover("unread")
+        self.source_api.fail_on = r"^GET .*unread"
+        self.assertEqual(self.left_after(unread), [unread])
+        self.assertIn("unread.vma.zst: its note can't be read", "\n".join(self.logs))
+
+    def test_the_nodes_clock_counts_and_not_this_machines(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        at_work = self.leftover("at-work", hours=1)
+        self.service.now = self.replicator.now = lambda: 1765400000 + 6 * 3600  # this machine is six hours ahead
+        self.assertEqual(self.left_after(at_work), [at_work])
+        old = self.leftover("old", hours=700)
+        self.source_api.fail_on = r"^GET /nodes/node01/time"
+        self.assertEqual(self.left_after(at_work, old), [at_work, old])
+        self.assertIn("leaving 2 dump(s) of a broken-off run: the time on node01 is unknown", "\n".join(self.logs))
+
+    def test_a_dump_is_never_stale_before_three_hours(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        young, old = self.leftover("young", hours=2.9), self.leftover("old", hours=3.1)
+        self.target.stale_vm_hours = 0.1
+        self.assertEqual(self.left_after(young, old), [young])
+        self.assertIn("young.vma.zst: not older than 3h", "\n".join(self.logs))
+
+    def test_a_protected_dump_is_not_even_tried(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        protected = self.leftover("protected", protected=1)
+        self.assertEqual(self.left_after(protected), [protected])
+        self.assertFalse([path for path in self.source_api.paths("DELETE") if "protected" in path])
+        self.assertIn("protected.vma.zst: it is protected", "\n".join(self.logs))
+
     def test_a_leftover_that_cannot_be_removed_stops_nothing(self):
         self.boot()
         self.add_template(self.source_api, 9101, "current")
         left = self.leftover("stuck")
-        self.source_api.fail_on = "stuck"
+        self.source_api.fail_on = "^DELETE .*stuck"
         [outcome] = self.replicator.replicate(["debian-13"])
         self.assertEqual(outcome.result, "promoted", outcome.detail)
         self.assertEqual(list(self.shared), [left])

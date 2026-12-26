@@ -19,6 +19,7 @@ class FakePve:
         self.files: dict[tuple[int, str], str] = {}
         self.interfaces: dict[int, list] = {}
         self.snapshots: dict[int, list[str]] = {}
+        self.time = 1765400000  # the node's own clock
         self.calls: list[tuple[str, str, dict]] = []
         self.fail_on: str | None = None
 
@@ -95,6 +96,8 @@ class FakePve:
             (r"POST /qemu/(\d+)/snapshot", self._snapshot),
             (r"DELETE /qemu/(\d+)/snapshot/([\w-]+)", self._snapshot_delete),
             (r"GET /storage/([\w-]+)/content", self._content),
+            (r"GET /storage/([\w-]+)/content/(.+)", self._content_one),
+            (r"GET /time", lambda p: {"time": self.time}),
             (r"DELETE /storage/([\w-]+)/content/(.+)", self._content_delete),
             (r"POST /vzdump", self._vzdump),
             (r"POST /storage/([\w-]+)/download-url", self._download),
@@ -189,10 +192,16 @@ class FakePve:
 
     def _content(self, params, storage):
         if params.get("content") == "backup":
-            return [{"volid": volid, "vmid": dump["owner"], "content": "backup", **{key: dump[key] for key in ("notes", "ctime") if key in dump}}
+            return [{"volid": volid, "vmid": dump["owner"], "content": "backup", "notes": dump.get("notes", "").split("\n")[0],
+                     **{key: dump[key] for key in ("ctime", "protected") if key in dump}}  # as Proxmox VE: the first line only
                     for volid, dump in self.backups.items() if volid.startswith(f"{storage}:")
                     and ("vmid" not in params or dump["owner"] == int(params["vmid"]))]
         return [{"volid": v} for v in self.storage.get(storage, [])]
+
+    def _content_one(self, params, storage, volid):
+        if volid not in self.backups:
+            raise ApiError("GET", volid, 500, f"volume {volid} does not exist")
+        return {"path": "/x", "size": 1, "used": 1, "format": "vma.zst", "notes": self.backups[volid].get("notes", ""), "protected": self.backups[volid].get("protected", 0)}
 
     def _content_delete(self, params, storage, volid):
         if volid not in self.backups:
