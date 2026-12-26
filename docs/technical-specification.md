@@ -614,7 +614,7 @@ VMs are sized by class, not one by one. The classes and their figures (vCPU, max
 
 1. Every VM of the private Terraform root **MUST** name a class in its host data. The agent sandbox host, its guests, and template build and test VMs are sized by their own configuration.
 2. A VM **MAY** depart from its class only through an override in its host data that records the reason; `make config-validate` rejects one without it.
-3. Root disks hold the operating system, packages, logs, and container images. Non-ephemeral data **SHOULD** live on NFS.
+3. Root disks hold the operating system, packages, logs, and container images. Non-ephemeral data **SHOULD** live on NFS; for containers the [pod layout](#the-pod-layout) says which.
 4. Memory balloons between the class's minimum and maximum. A VM starts at its minimum, so the minimum **MUST** be enough to run its workload. Turning ballooning on or off restarts a running VM.
 5. A VM's sizes, its class with its overrides, **MUST** fit its node: no more vCPUs than the node has CPU threads (Proxmox refuses to start such a VM) and no more maximum memory than the node has. The node's capacity is in its host data ([fields](./data-specification.md#vm-size-fields)). `make config-validate` refuses a VM that doesn't fit unless its overrides bring it within, and lists an unknown capacity as pending, unchecked until it is read.
 
@@ -946,6 +946,56 @@ A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `m
 - `make podman-validate` notices a container that runs but is cut off: it asks from inside the container's network, because the service itself still looks healthy.
 
 **Secrets of a service** are looked up where Ansible runs: `podman_bitwarden_enabled: true` turns that on, and `podman_bitwarden_secret_entries` names each key and its file on the host. Only the values reach the host, never the access token ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)). The operator's steps are in the runbook [Podman VM workflow](./podman-vm-workflow.md).
+
+#### The pod layout
+
+Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. It holds for each new container. **The rule comes before the code:** nothing sets it up or checks it yet. What is missing has its ticket: the mount and the check before a start ([#460](https://github.com/grumpyLab/grumpyLab-core/issues/460)), the check of the configuration ([#461](https://github.com/grumpyLab/grumpyLab-core/issues/461)), and the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
+
+| Path | What |
+|---|---|
+| `/vol/pods/<service>` | Everything of a container, on network storage. This is the rule |
+| `/local/pods/<service>` | Only what has to be local, on a disk of the host. This is the exception |
+| `/etc/containers` | Podman's own settings and the quadlets |
+
+- A container's files **MUST NOT** lie anywhere else on the host. The host's own web server is no container; its settings and certificates stay in `/etc`.
+- **A folder has only the parts that the service needs:** `config/`, `secrets/`, `data/`, `cache/`, and `export/` for finished copies of a database. A container gets the parts that it needs, **MUST NOT** get the service's whole folder, and gets `config/` and `secrets/` read-only.
+- **Who owns each part:**
+
+  | Part | On `/vol/pods` | In `/local/pods` |
+  |---|---|---|
+  | `config/` | the service's account | root |
+  | `secrets/` | never there | root; only the service may read it |
+  | `data/`, `cache/`, `export/` | the service's account | the service's account |
+
+- **`secrets/` MUST be in `/local/pods`,** private keys among them.
+- **Any other part is in `/local/pods` only for one of two reasons,** which the service's entry in the configuration **MUST** name:
+  - `cannot-run-from-nas`: the program can't reliably run from network storage. The entry names the proof, the program's own documentation or a test of ours. That it is a database, or needs file locks, is not enough. SQLite is such a case, unless a test of ours shows otherwise: its write-ahead log [does not work over a network file system](https://www.sqlite.org/wal.html), and without it that is [at your own risk](https://www.sqlite.org/useovernet.html).
+  - `runs-without-nas`: the service has to run while the network storage is down.
+- **A local part that may grow past 10 GB SHOULD** have a disk of its own, so that it can't fill the host's.
+- **A database on network storage** needs a mount that waits for the storage (`hard`) and a share that confirms a write only when it is stored. It **MUST** have a regular export, made with its own tool, in `export/`. A copy of the files of a running database is no backup.
+- **An image that keeps everything in one folder** gets that whole folder from one place. When a part of it can't run from network storage, all of it is local, and single folders that can be replaced **MAY** be mounted into it from `/vol/pods`. A single database file **MUST NOT** be mounted, because its log files belong beside it.
+
+**The share.** One share for all Podman hosts, with no host's name in a path, open to their addresses only, with root squashed. It **MUST** be in the storage's own backup before the first data that can't be made again lies on it. Each host mounts it once at `/vol/pods`, with a systemd unit. Because root has no rights there, Ansible writes as the service's account. Each service with files there, and each that can move, **MUST** have a fixed account number, the same on every host ([allocation](./access-specification.md#account-uid-and-gid-allocation)). All Podman hosts trust each other: NFS version 3 believes the number that a host sends.
+
+**SELinux.** The option `:Z` **MUST NOT** be used under `/vol/pods`, because NFS version 3 carries no labels.
+
+**One host at a time.** A service **MUST NOT** run on two hosts at once. Its entry names its host, and the note `/vol/pods/<service>/holder` names the one that may run it now. Before each start of a container the note **MUST** be read, and that **MUST NOT** wait for a silent storage server. The first row that fits decides:
+
+| It finds | It does |
+|---|---|
+| a part with the reason `cannot-run-from-nas` that isn't on a local file system | refuses, always |
+| the note names this host | starts |
+| the note names another host | refuses |
+| no network storage, and the service has a part there | refuses, tries again |
+| no network storage, local parts only, and the entry says that running twice does no harm | starts, whatever the name says |
+| no network storage, local parts only, this host held it last, and its name still points here | starts |
+| no network storage, any other case: the name points elsewhere, or can't be looked up | refuses, tries again |
+
+**Names and addresses.** A service's name is a CNAME to its host with a lifetime of 300 seconds. It gets an address of its own only for a reason that its entry names: something points to a number, a firewall rule is for this service alone, or two services need the same port. Web pages share the host's web server on port 443, each with its own name and certificate. What a service asks for comes from its host's address, so a list or a firewall rule that names one Podman host **MUST** name all of them.
+
+**A move** takes the local `data/` along as an archive, made after the service has stopped, and leaves the old files until the service runs and was checked on the new host. When a host is dead, it **MUST** be shown as stopped before its service moves; then the last finished copy counts.
+
+**Not there yet:** the lab watcher ([#462](https://github.com/grumpyLab/grumpyLab-core/issues/462)), the mail hub ([#463](https://github.com/grumpyLab/grumpyLab-core/issues/463)), secrets and environment files ([#464](https://github.com/grumpyLab/grumpyLab-core/issues/464)) and the certificate job ([#465](https://github.com/grumpyLab/grumpyLab-core/issues/465)). No build waits for them.
 
 ### Kubernetes workflow
 

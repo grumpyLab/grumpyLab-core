@@ -421,6 +421,12 @@ docs/technical-specification.md:
       - make ansible-validate-podman-firewall
     unchecked: >-
       That an image is pinned by its digest. The test only requires that its version can be read.
+  the-pod-layout:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. The mount and the check before a start (#460), the check of the configuration (#461) and the
+      move (#466) are not built, and the services that exist have not moved (#462 to #465).
   operator-toolbox-prerequisites:
     files: [scripts/toolbox, services/containers/bootstrap/podman-compose, Makefile]
     checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py]
@@ -556,7 +562,7 @@ docs/access-specification.md:
     checks: [tests/test_operators.py, tests/test_ldap_ids.py, make config-check]
     unchecked: >-
       That agent accounts' UIDs are in 65536-99999 and equal their GIDs, that no retired UID but 70000 comes
-      back, and the collision check in agent_access.
+      back, the collision check in agent_access, and the numbers of containers' accounts (#461).
   proxmox-api-identities:
     files:
       - scripts/proxmox_config.py
