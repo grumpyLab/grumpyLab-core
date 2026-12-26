@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import bz2
+import contextlib
 import datetime as dt
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -645,6 +647,14 @@ class FirewallTests(unittest.TestCase):
                 self.assertEqual([name for name, _ in ran], [fw.SEED_SCRIPT, ".sandbox/trial.py"])
                 self.assertEqual(ran[1][1], f"{firewall.url} {fw.REMOTE_CREDENTIALS}")
                 self.assertEqual(sorted(api.vms), [9040])
+
+    def test_a_wrong_script_name_stops_before_the_host_is_asked(self):
+        for name in (".sandbox/no-such-trial.sh", "/etc/hostname", "tests"):
+            said = io.StringIO()
+            with self.subTest(name), mock.patch.object(cli, "sandbox_host") as host, contextlib.redirect_stderr(said):
+                self.assertNotEqual(cli.main(["firewall", "test", "--script", name]), 0)
+                host.assert_not_called()
+                self.assertIn(name, said.getvalue())
 
     def test_expired_certificates_are_named_before_anything_starts(self):
         firewall, _, driver = self.firewall(FakeApi([OLD]))

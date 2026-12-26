@@ -66,7 +66,7 @@ import sandbox_firewall  # noqa: E402
 from proxmox_config import PATHS, Config, ConfigError, api_for  # noqa: E402
 from pve_guest import GuestError, apply_known_hosts, fingerprint, plan_known_hosts  # noqa: E402
 from sandbox_converge import ConvergeError, plan_converge, run_converge  # noqa: E402
-from sandbox_exec import (DEFAULT_TIMEOUT, SSH_FAILED, TIMED_OUT, plan_exec, plan_pull,  # noqa: E402
+from sandbox_exec import (DEFAULT_TIMEOUT, SSH_FAILED, TIMED_OUT, local_file, plan_exec, plan_pull,  # noqa: E402
                           plan_push, run_guest)
 from sandbox_host import sandbox_host  # noqa: E402
 from sandbox_vms import (SandboxError, SandboxService, guest_lines, read_host_key, reset_host,  # noqa: E402
@@ -313,6 +313,8 @@ def main(argv: list[str]) -> int:
             if code == ANSIBLE_UNREACHABLE:
                 explain_unreachable(config)
             return code
+        if args.command == "firewall" and getattr(args, "script", None):
+            local_file(config.root, args.script)  # a wrong name stops here, not after the firewall has started
         if args.command in ("reset", "host-key", "baseline"):
             outer = config.sandbox["outer"]
             target = config.target(outer["target"])
