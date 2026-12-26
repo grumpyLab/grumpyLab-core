@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, agents  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-26  
 **Status:** Accepted  
 **Scope:** The platform's dependency layers, the order of the build with the level of each step, and the order of a recovery  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -146,8 +146,8 @@ These are levels of single steps, not separate bootstraps. The direction beyond 
 |---|---|---|
 | 1 | The machine account's token may lie in the root `.env` of a workstation. Whoever can read that file can read what the token can | [#5](https://github.com/grumpyLab/grumpyLab-core/issues/5) |
 | 2 | The organization is set up by hand from a description. A setting that is forgotten shows only when `make github-check` runs | [#122](https://github.com/grumpyLab/grumpyLab-core/issues/122) |
-| 3 | The toolbox needs more on the workstation than Podman, and some steps still run outside it. On another workstation they can fail | [#305](https://github.com/grumpyLab/grumpyLab-core/issues/305), [#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) |
-| 4 | The operator's GitHub steps run in the toolbox, but the coordinator's sessions use the workstation's own Git and `gh`. For them the step depends on what is installed there | [#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) |
+| 3 | The toolbox needs more on the workstation than Podman, and some steps still run outside it. On another workstation they can fail | [#305](https://github.com/grumpyLab/grumpyLab-core/issues/305), [#475](https://github.com/grumpyLab/grumpyLab-core/issues/475) |
+| 4 | The operator's GitHub steps run in the toolbox, but the coordinator's sessions use the workstation's own Git and `gh`. For them the step depends on what is installed there | [#475](https://github.com/grumpyLab/grumpyLab-core/issues/475) |
 | 5 | To be assessed. The exports are configured by hand and only validated, so a rebuilt appliance depends on its own backup | [#358](https://github.com/grumpyLab/grumpyLab-core/issues/358) |
 | 6 | The first login was tried on a nested node only, and nobody has checked yet whether real nodes take `root`'s password over SSH. Installing a node, its bridges and its storage is work by hand. A build from nothing can stop there | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 8 | The firewall is configured on its own pages. Only the aliases are compared, so a wrong or lost rule isn't noticed by a check | [#281](https://github.com/grumpyLab/grumpyLab-core/issues/281), [#33](https://github.com/grumpyLab/grumpyLab-core/issues/33) |

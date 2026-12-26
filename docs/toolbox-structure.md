@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents and contributors who change the toolbox or what runs in it  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-26  
 **Status:** Proposed. The certificate store's place is decided ([below](#first-case-the-certificate-store))  
 **Scope:** The operator's toolbox container: where each thing in it lives, who owns it, what survives a recreate, the rule for placing new things, the settings that move a location, and the checks for break-glass, repair and cleanup  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -18,7 +18,7 @@ The toolbox mounts two checkouts. Each folder in them has a host path and a tool
 | The core | `<core checkout>` | `/workspace/grumpyLab` | Code, `Makefile`, tests, specifications. Public, and the same for every installation |
 | The configuration | `<configuration checkout>` | `/workspace/config` | Hosts, inventory, decision records, `.env`, and the key folder. Private to one installation |
 
-**The key folder** is `<configuration checkout>/secrets/runtime`, in the configuration's main checkout. In the toolbox it is `/workspace/config/secrets/runtime`. It holds the installation's keys: Ansible's key, the agents' keys, and the certificate store. It is gitignored, and agents never open it. Everywhere in this document, "the key folder" means this folder, the configuration's, never the core's. The core has a gitignored folder of the same name, used only when no configuration is given ([core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) asks whether to retire it).
+**The key folder** is `<configuration checkout>/secrets/runtime`, in the configuration's main checkout. In the toolbox it is `/workspace/config/secrets/runtime`. It holds the installation's keys: Ansible's key, the agents' keys, and the certificate store. It is gitignored, and agents never open it. Everywhere in this document, "the key folder" means this folder, the configuration's, never the core's. The core has a gitignored folder of the same name, used only when no configuration is given ([core#311](https://github.com/grumpyLab/grumpyLab-core/issues/311) retires it).
 
 Every command below says where it runs, and uses the path that matches:
 - **on the host**: `<configuration checkout>/…`;
@@ -165,6 +165,6 @@ These existing things break the rules above. Nothing moves in the change that ad
 - **The home refusal for key folders:** `ansible-keys-prepare` refuses a key folder under `$HOME` or `/root`, and no document says why. Rule 5 needs its reason written down, or the refusal changed. It no longer bears on the certificate store.
 - **Settings documented in several places:** `.env.example`, Makefile comments and the specifications each describe some of the settings above. They are to link here instead of repeating the defaults.
 - **An orphaned home volume:** an older podman-compose named the volume `podmancompose_grumpylab-bootstrap-home`, without the hyphen. Where it is still there, no container uses it. Remove it after checking that it holds nothing wanted (on the host: `podman volume inspect`, then `podman volume rm`).
-- **Bootstrap steps outside the toolbox:** the [rule](./technical-specification.md#operator-toolbox-prerequisites) has open exceptions: Git in `scripts/certificates-run`, which updates both checkouts itself, and the workstation's Git for the bundle to a new agent host, the sandbox host's command "not in the toolbox", the secrets manager helpers run with `.venv/bin/python`, and keys that a step reads on the host, outside the toolbox, such as the initial key for Ansible's login. Each, with its file and line, is in [core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288). The audit moves nothing here.
-- **The configuration's mount:** `make bootstrap-recreate` without `GRUMPYLAB_CONFIG_HOST_DIR` mounts the core at `/workspace/config` (compose's default), even when make has found the configuration in the same run. It is to pass that path, or refuse, never mount the core silently ([core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288)).
+- **Bootstrap steps outside the toolbox:** the [rule](./technical-specification.md#operator-toolbox-prerequisites) names the tickets of those that are left: what the workstation needs besides Podman ([core#305](https://github.com/grumpyLab/grumpyLab-core/issues/305)), the sandbox host's rebuild ([core#156](https://github.com/grumpyLab/grumpyLab-core/issues/156)), `kubectl` for the first Argo CD install ([core#309](https://github.com/grumpyLab/grumpyLab-core/issues/309)), and three places with the workstation's own Git ([core#475](https://github.com/grumpyLab/grumpyLab-core/issues/475)).
+- **The configuration's mount:** `make bootstrap-recreate` without `GRUMPYLAB_CONFIG_HOST_DIR` mounts the core at `/workspace/config` (compose's default), even when make has found the configuration in the same run. It is to pass that path, or refuse, never mount the core silently ([core#308](https://github.com/grumpyLab/grumpyLab-core/issues/308)).
 - **Links:** the access specification names the toolbox's store, without a path, in its secrets table. It is to link here once its current writer is done. The specifications table in `AGENTS.md` is to list this document.

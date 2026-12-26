@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-26  
 **Status:** Active runbook  
 **Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making the Ansible key
 
@@ -100,7 +100,7 @@ scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
 3. It asks for the write token, which looks as well: a project that the read token can't see may hold a key. If it does, the new key is removed again.
 4. Until the new key is stored, it waits as `ansible-automation.key.new`, which nothing uses. A file of that name that was there before is never removed.
 
-**With a key that exists already,** run `make ansible-keys-prepare` first, which writes its files, and then the command above. It stores only what isn't stored yet, such as the public half.
+**With a key that exists already,** run `make ansible-keys-prepare` first, which writes its files, and then the command above. It stores only what isn't stored yet, such as the public half. The public half is optional, also in the configuration's secrets catalog: without an entry for `ANSIBLE_PUBLIC_KEY` only the private half is stored, and the public one is derived from it.
 
 **Afterwards,** `scripts/toolbox make ansible-keys-prepare` and `scripts/toolbox make ansible-keys-check` before the first Ansible or template run. The settings:
 
