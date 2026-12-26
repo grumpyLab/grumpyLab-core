@@ -163,14 +163,14 @@ The agent **MUST NOT** then run the edited file to do what was refused. In doubt
 
 ### One retry of a harmless step
 
-The guard can also refuse a command that does nothing it protects against, because of the way it is written: a star in a file's name, or a word in a commit message that looks like a command. Then the agent **MAY** give the same step once more in a clearer form, if all of this is true:
+The guard can also refuse a command that does nothing it protects against, only because of the way it is written. Then the agent **MAY** give the same step once more in a clearer form, if all of this is true:
 
-1. The step only reads ordinary project files, or saves the agent's own work: a commit in its own worktree, on its own branch.
+1. The step only reads files of the project that Git tracks, in the agent's own checkout, or commits the agent's own work in its own worktree, on its own branch.
 2. It reaches no real machine, and touches no password or other secret, no protected path, and not the guard or another [guardrail](#in-the-loop).
-3. The clearer form names what the first one left open (each file by its name, for example), so the guard sees more than before, never less. The guard checks it like any other command.
-4. The refusal is written down first, where refusals are collected, with the command's purpose, the guard's reason and the clearer form, also when the retry passes.
+3. The clearer form does the same and shows the guard at least as much as the first one. Nothing moves out of its sight, into a file, a variable or a script. For a commit, the message may be worded differently, but it stays true and stays in the command. The guard checks it like any other command.
+4. The refusal is written down first, with the command's purpose, the guard's reason and the clearer form, also when the retry passes. This goes to a private place that the coordinator names, never into a public ticket, pull request or commit.
 
-If the guard refuses again, that is final: the agent **MUST NOT** try the step a third time. A refusal by the operator, by the session's own permission check, or without a reason stays final at once. In doubt, the refusal stands.
+If the guard refuses again, that is final and is written down too: this agent **MUST NOT** try the step again, and neither may another session. A refusal by the operator, by the session's own permission check, or without a reason stays final at once. In doubt, the refusal stands.
 
 ## Identity
 
