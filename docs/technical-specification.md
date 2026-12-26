@@ -950,7 +950,7 @@ A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `m
 
 #### The pod layout
 
-Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. **It holds from [#460](https://github.com/grumpyLab/grumpyLab-core/issues/460) on.** Until then a new service keeps its paths as settings, on the host's own disk. Nothing sets the layout up or checks it yet; what is missing has its ticket: the mount and the check before a start ([#460](https://github.com/grumpyLab/grumpyLab-core/issues/460)), the check of the configuration ([#461](https://github.com/grumpyLab/grumpyLab-core/issues/461)), and the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
+Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. It holds for each new container. The role [`pod_layout`](../orchestration/ansible/roles/pod_layout/README.md) (`make podman-converge`) mounts the shares, makes the folders and has each container ask before it starts, on every Podman host whose configuration names the shares. What is missing has its ticket: the check of the configuration ([#461](https://github.com/grumpyLab/grumpyLab-core/issues/461)) and the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
 
 | Path | What |
 |---|---|
@@ -997,12 +997,18 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 | It finds | It does |
 |---|---|
 | a part with the reason `cannot-run-from-nas` that isn't on a local file system | refuses, always |
+| the service has a `cache/`, and `/vol/scratch` isn't mounted or doesn't answer | refuses, tries again |
 | the note names this host | starts |
 | the note names another host | refuses |
+| the storage answers, and the note is missing or can't be read | refuses, tries again |
 | no network storage, and the service has a part there, `cache/` among them; an `export/` doesn't count | refuses, tries again |
 | no network storage, local parts only besides `export/`, and the entry says that running twice does no harm | starts, whatever the name says |
 | no network storage, local parts only besides `export/`, this host held it last, and its name still points here | starts |
 | no network storage, any other case: the name points elsewhere, or can't be looked up | refuses, tries again |
+
+**A missing note.** The role writes a service's folder and its note in one step, the first time only. So a folder without a note is one that lost it, and it **MUST NOT** be written again by a converge, because another host may be running the service. Somebody looks there first; then `pod-layout take SERVICE` writes it on the host that shall run the service. The refusal says so.
+
+**Trying again.** A timer on the host does it every minute, for the mounts too, because systemd doesn't start again what failed by a mount. A container that somebody stopped **MUST** stay stopped.
 
 **Names and addresses.** A service's name is a CNAME to its host with a lifetime of 300 seconds. It gets an address of its own only for a reason that its entry names: something points to a number, a firewall rule is for this service alone, or two services need the same port. Web pages share the host's web server on port 443, each with its own name and certificate. What a service asks for comes from its host's address, so a list or a firewall rule that names one Podman host **MUST** name all of them.
 
