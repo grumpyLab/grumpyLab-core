@@ -87,6 +87,16 @@ class CheckTests(unittest.TestCase):
         [problem] = self.check({"file": "hosts/vms.yaml", "key": key, "value": "192.0.2.6"})
         self.assertIn("expected '192.0.2.6', found '192.0.2.5'", problem)
 
+    def test_the_reason_is_shown_when_there_is_one(self):
+        address = {"file": "hosts/vms.yaml", "key": ["vms", 0, "address"], "value": "192.0.2.6"}
+        there = {"file": "hosts/vms.yaml", "key": ["vms"], "absent": True}
+        for pin, message in ((address, "expected '192.0.2.6', found '192.0.2.5'"), (there, "is there, expected to be absent")):
+            with self.subTest(message):
+                [problem] = self.check(pin)
+                self.assertTrue(problem.endswith(message), problem)
+                [problem] = self.check({**pin, "why": "decided on\n  the ticket"})
+                self.assertTrue(problem.endswith(f"{message} (why it is pinned: decided on the ticket)"), problem)
+
     def test_a_missing_file_key_or_fact_fails(self):
         problems = self.check({"file": "hosts/gone.yaml", "key": ["x"], "value": 1},
                               {"file": "hosts/vms.yaml", "key": ["gone"], "value": 1},

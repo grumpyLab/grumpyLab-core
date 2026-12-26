@@ -12,7 +12,7 @@ real_configuration). The file is optional: an installation without it pins nothi
       - file: hosts/infra/infra-vms.yaml          # a YAML file of the configuration
         key: [infra_vms, {name: infra01}, vmid]   # mapping keys, list indexes, {field: value} picks
         value: 1053
-        why: a decision recorded on the ticket    # optional
+        why: a decision recorded on the ticket    # optional; shown when the pin doesn't hold
       - file: services/dns/zones/lab.example.net.yaml
         key: [retired-host]
         absent: true                              # instead of a value: the mapping has no such key
@@ -197,6 +197,12 @@ def describe(pin: dict) -> str:
     return f"{where} {extra}" if extra else str(where)
 
 
+def because(pin: dict) -> str:
+    """The pin's reason, for whoever has to decide whether the file or the pin is wrong."""
+    why = " ".join(str(pin.get("why") or "").split())
+    return f" (why it is pinned: {why})" if why else ""
+
+
 def check_pin(config: Path, pin: Any) -> str | None:
     """None when the pin holds, or what is wrong with it."""
     if not isinstance(pin, dict) or ("value" in pin) == ("absent" in pin) or ("file" in pin) == ("fact" in pin):
@@ -220,12 +226,12 @@ def check_pin(config: Path, pin: Any) -> str | None:
             data = FACTS[pin["fact"]](config, *(pin.get("args") or []))
         if "absent" in pin:
             problem = why_not_absent(lookup(data, key[:-1]), key[-1])
-            return f"{describe(pin)}: {problem}" if problem else None
+            return f"{describe(pin)}: {problem}{because(pin)}" if problem else None
         found = lookup(data, key)
     except Missing as error:
         return f"{describe(pin)}: {error}"
     if found != pin["value"]:
-        return f"{describe(pin)}: expected {pin['value']!r}, found {found!r}"
+        return f"{describe(pin)}: expected {pin['value']!r}, found {found!r}{because(pin)}"
     return None
 
 
