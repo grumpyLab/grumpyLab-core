@@ -4,7 +4,8 @@
     that:
       - service_messages_units | length > 0
       - service_messages_units | reject('match', '^[A-Za-z0-9][A-Za-z0-9_-]*$') | list | length == 0
-    fail_msg: service_messages_units names services without ".service"
+      - service_messages_pause_hours | string is match('^[0-9]{1,4}$')
+    fail_msg: service_messages_units names services without ".service", and service_messages_pause_hours is a whole number
     quiet: true
 
 - name: Create the folder that notes which service fails
@@ -33,6 +34,7 @@
 
       [Service]
       Type=oneshot
+      Environment=SERVICE_MESSAGES_PAUSE_HOURS={{ service_messages_pause_hours }}
       ExecStart=/usr/local/lib/service-message {{ item }} %i
     owner: root
     group: root

@@ -1,6 +1,7 @@
 ---
 # Sandbox rehearsal of the service_messages role: a service in the weekly rebuild's place fails twice, works twice and
-# fails again; root gets a mail for the first failure, for the first good run after it, and for the new failure. Runs only
+# then fails and works in turn; root gets a mail for the first failure and for the first good run after it, and one for the
+# first failure after the pause. When the notes can't be written, one mail says so. Runs only
 # on a disposable sandbox guest without a mail relay, where root's mail stays on the guest:
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-service-messages.yml'
 - name: Rehearse the messages of a service on a sandbox guest
@@ -11,9 +12,10 @@
     unit: playbook-runner-image
     works: /run/service-messages-rehearsal
     # Root's mailbox, and what exim4 on Debian still holds in its queue.
+    notes: /var/lib/service-messages
     count: >-
       { cat /var/mail/* 2>/dev/null; for id in $(exim4 -bpr 2>/dev/null | awk '$4 ~ /^</ {print $3}'); do exim4 -Mvh "$id"; done; }
-      | grep -c -E 'Subject: .*{{ unit }} (fails|works again)$'
+      | grep -c -E 'Subject: .*{{ unit }} (fails|works again)(, and its messages stop)?$'
   tasks:
     - name: Refuse anything but a sandbox guest
       ansible.builtin.assert:
@@ -61,7 +63,7 @@
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
-      loop: ["{{ works }}", "/var/lib/service-messages/{{ unit }}"]
+      loop: ["{{ works }}", "{{ notes }}/{{ unit }}", "{{ notes }}/{{ unit }}:quiet", "/run/service-messages/{{ unit }}"]
 
     - name: Count the mails that are there already
       ansible.builtin.shell: "{{ count }} || true"
@@ -71,6 +73,7 @@
     # Each step waits for its mail, or for five seconds in which none may come.
     - name: Run the service and count the mails
       ansible.builtin.shell: |
+        {{ item.first | default('true') }}
         {{ 'touch' if item.works else 'rm -f' }} {{ works }}
         systemctl start {{ unit }}
         for _ in $(seq 20); do sleep 0.5; mails=$(( $({{ count }}) - {{ rehearsal_before.stdout }} )); [ "$mails" -ge {{ item.mails }} ] && break; done
@@ -84,6 +87,16 @@
         - {what: the second in a row, works: false, mails: 1}
         - {what: the next good run, works: true, mails: 2}
         - {what: another good run, works: true, mails: 2}
-        - {what: a new failure, works: false, mails: 3}
+        - {what: a new failure in the pause, works: false, mails: 2}
+        - {what: a good run after it, works: true, mails: 2}
+        - {what: another failure in the pause, works: false, mails: 2}
+        - what: a failure after the pause
+          first: "sed -i -E 's/^[0-9]+/1/' {{ notes }}/{{ unit }}:quiet"
+          works: false
+          mails: 3
+        - {what: its end, works: true, mails: 4}
+        - {what: a failure without a place for notes, first: "mv {{ notes }} {{ notes }}.aside && touch {{ notes }}", works: false, mails: 5}
+        - {what: another one, works: false, mails: 5}
+        - {what: the notes are back and a failure in the pause, first: "rm {{ notes }} && mv {{ notes }}.aside {{ notes }}", works: false, mails: 5}
       loop_control:
         label: "{{ item.what }}"
