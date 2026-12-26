@@ -251,7 +251,7 @@ Ansible configures a host in layers. They are not the platform layers L0-L9 of t
 | **Base** | Is it a managed Linux host? | `converge-base.yml` |
 | **Platform** | What kind of host is it? | `converge-proxmox-node.yml`, `converge-podman-host.yml`, `converge-agent-host.yml` |
 | **Service** | What does it do? | `converge-dns-server.yml`, `converge-identity-server.yml`, `deploy-podman-services.yml` |
-| **Site** (not built) | Everything, in order | `site.yml` |
+| **Site** | Everything that needs no input of its own, in order, on one host | `site.yml` (`make site-converge`) |
 
 [`layers.yml`](../orchestration/ansible/layers.yml) lists each role and playbook with its layer, and the exceptions with their reasons. [`tests/test_ansible_layers.py`](../tests/test_ansible_layers.py) enforces these rules:
 
@@ -259,6 +259,7 @@ Ansible configures a host in layers. They are not the platform layers L0-L9 of t
 2. A playbook **MUST** use only roles of its own layer, and **MUST** import the next lower layer that its hosts have, before its own roles. A playbook for hosts of several platforms imports the base.
 3. A limit of a playbook **MUST** also bind the layers it imports.
 4. A role **MUST NOT** depend on a higher layer.
+5. `site.yml` **MUST** refuse a run whose limit is not the name of one managed Linux host, and **MUST** say what the host gets, and what is left out, before anything changes. It imports only playbooks that take their hosts from an inventory group and need no input of their own, so a host gets nothing there that it doesn't get from those playbooks' own targets. A platform or service playbook **MUST** be in one of the two lists under `site` in `layers.yml`: the ones that run, or the ones left out, each with its reason. [`tests/test_ansible_site.py`](../tests/test_ansible_site.py) enforces this rule.
 
 A playbook **MUST** name every repository path through `lookup('grumpylab_path', 'metadata/...')`, because the configuration may be in another checkout ([configuration tree](./data-specification.md#configuration-tree)). A role **MUST** get its repository paths passed in, and **MUST NOT** look them up itself. The one exception is `cloud_init_base`, whose default reads Ansible's login from the configuration's `defaults/hosts.yaml`. `tests/test_ansible_config_lookup.py` checks the playbooks, and that neither they nor the roles hold a fixed path; a role's own lookup is unchecked.
 
