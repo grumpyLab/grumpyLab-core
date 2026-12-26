@@ -126,7 +126,7 @@ def tmux_sessions(runner=subprocess.run) -> list[dict]:
 def secrets_fetch(config: dict | None, runner=subprocess.run) -> dict | None:
     """What the secrets fetch noted of itself: dates and the reason of a failure, no secret. None: it isn't set up here.
     Without a note it says why: `damaged` names the file; `none` is what systemd knows. The service skips its run
-    without a token, whose folder this account can't look into."""
+    while no token was ever installed, and this account can't look into the token's folder."""
     if not config or not Path(config["settings"]).exists():
         return None
     try:

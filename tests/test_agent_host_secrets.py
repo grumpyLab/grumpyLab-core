@@ -160,6 +160,23 @@ class FetchTests(unittest.TestCase):
         self.assertIn(f"there more than once: {KEYS[1]}", err)
         self.assertNotIn("node-secret", err)
 
+    def test_a_vanished_token_is_noted_with_the_date_that_it_had(self):
+        (self.tmp / "token").unlink()
+        (self.tmp / "expires").write_text("2099-01-01\n")
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read the token: No such file or directory", err)
+        self.assertEqual(self.status()["last_error"], "cannot read the token: No such file or directory")
+        self.assertEqual(self.status()["token_expires"], "2099-01-01")
+
+    def test_a_damaged_note_is_written_anew(self):
+        self.run_main()
+        for text in ("", "{", "[]", "7", '"x"', "null"):
+            with self.subTest(text=text):
+                (self.tmp / "run/secrets-status.json").write_text(text)
+                self.assertEqual(self.run_main()[0], 0)
+                self.assertEqual(self.status()["last_error"], "")
+
     def test_a_failing_source_never_shows_the_token(self):
         self.answer.write_text("FAIL")
         code, out, err = self.run_main()
@@ -211,7 +228,9 @@ class RoleTests(unittest.TestCase):
     def test_the_service_runs_at_boot_daily_and_retries(self):
         service = (ROLE / "templates/grumpylab-agent-secrets.service.j2").read_text()
         timer = (ROLE / "templates/grumpylab-agent-secrets.timer.j2").read_text()
-        self.assertIn("ConditionPathExists={{ agent_host_secrets_token_dir }}/token", service)
+        # Either one is enough: the date without its token means that the token has vanished, and that must fail.
+        self.assertEqual([line for line in service.splitlines() if line.startswith("Condition")],
+                         ["ConditionPathExists=|{{ agent_host_secrets_token_dir }}/token", "ConditionPathExists=|{{ agent_host_secrets_token_dir }}/expires"])
         self.assertIn("Restart=on-failure", service)
         # At boot through the service itself: the timer's random delay would hold the first fetch back.
         self.assertIn("WantedBy=multi-user.target", service)
