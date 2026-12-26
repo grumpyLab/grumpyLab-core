@@ -55,6 +55,20 @@ class CommitTests(unittest.TestCase):
         found = self.problem()
         for text in (newer, self.tested, f"git -C {self.core} checkout --detach {self.tested}", f"CORE_COMMIT={newer}"):
             self.assertIn(text, found)
+        # The tested commit may be one that this checkout hasn't fetched yet.
+        self.assertLess(found.index(f"git -C {self.core} fetch origin\n"), found.index("checkout --detach"))
+
+    def test_in_the_toolbox_the_commands_name_the_hosts_paths(self):
+        newer, outside = self.commit("two"), f"/Users/some one/{self.core.name}"
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_HOST_PATHS": f"/elsewhere=/x:{self.core.parent}=/Users/some one"}):
+            self.assertIn(f"git -C '{outside}' checkout --detach {self.tested}", self.problem())
+            (self.core / "new").write_text("x")
+            self.assertIn(f"git -C '{outside}' status", self.problem(newer))
+            (self.config / "core.ref").unlink()
+            self.assertIn(f"/Users/some one/{self.config.name}/core.ref doesn't hold", self.problem())
+        for nothing in ("", "/elsewhere=/x", f"{self.core}-other=/x"):
+            with mock.patch.dict(os.environ, {"GRUMPYLAB_HOST_PATHS": nothing}):
+                self.assertEqual(checkout_paths.on_host(self.core), str(self.core))
 
     def test_only_the_commit_that_is_there_can_be_named(self):
         newer = self.commit("two")
@@ -163,7 +177,9 @@ class MakeTests(unittest.TestCase):
     def test_a_change_at_another_commit_does_not_start(self):
         for words in (["base-converge", "BASE_LIMIT=infra01"], ["dns-apply"], ["podman-converge"], ["podman-converge", "ANSIBLE_CHECK=1"], ["bws-push"],
                       ["agent-access-sudo-grant"], ["template-build", "TEMPLATE_TARGET=node01"], ["help", "dns-apply"], ["ansible-validate-dns", "dns-apply"],
-                      ["sandbox-host-apply"]):
+                      ["sandbox-host-apply"], ["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--force --target node01"],
+                      ["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--targ=node01"],
+                      ["template-refresh", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--all-targets"], ["template-build", "TEMPLATE_TARGET=sandbox node01"]):
             with self.subTest(words=words):
                 result = self.make(*words, ref="1" * 40)
                 self.assertNotEqual(result.returncode, 0)
@@ -177,6 +193,7 @@ class MakeTests(unittest.TestCase):
 
     def test_reads_previews_and_the_sandbox_go_on(self):
         for words, warned in ((["ansible-validate-dns"], False), (["sandbox-converge"], False), (["template-build", "TEMPLATE_TARGET=sandbox"], False),
+                              (["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--force"], False),
                               (["pve-read"], False), (["dns-plan"], True), (["base-converge", "BASE_LIMIT=infra01", "ANSIBLE_CHECK=1"], True)):
             with self.subTest(words=words):
                 result = self.make(*words, ref="1" * 40)
@@ -185,6 +202,21 @@ class MakeTests(unittest.TestCase):
 
 
 class ScriptTests(unittest.TestCase):
+    def test_the_dns_wrapper_asks_by_what_it_passes_on(self):
+        config = configuration.live_copy(self)
+        if configuration.OWN:
+            self.skipTest("one checkout holds both, so they can't differ")
+        (config / "core.ref").write_text("1" * 40 + "\n")
+        file = str(config / "services/dns/config.yaml")
+        for words, asked in ((["apply"], True), (["force", file], True), (["plan", file, "--doit"], True), (["sync", "--do"], True),
+                             (["plan"], False), (["plan", file, "--debug"], False), (["validate"], False)):
+            with self.subTest(words=words):
+                # Without the question it goes on to octoDNS or the DNS primary, which are stubs that fail here.
+                result = subprocess.run(["bash", str(ROOT / "scripts/octodns"), "--operator-env-loaded", *words], cwd=ROOT,
+                                        capture_output=True, text=True, env={**configuration.child_env(), "GRUMPYLAB_TOOLBOX": "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual("nothing was changed: the core is at" in result.stderr, asked, result.stderr[-600:])
+
     def test_what_changes_a_system_without_make_asks_too(self):
         for name in ("octodns", "proxmox-patch-apply", "push-secrets-manager.py"):
             self.assertRegex((ROOT / "scripts" / name).read_text(), r"require_core_commit|core-commit change", name)

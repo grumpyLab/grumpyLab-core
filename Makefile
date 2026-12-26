@@ -107,7 +107,9 @@ override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-
 	proxmox-ldap-realm site-converge vm-converge watcher-converge
 CORE_COMMIT ?=
 export CORE_COMMIT
-override CORE_GOALS := $(filter-out $(CORE_FREE_TARGETS) $(if $(filter sandbox,$(TEMPLATE_TARGET)),template-%),$(GOALS))
+# Templates for the sandbox are free, unless TEMPLATE_ARGS names a target of its own (--target, --all-targets, or short for them).
+override CORE_SANDBOX := $(and $(filter sandbox,$(TEMPLATE_TARGET)),$(if $(filter-out sandbox,$(TEMPLATE_TARGET))$(findstring --t,$(TEMPLATE_ARGS))$(findstring --a,$(TEMPLATE_ARGS)),,yes))
+override CORE_GOALS := $(filter-out $(CORE_FREE_TARGETS) $(if $(CORE_SANDBOX),template-%),$(GOALS))
 ifneq ($(CORE_GOALS),)
 override CORE_KIND := $(if $(filter-out $(CORE_PLAN_TARGETS) $(if $(ANSIBLE_CHECK),$(CORE_CHECKED_TARGETS)),$(CORE_GOALS)),change,preview)
 ifneq ($(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" core-commit $(CORE_KIND) \

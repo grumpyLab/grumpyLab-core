@@ -53,6 +53,7 @@ from __future__ import annotations
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import subprocess
 import sys
 from typing import Mapping
@@ -308,6 +309,7 @@ def require_live(config: Path | Tree | None = None, environ: Mapping[str, str] |
 CORE_REF = "core.ref"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 COMMIT_VARIABLE = "CORE_COMMIT"
+HOST_PATHS_VARIABLE = "GRUMPYLAB_HOST_PATHS"  # INSIDE=ON THE HOST, one or two of them with ":" between (scripts/toolbox)
 
 
 class CoreError(ConfigError):
@@ -341,6 +343,15 @@ def core_state(core: Path) -> tuple[str, bool]:
     return commit, not git("status", "--porcelain", "--untracked-files=normal")
 
 
+def on_host(path: Path) -> str:
+    """A path as the host has it, for a command that a person types there: scripts/toolbox says what it mounts where."""
+    for pair in os.environ.get(HOST_PATHS_VARIABLE, "").split(":"):
+        inside, _, outside = pair.partition("=")
+        if outside and path.is_relative_to(inside):
+            return str(Path(outside) / path.relative_to(inside))
+    return str(path)
+
+
 def core_commit_problem(config: Path, core: Path, named: str | None) -> str | None:
     """Why this core may not change a live system with this configuration; None if it may.
 
@@ -351,18 +362,20 @@ def core_commit_problem(config: Path, core: Path, named: str | None) -> str | No
     reference = config / CORE_REF
     wanted = reference.read_text().strip() if reference.is_file() else ""
     if not COMMIT.fullmatch(wanted):
-        return f"{reference} doesn't hold the full commit of the core that this configuration was tested with"
+        return f"{on_host(reference)} doesn't hold the full commit of the core that this configuration was tested with"
     commit, clean = core_state(core)
+    git = f"git -C {shlex.quote(on_host(core))}"
     if not clean:
-        return (f"the core {core} has changed or new files, so it is at no commit at all. Commit them or put them away; "
-                f"to see them: git -C {core} status")
+        return (f"the core {on_host(core)} has changed or new files, so it is at no commit at all. Commit them or put them away; "
+                f"to see them: {git} status")
     if named and named != commit:
         return f"{COMMIT_VARIABLE} names {named}, but the core is at {commit}. Name the full commit that is checked out"
     if commit in (wanted, named):
         return None
     return (f"the core is at {commit}, but the configuration was tested with {wanted} ({CORE_REF}).\n"
-            f"  Use the tested one:    git -C {core} checkout --detach {wanted}\n"
-            f"  Afterwards, back:      git -C {core} switch main\n"
+            f"  Use the tested one:    {git} fetch origin\n"
+            f"                         {git} checkout --detach {wanted}\n"
+            f"  Afterwards, back:      {git} switch main\n"
             f"  Or name this one, for this one command only: {COMMIT_VARIABLE}={commit}")
 
 

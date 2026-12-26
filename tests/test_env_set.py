@@ -425,6 +425,16 @@ class EnvSetTests(EnvSetFixture):
         self.assertEqual({path.name: path.read_text() for path in keys.iterdir()}, before)
         self.assertEqual(base64.b64decode(read_env(self.env)["AGENT_RW_SSH_PRIVATE_KEY_B64"]).decode(), old)
 
+    def test_agent_keys_are_not_put_in_use_with_a_core_that_may_not_push_them(self):
+        keys = self.agent_key_dir()
+        self.agent_keys("new", "")
+        before, env = {path.name: path.read_text() for path in keys.iterdir()}, self.env.read_text()
+        with mock.patch.object(env_set, "require_core_commit", side_effect=env_set.EnvSetError("another core")):
+            self.assertEqual(self.agent_keys("switch", "", ".new", dry_run=True), 0)
+            self.assertEqual(self.agent_keys("switch", "", ".new"), 1)
+        self.assertIn("another core", self.err)
+        self.assertEqual(({path.name: path.read_text() for path in keys.iterdir()}, self.env.read_text(), self.runs), (before, env, []))
+
     def test_never_creates_an_env_file(self):
         self.env.unlink()
         self.assertEqual(self.run_env_set("rename", "A=B"), 1)

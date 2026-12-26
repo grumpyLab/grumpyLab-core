@@ -162,6 +162,10 @@ for name in "${FORWARD_VARS[@]}"; do
 done
 # A path, not a secret, so its value may be in the arguments.
 [[ -n "$config_in_container" ]] && exec_args+=(-e "GRUMPYLAB_CONFIG_DIR=$config_in_container")
+# What is mounted where, so that a message in the container can name a command that works on the
+# host (scripts/checkout_paths.py).
+host_paths="${mount_source:+$MOUNT_DEST=$mount_source}${config_source:+:$CONFIG_DEST=$config_source}"
+[[ -n "$host_paths" ]] && exec_args+=(-e "GRUMPYLAB_HOST_PATHS=${host_paths#:}")
 
 if [[ $# -eq 0 ]]; then
   exec podman "${exec_args[@]}" "$CONTAINER" bash -l

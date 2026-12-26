@@ -50,9 +50,13 @@ if (( $# > 0 )) && [[ "$1" != -* ]]; then
 fi
 # A change of live DNS needs the core that the configuration was tested with, also without make
 # (docs/technical-specification.md#the-core-commit); CORE_COMMIT names another one.
-case "$action" in
-  apply|doit|force) python3 "$core_dir/scripts/checkout_paths.py" core-commit change "$config_dir" "${CORE_COMMIT:-}" >/dev/null ;;
-esac
+for word in "$action" "$@"; do
+  case "$word" in
+    apply|doit|force|--do*)
+      python3 "$core_dir/scripts/checkout_paths.py" core-commit change "$config_dir" "${CORE_COMMIT:-}" >/dev/null
+      break ;;
+  esac
+done
 # The config file's zone directories are relative to the configuration tree.
 cd "$config_dir"
 
