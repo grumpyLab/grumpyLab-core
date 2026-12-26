@@ -1,0 +1,69 @@
+---
+- name: Check the services' names
+  ansible.builtin.assert:
+    that:
+      - service_messages_units | length > 0
+      - service_messages_units | reject('match', '^[A-Za-z0-9][A-Za-z0-9_-]*$') | list | length == 0
+    fail_msg: service_messages_units names services without ".service"
+    quiet: true
+
+- name: Create the folder that notes which service fails
+  ansible.builtin.file:
+    path: /var/lib/service-messages
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the program
+  ansible.builtin.copy:
+    src: service-message
+    dest: /usr/local/lib/service-message
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Define the two services that start it
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/service-{{ item }}@.service"
+    content: |
+      # Written by Ansible (role service_messages).
+      [Unit]
+      Description=Tell root that %i {{ 'fails' if item == 'failed' else 'works again' }}
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/lib/service-message {{ item }} %i
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [failed, recovered]
+  register: service_messages_services
+
+- name: Create a folder for each service's additions
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ service_messages_units }}"
+
+- name: Have each service start them
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.service.d/messages.conf"
+    content: |
+      # Written by Ansible (role service_messages).
+      [Unit]
+      OnFailure=service-failed@%N.service
+      OnSuccess=service-recovered@%N.service
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ service_messages_units }}"
+  register: service_messages_additions
+
+- name: Let systemd read them
+  when: (service_messages_services is changed or service_messages_additions is changed) and not ansible_check_mode
+  ansible.builtin.systemd_service:
+    daemon_reload: true

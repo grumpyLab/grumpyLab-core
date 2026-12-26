@@ -1,0 +1,89 @@
+---
+# Sandbox rehearsal of the service_messages role: a service in the weekly rebuild's place fails twice, works twice and
+# fails again; root gets a mail for the first failure, for the first good run after it, and for the new failure. Runs only
+# on a disposable sandbox guest without a mail relay, where root's mail stays on the guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-service-messages.yml'
+- name: Rehearse the messages of a service on a sandbox guest
+  hosts: sandbox_guests
+  become: true
+  gather_facts: true
+  vars:
+    unit: playbook-runner-image
+    works: /run/service-messages-rehearsal
+    # Root's mailbox, and what exim4 on Debian still holds in its queue.
+    count: >-
+      { cat /var/mail/* 2>/dev/null; for id in $(exim4 -bpr 2>/dev/null | awk '$4 ~ /^</ {print $3}'); do exim4 -Mvh "$id"; done; }
+      | grep -c -E 'Subject: .*{{ unit }} (fails|works again)$'
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+
+    - name: Look for the real service
+      ansible.builtin.stat:
+        path: /usr/local/sbin/run-playbook
+      register: rehearsal_real
+
+    - name: Refuse a guest that has it
+      ansible.builtin.assert:
+        that: not rehearsal_real.stat.exists
+        fail_msg: This guest has the real service; the rehearsal would replace it.
+
+    - name: Look for a mail program
+      ansible.builtin.stat:
+        path: /usr/sbin/sendmail
+      register: rehearsal_mail_program
+
+    - name: Require one
+      ansible.builtin.assert:
+        that: rehearsal_mail_program.stat.exists
+        fail_msg: "This guest has no mail program: converge-base.yml brings exim4 on Debian; on Rocky install and start postfix."
+
+    - name: Put a service in its place that fails until a file exists
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ unit }}.service"
+        content: |
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/test -e {{ works }}
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: service_messages
+      vars:
+        service_messages_units: ["{{ unit }}"]
+
+    - name: Start clean
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: ["{{ works }}", "/var/lib/service-messages/{{ unit }}"]
+
+    - name: Count the mails that are there already
+      ansible.builtin.shell: "{{ count }} || true"
+      register: rehearsal_before
+      changed_when: false
+
+    # Each step waits for its mail, or for five seconds in which none may come.
+    - name: Run the service and count the mails
+      ansible.builtin.shell: |
+        {{ 'touch' if item.works else 'rm -f' }} {{ works }}
+        systemctl start {{ unit }}
+        for _ in $(seq 20); do sleep 0.5; mails=$(( $({{ count }}) - {{ rehearsal_before.stdout }} )); [ "$mails" -ge {{ item.mails }} ] && break; done
+        sleep 5
+        echo "$(( $({{ count }}) - {{ rehearsal_before.stdout }} ))"
+      register: rehearsal_run
+      changed_when: true
+      failed_when: rehearsal_run.stdout_lines | last != item.mails | string
+      loop:
+        - {what: the first failure, works: false, mails: 1}
+        - {what: the second in a row, works: false, mails: 1}
+        - {what: the next good run, works: true, mails: 2}
+        - {what: another good run, works: true, mails: 2}
+        - {what: a new failure, works: false, mails: 3}
+      loop_control:
+        label: "{{ item.what }}"

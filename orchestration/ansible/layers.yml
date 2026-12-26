@@ -19,7 +19,7 @@ layers:
       - converge-proxmox-node.yml
       - converge-sandbox-host.yml
   service:
-    roles: [bind9_server, lab_watcher, mail_hub, nginx_webserver, openldap_server, package_cache, playbook_runner, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, udhcpd_server]
+    roles: [bind9_server, lab_watcher, mail_hub, nginx_webserver, openldap_server, package_cache, playbook_runner, podman_bitwarden_secrets, podman_quadlet_deploy, service_addresses, service_messages, udhcpd_server]
     playbooks:
       - converge-dhcp-server.yml
       - converge-dns-server.yml
@@ -76,6 +76,7 @@ outside:
     test-cloud-template.yml: Rehearsal in the sandbox
     test-container-firewall.yml: Rehearsal in the sandbox
     test-mail-provider.yml: Rehearsal in the sandbox
+    test-service-messages.yml: Rehearsal in the sandbox
 
 # Playbooks that apply base roles themselves, or do not import the base.
 exceptions:

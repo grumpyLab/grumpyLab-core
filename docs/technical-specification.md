@@ -491,6 +491,7 @@ The lab only sends mail: alerts and reports of its hosts and containers. Each ho
 - **The login** comes from the secrets that `provider.user_env` and `provider.password_env` name. Both **MUST** be in the secrets catalog, and only the hub can read the files.
 - **A host's relay** serves only the host itself and the container network that `containers` names. While the hub is down, the mail waits on the host.
 - **Root's mail** goes to `root_to`, and with it that of cron, at and the package updates.
+- **A service of ours that a timer starts** **SHOULD** tell root when it fails, once for each outage, and once when it works again (role [`service_messages`](../orchestration/ansible/roles/service_messages/README.md)). The mail names the host and the service, and **MUST NOT** hold what the service said. The weekly rebuild of the automation hosts' image does so.
 
 #### Ansible on the automation hosts
 
