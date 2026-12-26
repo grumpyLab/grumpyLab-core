@@ -419,7 +419,7 @@ help:
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
 	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"
-	@echo "  make sandbox-firewall SANDBOX_ARGS='build [--replace]|test'   (the sandbox's OPNsense test firewall)"
+	@echo "  make sandbox-firewall SANDBOX_ARGS='build [--replace]|test [--script FILE]'   (the sandbox's OPNsense test firewall; FILE is a trial of your own)"
 	@echo "  make pinned-images   (which container images of the core and the configuration have a newer version; reads only)"
 	@echo "  make bootstrap-preflight"
 	@echo "  make preflight [PREFLIGHT_ARGS=--without-hosts]   (Tier 1: do the hypervisors, the firewall, the NFS exports and the hosts answer)"
@@ -1021,7 +1021,7 @@ sandbox-up: venv
 
 # The test firewall's template and its test (technical specification, Sandbox firewall).
 sandbox-firewall: venv
-	@[[ -n "$$SANDBOX_ARGV" ]] || { echo "Usage: make sandbox-firewall SANDBOX_ARGS='build [--replace]|test'" >&2; exit 1; }
+	@[[ -n "$$SANDBOX_ARGV" ]] || { echo "Usage: make sandbox-firewall SANDBOX_ARGS='build [--replace]|test [--script FILE]'" >&2; exit 1; }
 	@$(AGENT_RW_PUBLIC_KEY_ENV) $(PYTHON) scripts/sandbox args-from-env firewall
 
 sandbox-down sandbox-exec sandbox-copy: venv
