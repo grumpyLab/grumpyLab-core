@@ -968,6 +968,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
   | `secrets/` | never there | root; only the service may read it |
   | `data/`, `cache/`, `export/` | the service's account | the service's account |
 
+- **Modes on network storage:** the service's folder **MUST** let others pass through but not list it (`0711`), and its parts **MUST** be closed to them (`0700`). Root starts the container and has no rights there, so Podman can't reach a part in a closed folder, and the container doesn't start. For the same reason everybody **MUST** be able to read the note `holder` below; it names a host and nothing else.
 - **`secrets/` MUST be in `/local/pods`,** private keys among them.
 - **Any other part is in `/local/pods` only for one of two reasons,** which the service's entry in the configuration **MUST** name:
   - `cannot-run-from-nas`: the program can't reliably run from network storage. The entry names the proof, the program's own documentation or a test of ours. That it is a database, or needs file locks, is not enough. SQLite is such a case, unless a test of ours shows otherwise: its write-ahead log [does not work over a network file system](https://www.sqlite.org/wal.html), and without it that is [at your own risk](https://www.sqlite.org/useovernet.html).
