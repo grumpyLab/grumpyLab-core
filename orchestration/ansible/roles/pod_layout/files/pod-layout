@@ -208,7 +208,8 @@ def unit_state(unit):
 
 def try_again(host, state=unit_state, start=None):
     """Only what was refused, or has never run since the machine started. What somebody stopped stays stopped."""
-    start = start or (lambda unit: subprocess.run(["systemctl", "start", "--no-block", unit], check=False))
+    # A mount is waited for, at most its own time limit, so that what needs it starts in the same round.
+    start = start or (lambda unit: subprocess.run(["systemctl", "start", *([] if unit.endswith(".mount") else ["--no-block"]), unit], check=False))
     mounted = [folder for folder, _ in host.mounts()]
     for place in host.shares:
         if PLACES[place] not in mounted:  # systemd doesn't mount a share again by itself after it has failed
