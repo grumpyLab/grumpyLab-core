@@ -112,6 +112,17 @@ class PathTests(Copy):
         except yaml.YAMLError as error:
             self.assertRegex(checkout_paths.yaml_problem(error), r"^not valid YAML \(line \d+\)$")
 
+    def test_only_ansibles_own_tags_are_named(self):
+        """Any other tag is text of the file, which no error shows."""
+        for tag, says in (("!vault", "not supported: it uses Ansible's tag !vault (line 2)"), ("!unsafe", "not supported: it uses Ansible's tag !unsafe (line 2)"),
+                          (f"!{MARK}", "not valid YAML (line 2)"), (f"!vault{MARK}", "not valid YAML (line 2)")):
+            with self.subTest(tag=tag):
+                with self.assertRaises(yaml.YAMLError) as caught:
+                    yaml.safe_load(f"a: 1\nb: {tag} {MARK}\n")
+                said = checkout_paths.yaml_problem(caught.exception)
+                self.assertTrue(said.startswith(says), said)
+                self.assertNotIn(MARK, said)
+
 
 class ValidatorTests(Copy):
     def test_the_copy_passes(self):
@@ -154,6 +165,19 @@ class ValidatorTests(Copy):
                 if name == OPERATORS:  # config-check's second step, also when it runs alone
                     self.refused("not valid YAML (line", script="operators_config.py")
                 (self.config / name).write_text(before)
+
+    def test_a_setting_with_one_of_ansibles_tags_is_not_called_a_mistake(self):
+        """The vault text is invented and decrypts to nothing."""
+        name = "metadata/config/shared/services.yaml"
+        before = (self.config / name).read_text()
+        for tag, value, advice in (("!vault", f"|\n  $ANSIBLE_VAULT;1.1;AES256\n  {MARK}\n", "a secret belongs in the secrets store"),
+                                   ("!unsafe", f'"{MARK} {{{{ not a template }}}}"\n', "write the value without it")):
+            (self.config / name).write_text(f"{before}\ninvented_setting: {tag} {value}")
+            line = len(before.splitlines()) + 2
+            for script in ("validate-config.py", "config_check.py"):
+                with self.subTest(tag=tag, script=script):
+                    self.refused(f"{name} is not supported: it uses Ansible's tag {tag} (line {line}), which only Ansible can read; {advice}", script=script)
+                    self.assertNotIn("not valid YAML", self.run_check(script)[1])
 
     def test_a_link_stops_both_checks_before_they_read_it(self):
         (self.config / DNS).unlink()
