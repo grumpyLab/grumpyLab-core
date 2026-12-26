@@ -42,13 +42,20 @@ site:
     converge-package-cache.yml: package_cache
     converge-playbook-runner.yml: automation_hosts
     converge-watcher.yml: lab_watcher
-  # Left to a run of their own. A host of the group is told so.
+  # Left to a run of their own. A host of the group is told so, and one with one of the roles in hosts/infra/: these two playbooks
+  # find their hosts there, so an inventory needs no group for them.
   leaves_out:
     converge-agent-host.yml: {group: agent_hosts, reason: it compares the guardrails with main and needs those commits}
     converge-ldap-client.yml: {group: ldap_clients, reason: it needs the bind account's password}
     converge-podman-firewall.yml: {group: podman_hosts, reason: it arms a way back that its own target ends after a check}
-    converge-dns-server.yml: {group: dns_servers, reason: it finds its hosts itself, in a play that a limit to one host skips}
-    converge-identity-server.yml: {group: identity_servers, reason: it finds its hosts itself and needs the reader's password}
+    converge-dns-server.yml:
+      group: dns_servers
+      roles: [dns-primary, dns-secondary]
+      reason: 'it finds its hosts itself, in a play that a limit to one host skips; ON A NEW SERVER IT GOES FIRST, before DHCP: make dns-server-converge DNS_LIMIT=NAME'
+    converge-identity-server.yml:
+      group: identity_servers
+      roles: [ldap]
+      reason: 'it finds its hosts itself and needs the reader''s password: make identity-server-converge LDAP_LIMIT=NAME'
     converge-mail-hub.yml: {group: mail_hub, reason: it needs the mail provider's login}
     deploy-podman-services.yml: {group: podman_hosts, reason: it can need the token of the secrets manager}
     converge-proxmox-node.yml: {group: proxmox, reason: it logs in as the agents' own account, on one node}

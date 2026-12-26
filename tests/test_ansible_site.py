@@ -137,6 +137,39 @@ class RunTests(unittest.TestCase):
         self.assertIn("there gets, in this order: converge-base.yml", said)
         self.assertIn("Left out, with their reasons: nothing", said)
 
+    def said_for(self, host, physical=None):
+        """The message for a host of an inventory that has no group for DNS or directory servers, as an installation's may not."""
+        file = Path(os.environ["GRUMPYLAB_CONFIG_DIR"]) / "hosts/infra/infra-physical.yaml"
+        if physical:
+            file.write_text(yaml.safe_dump({"infra_physical_hosts": physical}))
+            self.addCleanup(file.unlink, missing_ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            inventory = Path(tmp) / "hosts.yml"
+            inventory.write_text(yaml.safe_dump({"all": {"children": {
+                "managed_linux": {"hosts": {name: {} for name in ("infra01", "infra02", "dns09", "app01")}}, "dhcp_servers": {"hosts": {"infra01": {}, "infra02": {}}}}}}))
+            result = play(inventory, "site.yml", "-c", "local", "--tags", "nothing", "-e", "ansible_become=false", "--limit", host)
+        return " ".join(result.stdout.split("PLAY [Converge the base]")[0].split())
+
+    def test_dns_and_directory_servers_are_named_without_a_group_for_them(self):
+        """Nobody may take a rebuilt server for finished while it has neither."""
+        for host in ("infra01", "infra02"):  # dns-primary and ldap, dns-secondary and ldap
+            with self.subTest(host=host):
+                said = self.said_for(host)
+                self.assertIn(f"{host} gets, in this order: converge-base.yml, converge-dhcp-server.yml", said)
+                self.assertIn("converge-dns-server.yml (it finds its hosts itself", said)
+                self.assertIn("ON A NEW SERVER IT GOES FIRST, before DHCP: make dns-server-converge", said)
+                self.assertIn("converge-identity-server.yml (it finds its hosts itself", said)
+        self.assertIn("Left out, with their reasons: nothing", self.said_for("app01"))
+        # A physical secondary; the directory playbook doesn't read that file, so neither does this message for its role.
+        said = self.said_for("dns09", [{"name": "dns09", "roles": ["dns-secondary", "ldap"]}])
+        self.assertIn("converge-dns-server.yml (", said)
+        self.assertNotIn("converge-identity-server.yml", said)
+
+    def test_the_roles_are_those_that_the_two_playbooks_look_for(self):
+        for name in ("converge-dns-server.yml", "converge-identity-server.yml"):
+            first = str(yaml.safe_load((PLAYBOOKS / name).read_text())[0])
+            self.assertEqual(sorted(set(re.findall(r"'roles', 'contains', '([a-z-]+)'", first))), sorted(LEAVES_OUT[name]["roles"]), name)
+
     def test_the_make_target_takes_one_name_only(self):
         for given, status in (("", 2), ("a,b", 2), ("all:!b", 2), ("*", 2), ("app01", 0)):
             with self.subTest(given=given):

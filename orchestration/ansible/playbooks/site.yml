@@ -13,7 +13,15 @@
   hosts: all
   gather_facts: false
   any_errors_fatal: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   vars:
+    # A machine's roles as the DNS and the directory playbook read them: the first from both files, the second from the VMs alone.
+    infra_vms_file: "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    infra_vms: "{{ (lookup('ansible.builtin.file', infra_vms_file) | from_yaml).infra_vms | default([], true) if infra_vms_file is file else [] }}"
+    site_roles: >-
+      {{ (infra_vms | selectattr('name', 'equalto', site_host) | map(attribute='roles') | flatten)
+         + (infra_physical_hosts | selectattr('name', 'equalto', site_host) | map(attribute='roles') | flatten | select('match', '^dns-') | list) }}
     site: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'orchestration/ansible/layers.yml')) | from_yaml).site }}"
     site_host: "{{ ansible_limit | default('') }}"
     site_groups: "{{ hostvars[site_host].group_names | default([]) if site_host in groups['all'] else [] }}"
@@ -38,7 +46,7 @@
           - "Left out, with their reasons: {{ _left | default(['nothing'], true) | join('; ') }}"
       vars:
         _left: >-
-          {% set found = [] %}{% for name, item in site.leaves_out.items() if item.group | default('') in site_groups %}{{
+          {% set found = [] %}{% for name, item in site.leaves_out.items() if item.group | default('') in site_groups or item.roles | default([]) | intersect(site_roles) %}{{
              found.append(name ~ ' (' ~ item.reason ~ ')') }}{% endfor %}{{ found }}
       tags: [always]
 
