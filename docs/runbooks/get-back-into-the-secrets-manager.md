@@ -6,7 +6,11 @@
 **Status:** Draft: written from the tools and from Bitwarden's help pages, not tried yet  
 **Scope:** What to do when a token of Bitwarden Secrets Manager is lost or was revoked, or when only the offline copy is left; also as a trial
 
-The rules are in the [access specification](../access-specification.md#secrets-manager-integration): a lost token is replaced, never restored, and this way back has to be tried. Everyday work with secrets is in [Store and change secrets](./manage-secrets.md).
+**Where to begin**
+- **You can't log in to Bitwarden:** [part 3](#3-with-the-offline-copy-only).
+- **You can, but a token is lost, or somebody may have seen it:** [part 1](#1-the-workstations-token) for the workstation, [part 2](#2-the-agent-hosts-tokens) for an agent host.
+
+The rules are in the [access specification](../access-specification.md#secrets-manager-integration): a lost token is replaced, never restored, and this way back has to be tried. Everyday work with secrets is in [Store and change secrets](./manage-secrets.md), at `https://github.com/grumpyLab/grumpyLab-core/blob/main/docs/runbooks/manage-secrets.md`.
 
 **Keep a printed or offline copy of this page with the recovery code.** You need it when nothing else is there. Print it again when it changes.
 
@@ -18,11 +22,11 @@ The rules are in the [access specification](../access-specification.md#secrets-m
 
 If the workstation is gone too, part 3 comes first. Then the checkouts and the toolbox come back from GitHub or from the [recovery bundles](./recover-from-git-bundles.md), and then part 1.
 
-**As a trial,** take the three parts in this order, on a quiet day. Each can be tried alone. Write down only the date and the result, never a value.
+## As a trial
 
-## Before you start
+Take the three parts in this order, on a quiet day. Each can be tried alone. Write down only the date and the result, never a value. An emergency has none of what a trial needs first:
 
-- You can log in to Bitwarden's web vault as an owner of the organization.
+- You can log in to Bitwarden as an owner of the organization, and stay logged in on your usual device.
 - For part 1, every key can be read now:
 
   ```bash
@@ -31,20 +35,28 @@ If the workstation is gone too, part 3 comes first. Then the checkouts and the t
 
 - For part 3, the offline copy is at hand, and it has everything in [this list](#what-the-offline-copy-needs).
 
-## 1. The workstation's read token
+## 1. The workstation's token
 
-1. **If somebody may have seen the token, revoke it first:** in the web vault under Secrets Manager, Machine accounts, choose the workstation's account, then Access tokens, the token's menu, Revoke access token. Everything that uses it stops until step 4. In a trial, leave it for step 5.
+The token belongs to the machine account `grumpylab-bootstrap`. **That account may also write,** so whoever has its token can change every secret, not only read it.
+
+1. **If somebody may have seen the token, revoke it first:** in the web vault, `https://vault.bitwarden.com` or `https://vault.bitwarden.eu`, under Secrets Manager, Machine accounts, choose `grumpylab-bootstrap`, then Access tokens, the token's menu, Revoke access token. Everything that uses it stops until step 5. In a trial, leave it for step 6.
 2. In the same place choose Create access token. Give it a name with today's date, and an expiry date. **Its value is shown only once.**
 3. Open a new terminal, so that no old token is left in the shell.
-4. Store it. The command asks for the token at a hidden prompt, tries every key of the catalog with it, and changes nothing if one is missing:
+4. **On a new workstation only:** there is no `.env` yet, and the next step would stop with "does not exist". Make it, and put in the two projects' IDs by hand, `BWS_PROJECT_ID` and `BWS_PROJECT_ID_AGENTS`. They are no secrets; Bitwarden shows them in the list of projects under Secrets Manager. Type nothing else into the file.
+
+   ```bash
+   make bootstrap-env-init
+   ```
+
+5. Store it. The command asks for the token at a hidden prompt, tries every key of the catalog with it, and changes nothing if one is missing:
 
    ```bash
    scripts/toolbox make env-set ENV_SET_ARGS=read-token
    ```
 
    Expect: `BWS_ACCESS_TOKEN:` with a status, and the reminder to revoke the old token.
-5. Revoke the old token, as in step 1.
-6. Read again, now without the old one:
+6. Revoke the old token, as in step 1.
+7. Read again, now without the old one:
 
    ```bash
    scripts/toolbox python3 scripts/secrets-manager-env.py --check
@@ -58,7 +70,7 @@ If the workstation is gone too, part 3 comes first. Then the checkouts and the t
 
 One host after the other. The other ones keep working meanwhile.
 
-1. Create a new access token under the agent hosts' machine account, named after the host, with an expiry date.
+1. Create a new access token under the machine account `grumpylab-agents-read`, named after the host, with an expiry date.
 2. Install it. It asks for the token and its expiry date, tries it with a fetch, and only then puts it in the old one's place:
 
    ```bash
@@ -91,10 +103,10 @@ This is the way back when the usual device and the password manager are gone.
 1. Take the offline copy, and nothing else: another device, or a private browser window without the extension. Look nothing up in the password manager. If you miss something, write down what: that is the result you are looking for.
 2. Open the page for the recovery code at the address in the offline copy: `https://vault.bitwarden.com/#/recover-2fa/`, or `https://vault.bitwarden.eu/#/recover-2fa/` for an account in the EU.
 3. Enter the e-mail address, the master password and the recovery code.
-4. Log in. Until two-step login is on again, Bitwarden sends a code to your e-mail address on a device it doesn't know. **So you need your mailbox too,** without the password manager.
-5. Turn two-step login on again, under Settings, Security, Two-step login, with every method that was there before.
+4. If it asks you to log in, do so with the e-mail address and the master password. Until two-step login is on again, Bitwarden sends a code to your e-mail address on a device it doesn't know. **So you need your mailbox too,** without the password manager.
+5. Turn two-step login on again, under Settings, Security, Two-step login. The old device is gone, so this needs a new second factor: the spare key or the phone from the list below.
 6. There, choose View recovery code, and put the new one into the offline copy in the place of the old one.
-7. **You are in.** Show that you have the secrets manager back: open Secrets Manager, create an access token for the workstation's machine account, and take part 1 with it from step 3 on. In a trial you may revoke it at once instead.
+7. **You are in.** Show that you have the secrets manager back: open Secrets Manager, create an access token for `grumpylab-bootstrap`, and take part 1 with it from step 3 on. In a trial you may revoke it at once instead.
 
 ### What the offline copy needs
 
@@ -104,6 +116,7 @@ This is the way back when the usual device and the password manager are gone.
 | **The master password** | Without it nobody can open the account, Bitwarden neither |
 | The recovery code for two-step login | The usual device is gone |
 | The way into the mailbox without the password manager | The code for a new device goes there |
+| A spare security key, or a phone that can take over as the second factor | Two-step login has to be on again, and the usual device is gone |
 | Every secret that can't be made again: root passwords of physical devices, the recovery codes of other accounts, encryption keys of backups, a CA's private key ([all classes](../access-specification.md#classes-of-secret)) | If the account itself is gone |
 | This page, printed | The links in it lead nowhere without GitHub |
 
@@ -111,7 +124,7 @@ This is the way back when the usual device and the password manager are gone.
 
 ## If the account itself is gone
 
-Without the master password there is no way back into it. [Bitwarden's page](https://bitwarden.com/help/forgot-master-password/) lists what can still help: another device that is still logged in, or an emergency contact. That contact gets into your own vault; the page says nothing about Secrets Manager.
+Without the master password there is no way back into it. [Bitwarden's page](https://bitwarden.com/help/forgot-master-password/), `https://bitwarden.com/help/forgot-master-password/`, lists what can still help: another device that is still logged in, or an emergency contact. That contact gets into your own vault; the page says nothing about Secrets Manager.
 
 1. Make a new account, organization, projects and machine accounts ([steps](./manage-secrets.md#1-set-up-bitwarden)).
 2. Store the secrets that can't be made again, from the offline copy.
