@@ -74,7 +74,7 @@ WITHOUT = {
 }
 # The files that call the refusal themselves. Some have a second way to it, so losing the first would show nowhere else.
 CALLS_IT = {
-    "agent-access-sudo", "agent-host-status", "automation_host_key_read.py", "dns_update_key.py", "env_set.py", "github_check.py", "github_steps.py",
+    "agent-access-sudo", "agent-host-status", "automation_host_key_read.py", "dns_serials.py", "dns_update_key.py", "env_set.py", "github_check.py", "github_steps.py",
     "held_change.py",
     "node-first-login", "platform_preflight.py", "private-tf", "proxmox-patch-apply", "proxmox_config.py", "push-secrets-manager.py",
     "sandbox-host-tf", "sandbox-patch-trial", "work_next.py", "work_ticket.py",

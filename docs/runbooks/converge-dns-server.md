@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-26  
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, signing the zone transfers, and rolling back
 
@@ -49,7 +49,7 @@ Before the cut-over: the RFC2136 provider package is installed, the reverse zone
 
 1. In the configuration's `services/dns/config.yaml`, uncomment the `internal_rfc2136` provider, with `key_name` and `key_algorithm` as in `dns-server.yaml` and `key_secret: env/INTERNAL_DNS_KEY_SECRET`, which `scripts/octodns` fills from the primary. Then change the private zone's target (`lab.example.net.` in the example lab) from `private_yaml` to `internal_rfc2136`.
 2. `make dns-plan`: the server was seeded from the same YAML, so the plan should show **no changes**. Any change is drift between the seed and the source: resolve it before applying.
-3. `make dns-apply`, then `make ansible-validate-dns`.
+3. `make dns-apply`, then `make dns-serials WAIT=30`: every DNS server has the change within 30 seconds, the outside secondaries too. Then `make ansible-validate-dns`.
 4. Point the derived service names (`ns<N>` and `ldap<NN>`; `scripts/dns_server_config.py --names`) at the new VMs in the zone, and move clients and NS delegation to them.
 
 ## 5. Change records
@@ -161,7 +161,7 @@ This takes a good day for zones that were signed longer than a few hours, and tw
    ```
 
    An outside secondary needs the same, in its own way.
-8. **Check:** `make ansible-validate-dns` passes. It compares the serials of all DNS VMs. Compare an outside secondary's yourself: `dig @<server> +short <zone> SOA`.
+8. **Check:** `make ansible-validate-dns` passes. It compares the serials of all DNS VMs. `make dns-serials` compares those of the outside secondaries too.
 
 **Changed your mind?** Before step 6, a zone that is unsigned already can be signed again: set `default` and converge. It gets a new key, so a DS record or trust anchor from before no longer fits. Going back during the 25 hours, while a zone is still signed, has not been tried.
 

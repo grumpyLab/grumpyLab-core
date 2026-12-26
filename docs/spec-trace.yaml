@@ -215,9 +215,11 @@ docs/technical-specification.md:
       - orchestration/ansible/roles/bind9_server
       - orchestration/ansible/playbooks/converge-dns-server.yml
       - scripts/dns_server_config.py
+      - scripts/dns_serials.py
     checks:
       - tests/test_bind9_dnssec.py
       - tests/test_bind9_recursion.py
+      - tests/test_dns_serials.py
       - tests/test_dns_server_config.py
       - tests/test_firewalld_firewall.py
       - tests/test_infra_physical.py
