@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-26  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -946,7 +946,7 @@ Bootstrap ordering has one home: the dependency layers (L0 toolbox through L9 da
 
 ### Operator toolbox prerequisites
 
-**Bootstrap runs from the toolbox.** In the operator's words: "all bootstrap must run from toolbox to ensure portability". Every command of a bootstrap step **MUST** run in the toolbox, and a bootstrap step **MUST NOT** depend on a tool or a file outside it, except Podman (below), the checkouts it mounts, and Git for their **first clone**: the toolbox comes from that clone, so the workstation makes it. Everything else on GitHub runs in the toolbox ([how it gets its token](./access-specification.md#github-from-the-toolbox)). What only a person can do (accounts at a provider, hardware, a console) runs no command and is outside the rule. Where a step still runs outside the toolbox, it is listed in [core#288](https://github.com/grumpyLab/grumpyLab-core/issues/288) until it moves. Where each thing lives in the toolbox is in the [toolbox structure](./toolbox-structure.md).
+**Bootstrap runs from the toolbox.** In the operator's words: "all bootstrap must run from toolbox to ensure portability". Every command of a bootstrap step **MUST** run in the toolbox, and a bootstrap step **MUST NOT** depend on a tool or a file outside it, except Podman (below), the checkouts it mounts, and Git for their **first clone**: the toolbox comes from that clone, so the workstation makes it. Everything else on GitHub runs in the toolbox ([how it gets its token](./access-specification.md#github-from-the-toolbox)). What only a person can do (accounts at a provider, hardware, a console) runs no command and is outside the rule. The steps that still run outside it each have a ticket until they move: [core#156](https://github.com/grumpyLab/grumpyLab-core/issues/156), [core#305](https://github.com/grumpyLab/grumpyLab-core/issues/305), [core#309](https://github.com/grumpyLab/grumpyLab-core/issues/309) and [core#475](https://github.com/grumpyLab/grumpyLab-core/issues/475). A step that is found later **MUST** get one too, and its number here. Where each thing lives in the toolbox is in the [toolbox structure](./toolbox-structure.md).
 
 <a id="only-in-the-toolbox"></a>
 **What reaches the lab or handles a secret runs only in the toolbox.** On the host `make` refuses such a target before it does anything, and names the command that works: `scripts/toolbox make <target>`. So where a document says `make <target>`, that is what it means. `HOST_TARGETS` in the `Makefile` lists what also runs on the host: what makes the toolbox, the tickets, the offline checks, what asks GitHub or a registry and not the lab, and the few commands that choose their place themselves (`agent-access-sudo-*`, `sandbox-host-rebuild`, `host-key-repin`). A new target is refused on the host until it is listed there, and a target with a secret or a login by Ansible **MUST NOT** be listed (`tests/test_toolbox_only.py`). `scripts/octodns` and `scripts/dns-migrate.sh` refuse in the same way. It prevents mistakes and is no security barrier: whoever runs `make` can say that it is the toolbox.
