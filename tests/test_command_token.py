@@ -27,6 +27,24 @@ import configuration  # noqa: E402,F401  (the configuration the tests are given)
 from test_agent_host_github import FakeGitHub, ORG, PERMISSIONS, TOKEN, rsa  # noqa: E402
 from test_coordinator_github import new_key, pem  # noqa: E402
 
+
+
+def still_runs(number: int) -> str:
+    """What the process with this number is, or "" when it has ended.
+
+    One read of /proc tells it. Asked in two steps, a process that is cleaned up between them seems to run (#395).
+    A zombie has ended: only its parent, or init, hasn't cleaned it up yet.
+    """
+    folder = Path(f"/proc/{number}")
+    try:
+        # The name stands in brackets and can hold spaces: number (name) state parent group session ...
+        state, parent, group, session = (folder / "stat").read_text().rpartition(")")[2].split()[:4]
+        command = (folder / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+    return "" if state in "ZX" else f"process {number}, state {state}, parent {parent}, group {group}, session {session}: {command}"
+
+
 # A command as a script of its own, for the ways in which it can end from outside.
 COMMAND = """
 import sys, time
@@ -153,19 +171,27 @@ class CommandTokenTests(unittest.TestCase):
                 github.gh(["api", "x"])
         self.assert_revoked()
         child = int((self.folder / "child").read_text())
-
-        def runs():
-            try:
-                os.kill(child, 0)
-                stat = Path(f"/proc/{child}/stat")
-                return not stat.exists() or stat.read_text().split()[2] != "Z"
-            except (ProcessLookupError, FileNotFoundError):
-                return False
-
         end = time.monotonic() + 5
-        while runs() and time.monotonic() < end:
+        while (seen := still_runs(child)) and time.monotonic() < end:
             time.sleep(0.1)
-        self.assertFalse(runs(), "what the command started is still running")
+        # Another program under the same number by now would show itself here by its command.
+        self.assertEqual(seen, "", "what the command started is still running")
+
+    def test_a_process_that_has_ended_never_seems_to_run(self):
+        with subprocess.Popen(["sleep", "60"], start_new_session=True) as process:
+            try:
+                self.assertRegex(still_runs(process.pid), rf"^process {process.pid}, state \w, parent {os.getpid()}, group {process.pid}, session \d+: sleep 60$")
+            finally:
+                process.kill()
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)  # ended, and not cleaned up yet
+            self.assertEqual(still_runs(process.pid), "")
+            real = Path.read_text
+
+            def cleaned_up_first(path, *args, **options):
+                process.wait()
+                return real(path, *args, **options)
+            with mock.patch.object(Path, "read_text", cleaned_up_first):
+                self.assertEqual(still_runs(process.pid), "")
 
     def test_a_token_that_can_do_more_is_revoked_and_never_handed_over(self):
         for change, message in (({"repository_selection": "all", "repositories": None}, "isn't for example-config alone"),
