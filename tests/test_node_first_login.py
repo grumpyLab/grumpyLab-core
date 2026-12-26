@@ -4,6 +4,10 @@ ssh and the playbook program are stand-ins that write down how they were called;
 script runs in a pseudo-terminal, because it answers only a person. No host is reached.
 """
 
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +24,10 @@ import configuration
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "node-first-login"
+sys.path.insert(0, str(ROOT / "scripts"))
+_loader = importlib.machinery.SourceFileLoader("node_first_login", str(SCRIPT))
+FIRST_LOGIN = importlib.util.module_from_spec(importlib.util.spec_from_loader(_loader.name, _loader))
+_loader.exec_module(FIRST_LOGIN)
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN0GrumpyLabFirstLoginTestKeyNotReal00000000"
 
 SSH = r'''#!/bin/sh
@@ -33,11 +41,16 @@ for word in "$@"; do
 done
 case "$*" in
   *PreferredAuthentications=none*) [ -e "$HOME/no-answer" ] || echo "192.0.2.11 $(cat "$HOME/key")" > "$known"; exit 255 ;;
+  *"-O check"*) [ -e "$HOME/names-no-process" ] || echo "Master running (pid=$(cat "$socket"))" >&2 ;;
   *"-O exit"*)
     [ ! -e "$HOME/slow-closing" ] || sleep 2
     [ ! -e "$HOME/hangs" ] || exec sleep 60
-    rm -f "$socket"; echo closed >> "$HOME/calls" ;;
-  *) [ ! -e "$HOME/wrong-password" ] || exit 255; : > "$socket" ;;
+    kill "$(cat "$socket")"; rm -f "$socket"; echo closed >> "$HOME/calls" ;;
+  *) [ ! -e "$HOME/wrong-password" ] || exit 255
+    # The ssh that stays in the background, in a session of its own.
+    if [ -e "$HOME/stubborn" ]; then setsid sh -c 'trap "" TERM; while :; do sleep 0.2; done' > /dev/null 2>&1 < /dev/null &
+    else setsid sleep 300 > /dev/null 2>&1 < /dev/null & fi
+    echo $! > "$socket"; echo $! > "$HOME/process" ;;
 esac
 '''
 
@@ -96,6 +109,10 @@ class NodeFirstLoginTests(unittest.TestCase):
                 typed = True
         os.close(main)
         return process.wait(timeout=10), output
+
+    def assert_the_connection_is_gone(self):
+        number = int((self.home / "process").read_text())
+        self.assertEqual(FIRST_LOGIN.started(number), "", "the connection's process still runs")
 
     def calls(self):
         log = self.home / "calls"
@@ -238,17 +255,61 @@ class NodeFirstLoginTests(unittest.TestCase):
                 status, output = self.run_script("yes", stop=first, again=every)
                 self.assertEqual(status, code, output)
                 self.assertEqual(self.calls()[-1], "closed")
+                self.assert_the_connection_is_gone()
                 self.assertEqual(list(folders.iterdir()), [])
 
-    def test_a_closing_that_hangs_ends_and_says_what_is_left(self):
+    def test_a_closing_that_hangs_is_ended_by_stopping_that_ssh(self):
+        """Gently first; one that doesn't listen is killed."""
         (self.home / "hangs").touch()
         folders = self.home / "tmp"
         folders.mkdir()
-        with unittest.mock.patch.dict(os.environ, {"TMPDIR": str(folders)}):
-            status, output = self.run_script("yes")
-        self.assertEqual(status, 0, output)
-        self.assertRegex(output, r"did not close within 10 seconds. End it by hand: pkill -f \S+/connection")
-        self.assertEqual(list(folders.iterdir()), [])
+        for stubborn in (False, True):
+            with self.subTest(stubborn=stubborn), unittest.mock.patch.dict(os.environ, {"TMPDIR": str(folders)}):
+                if stubborn:
+                    (self.home / "stubborn").touch()
+                status, output = self.run_script("yes")
+                self.assertEqual(status, 0, output)
+                self.assertRegex(output, r"didn't close by itself; its ssh \(process \d+\)\s+was\s+stopped")
+                self.assert_the_connection_is_gone()
+                self.assertEqual(list(folders.iterdir()), [])
+
+    def test_without_the_connections_process_nothing_is_changed(self):
+        (self.home / "names-no-process").touch()
+        status, output = self.run_script("yes")
+        self.assertEqual(status, 1, output)
+        self.assertIn("ssh doesn't say which process holds the connection", output)
+        self.assert_nothing_changed()
+        self.assertEqual(self.calls()[-1], "closed")
+        self.assert_the_connection_is_gone()
+
+    def closing(self, process, kill):
+        """close_connection alone, on a connection that doesn't answer, with `kill` in place of the real one."""
+        said = io.StringIO()
+        with unittest.mock.patch.multiple(FIRST_LOGIN, ask_connection=lambda *_: "", ENDING_SECONDS=0.2), \
+                unittest.mock.patch.object(os, "kill", kill), contextlib.redirect_stderr(said):
+            return FIRST_LOGIN.close_connection("192.0.2.11", self.home, process), said.getvalue()
+
+    def test_only_that_ssh_is_stopped_never_another_program_with_its_number(self):
+        with subprocess.Popen(["sleep", "60"]) as other:
+            self.addCleanup(other.kill)
+            sent = []
+            closed, said = self.closing(FIRST_LOGIN.Process(other.pid, "1"), lambda *call: sent.append(call))
+            self.assertEqual((closed, said, sent), (True, "", []))
+            # One that nothing can stop: the run says so, with a command that every shell has.
+            this = FIRST_LOGIN.Process(other.pid, FIRST_LOGIN.started(other.pid))
+            closed, said = self.closing(this, lambda *call: sent.append(call))
+            self.assertEqual((closed, sent), (False, [(other.pid, signal.SIGTERM), (other.pid, signal.SIGKILL)]))
+            self.assertIn(f"STILL OPEN: its ssh, process {other.pid}, can't be stopped. In this toolbox: kill -9 {other.pid}.", said)
+            other.kill()
+
+    def test_a_connection_that_stays_open_is_never_a_success(self):
+        root = self.config
+        with unittest.mock.patch.multiple(
+                FIRST_LOGIN, tree=lambda: root, read_key=lambda *_: KEY, confirm_key=lambda *_: False, open_connection=lambda *_: None,
+                connection_process=lambda *_: FIRST_LOGIN.Process(1, "1"), close_connection=lambda *_: False, ignore_endings=lambda: None), \
+                unittest.mock.patch.object(FIRST_LOGIN.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(FIRST_LOGIN.Stop, "the connection is still open"):
+            FIRST_LOGIN.first_login("node01", Path("inventory.yml"), 1)
 
     def test_a_failed_playbook_stops_the_run_and_closes_the_connection(self):
         (self.home / "fails-bootstrap-agent-access.yml").touch()
