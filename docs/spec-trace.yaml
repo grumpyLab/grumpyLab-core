@@ -453,9 +453,7 @@ docs/data-specification.md:
     checks: [tests/test_commit_identity.py, make identity-check]
   configuration-tree:
     files: [scripts/checkout_paths.py, scripts/config_check.py, scripts/validate-config.py, Makefile]
-    checks: [tests/test_checkout_paths.py, tests/test_configuration_files.py, tests/test_ansible_config_lookup.py]
-    unchecked: >-
-      That each tool that reaches a live system refuses an example configuration.
+    checks: [tests/test_checkout_paths.py, tests/test_configuration_files.py, tests/test_ansible_config_lookup.py, tests/test_live_tools.py]
   the-address-plan:
     files: [scripts/address_plan.py]
     checks: [tests/test_address_plan.py, make config-check]

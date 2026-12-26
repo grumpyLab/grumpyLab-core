@@ -434,6 +434,7 @@ class StepTests(unittest.TestCase):
             return real(wanted, answers)
 
         with mock.patch.object(github_check, "read_github", read), mock.patch.object(github_check, "CONFIG", file), \
+                mock.patch.object(github_check, "require_live", lambda: self.config), \
                 mock.patch.object(github_check.bootstrap_levels, "ticket_problems",
                                   lambda levels, state: seen.append(state("example-org/core#7")) or []):
             code, out, err = self.run_step(call=lambda: github_check.main([]))

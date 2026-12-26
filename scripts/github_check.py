@@ -28,7 +28,7 @@ from typing import Callable, Iterator
 import yaml
 
 import bootstrap_levels
-from checkout_paths import tree
+from checkout_paths import require_live, tree
 
 CONFIG = tree() / "metadata/config/private/github.yaml"
 UNREAD = "unread"
@@ -232,6 +232,7 @@ def main(argv: list[str]) -> int:
     if argv:
         print(__doc__, file=sys.stderr)
         return 2
+    require_live()  # GitHub is a live system
     try:
         wanted = yaml.safe_load(Path(CONFIG).read_text())
         levels = bootstrap_levels.read(bootstrap_levels.DOCUMENT.read_text())
