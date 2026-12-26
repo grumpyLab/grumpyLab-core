@@ -165,6 +165,12 @@ def fetched(now: int, status: dict) -> tuple[str, str]:
         return "not set up", ""
     if not isinstance(noted, dict):
         return "? (unreadable)", ""
+    if noted.get("damaged"):
+        return "? (its note is damaged)", f"{noted['damaged']} is damaged; as root there: systemctl start grumpylab-agent-secrets"
+    if noted.get("none") == "no token":
+        return "no token yet, so nothing is fetched", ""
+    if noted.get("none") == "not tried":
+        return "no fetch was tried since the last start", ""
     good, error = str(noted.get("last_success") or ""), str(noted.get("last_error") or "")
     try:
         since = now - int(dt.datetime.strptime(good, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp())

@@ -28,6 +28,7 @@ CONFIG = Path("/etc/grumpylab/agent-host-status.json")
 SCHEMA = 1
 QUESTION = "Enable Remote Control"
 REMOTE_CONTROL = "grumpylab-remote-control.service"
+SECRETS_SERVICE = "grumpylab-agent-secrets.service"
 TIMEOUT = 20
 
 
@@ -122,17 +123,24 @@ def tmux_sessions(runner=subprocess.run) -> list[dict]:
     return sessions
 
 
-def secrets_fetch(config: dict | None) -> dict | None:
-    """What the secrets fetch noted of itself: dates and the reason of a failure, no secret. None: it isn't set up here;
-    empty: it noted nothing since the last start."""
+def secrets_fetch(config: dict | None, runner=subprocess.run) -> dict | None:
+    """What the secrets fetch noted of itself: dates and the reason of a failure, no secret. None: it isn't set up here.
+    Without a note it says why: `damaged` names the file; `none` is what systemd knows. The service skips its run
+    without a token, whose folder this account can't look into."""
     if not config or not Path(config["settings"]).exists():
         return None
     try:
         noted = json.loads(Path(config["status"]).read_text())
+    except FileNotFoundError:
+        code, out = run(["systemctl", "show", SECRETS_SERVICE, "--property=ConditionResult,ConditionTimestampMonotonic"], runner)
+        values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line) if code == 0 else {}
+        if values.get("ConditionTimestampMonotonic") == "0":
+            return {"none": "not tried"}
+        return {"none": "no token" if values.get("ConditionResult") == "no" else "no note"}
     except (OSError, ValueError):
-        return {}
+        noted = None
     if not isinstance(noted, dict):
-        return {}
+        return {"damaged": config["status"]}
     return {name: str(noted[name]) for name in ("last_attempt", "last_success", "last_error", "token_expires") if noted.get(name)}
 
 
@@ -162,7 +170,7 @@ def status(config: dict, runner=subprocess.run, now=time.time) -> dict:
         "services": found,
         "remote_control_question": remote_control_question(found.get(REMOTE_CONTROL), runner),
         "files": {name: sha256(Path(path)) for name, path in config.get("files", {}).items()},
-        "secrets": secrets_fetch(config.get("secrets")),
+        "secrets": secrets_fetch(config.get("secrets"), runner),
         "checkouts": [checkout(Path(path), runner) for path in config.get("checkouts", [])],
         "tmux": tmux_sessions(runner),
     }

@@ -148,10 +148,14 @@ class WriterTests(unittest.TestCase):
             self.assertIsNone(WRITER.secrets_fetch(None))
             self.assertIsNone(WRITER.secrets_fetch(config))  # not set up on this host
             settings.write_text("{}")
-            self.assertEqual(WRITER.secrets_fetch(config), {})  # nothing since the last start
-            for text in ("", "[]", "{"):
+            # Without a note, systemd says why: the service skips its run without a token.
+            for result, at, why in (("no", "812345", "no token"), ("yes", "812345", "no note"), ("no", "0", "not tried")):
+                shown = SimpleNamespace(returncode=0, stdout=f"ConditionResult={result}\nConditionTimestampMonotonic={at}\n")
+                self.assertEqual(WRITER.secrets_fetch(config, lambda argv, shown=shown, **_: shown), {"none": why})
+            self.assertEqual(WRITER.secrets_fetch(config, lambda argv, **_: SimpleNamespace(returncode=1, stdout="")), {"none": "no note"})
+            for text in ("", "[]", "{", '{"last_success": "20'):
                 note.write_text(text)
-                self.assertEqual(WRITER.secrets_fetch(config), {})
+                self.assertEqual(WRITER.secrets_fetch(config), {"damaged": str(note)})
             note.write_text(json.dumps({"last_success": "2026-12-26T00:00:00Z", "last_error": "", "token_expires": "2099-01-01", "keys": ["A"], "else": "x"}))
             self.assertEqual(WRITER.secrets_fetch(config), {"last_success": "2026-12-26T00:00:00Z", "token_expires": "2099-01-01"})
 
@@ -413,6 +417,9 @@ class ReaderTests(unittest.TestCase):
                 (at + 2 * day, good, "fetched 1970-01-10 (2 d 0 h 0 min ago), token expires 2099-01-01", None),
                 (at + 2 * day + 1, good, "fetched 1970-01-10", "no fetch of the secrets has worked for more than 2 days"),
                 (at + 60, {**good, "last_error": "the source failed (exit 4)"}, "fetched 1970-01-10", "the last fetch of the secrets failed: the source failed (exit 4)"),
+                (at, {"none": "no note"}, "no good fetch since the last start, token expires ? (not noted)", "has worked since the last start"),
+                (at, {"none": "no token"}, "no token yet, so nothing is fetched", None), (at, {"none": "not tried"}, "no fetch was tried since the last start", None),
+                (at, {"damaged": "/x/secrets-status.json"}, "? (its note is damaged)", "/x/secrets-status.json is damaged; as root there: systemctl start grumpylab-agent-secrets"),
                 (at, {}, "no good fetch since the last start, token expires ? (not noted)", "has worked since the last start"),
                 (at, {"last_success": "x"}, "no good fetch since", "has worked since the last start"),
                 (at, None, "not set up", None), (at, "x", "? (unreadable)", None)):
