@@ -15,7 +15,8 @@ full test suite, which runs only on the source:
 4. promote it, retiring the target's previous `current`.
 
 The dump is deleted from the transfer storage whether or not the restore
-worked. The unit tests use a fake API, so a change here
+worked. It carries a note with the target's name, by which the next run finds
+what a run that broke off left there (remove_leftovers). The unit tests use a fake API, so a change here
 needs a run on a real target too.
 """
 
@@ -29,6 +30,9 @@ from typing import Callable
 
 import cloud_images as ci
 from pve_templates import Outcome, TemplateService, TemplateVm
+
+# A dump and its restore take an hour or two at most; stale_vm_hours may be set lower, for VMs.
+LEAST_DUMP_HOURS = 3
 
 
 @dataclass
@@ -180,11 +184,54 @@ class Replicator:
         latest = max(existing, key=lambda t: t.order).vmid if existing else None
         vmid = ci.allocate_generation(ci.image_vmids(self.target.target.vmid_block, image["vmid_slot"]),
                                       self.target.taken_vmids(item.image_id), latest)
+        self.remove_leftovers(item.image_id)
         volid = self.dump(source)
         try:
             return self.restore(item, volid, vmid)
         finally:
             self.delete_dump(volid)
+
+    @property
+    def note(self) -> str:
+        """What this target's dumps say of themselves. Another target copies from the same source at its own time."""
+        return f"template replication from {self.source.node} to {self.target.node}; may be deleted"
+
+    def remove_leftovers(self, image_id: str) -> None:
+        """Delete this image's dumps that an earlier run for this target made and didn't get to delete.
+
+        The storage holds other people's backups too. So a dump has to have our own note and nothing else in it, a
+        template number of this image, no protection, and an age that no run at work has: before its restore, a run
+        shows nowhere else. What can't be read is left.
+        """
+        base = f"/nodes/{self.source.node}/storage/{self.storage}/content"
+        numbers = ci.image_vmids(self.source.target.vmid_block, self.source.config.image(image_id)["vmid_slot"])
+        found = [entry for entry in self.source.api.get(base, {"content": "backup"}) or []
+                 if entry.get("volid") and (entry.get("notes") or "").strip() == self.note and int(entry.get("vmid") or 0) in numbers]
+        if not found:
+            return
+        try:  # the node's clock, by which the dumps have their times, not this machine's
+            now = int((self.source.api.get(f"/nodes/{self.source.node}/time") or {})["time"])
+        except Exception as exc:
+            self.log(f"leaving {len(found)} dump(s) of a broken-off run: the time on {self.source.node} is unknown ({_first_line(exc)})")
+            return
+        hours = max(self.target.target.stale_vm_hours, LEAST_DUMP_HOURS)
+        for entry in found:
+            volid, made = entry["volid"], entry.get("ctime")
+            if not made or now - int(made) <= hours * 3600:
+                self.log(f"leaving dump {volid}: not older than {hours:g}h, so another run may be at work")
+                continue
+            try:  # the list has the first line of a note only
+                whole = self.source.api.get(f"{base}/{volid}") or {}
+            except Exception as exc:
+                self.log(f"leaving dump {volid}: its note can't be read ({_first_line(exc)})")
+                continue
+            if whole.get("notes") not in (self.note, self.note + "\n"):
+                self.log(f"leaving dump {volid}: somebody wrote more into its note")
+            elif whole.get("protected") or entry.get("protected"):
+                self.log(f"leaving dump {volid}: it is protected")
+            else:
+                self.log(f"dump {volid} is left from a run that broke off")
+                self.delete_dump(volid)
 
     def _backups(self, vmid: int) -> set[str]:
         content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content",
@@ -202,6 +249,7 @@ class Replicator:
             "mode": "stop",
             "compress": "zstd",
             "remove": 0,
+            "notes-template": self.note,
         }, timeout=3600)
         new = sorted(self._backups(source.vmid) - before)
         if len(new) != 1:
