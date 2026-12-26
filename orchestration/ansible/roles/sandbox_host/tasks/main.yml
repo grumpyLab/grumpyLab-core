@@ -100,6 +100,7 @@
     sysctl_file: /etc/sysctl.d/90-grumpylab-sandbox.conf
     state: present
 
+# A reload runs post-up again also for a bridge that hasn't changed, so the rule is added only when it isn't there.
 - name: Define the NAT bridge for sandbox guests
   ansible.builtin.blockinfile:
     path: /etc/network/interfaces
@@ -113,8 +114,8 @@
           bridge-ports none
           bridge-stp off
           bridge-fd 0
-          post-up   iptables -t nat -A POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE
-          post-down iptables -t nat -D POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE
+          post-up   iptables -t nat -C POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE
+          post-down while iptables -t nat -D POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE 2>/dev/null; do :; done
   register: sandbox_host_bridge
 
 # For test setups of their own: a network with no way out, and none to the host.
