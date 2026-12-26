@@ -359,6 +359,7 @@ help:
 	@echo "  make dhcp-server-converge [DHCP_LIMIT=host] [ANSIBLE_CHECK=1]   (Tier 3: the hosts in the group dhcp_servers)"
 	@echo "  make foundation-converge [ANSIBLE_CHECK=1]   (Tier 3: the foundational services foundation.yaml lists, in order)"
 	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
+	@echo "  make dns-serials [WAIT=30]   (Tier 1: each zone's serial on every DNS server; WAIT: seconds until they have to be equal)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
@@ -657,6 +658,11 @@ dns-server-converge: ansible-keys-prepare
 # on the servers).
 ansible-validate-dns: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-dns-server.yml $(DNS_LIMIT_ARGS)
+
+# Each zone's serial on every DNS server, the outside ones too. Asks DNS only: no login, no secret, no change.
+.PHONY: dns-serials
+dns-serials: venv
+	@$(PYTHON) scripts/dns_serials.py $(if $(WAIT),--wait "$(WAIT)")
 
 # The ldap role of the same VMs (metadata/config/private/ldap/directory.yaml).
 # Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
