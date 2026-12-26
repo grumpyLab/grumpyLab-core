@@ -104,7 +104,7 @@ override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-
 	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
 	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge \
 	playbook-runner-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
-	proxmox-ldap-realm vm-converge watcher-converge
+	proxmox-ldap-realm site-converge vm-converge watcher-converge
 CORE_COMMIT ?=
 export CORE_COMMIT
 override CORE_GOALS := $(filter-out $(CORE_FREE_TARGETS) $(if $(filter sandbox,$(TEMPLATE_TARGET)),template-%),$(GOALS))
