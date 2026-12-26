@@ -59,8 +59,10 @@ MAKE_ASK_TARGETS = {
     "template-promote", "template-rollback",
     "tf-init-private", "tf-plan-private", "dns-plan", "ldap-ids-plan",
     "env-set", "bootstrap-recreate",
-    "pins-pr", "host-key-repin",
+    "pins-pr", "host-key-repin", "automation-host-key",
 }
+# These targets ask only with one option: its name, and the shortest form that the script takes for it.
+MAKE_ASK_OPTIONS = {"pve-read": ("--notes", "--n"), "sandbox-reset": ("--host-broken", "--ho")}
 MAKE_TIER1_TARGETS = {"pve-read", "agent-access-sudo-report"}
 # Tier 2 work, which has the operator's standing approval.
 MAKE_TIER2_TARGETS = {
@@ -1561,6 +1563,8 @@ def _question_make(args, depth):
     for target in targets:
         if target in MAKE_ASK_TARGETS:
             _ask("make-live", f"make {target}")
+        elif target in MAKE_ASK_OPTIONS and _has_option(args, target):
+            _ask("make-live", f"make {target} with {MAKE_ASK_OPTIONS[target][0]}")
         elif target in MAKE_TIER1_TARGETS:
             _ask_tier1(f"make {target}")
         elif target not in MAKE_TIER2_TARGETS and MAKE_ASK_NAMES.search(target):
@@ -1626,6 +1630,16 @@ def _question_tier2_make(options, targets, values):
             _ask("make-tier2-extra", f"{name} holds shell syntax or an unknown value")
 
 
+def _has_option(args, target):
+    """Whether the option that the target asks for is in the arguments, or anywhere else in the command.
+
+    It can come from a variable set earlier, or from the environment, so the whole command is read. A script takes
+    each shortened form that fits one option only, and the shell joins quoted parts."""
+    option, shortest = MAKE_ASK_OPTIONS[target]
+    forms = "|".join(re.escape(option[:end]) for end in range(len(option), len(shortest) - 1, -1))
+    return any(re.search(rf"(?<![\w-])(?:{forms})(?![\w-])", re.sub(r"[\"'\\]", "", text)) for text in (" ".join(args), _run.text))
+
+
 def _question_script(program, args):
     """Scripts of this repository that use a live host or the operator's access."""
     first = args[0] if args else ""
@@ -1639,6 +1653,10 @@ def _question_script(program, args):
         _ask("access-script", program)
     elif program == "agent-access-sudo" and first in ("grant", "revoke"):
         _ask("access-script", f"{program} {first}")
+    elif program == "pve-read" and _has_option(args, "pve-read"):
+        _ask("live-script", "pve-read with --notes")
+    elif program == "sandbox" and args[:2] == ["args-from-env", "reset"] and _has_option(args, "sandbox-reset"):
+        _ask("live-script", "sandbox reset with --host-broken")
     elif program == "pve-read":
         _ask_tier1("pve-read")
     elif (program == "private-tf" and first in ("plan", "init")
@@ -1647,7 +1665,8 @@ def _question_script(program, args):
           or program == "pve-template" and (first == "rollback" or first == "promote" and "--dry-run" not in args)
           or program == "octodns" and "plan" in args[:2]
           or program == "env-set" and "--dry-run" not in args
-          or program in ("foundation_converge.py", "certificates-run", "node-first-login", "host-key-repin", "host_key_repin.py")
+          or program in ("foundation_converge.py", "certificates-run", "node-first-login", "host-key-repin", "host_key_repin.py",
+                         "automation-host-key", "automation_host_key.py")
           or program == "github_steps.py" and first != "fetch"  # fetch only reads
           # Only its own --check, not one of the command that it runs with a secret.
           or program == "secrets-manager-env.py" and not re.fullmatch(r"(--only \S+ )*--check( --only \S+)*", " ".join(args))):
