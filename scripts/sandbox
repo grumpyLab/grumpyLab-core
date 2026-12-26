@@ -19,7 +19,9 @@
   sandbox gc [--dry-run]
   sandbox firewall build [--replace]
                            (the template of the sandbox's test firewall, OPNsense)
-  sandbox firewall test    (a guest from it starts, answers on its API, and is removed)
+  sandbox firewall test [--script FILE]
+                           (a guest from it starts, answers on its API, and is removed;
+                           in between FILE runs on the client guest beside it)
   sandbox ssh-config
   sandbox converge sbx-NAME PLAYBOOK [--check] [--group G]... [-e VARS]... [--tags T] [-v]
                            (run orchestration/ansible/playbooks/PLAYBOOK against one
@@ -135,7 +137,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     sub.add_parser("ssh-config")
     firewall = sub.add_parser("firewall").add_subparsers(dest="way", required=True)
     firewall.add_parser("build").add_argument("--replace", action="store_true", help="replace an existing template")
-    firewall.add_parser("test")
+    firewall.add_parser("test").add_argument("--script", metavar="FILE", help="then run this script of the checkout on the "
+                                             "client guest, with the firewall's URL and the credentials' file")
     converge = sub.add_parser("converge")
     converge.add_argument("guest", help="sbx-* guest name from `sandbox ssh-config`")
     converge.add_argument("playbook", help="file name under orchestration/ansible/playbooks")
@@ -399,7 +402,7 @@ def main(argv: list[str]) -> int:
             if args.way == "build":
                 firewall.build(owner, replace=args.replace)
             else:
-                firewall.test(owner)
+                firewall.test(owner, script=args.script)
         elif args.command == "extend":
             expires = service.extend(args.vmid, args.hours, latest=host.latest_expiry())
             print(f"{args.vmid} now expires {expires:%Y-%m-%d %H:%M}Z")
