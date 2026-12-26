@@ -143,6 +143,17 @@ class TryAgainTests(unittest.TestCase):
         self.assertEqual(PL.may_start(machine, "demo"), 0)
         self.assertEqual(self.started(machine), [])  # it ran, and somebody stopped it
 
+    def test_a_start_that_failed_before_anybody_was_asked(self):
+        machine = Machine(entry())
+        PL.main(["failed", "demo"], machine)  # everything is mounted: it ended badly, or somebody stopped it
+        self.assertEqual(self.started(machine), [])
+        machine.up["pods"] = False
+        PL.main(["failed", "demo"], machine)
+        machine.up["pods"] = True
+        self.assertEqual(self.started(machine), ["demo.service"])
+        self.assertEqual(PL.main(["failed", "../demo"], machine), 0)  # no service of this host: nothing is written
+        self.assertEqual([path.name for path in PL.REFUSED.iterdir()], ["demo"])
+
     def test_one_that_never_ran_since_the_start_of_the_machine(self):
         self.assertEqual(self.started(Machine(entry()), ExecMainStartTimestampMonotonic="0"), ["demo.service"])
         self.assertEqual(self.started(Machine(entry(), note="app02"), ExecMainStartTimestampMonotonic="0"), [])

@@ -79,12 +79,12 @@
 
 - name: Define what tries again every minute
   ansible.builtin.template:
-    src: "try-again.{{ item }}.j2"
-    dest: "/etc/systemd/system/pod-layout-try-again.{{ item }}"
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/pod-layout-{{ item }}"
     owner: root
     group: root
     mode: "0644"
-  loop: [service, timer]
+  loop: [try-again.service, try-again.timer, failed@.service]
   notify: Reload systemd for the pod layout
 
 - name: Apply the changes now
