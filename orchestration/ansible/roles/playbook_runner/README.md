@@ -35,6 +35,7 @@ sudo run-playbook converge-base --limit app01 --apply    # changes app01
   1. `make playbook-runner-converge` makes them. It then stops, because the host may not read the configuration's repository.
   2. `make automation-host-key AUTOMATION_HOST=runner01` opens a pull request on hold with the key for Ansible's login, in the place of the host's older one. It also prints the deploy key, and where an administrator of the repository adds it.
   3. After both, `make playbook-runner-converge` again, and `make base-converge`, from which on the hosts accept the key.
+- **A preview** (`ANSIBLE_CHECK=1`) of a host that was never converged passes. It says `NOT PREVIEWED` for the two keys, the checkouts and the image, because it can't show them. Between step 1 and the deploy key a preview stops where the converge does: the host can't read the repository.
 - **To get a new key,** move the old one away on the host and take the same steps. A key that can't be used is refused, never replaced.
 - **Output.** At a terminal the command shows everything. Without one, as from a timer, a scheduler or a pipe, it prints only its first and its last line, because a preview can show what a file on a host holds and such output goes to a log that others may read. The whole output is in root's log either way; `--show` prints it all the same.
 - **Which playbooks a schedule may start** is settled by whoever makes the schedule, and named there one by one. The command itself runs every playbook of the core by its name, with `--apply` too.
