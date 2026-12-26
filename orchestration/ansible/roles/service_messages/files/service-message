@@ -1,0 +1,42 @@
+#!/bin/bash
+# service-message failed|recovered UNIT: one message to root when a service of ours fails, and one when it works again.
+# Only systemd starts it, from the hooks that the role service_messages gives a service.
+# Written by Ansible (role service_messages).
+set -euo pipefail
+
+folder="${SERVICE_MESSAGES_FOLDER:-/var/lib/service-messages}" sendmail="${SERVICE_MESSAGES_SENDMAIL:-/usr/sbin/sendmail}"
+what="${1:-}" unit="${2:-}"
+[[ "$unit" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$what" =~ ^(failed|recovered)$ ]] || { echo "service-message: failed|recovered UNIT" >&2; exit 64; }
+[[ -x "$sendmail" ]] || { echo "service-message: this host has no mail program ($sendmail), so nobody is told that $unit $what" >&2; exit 69; }
+since="$folder/$unit"  # there as long as the service fails, from the message on
+host="$(hostname)"
+
+send() {  # SUBJECT, the text comes in
+  # The name of the host and the unit only: a service's own output can show what isn't for a mail.
+  { printf 'To: root\nSubject: %s\n\n' "$1"; cat; } | "$sendmail" -i root
+}
+
+case "$what" in
+  failed)
+    if [[ -e "$since" ]]; then echo "$unit still fails; the message went out on $(cat "$since")"; exit 0; fi
+    now="$(date '+%F %H:%M %Z')"
+    send "[$host] $unit fails" <<END
+The service $unit on $host failed on $now.
+
+What it said:   sudo journalctl -u $unit -n 50
+Try it again:   sudo systemctl start $unit
+
+There is no further message until it works again.
+END
+    # Only now: if the mail program refused it, the next failure tries again.
+    printf '%s\n' "$now" > "$since"
+    echo "$unit failed; the message went out" ;;
+  recovered)
+    [[ -e "$since" ]] || exit 0
+    send "[$host] $unit works again" <<END
+The service $unit on $host works again since $(date '+%F %H:%M %Z').
+It had failed since $(cat "$since").
+END
+    rm -f "$since"
+    echo "$unit works again; the message went out" ;;
+esac

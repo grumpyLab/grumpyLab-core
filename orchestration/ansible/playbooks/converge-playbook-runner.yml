@@ -43,3 +43,5 @@
       playbook_runner_config_repository: "{{ (playbook_runner | default({})).configuration.repository | default('') }}"
       playbook_runner_config_branch: "{{ (playbook_runner | default({})).configuration.branch | default('main') }}"
       playbook_runner_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
+    - role: service_messages
+      service_messages_units: [playbook-runner-image]
