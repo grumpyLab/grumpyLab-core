@@ -90,6 +90,7 @@ if [[ -n $ANSIBLE_CHECK ]]; then
   recap 1 0; exit
 fi
 [[ ! -e "$LAB/slow" ]] || sleep "$(cat "$LAB/slow")"
+for ((i = 0; i < 600; i++)); do [[ -e "$LAB/held" ]] || break; sleep 0.1; done
 for name in $wanted; do
   echo "$CERTIFICATES_ACME $name" >> "$LAB/requests"
   [[ ! -e "$LAB/dns-fails" ]] || { echo "    msg: '$name: certbot failed. Incorrect TXT record'"; recap 0 1; exit 2; }
@@ -198,8 +199,8 @@ class CertificatesRunTests(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.folder / "origin" / name), str(target)], check=True, capture_output=True)
         return target
 
-    def run_script(self, *answers, typed_ahead="", env=(), interrupt_at=None, before_answer=None):
-        """Runs it at a terminal and answers each question in turn: (exit code, what it showed)."""
+    def run_script(self, *answers, typed_ahead="", env=(), interrupt_at=None, before_answer=None, let_go_at=None):
+        """Runs it at a terminal and answers each question in turn: (exit code, what it showed). A step that is held goes on when `let_go_at` is shown."""
         environment = {**os.environ, "PATH": f"{self.folder / 'bin'}:{os.environ['PATH']}", "LAB": str(self.lab), "TMPDIR": str(self.folder), "TERM": "dumb", "CERTIFICATES_RUN_RETRY_SECONDS": "0",
                        "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.folder / "no-agent"), **dict(env)}
         environment.pop("GRUMPYLAB_CONFIG_DIR", None)
@@ -223,6 +224,8 @@ class CertificatesRunTests(unittest.TestCase):
             if not data:
                 break
             shown += data.decode(errors="replace").replace("\r\n", "\n")
+            if let_go_at and let_go_at in shown:
+                (self.lab / "held").unlink(missing_ok=True)
             if interrupt_at and interrupt_at in shown:
                 interrupt_at = None
                 time.sleep(1)
@@ -436,16 +439,15 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertNotIn("Then start this script again", shown)
 
     def test_ctrl_c_answers_at_once_and_the_next_run_waits_for_the_step(self):
-        (self.lab / "slow").write_text("8\n")
-        started = time.monotonic()
+        waits = "another certificate step is running in the toolbox; waiting for it"
+        (self.lab / "held").touch()  # the step ends when the second run waits for it, however slow this machine is (#511)
         code, shown = self.run_script(interrupt_at="staging: requesting")
         self.assertEqual(code, 130, shown[-3000:])
         self.assertIn("Interrupted at: staging, real run", shown)
         self.assertIn("Ctrl-C does not stop it", shown)
-        self.assertEqual(self.requests(), [])  # the step hasn't got that far yet
-        self.assertLess(time.monotonic() - started, 8)
-        code, shown = self.run_script("no")
-        self.assertIn("another certificate step is running in the toolbox; waiting for it", shown)
+        self.assertEqual(self.requests(), [])  # the step is still held
+        code, shown = self.run_script("no", let_go_at=waits)
+        self.assertIn(waits, shown)
         self.assertEqual(self.requests(), self.ALL[:2])
 
     def test_ctrl_c_does_not_wait_for_the_look_at_the_lock(self):

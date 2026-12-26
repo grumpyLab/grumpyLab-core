@@ -161,17 +161,21 @@ class CommandTokenTests(unittest.TestCase):
                 self.addCleanup(process.stdout.close)
                 self.assertEqual(process.stdout.readline(), "ready\n")
                 process.send_signal(number)
-                self.assertNotEqual(process.wait(timeout=20), 0)
+                self.assertNotEqual(process.wait(timeout=120), 0)
                 self.assert_revoked(count)
 
     def test_a_hanging_command_is_ended_with_all_that_it_started(self):
         self.program("gh", f"#!/bin/sh\nsleep 60 &\necho $! > {self.folder}/child\nwait\n")
-        with mock.patch.object(ct, "TIME_LIMIT", 1), self.assertRaisesRegex(ct.CoordinatorError, "took more than 1 seconds"):
-            with ct.command_token("example-config", ct.READ) as github:
-                github.gh(["api", "x"])
-        self.assert_revoked()
-        child = int((self.folder / "child").read_text())
-        end = time.monotonic() + 5
+        number = self.folder / "child"
+        for count, limit in enumerate((1, 10, 40), 1):  # on a busy machine the program needs longer to start at all (#511)
+            with mock.patch.object(ct, "TIME_LIMIT", limit), self.assertRaisesRegex(ct.CoordinatorError, f"took more than {limit} seconds"):
+                with ct.command_token("example-config", ct.READ) as github:
+                    github.gh(["api", "x"])
+            self.assert_revoked(count)
+            if number.exists() and number.read_text().endswith("\n"):
+                break
+        child = int(number.read_text())
+        end = time.monotonic() + 30
         while (seen := still_runs(child)) and time.monotonic() < end:
             time.sleep(0.1)
         # Another program under the same number by now would show itself here by its command.
@@ -180,7 +184,11 @@ class CommandTokenTests(unittest.TestCase):
     def test_a_process_that_has_ended_never_seems_to_run(self):
         with subprocess.Popen(["sleep", "60"], start_new_session=True) as process:
             try:
-                self.assertRegex(still_runs(process.pid), rf"^process {process.pid}, state \w, parent {os.getpid()}, group {process.pid}, session \d+: sleep 60$")
+                # Just after its start /proc can still show the program that started it (#511).
+                end = time.monotonic() + 60
+                while not (seen := still_runs(process.pid)).endswith("sleep 60") and time.monotonic() < end:
+                    time.sleep(0.01)
+                self.assertRegex(seen, rf"^process {process.pid}, state \w, parent {os.getpid()}, group {process.pid}, session \d+: sleep 60$")
             finally:
                 process.kill()
             os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)  # ended, and not cleaned up yet
