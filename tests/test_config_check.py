@@ -59,6 +59,27 @@ class ConfigCheckTests(unittest.TestCase):
         for path, wanted in (("hosts/other/windows.yaml", True), ("hosts/other/deeper/x.yaml", False), ("hosts/windows/x.yaml", False)):
             self.assertEqual(any(regex.match(path) for _, _, regex in known), wanted, path)
 
+    def test_a_program_that_terraform_fetched_is_not_searched_for_hashes(self):
+        """Only a tree without Git lists it at all."""
+        path = self.tree / "iac/terraform/environments/private/.terraform/providers/x"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\x00$6$" + b"a" * 30)
+        self.assertFalse([error for error in config_check.check(self.tree, self.layout) if "hash" in error])
+
+    def test_a_password_hash_is_refused_and_not_shown(self):
+        name = "hosts/infra/infra-vms.yaml"
+        body = "abcdefghijklmnopqrstuv"
+        for value in (f"$6${body}", f"$y$j9T${body}", f"$2b$12${body}", "{SSHA}" + body, "{SSHA512}" + body, "{CRYPT}$6$" + body):
+            with self.subTest(value[:7]):
+                self.add(name)
+                (self.tree / name).write_text(f"password: '{value}'\n")
+                [error] = config_check.check(self.tree, self.layout)
+                self.assertIn(f"{name} holds a password's hash", error)
+                self.assertNotIn(body, error)
+        for harmless in ("scheme: '{SSHA}'", "cost: $6", "image: x@sha256:" + "a" * 64, "text: 'costs $5$ or $6$ each'"):
+            (self.tree / name).write_text(harmless + "\n")
+            self.assertEqual(config_check.check(self.tree, self.layout), [], harmless)
+
     def test_core_files_beside_the_configuration_are_not_looked_at(self):
         self.add("hosts/infra/infra-vms.yaml", "scripts/x.py", "metadata/config/shared/templates/t.yaml")
         self.assertEqual(config_check.check(self.tree, self.layout), [])

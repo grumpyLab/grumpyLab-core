@@ -6,8 +6,8 @@
 
 Refuses a link that doesn't lead to another of the configuration's files, before
 anything is read through it, a YAML file that isn't valid, a required path that is
-missing, a file that matches no line of the list (unknown), and firewall rules in the settings
-that all hosts share. Only the configuration's side is looked at (scripts/checkout_paths.py
+missing, a file that matches no line of the list (unknown), firewall rules in the settings that all hosts
+share, and a file that holds a password's hash. Only the configuration's side is looked at (scripts/checkout_paths.py
 CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
 every file when the tree is not a Git checkout. The YAML is read here first, so that
 no later step prints a line of a file it can't read.
@@ -25,6 +25,8 @@ import yaml
 from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
+# As in /etc/shadow (docs/access-specification.md#logins-on-hosts), and OpenLDAP's schemes.
+PASSWORD_HASH = re.compile(rb"\$(?:y|gy|7|6|5|2[aby]|1)\$[^\s\"']{20}|\{(?:S?SHA(?:256|384|512)?|S?MD5|CRYPT|ARGON2)\}[A-Za-z0-9+/$=]{16}")
 
 
 def pattern(text: str) -> re.Pattern:
@@ -95,6 +97,10 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
               if required and not any(regex.match(file) for file in files)]
     errors += [f"unknown path (not in metadata/configuration-layout.tsv): {file}" for file in files
                if not any(regex.match(file) for _, _, regex in layout)]
+    # The name only, never the value.
+    errors += [f"{file} holds a password's hash; a password is set on the host or in the directory, never here" for file in files
+               # A program that Terraform fetched holds such text too; Git ignores that folder.
+               if "/.terraform/" not in f"/{file}" and (folder / file).is_file() and PASSWORD_HASH.search((folder / file).read_bytes())]
     return errors + shared_firewall_rules(folder)
 
 

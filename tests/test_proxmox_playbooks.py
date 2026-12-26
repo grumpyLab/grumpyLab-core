@@ -103,8 +103,8 @@ class ValidateProxmoxTests(unittest.TestCase):
 
     def test_the_nodes_are_reached_as_the_read_write_account_but_sandbox_guests_are_not(self):
         plays = yaml.safe_load((PLAYBOOKS / "converge-proxmox-node.yml").read_text())
-        self.assertEqual(plays[0]["hosts"], "localhost")
-        self.assertEqual(plays[0]["tasks"][0]["ansible.builtin.import_tasks"], "tasks/proxmox-agent-rw-connection.yml")
+        self.assertEqual(plays[1]["hosts"], "localhost")
+        self.assertEqual(plays[1]["tasks"][0]["ansible.builtin.import_tasks"], "tasks/proxmox-agent-rw-connection.yml")
         connect = {t["name"]: t for t in yaml.safe_load((PLAYBOOKS / "tasks/proxmox-agent-rw-connection.yml").read_text())}
         task = connect["Connect to each node as the read-write account through the jump host"]
         self.assertEqual(task["when"], "not (hostvars[item].sandbox_guest | default(false) | bool)")
@@ -195,7 +195,23 @@ class LimitedRunTests(unittest.TestCase):
                 self.assertIn("the checked connection (tasks/proxmox-agent-rw-connection.yml) was not", run.stdout)
                 self.assertNotIn("UNREACHABLE", run.stdout)
                 self.assertNotIn("Gathering Facts", run.stdout)
-                self.assertRegex(run.stdout, r"node01\s*: ok=0 .*unreachable=0\s+failed=1")
+                self.assertRegex(run.stdout, r"node01\s*: ok=[01] .*unreachable=0\s+failed=1")
+
+    def test_a_converge_is_for_one_node(self):
+        # The converge's own first play, alone: nothing that would connect comes after it.
+        first = yaml.safe_load((PLAYBOOKS / "converge-proxmox-node.yml").read_text())[0]
+        playbook = self.tmp / "one-node.yml"
+        playbook.write_text(yaml.safe_dump([first], sort_keys=False))
+        host = {"ansible_host": "192.0.2.250", "ansible_ssh_common_args": "-o ProxyCommand=false"}
+        self.inventory.write_text(json.dumps({"proxmox": {"hosts": {"node01": host, "node02": host}}}))
+        run = self.play(playbook, "--limit", "localhost,node02")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        for limit in ("localhost,proxmox", "all", "localhost,node01,node02"):
+            with self.subTest(limit):
+                run = self.play(playbook, "--limit", limit)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("One node at a time (PROXMOX_LIMIT=NODE), not node01, node02", run.stdout + run.stderr)
+                self.assertNotIn("UNREACHABLE", run.stdout)
 
     def test_a_sandbox_guest_keeps_its_own_connection(self):
         check = yaml.safe_load((PLAYBOOKS / "validate-proxmox-connection.yml").read_text())

@@ -540,7 +540,7 @@ A standalone Proxmox VE hypervisor has no platform role yet, so [`converge-proxm
   - the Proxmox VE major version.
 
   It uses `become` on the node to read `pvesm`. A failure means that the metadata or the node is wrong.
-- **The connection:** `make proxmox-converge` and `make ansible-validate-proxmox` connect as `agent-rw` through the jump host, with the node's pinned host key. `agent-rw` has root on a node only while an [elevated-access grant](./access-specification.md#elevated-access) is open there, and each converge stays Tier 3. Without `PROXMOX_LIMIT` a run covers every node, so a run on a real node **MUST** name it. Every task is safe to repeat. Tags narrow a run: `baseline`, and each role's name.
+- **The connection:** `make proxmox-converge` and `make ansible-validate-proxmox` connect as `agent-rw` through the jump host, with the node's pinned host key. `agent-rw` has root on a node only while an [elevated-access grant](./access-specification.md#elevated-access) is open there, and each converge stays Tier 3. A converge **MUST** name one node with `PROXMOX_LIMIT`, and `make` refuses it otherwise; the validation without it covers every node. Every task is safe to repeat. Tags narrow a run: `baseline`, and each role's name.
 - <a id="directory-logins-on-proxmox"></a>**Directory logins** are off unless a node's section in `proxmox-access.yaml` has an `ldap_realm` (name, group, directory group, role). `make proxmox-ldap-realm PROXMOX_LIMIT=<node>` (Tier 3, with a grant, for the preview too) then sets them with the [`proxmox_access`](../orchestration/ansible/roles/proxmox_access/README.md#directory-logins) role:
   - an LDAP realm with the first two servers of `directory.yaml`, over LDAPS with the certificate checked, and with the shared bind account;
   - a group on the node with the role on `/`, its only one there: another role of the group on `/` is taken away. And a login `<name>@<realm>` for each member of the directory group. The role reads the members itself, because the directory's groups are `posixGroup` entries, which Proxmox's own realm sync can't follow. Nobody else has a login in the realm, so nobody else gets in.
@@ -800,7 +800,7 @@ These checks keep agents to the rules. The security boundary stays the outer fir
 <a id="sandbox-reset"></a>
 #### The sandbox host's reset
 
-`make sandbox-reset` rolls the host back to the snapshot `clean-baseline` and starts it. It is Tier 2, with standing approval. All guests are lost, and everything done on the host since the snapshot, also the updates that a [patch test](#patch-test) installed. It **MUST NOT** run while another session's guest has time left ([rule](./access-specification.md#the-sandbox-host)). It does not change the host's age.
+`make sandbox-reset` rolls the host back to the snapshot `clean-baseline` and starts it. It is Tier 2, with standing approval. All guests are lost, and everything done on the host since the snapshot, also the updates that a [patch test](#patch-test) installed. It **MUST NOT** run while another session's guest has time left ([rule](./access-specification.md#the-sandbox-host)), and refuses then, naming the guest and its owner. It also refuses when a running host can't be asked. If the host is broken, whoever resets it **MUST** first make sure that nobody has a guest there, and then adds `SANDBOX_ARGS=--host-broken`. A reset does not change the host's age.
 
 <a id="sandbox-rebuild"></a>
 #### The sandbox host's rebuild

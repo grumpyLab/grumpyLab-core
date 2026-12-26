@@ -82,7 +82,7 @@ class HostKeyTests(unittest.TestCase):
             for path in (empty, Path(tmp) / "missing"):
                 for target in ("proxmox-converge", "ansible-validate-proxmox", "agent-access-bootstrap", "sandbox-host-converge"):
                     with self.subTest(target=target, path=path.name):
-                        done = subprocess.run(["make", target, f"AGENT_KNOWN_HOSTS={path}"], cwd=ROOT, capture_output=True, text=True)
+                        done = subprocess.run(["make", target, f"AGENT_KNOWN_HOSTS={path}", "PROXMOX_LIMIT=node01"], cwd=ROOT, capture_output=True, text=True)
                         self.assertNotEqual(done.returncode, 0)
                         self.assertIn(f"No pinned SSH host keys: {path} is missing or empty", done.stderr)
                         self.assertNotIn("no fake for", done.stderr)

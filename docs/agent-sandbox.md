@@ -24,7 +24,7 @@ To move the sandbox to another node, change `outer.target` and plan again.
 
 ## Reset and rebuild
 
-An agent may do the reset too, with standing approval ([Tier 2](access-specification.md#the-sandbox-host)). `make sandbox-reset` rolls the host back to `clean-baseline` and starts it. All guests and everything done inside since the snapshot are lost, also the updates that a patch test installed: have the [patch test](technical-specification.md#patch-test) run again.
+An agent may do the reset too, with standing approval ([Tier 2](access-specification.md#the-sandbox-host)). `make sandbox-reset` first looks for other sessions' guests, and refuses while one has time left or when the host can't be asked; for a broken host, `SANDBOX_ARGS=--host-broken` goes past that, and needs the operator's yes each time. Then it rolls the host back to `clean-baseline` and starts it. All guests and everything done inside since the snapshot are lost, also the updates that a patch test installed: have the [patch test](technical-specification.md#patch-test) run again.
 
 Rebuild it instead when it is 30 days old, when it no longer converges cleanly, or when a patch test broke it.
 
