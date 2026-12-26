@@ -215,7 +215,9 @@ class PipedRunTests(unittest.TestCase):
         said = result.stdout + result.stderr
         self.assertNotRegex(said, r"\[bash\]|sudo bash|grumpyLab bash")
         for option in ("--revoke-sudo", "--disable"):
-            self.assertIn(f"sudo {self.NAME} --role rw {option} --user agent-test", result.stdout)
+            self.assertRegex(result.stdout, rf"run this script again, the way you ran it now, with:\n(.*\n)?.*:  +--role rw {option} --user agent-test\n")
+        # After a piped run the script isn't on the host, so no line may offer it as a command there.
+        self.assertNotIn(f"sudo {self.NAME}", said)
         # The key file, sshd's drop-in, the timer's two units and the sudo grant.
         self.assertEqual(result.stdout.count(f"# Managed by grumpyLab {self.NAME}"), 5, result.stdout)
         self.assertIn(f"Usage: {self.NAME} --role", self.piped("--help").stdout)

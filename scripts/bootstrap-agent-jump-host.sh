@@ -432,8 +432,10 @@ summary() {
   key source:   $( ((NO_SOURCE_RESTRICTION)) && echo any || echo "$SOURCE_CIDR")
   key expiry:   ${KEY_EXPIRY:-none}
   sudo:         $( ((SUDO_HOURS > 0)) && echo "${SUDO_HOURS}h (timer ${EXPIRY_UNIT}.timer)" || echo "not granted by this run")
-  revoke sudo:  sudo $SCRIPT_NAME --role $AGENT_ROLE --revoke-sudo --user $AGENT_USER
-  disable:      sudo $SCRIPT_NAME --role $AGENT_ROLE --disable --user $AGENT_USER
+
+To undo it, run this script again, the way you ran it now, with:
+  revoke sudo:  --role $AGENT_ROLE --revoke-sudo --user $AGENT_USER
+  disable:      --role $AGENT_ROLE --disable --user $AGENT_USER
 EOF
 }
 
