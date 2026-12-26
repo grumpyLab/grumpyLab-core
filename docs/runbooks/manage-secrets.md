@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making the Ansible key
 
-The rules are in the [access specification](../access-specification.md#secrets-manager-integration), and how the tools find a secret is in the [technical specification](../technical-specification.md#secrets-manager-integration). The commands run in the toolbox, from the host with `scripts/toolbox` in front. Those that ask for a token need a terminal.
+The rules are in the [access specification](../access-specification.md#secrets-manager-integration), and how the tools find a secret is in the [technical specification](../technical-specification.md#secrets-manager-integration). When a token is lost, or you can't get into Bitwarden: [Get back into the secrets manager](./get-back-into-the-secrets-manager.md). The commands run in the toolbox, from the host with `scripts/toolbox` in front. Those that ask for a token need a terminal.
 
 ## 1. Set up Bitwarden
 
