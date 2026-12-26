@@ -1,0 +1,128 @@
+"""The address plan: what is refused, what is only a warning (grumpyLab-core#432)."""
+
+import contextlib
+import copy
+import io
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import address_plan  # noqa: E402
+import checkout_paths  # noqa: E402
+
+CONFIG = ROOT / "tests/config"
+PLAN = {"segments": ["primary", "fs", "private", "dmz"], "ranges": [
+    {"first": 1, "last": 5, "use": "Network devices"}, {"first": 11, "last": 19, "use": "Hypervisors", "files": ["hosts/hypervisors/*.yaml"]},
+    {"first": 20, "last": 89, "use": "Machines"}, {"first": 170, "last": 189, "use": "DHCP", "dhcp": True, "segments": ["primary"]},
+    {"first": 170, "last": 199, "use": "Printers", "segments": ["dmz"]}, {"first": 240, "last": 254, "use": "Firewalls"}]}
+
+
+class AddressPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "config"
+        shutil.copytree(CONFIG, self.root)
+        self.segments = yaml.safe_load((self.root / address_plan.SEGMENTS).read_text())
+        self.plan = copy.deepcopy(PLAN)
+        self.zone = self.root / "services/dns/zones/lab.example.net.yaml"
+        self.before = self.check()[1]
+
+    def check(self):
+        (self.root / address_plan.SEGMENTS).write_text(yaml.safe_dump({**self.segments, "address_plan": self.plan}))
+        return address_plan.validate(self.root)
+
+    def record(self, name, address):
+        records = yaml.safe_load(self.zone.read_text())
+        self.zone.write_text(yaml.safe_dump({**records, name: {"ttl": 300, "type": "A", "values": [address]}}))
+
+    def new_warnings(self):
+        errors, warnings = self.check()
+        self.assertEqual(errors, [])
+        return [warning for warning in warnings if warning not in self.before]
+
+    def test_without_a_plan_nothing_is_checked(self):
+        self.record("new", "192.0.2.175")
+        (self.root / address_plan.SEGMENTS).write_text(yaml.safe_dump(self.segments))
+        self.assertEqual(address_plan.validate(self.root), ([], []))
+        self.assertEqual(address_plan.validate(ROOT / "tests"), ([], []))  # no such file at all
+
+    def test_a_fixed_address_in_a_dhcp_range_is_refused_wherever_it_stands(self):
+        self.record("new", "192.0.2.175")
+        self.assertIn("192.0.2.175 (new) is a fixed address, and DHCP hands it out too: 170-189, DHCP", self.check()[0])
+        self.plan["outside"] = {"new": "somebody wanted it"}  # that is no reason for a conflict
+        self.assertTrue(self.check()[0])
+        self.record("new", "192.0.2.30")
+        self.assertEqual(self.check()[0], [])
+        for path, change in (("hosts/infra/infra-vms.yaml", lambda d: d["infra_vms"][0].update(service_addresses=["192.0.2.180"])),
+                             ("metadata/inventory/private/hosts.yml", lambda d: d["all"].setdefault("hosts", {}).update(x1={"ansible_host": "192.0.2.181"}))):
+            with self.subTest(path):
+                old = (self.root / path).read_text()
+                data = yaml.safe_load(old)
+                change(data)
+                (self.root / path).write_text(yaml.safe_dump(data))
+                self.assertTrue(any("DHCP hands it out too" in error for error in self.check()[0]))
+                (self.root / path).write_text(old)
+
+    def test_core_and_configuration_in_two_folders(self):
+        self.record("new", "192.0.2.175")
+        found = self.check()
+        self.assertTrue(found[0])
+        self.assertEqual(address_plan.validate(checkout_paths.Tree(ROOT, self.root)), found)
+
+    def test_the_same_octet_on_another_segment_is_no_dhcp(self):
+        self.record("printer", "198.51.100.175")
+        self.assertEqual(self.new_warnings(), [])
+
+    def test_a_gap_is_named_as_one(self):
+        self.record("new", "192.0.2.95")
+        self.assertEqual(self.new_warnings(), ["192.0.2.95 (new) is in no range: 90-169 on primary is a gap of the plan"])
+        self.record("new", "203.0.113.200")
+        self.assertEqual(self.new_warnings(), ["203.0.113.200 (new) is in no range: 90-239 on private is a gap of the plan"])
+        self.plan["outside"] = {"new": "it moves with the rebuild"}
+        self.assertEqual(self.new_warnings(), [])
+        self.record("elsewhere", "198.18.168.9")  # a segment that the plan doesn't cover
+        self.assertEqual(self.new_warnings(), [])
+
+    def test_a_machine_belongs_to_the_range_of_its_kind(self):
+        path = self.root / "hosts/infra/infra-vms.yaml"
+        data = yaml.safe_load(path.read_text())
+        data["infra_vms"].append({"name": "infra09", "address": "192.0.2.15"})
+        path.write_text(yaml.safe_dump(data))
+        self.assertEqual(self.new_warnings(), ["192.0.2.15 (infra09) is in the range for Hypervisors (11-19) and is none by its host file"])
+        self.plan["ranges"][2]["files"] = ["hosts/infra/*.yaml"]
+        self.assertIn("192.0.2.15 (infra09) is in the range for Hypervisors (11-19) and is none by its host file; its kind has 20-89, Machines", self.check()[1])
+
+    def test_a_plan_that_contradicts_itself_is_refused(self):
+        for change, said in ((lambda p: p["ranges"].append({"first": 85, "last": 95, "use": "More"}), "85-95 on primary overlaps with 20-89"),
+                             (lambda p: p["ranges"][0].update(first=6), "in that order"), (lambda p: p["ranges"][0].update(last=300), "in that order"),
+                             (lambda p: p["ranges"][0].update(first=True), "in that order"), (lambda p: p["ranges"][0].pop("use"), "`use` says what it is for"),
+                             (lambda p: p["ranges"][0].update(note="x"), "`use` says what it is for"), (lambda p: p["ranges"][3].update(dhcp="yes"), "true or false"),
+                             (lambda p: p["ranges"][3].update(segments=["nowhere"]), "list some of"), (lambda p: p.update(segments=["nowhere"]), "network_segments"),
+                             (lambda p: p["ranges"][1].update(files=["metadata/x.yaml"]), "under hosts/"), (lambda p: p.update(outside={"new": ""}), "with its reason"),
+                             (lambda p: p.update(ranges={}), "expected `segments`"), (lambda p: p.update(range=[]), "expected `segments`")):
+            with self.subTest(said):
+                self.plan = copy.deepcopy(PLAN)
+                change(self.plan)
+                errors, warnings = self.check()
+                self.assertTrue(any(said in error for error in errors), errors)
+                self.assertEqual(warnings, [])
+
+    def test_the_command_warns_and_fails(self):
+        for address, code in (("192.0.2.95", 0), ("192.0.2.175", 1)):
+            self.record("new", address)
+            self.check()
+            with mock.patch.object(address_plan, "tree", return_value=self.root), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(address_plan.main(), code)
+            self.assertIn(address, (err if code else out).getvalue())
+        self.assertIn("\tpython3 scripts/address_plan.py\n", (ROOT / "Makefile").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

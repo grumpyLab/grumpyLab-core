@@ -456,6 +456,12 @@ docs/data-specification.md:
     checks: [tests/test_checkout_paths.py, tests/test_configuration_files.py, tests/test_ansible_config_lookup.py]
     unchecked: >-
       That each tool that reaches a live system refuses an example configuration.
+  the-address-plan:
+    files: [scripts/address_plan.py]
+    checks: [tests/test_address_plan.py, make config-check]
+    unchecked: >-
+      That a new address comes from the range of its use, where that range names no host files, and what the
+      DHCP server really hands out.
   inheritance-and-override-order:
     files: [scripts/vm_size_classes.py]
     checks: [tests/test_vm_size_classes.py]

@@ -1251,6 +1251,7 @@ config-check:
 	python3 scripts/config_check.py
 	python3 scripts/operators_config.py
 	python3 scripts/ansible_login_keys.py
+	python3 scripts/address_plan.py
 	python3 scripts/bootstrap_levels.py
 	python3 scripts/agent_access_config.py check
 	python3 scripts/publication_check.py check --allow-example --config-dir "$(GRUMPYLAB_CONFIG_DIR)"
