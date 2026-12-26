@@ -70,6 +70,10 @@ ANSWER_SHOWN = 4000  # characters of an answer that work-claim prints
 # secret gets onto a ticket by a wrong path.
 TEXT_FOLDER = Path(__file__).resolve().parents[1] / ".ticket-text"
 TEXT_NAME = re.compile(r"\w[\w.-]*\.(?:txt|md)")
+# What GitHub reads as a mention, and tells that account or team about: not an e-mail address or an image's digest.
+MENTION = re.compile(r"(?<![\w@/.+-])@[A-Za-z0-9][A-Za-z0-9-]*(?:/[\w.-]+)?")
+# Where it doesn't look for one: a fenced block, to its end or the text's, and code between backticks.
+CODE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)|(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)", re.M | re.S)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
 TICKET_QUERY = """
@@ -641,6 +645,14 @@ def one_line(name: str, text: str | None) -> str | None:
     return text.strip()
 
 
+def quiet(name: str, text: str | None) -> str | None:
+    """The text, unless GitHub would tell somebody about it: a name with an @ that isn't in backticks."""
+    if found := sorted({match[0] for match in MENTION.finditer(CODE.sub(" ", text or ""))}):
+        raise WorkError(f"{name} holds {', '.join(found)}, and GitHub would notify that account. Put it in backticks, or leave "
+                        "the @ out; if you mean to notify somebody, write that comment on GitHub")
+    return text
+
+
 def fenced(text: str) -> str:
     """As it is, for a command to copy; the fence is longer than any in the text."""
     fence = "~" * max([3] + [len(run) + 1 for run in re.findall("~+", text)])
@@ -703,6 +715,8 @@ def main(argv: list[str], *, desk: Callable[[str], Filing] | None = None,
                 raise WorkError(f"give {n} or {n}_FILE, not both")
             value[n] = text or value[n]
         value["BODY"] = from_file("BODY_FILE", environment.get("WORK_BODY_FILE"), BODY_LIMIT)
+        for n in ("NOTE", "BRANCH", "BODY"):  # what goes onto the ticket as it is; NEED goes there in a fenced block
+            quiet(n, value[n])
         allowed = {"claim": {"TICKET"}, "block": {"TICKET", "NEED", "FOR", "BY", "BRANCH", "NOTE"},
                    "release": {"TICKET", "NOTE"},
                    "priority": {"TICKET", "PRIORITY", "NOTE"},

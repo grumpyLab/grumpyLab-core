@@ -216,6 +216,12 @@ class CommandTests(Case):
                 self.assertIn(message, err)
         self.assertEqual(self.hub.writes, [])
 
+    def test_a_text_that_would_notify_somebody_is_refused(self):
+        (self.folder / "body.md").write_text(f"{BODY}\n\nAs @pat said.\n")
+        code, _, err = self.run_main(REPO="widget-core", TITLE="t", BODY_FILE=str(self.folder / "body.md"), PRIORITY="2", WHO="agent")
+        self.assertEqual((code, self.hub.writes), (2, []))
+        self.assertIn("BODY holds @pat, and GitHub would notify", err)
+
     def test_make_passes_the_values_as_they_are(self):
         title = "Widgets: $(shell echo no) `id` it's 50% # y"
         with tempfile.TemporaryDirectory() as folder:

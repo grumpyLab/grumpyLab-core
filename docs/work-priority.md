@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who read the rules  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-26  
 **Status:** Accepted  
 **Scope:** Pulling work from the tickets: priority levels, claims, blocking and releasing, changing a level, and filing a new ticket  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -65,6 +65,7 @@ Add `BRANCH=` with the pushed branch and `NOTE_FILE=` with the state, for the ne
 
 - **The texts come from files** that **MUST** be written with the editing tool, not with a shell command, into `.ticket-text/` at the top of your checkout. Git ignores the folder. A text can have several lines, up to 1000 characters in all. The command reads only a `.txt` or `.md` file of your own directly in that folder, no link, and refuses a private key, so a wrong path puts no secret on a ticket. It can't recognize other secrets, so a secret **MUST NOT** be written there.
 - **`NEED='…'` and `NOTE='…'`** do the same for one line that quotes no gated command. The agent guard reads the command line: it would ask about the quoted command, and an unattended session can't answer.
+- **No name with an `@`** in what goes onto a ticket as it is: a note, a branch, a reason, or the text of a new ticket. GitHub would notify that account, so the command refuses it. In backticks it is fine, and so is an e-mail address or an image's digest. The need goes onto the ticket in a fenced block, where GitHub notifies nobody.
 - **Nobody is offered it.** `make work-next` lists every ticket that waits for the operator or the coordinator under BLOCKED, WAITING FOR AN ANSWER, most urgent first, with the question or command.
 - **Resolved:** the operator [answers on the ticket](#the-operators-answer). Nothing else is needed. `make work-release TICKET=REPO#N NOTE_FILE=.ticket-text/answer.txt`, or with `NOTE='the answer'`, also lifts a block: the coordinator uses it for its own answers, and the operator can, with `OPERATOR=1`. A lifted ticket that nobody holds goes back to Status Todo, so it can be claimed, also when something else (such as GitHub's own Project workflow, on a pull request) changed its Status meanwhile. A ticket that waits for another ticket is ready again when that one is closed.
 - **Lab facts:** the need goes into the Project, which is private and shows it on one line with `⏎` between the lines, and onto the ticket only in a `-private` repository. The note and the branch always go onto the ticket, so on any other ticket they follow the [rules for tickets](./ai-pdlc-specification.md#where-a-ticket-lives). An answer with lab facts goes into a ticket in the private repository.

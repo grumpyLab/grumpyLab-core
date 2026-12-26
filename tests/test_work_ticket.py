@@ -653,6 +653,32 @@ class CommandTests(Case):
                 self.assertIn(message, err)
         self.assertEqual(self.hub.writes, [])
 
+    def test_a_name_with_an_at_notifies_nobody_by_accident(self):
+        self.assertEqual(self.run_main("claim", TICKET="widget-core#1")[0], 0)
+        self.hub.writes.clear()
+        for command, values in (("release", {"NOTE": "ask @pat about it"}), ("block", {"BY": "widget-private#2", "NOTE": "(@example/admins)"}),
+                                ("block", {"NEED": "Yes?", "BRANCH": "@pat"}), ("priority", {"PRIORITY": "3", "NOTE": "@pat-smith: urgent"})):
+            with self.subTest(command=command, values=values):
+                code, _, err = self.run_main(command, TICKET="widget-core#1", **values)
+                self.assertEqual(code, 2)
+                self.assertRegex(err, r"holds @[\w/-]+, and GitHub would notify")
+        self.assertEqual(self.hub.writes, [])
+
+    def test_a_question_may_hold_one_because_it_is_fenced(self):
+        self.run_main("claim", TICKET="widget-private#2")
+        self.assertEqual(self.run_main("block", TICKET="widget-private#2", NEED="Shall @pat run it?")[0], 0)
+        self.assertIn("~~~text\nShall @pat run it?\n~~~", self.hub.bodies(PRIVATE)[-1])
+
+    def test_what_github_reads_as_a_name(self):
+        for text in ("mail pat@example.org", "image@sha256:0123abcd", "in `@pat` ticks", "``a ` @pat``", "```\n@pat\n```", "~~~text\n@pat\n~~~\nafter",
+                     "```\n@pat, and no end", "an @ alone", "root@app01", "example/widget@v1.2", "a.@pat", None, ""):
+            with self.subTest(text):
+                self.assertEqual(wt.quiet("NOTE", text), text)
+        for text, name in (("@pat", "@pat"), ("ask (@pat)", "@pat"), ("one\n@pat two", "@pat"), ("`code` and @example/team.", "@example/team."),
+                           ("```\ncode\n```\n@pat", "@pat"), ("a ` tick and @pat", "@pat"), ("@types/node", "@types/node")):
+            with self.subTest(text), self.assertRaisesRegex(wn.WorkError, f"NOTE holds {name}, "):
+                wt.quiet("NOTE", text)
+
     def test_make_passes_the_texts_as_they_are(self):
         text = "run $(shell echo no) `id` \"x\" it's $HOME 50% # y"
         with tempfile.TemporaryDirectory() as folder:
