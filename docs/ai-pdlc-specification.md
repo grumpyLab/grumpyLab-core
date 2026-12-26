@@ -145,7 +145,7 @@ An approval, a permission, a decision, a merge or a credential that only the ope
 2. [block the ticket](./work-priority.md#blocked-tickets) with exactly what is needed, so that the operator can answer without asking back: the command in full, or the question with its options, what each answer will lead to, and a recommendation. The ticket is then no longer offered to agents;
 3. take the next ready ticket.
 
-- A refusal is an answer. The agent **MUST NOT** work around it or try another way to the same result, on this ticket or on the next. There is [one exception](#a-file-edit-after-a-refusal), for file edits.
+- A refusal is an answer. The agent **MUST NOT** work around it or try another way to the same result, on this ticket or on the next. There are two exceptions: [a file edit](#a-file-edit-after-a-refusal), and [one retry of a harmless step](#one-retry-of-a-harmless-step).
 - [The operator's comment on the ticket](./work-priority.md#the-operators-answer) is their answer. It is binding for decisions, facts and choices, like their word in a session, and covers only what the question asked.
 - It is not a [grant](./access-specification.md#grants): a session that writes with the operator's login makes a comment that doesn't prove who wrote it. Where a grant is needed, the request says so, and the operator gives it in the session that will run the command.
 - The agent **MUST NOT** end while a ready ticket is left that it can do. When it ends, it says so, with the list of the tickets that wait for the operator.
@@ -160,6 +160,17 @@ The agent guard reads only shell commands. It can refuse a command that writes a
 4. The change goes through a pull request. Its text names the refused command and the guard's reason.
 
 The agent **MUST NOT** then run the edited file to do what was refused. In doubt, the refusal stands.
+
+### One retry of a harmless step
+
+The guard can also refuse a command that does nothing it protects against, only because of the way it is written. Then the agent **MAY** give the same step once more in a clearer form, if all of this is true:
+
+1. The step only reads files of the project that Git tracks, in the agent's own checkout, or commits the agent's own work in its own worktree, on its own branch.
+2. It reaches no real machine, and touches no password or other secret, no protected path, and not the guard or another [guardrail](#in-the-loop).
+3. The clearer form does the same and shows the guard at least as much as the first one. Nothing moves out of its sight, into a file, a variable or a script. For a commit, the message may be worded differently, but it stays true and stays in the command. The guard checks it like any other command.
+4. The refusal is written down first, with the command's purpose, the guard's reason and the clearer form, also when the retry passes. This goes to a private place that the coordinator names, never into a public ticket, pull request or commit.
+
+If the guard refuses again, that is final and is written down too: this agent **MUST NOT** try the step again, and neither may another session. A refusal by the operator, by the session's own permission check, or without a reason stays final at once. In doubt, the refusal stands.
 
 ## Identity
 

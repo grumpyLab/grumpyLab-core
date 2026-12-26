@@ -817,6 +817,12 @@ docs/ai-pdlc-specification.md:
     checks: [tests/test_agent_guard.py]
     unchecked: >-
       Not every part of this section has a test.
+  one-retry-of-a-harmless-step:
+    files: [scripts/agent-guard]
+    checks: [tests/test_agent_guard.py]
+    unchecked: >-
+      Everything but the guard's look at the second command: that the step is harmless, that it is tried once only,
+      that the clearer form hides nothing, and that the refusal is written down in a private place.
   identity:
     files:
       - scripts/commit_identity.py
