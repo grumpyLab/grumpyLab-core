@@ -103,7 +103,7 @@ class CommitTests(unittest.TestCase):
 
 
 def listed(name):
-    return set(re.findall(r"(?<![\w(-])[a-z][a-z0-9-]+", re.search(rf"^{name} := ((?:.*\\\n)*.*)", MAKEFILE, re.M)[1]))
+    return set(re.findall(r"(?<![\w(-])[a-z][a-z0-9-]+", re.search(rf"^override {name} := ((?:.*\\\n)*.*)", MAKEFILE, re.M)[1]))
 
 
 def recipes():

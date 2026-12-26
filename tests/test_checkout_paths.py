@@ -41,9 +41,10 @@ class KeyLookupTests(unittest.TestCase):
         self.leftover = self.worktree / "secrets/runtime"
         for root in (self.main, self.worktree):
             (root / "grumpylab-config.yaml").write_text("example: false\n")  # a real configuration tree
+            configuration.tested_core(root)
 
     def env(self, **extra):
-        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
+        return {**configuration.tested_core(ROOT), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
                 "TMPDIR": os.environ.get("TMPDIR", str(self.tmp)),
                 # Never a real fetched set: the runner's folder that can't exist (scripts/agent_secrets.py).
                 "GRUMPYLAB_AGENT_SECRETS": os.environ.get("GRUMPYLAB_AGENT_SECRETS", str(self.tmp / "no-set")),
@@ -189,9 +190,10 @@ class ConfigLookupTests(unittest.TestCase):
         self.tmp = Path(directory.name).resolve()
         self.real = mark(self.tmp / "real", example=False)
         self.example = mark(self.tmp / "example", example=True)
+        configuration.tested_core(self.real)
 
     def env(self, **extra):
-        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
+        return {**configuration.tested_core(ROOT), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
                 "TMPDIR": os.environ.get("TMPDIR", str(self.tmp)),
                 # Never a real fetched set: the runner's folder that can't exist (scripts/agent_secrets.py).
                 "GRUMPYLAB_AGENT_SECRETS": os.environ.get("GRUMPYLAB_AGENT_SECRETS", str(self.tmp / "no-set")),
