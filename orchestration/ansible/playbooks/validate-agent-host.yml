@@ -258,3 +258,8 @@
         name: agent_host
         tasks_from: credentials-check
       when: agent_host_github_org | default('') | length > 0
+
+    - name: Check that the host's secrets are fetched
+      ansible.builtin.include_role:
+        name: agent_host
+        tasks_from: secrets-check

@@ -141,6 +141,20 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(WRITER.claude_version(link, host), "2.1.345")
             self.assertEqual(host.calls, [])  # nothing was run
 
+    def test_the_last_fetch_of_the_secrets_without_anything_else_from_its_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, note = Path(tmp) / "config.json", Path(tmp) / "note.json"
+            config = {"settings": str(settings), "status": str(note)}
+            self.assertIsNone(WRITER.secrets_fetch(None))
+            self.assertIsNone(WRITER.secrets_fetch(config))  # not set up on this host
+            settings.write_text("{}")
+            self.assertEqual(WRITER.secrets_fetch(config), {})  # nothing since the last start
+            for text in ("", "[]", "{"):
+                note.write_text(text)
+                self.assertEqual(WRITER.secrets_fetch(config), {})
+            note.write_text(json.dumps({"last_success": "2026-12-26T00:00:00Z", "last_error": "", "token_expires": "2099-01-01", "keys": ["A"], "else": "x"}))
+            self.assertEqual(WRITER.secrets_fetch(config), {"last_success": "2026-12-26T00:00:00Z", "token_expires": "2099-01-01"})
+
     def test_checksums_and_a_missing_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "guard").write_bytes(b"abc")
@@ -390,6 +404,31 @@ class ReaderTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 [warning] = READER.warnings(1060, status)
                 self.assertIn(expected, warning)
+
+    def test_the_last_fetch_of_the_secrets(self):
+        good, day = {"last_success": "1970-01-10T00:00:00Z", "token_expires": "2099-01-01"}, 86400
+        at = 9 * day  # that moment
+        for now, noted, line, warning in (
+                (at + 3600, good, "fetched 1970-01-10 (60 min ago), token expires 2099-01-01", None),
+                (at + 2 * day, good, "fetched 1970-01-10 (2 d 0 h 0 min ago), token expires 2099-01-01", None),
+                (at + 2 * day + 1, good, "fetched 1970-01-10", "no fetch of the secrets has worked for more than 2 days"),
+                (at + 60, {**good, "last_error": "the source failed (exit 4)"}, "fetched 1970-01-10", "the last fetch of the secrets failed: the source failed (exit 4)"),
+                (at, {}, "no good fetch since the last start, token expires ? (not noted)", "has worked since the last start"),
+                (at, {"last_success": "x"}, "no good fetch since", "has worked since the last start"),
+                (at, None, "not set up", None), (at, "x", "? (unreadable)", None)):
+            with self.subTest(noted=noted, now=now):
+                status = self.status(generated_at=now, secrets=noted)
+                self.assertTrue(any(shown.startswith(f"  secrets     {line}") for shown in READER.report("workbench01", now, status)))
+                found = [text for text in READER.warnings(now, status) if "secrets" in text]
+                self.assertEqual(len(found), 1 if warning else 0, found)
+                self.assertIn(warning or "", "".join(found))
+        self.assertIn("  secrets     ? (not in the status: converge the host)", READER.report("workbench01", 1060, self.status()))
+
+    def test_both_judge_the_secrets_by_the_same_days(self):
+        defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertEqual(defaults["agent_host_secrets_max_age_days"], READER.SECRETS_MAX_AGE_DAYS)
+        validate = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-agent-host.yml").read_text())
+        self.assertIn({"name": "agent_host", "tasks_from": "secrets-check"}, [task.get("ansible.builtin.include_role") for task in validate[0]["tasks"]])
 
     def test_main_reads_every_agent_host_and_fails_on_a_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
