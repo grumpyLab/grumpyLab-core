@@ -1,4 +1,4 @@
-"""The firewall check works in check mode: its API reads run, and bootstrap.yml --check passes.
+"""The firewall check works in check mode: its API reads run, and configure-opnsense.yml --check passes.
 
 ansible.builtin.uri doesn't run in check mode unless told to, so the reads were skipped and
 the CARP check saw no VIP at all. Every uri task in validate-opnsense.yml is a GET with
@@ -142,12 +142,12 @@ class PlayTestCase(unittest.TestCase):
         return " ".join(result.stdout.split())  # long messages are wrapped
 
 
-class BootstrapCheckModeTests(PlayTestCase):
-    def test_bootstrap_check_passes_on_each_node_against_a_fake_api(self):
+class ConfigureCheckModeTests(PlayTestCase):
+    def test_its_check_passes_on_each_node_against_a_fake_api(self):
         for node in [node["name"] for node in PAIR["nodes"]]:
             server = self.serve("master" if node == MASTER else "backup")
             with self.subTest(node=node):
-                stdout = self.run_on("bootstrap.yml", node, server)
+                stdout = self.run_on("configure-opnsense.yml", node, server)
                 self.assertRegex(stdout, rf"{node} : ok=\d+ changed=0 unreachable=0 failed=0")
 
 

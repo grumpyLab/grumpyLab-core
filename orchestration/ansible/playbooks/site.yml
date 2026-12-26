@@ -1,0 +1,72 @@
+---
+# Every layer in order, on one host (docs/technical-specification.md#converge-layers).
+#   make site-converge SITE_HOST=app01 ANSIBLE_CHECK=1    preview
+#   make site-converge SITE_HOST=app01                    Tier 3
+#
+# It refuses a run without a limit, and any limit but the name of one host. Then it says which playbooks this host gets
+# and which it leaves out, before anything changes. Only playbooks that take their hosts from an inventory group and need
+# no input of their own are here; ../layers.yml (site) lists them and says why each of the others is missing.
+# tests/test_ansible_site.py keeps this file and that list together.
+#
+# Each imported playbook brings the base itself, so a host gets it more than once. The second time changes nothing.
+- name: Take one host, and say what it gets
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
+  vars:
+    # A machine's roles as the DNS and the directory playbook read them: the first from both files, the second from the VMs alone.
+    infra_vms_file: "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    infra_vms: "{{ (lookup('ansible.builtin.file', infra_vms_file) | from_yaml).infra_vms | default([], true) if infra_vms_file is file else [] }}"
+    site_roles: >-
+      {{ (infra_vms | selectattr('name', 'equalto', site_host) | map(attribute='roles') | flatten)
+         + (infra_physical_hosts | selectattr('name', 'equalto', site_host) | map(attribute='roles') | flatten | select('match', '^dns-') | list) }}
+    site: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'orchestration/ansible/layers.yml')) | from_yaml).site }}"
+    site_host: "{{ ansible_limit | default('') }}"
+    site_groups: "{{ hostvars[site_host].group_names | default([]) if site_host in groups['all'] else [] }}"
+  tasks:
+    - name: Require one managed host as the limit
+      run_once: true
+      ansible.builtin.assert:
+        that:
+          - site_host in groups['managed_linux'] | default([])
+          - "'proxmox' not in site_groups"
+        fail_msg: >-
+          {{ 'Proxmox nodes have a target of their own: make proxmox-converge PROXMOX_LIMIT=' ~ site_host if 'proxmox' in site_groups
+             else 'This runs on one managed host at a time: --limit with its name, not ' ~ (site_host | default('without a limit', true)) ~ '.' }}
+        quiet: true
+      tags: [always]
+
+    - name: Say what this host gets, and what is left to its own target
+      run_once: true
+      ansible.builtin.debug:
+        msg:
+          - "{{ site_host }} gets, in this order: {{ site.runs | dict2items | selectattr('value', 'in', site_groups) | map(attribute='key') | join(', ') }}"
+          - "Left out, with their reasons: {{ _left | default(['nothing'], true) | join('; ') }}"
+      vars:
+        _left: >-
+          {% set found = [] %}{% for name, item in site.leaves_out.items() if item.group | default('') in site_groups or item.roles | default([]) | intersect(site_roles) %}{{
+             found.append(name ~ ' (' ~ item.reason ~ ')') }}{% endfor %}{{ found }}
+      tags: [always]
+
+- name: Base
+  ansible.builtin.import_playbook: converge-base.yml
+
+- name: Platform, the container hosts
+  ansible.builtin.import_playbook: converge-podman-host.yml
+
+- name: Platform, the hosts that send mail
+  ansible.builtin.import_playbook: converge-mail-relay.yml
+
+- name: Service, DHCP
+  ansible.builtin.import_playbook: converge-dhcp-server.yml
+
+- name: Service, the package cache
+  ansible.builtin.import_playbook: converge-package-cache.yml
+
+- name: Service, the automation hosts
+  ansible.builtin.import_playbook: converge-playbook-runner.yml
+
+- name: Service, the lab watcher
+  ansible.builtin.import_playbook: converge-watcher.yml

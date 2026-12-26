@@ -180,8 +180,11 @@ docs/technical-specification.md:
       That a command that isn't trusted is never run through secrets-manager-env.py; a new target's missing
       declaration shows only when it runs.
   converge-layers:
-    files: [orchestration/ansible/layers.yml, orchestration/ansible/plugins/lookup/grumpylab_path.py]
-    checks: [tests/test_ansible_layers.py, tests/test_ansible_config_lookup.py]
+    files:
+      - orchestration/ansible/layers.yml
+      - orchestration/ansible/playbooks/site.yml
+      - orchestration/ansible/plugins/lookup/grumpylab_path.py
+    checks: [tests/test_ansible_layers.py, tests/test_ansible_site.py, tests/test_ansible_config_lookup.py]
     unchecked: >-
       That a role doesn't look up its repository paths itself, and that role lists other than the base's are not
       copied.

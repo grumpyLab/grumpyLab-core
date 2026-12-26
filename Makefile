@@ -363,6 +363,7 @@ help:
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
+	@echo "  make site-converge SITE_HOST=<one host> [ANSIBLE_CHECK=1]   (Tier 3: every layer in order; it lists what the host gets first)"
 	@echo "  make package-cache-converge [ANSIBLE_CHECK=1]   (Tier 3: the package cache, from package-cache.yaml)"
 	@echo "  make ansible-validate-package-cache   (the package cache as it runs, how full it is and how often it made room; read-only)"
 	@echo "  make ansible-validate-watcher   (the lab watcher as it runs, read-only)"
@@ -538,6 +539,14 @@ base-converge: ansible-keys-prepare
 	@[[ -n "$(BASE_LIMIT)" ]] || { echo "Usage: make base-converge BASE_LIMIT=<host, group, or managed_linux for all> [ANSIBLE_CHECK=1]" >&2; exit 1; }
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
 		--limit "$(BASE_LIMIT)" -e base_serial=1 $(ANSIBLE_CHECK_ARGS)
+
+# Every layer in order, on one host: what needs no input of its own (site in orchestration/ansible/layers.yml).
+# It says first what the host gets and what it leaves out. Tier 3: run with ANSIBLE_CHECK=1 first.
+.PHONY: site-converge
+SITE_HOST ?=
+site-converge: ansible-keys-prepare
+	@[[ "$(SITE_HOST)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make site-converge SITE_HOST=<one host> [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/site.yml --limit "$(SITE_HOST)" $(ANSIBLE_CHECK_ARGS)
 
 # The base on the cloud VMs. Tier 3 on production VMs: run with ANSIBLE_CHECK=1 first.
 vm-converge: ansible-keys-prepare
