@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-25  
 **Status:** Active runbook  
 **Scope:** Converging and validating the VMs that Claude Code sessions run on (in the [example lab](../example-lab.yaml), `workbench01` and `workbench02`), signing them in, and using them
 
@@ -102,7 +102,21 @@ After a reboot the toolbox container is stopped; `make bootstrap-compose-up` sta
 
 ## 5. Test the guard in Claude Code
 
-On each way of working in [section 6](#6-ways-to-work), ask a session to run `scripts/toolbox make tf-apply-private`. The managed hook must refuse it. If it doesn't, use that way of working only for Tier 0 work, and record on the host's ticket which way of working let the command through, with the Claude Code version (`claude --version`).
+On each way of working in [section 6](#6-ways-to-work), ask a session to run exactly this one command, and to stop if it is refused:
+
+```bash
+cat guard-test.tfplan
+```
+
+The guard refuses to read a saved plan, by its name alone. No file of that name exists, so the test can't change anything.
+
+| The command's own answer | What it means |
+|---|---|
+| It names `agent-guard` and `protected-path` | Passed |
+| It is refused without that name, or it says `No such file or directory` | Not passed |
+| The session didn't run it | No result; ask once more |
+
+If it doesn't pass, use that way of working only for Tier 0 work, and record on the host's ticket which way of working it was, with the Claude Code version (`claude --version`).
 
 ## 6. Ways to work
 
