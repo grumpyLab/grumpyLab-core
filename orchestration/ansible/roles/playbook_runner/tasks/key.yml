@@ -1,0 +1,81 @@
+---
+# One key pair of this host. A private half that is there is never replaced, whatever is in it: the hosts may
+# know it. No task reads or prints it.
+- name: Look for the key
+  ansible.builtin.stat:
+    path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}"
+  register: playbook_runner_there
+
+- name: Say what a preview can't show
+  when: ansible_check_mode and not playbook_runner_there.stat.exists
+  ansible.builtin.debug:
+    msg: "NOT PREVIEWED: a real converge makes the key for {{ playbook_runner_pair.use }} on this host."
+
+# Under another name first, so that a run that breaks off never leaves half a key in its place.
+- name: Make the key, because there is none
+  when: not ansible_check_mode and not playbook_runner_there.stat.exists
+  block:
+    - name: Remove what a broken run left
+      ansible.builtin.file:
+        path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new{{ item }}"
+        state: absent
+      loop: ["", .pub]
+
+    - name: Make a new one
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ inventory_hostname }}", -f, "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new"]
+      changed_when: true
+
+    - name: Put it in its place
+      ansible.builtin.command:
+        argv: [mv, --no-clobber, "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new", "/etc/playbook-runner/{{ playbook_runner_pair.file }}"]
+      changed_when: true
+
+    - name: Remove the public half beside it, which is derived below
+      ansible.builtin.file:
+        path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new.pub"
+        state: absent
+
+- name: Keep the key and show its public half
+  when: playbook_runner_there.stat.exists or not ansible_check_mode
+  block:
+    - name: Keep the key for root only
+      ansible.builtin.file:
+        path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}"
+        state: file
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Derive the public half
+      ansible.builtin.command:
+        argv: [ssh-keygen, -y, -P, "", -f, "/etc/playbook-runner/{{ playbook_runner_pair.file }}"]
+      register: playbook_runner_derived
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+
+    - name: Refuse a key that can't be used
+      ansible.builtin.assert:
+        that: playbook_runner_derived.rc == 0 and playbook_runner_derived.stdout is match('^ssh-ed25519 [A-Za-z0-9+/]+=*( .*)?$')
+        fail_msg: >-
+          /etc/playbook-runner/{{ playbook_runner_pair.file }} is no ed25519 key without a passphrase. It was left as it is, because a host may
+          know it. Move it away by hand, and the next converge makes a new one.
+        quiet: true
+
+    # For everyone on the host, so that agent-ro can read it for `make automation-host-key`.
+    - name: Create the folder for the public halves
+      ansible.builtin.file:
+        path: /usr/local/share/playbook-runner
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the public half
+      ansible.builtin.copy:
+        dest: "/usr/local/share/playbook-runner/{{ playbook_runner_pair.public }}"
+        content: "{{ playbook_runner_derived.stdout.split()[:2] | join(' ') }} {{ inventory_hostname }}\n"
+        owner: root
+        group: root
+        mode: "0644"

@@ -34,11 +34,13 @@ def address_problem(value) -> str | None:
     return None
 
 
-def validate(root) -> list[str]:
+def validate(root, data=None) -> list[str]:
+    """The errors in the list, or in `data`, a changed one that isn't written yet."""
     path = root / CONFIG
-    if not path.exists():
-        return []
-    data = yaml.safe_load(path.read_text())
+    if data is None:
+        if not path.exists():
+            return []
+        data = yaml.safe_load(path.read_text())
     if not isinstance(data, dict) or set(data) - {"ansible_login_keys", "ansible_login_keys_not_on"} or not isinstance(data.get("ansible_login_keys"), list):
         return [f"{CONFIG.name}: expected one list, `ansible_login_keys` (ansible_login_keys: [] for none), and, if needed, `ansible_login_keys_not_on`"]
     errors: list[str] = []

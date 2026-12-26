@@ -24,6 +24,10 @@
 
 - name: Check out the configuration
   when: playbook_runner_config_repository | length > 0
+  environment:
+    GIT_SSH_COMMAND: >-
+      ssh -i /etc/playbook-runner/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+      -o UserKnownHostsFile=/etc/playbook-runner/known_hosts -o GlobalKnownHostsFile=/dev/null
   block:
     - name: Install the pinned SSH host keys for Git
       ansible.builtin.copy:
@@ -33,15 +37,29 @@
         group: root
         mode: "0644"
 
+    # The first converge of a new host ends here: its deploy key is a minute old, and nobody has added it yet.
+    - name: Ask whether this host may read the repository
+      ansible.builtin.command:
+        argv: [git, ls-remote, --exit-code, "{{ playbook_runner_config_repository }}", "refs/heads/{{ playbook_runner_config_branch }}"]
+      register: playbook_runner_reads
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+
+    - name: Stop until this host may read it, and say what to do
+      ansible.builtin.assert:
+        that: playbook_runner_reads.rc == 0
+        fail_msg: >-
+          {{ inventory_hostname }} can't read {{ playbook_runner_config_repository }}: {{ playbook_runner_reads.stderr | default('', true) | trim }}
+          If it is refused, its deploy key isn't there yet. `make automation-host-key AUTOMATION_HOST={{ inventory_hostname }}` shows
+          the key and where an administrator of the repository adds it. Then converge again.
+        quiet: true
+
     - name: Update the configuration
       ansible.builtin.git:
         repo: "{{ playbook_runner_config_repository }}"
         dest: /var/lib/playbook-runner/config
         version: "{{ playbook_runner_config_branch }}"
-      environment:
-        GIT_SSH_COMMAND: >-
-          ssh -i /etc/playbook-runner/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
-          -o UserKnownHostsFile=/etc/playbook-runner/known_hosts -o GlobalKnownHostsFile=/dev/null
 
 - name: Look for the configuration
   ansible.builtin.stat:

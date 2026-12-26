@@ -9,10 +9,11 @@
                             pull request on hold; asks first (make pins-pr)
 
 The token comes from scripts/command_token.py and ends with the step. The core is public and
-gets none. Only `pins`, and scripts/host-key-repin through `propose`, ask for one that may
-write, and both show the change and ask before that. What they do with it is written here and
-nowhere else: push one new branch, open one pull request on hold. Nothing here merges, or
-pushes to main; in a private repository without branch rules GitHub would allow the token both
+gets none. Only `pins`, and scripts/held_change.py through `propose` (for host-key-repin and
+automation-host-key), ask for one that may write, and all of them show the change and ask
+before that. What they do with it is written here and nowhere else: push one new branch, open
+one pull request on hold. Nothing here merges, or pushes to main; in a private repository
+without branch rules GitHub would allow the token both
 (docs/access-specification.md#github-from-the-toolbox).
 """
 
@@ -40,7 +41,7 @@ CA_FOLDER = "metadata/config/private/proxmox/ca"
 PINS = re.compile(rf"{re.escape(KNOWN_HOSTS)}|{re.escape(CA_FOLDER)}/[A-Za-z0-9_-]+\.pem")
 IDENTITIES = "metadata/config/private/commit-identity.yaml"
 # The only branches a step may push: never main, whatever a host is called.
-BRANCH = re.compile(r"(?:host-key|pins)/[a-z0-9][a-z0-9-]*")
+BRANCH = re.compile(r"(?:host-key|automation-key|pins)/[a-z0-9][a-z0-9-]*")
 
 
 def git_command(words: tuple[str, ...]) -> str:

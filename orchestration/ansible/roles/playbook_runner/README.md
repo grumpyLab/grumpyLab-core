@@ -19,8 +19,9 @@ sudo run-playbook converge-base --limit app01 --apply    # changes app01
 
 | On the host | What |
 |---|---|
-| `/etc/playbook-runner/key` | The private key for Ansible's login. The role doesn't make it, only keeps it for root alone |
-| `/etc/playbook-runner/deploy-key` | The key that reads the configuration's repository. The role doesn't make it either |
+| `/etc/playbook-runner/key` | The private key for Ansible's login, for root alone. The role makes it when there is none, and never replaces one |
+| `/etc/playbook-runner/deploy-key` | The key that reads the configuration's repository, made and kept the same way |
+| `/usr/local/share/playbook-runner/` | The public halves of both, for everyone on the host: `ansible-login.pub`, `deploy-key.pub` |
 | `/var/lib/playbook-runner/core`, `config` | The two checkouts. A run refuses them once someone has edited them |
 | `/var/log/playbook-runner/` | The output of each run, for root only, removed after 90 days |
 
@@ -30,6 +31,12 @@ sudo run-playbook converge-base --limit app01 --apply    # changes app01
 | `playbook_runner_config_repository`, `playbook_runner_config_branch` | `""`, `main` | The configuration's repository. Empty: the folder must be there already, as in the sandbox |
 | `playbook_runner_known_hosts` | `""` | The pinned SSH host keys; the Git server's must be among them |
 
+- **A new or rebuilt host** needs three steps, because nobody knows its two keys yet:
+  1. `make playbook-runner-converge` makes them. It then stops, because the host may not read the configuration's repository.
+  2. `make automation-host-key AUTOMATION_HOST=runner01` opens a pull request on hold with the key for Ansible's login, in the place of the host's older one. It also prints the deploy key, and where an administrator of the repository adds it.
+  3. After both, `make playbook-runner-converge` again, and `make base-converge`, from which on the hosts accept the key.
+- **A preview** (`ANSIBLE_CHECK=1`) of a host that was never converged passes. It says `NOT PREVIEWED` for the two keys, the checkouts and the image, because it can't show them. Between step 1 and the deploy key a preview stops where the converge does: the host can't read the repository.
+- **To get a new key,** move the old one away on the host and take the same steps. A key that can't be used is refused, never replaced.
 - **Output.** At a terminal the command shows everything. Without one, as from a timer, a scheduler or a pipe, it prints only its first and its last line, because a preview can show what a file on a host holds and such output goes to a log that others may read. The whole output is in root's log either way; `--show` prints it all the same.
 - **Which playbooks a schedule may start** is settled by whoever makes the schedule, and named there one by one. The command itself runs every playbook of the core by its name, with `--apply` too.
 - **The checkouts move only with a converge.** After a change of the configuration, or of its `core.ref`, converge the automation hosts again.

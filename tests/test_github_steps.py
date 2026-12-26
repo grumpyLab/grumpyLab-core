@@ -378,7 +378,7 @@ class StepTests(unittest.TestCase):
         git("commit", "-q", "--allow-empty", "-m", "x", cwd=self.config)
         with self.assertRaisesRegex(cg.CoordinatorError, "git push"):
             steps.propose(self.config, "example-config", "pins/taken", "t", "b")
-        for name in ("github_steps.py", "command_token.py", "host_key_repin.py"):
+        for name in ("github_steps.py", "command_token.py", "held_change.py", "host_key_repin.py", "automation_host_key.py"):
             text = (ROOT / "scripts" / name).read_text()
             for word in ('"pr", "merge"', "/merge\"", "mergePullRequest", "auto_merge"):
                 self.assertNotIn(word, text, name)

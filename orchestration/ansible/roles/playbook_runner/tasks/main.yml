@@ -39,25 +39,15 @@
     group: root
     mode: "0755"
 
-# Making the key is not the role's work: each automation host makes its own, and it never leaves the host.
-- name: Look for the key for Ansible's login
-  ansible.builtin.stat:
-    path: /etc/playbook-runner/key
-  register: playbook_runner_key
-
-- name: Keep the key for root only
-  when: playbook_runner_key.stat.exists
-  ansible.builtin.file:
-    path: /etc/playbook-runner/key
-    state: file
-    owner: root
-    group: root
-    mode: "0600"
-
-- name: Say that there is no key yet
-  when: not playbook_runner_key.stat.exists
-  ansible.builtin.debug:
-    msg: "NO KEY YET: /etc/playbook-runner/key is missing, so run-playbook refuses every run."
+# Each host makes its own, and they never leave it. Only the public halves are shown.
+- name: Make the host's two keys, or keep the ones it has
+  ansible.builtin.include_tasks: key.yml
+  loop:
+    - {file: key, public: ansible-login.pub, use: "Ansible's login"}
+    - {file: deploy-key, public: deploy-key.pub, use: "reading the configuration's repository"}
+  loop_control:
+    loop_var: playbook_runner_pair
+    label: "{{ playbook_runner_pair.file }}"
 
 # A preview only pretends to install Git and to create the folder; the lock is in there.
 - name: Look for the runner's folder
