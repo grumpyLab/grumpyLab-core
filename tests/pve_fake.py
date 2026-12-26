@@ -189,7 +189,7 @@ class FakePve:
 
     def _content(self, params, storage):
         if params.get("content") == "backup":
-            return [{"volid": volid, "vmid": dump["owner"], "content": "backup"}
+            return [{"volid": volid, "vmid": dump["owner"], "content": "backup", **{key: dump[key] for key in ("notes", "ctime") if key in dump}}
                     for volid, dump in self.backups.items() if volid.startswith(f"{storage}:")
                     and ("vmid" not in params or dump["owner"] == int(params["vmid"]))]
         return [{"volid": v} for v in self.storage.get(storage, [])]
@@ -203,7 +203,7 @@ class FakePve:
     def _vzdump(self, params):
         vmid = int(params["vmid"])
         volid = f"{params['storage']}:backup/vzdump-qemu-{vmid}-{len(self.backups):04d}.vma.zst"
-        self.backups[volid] = {"owner": vmid, "vm": copy.deepcopy(self._vm(vmid))}
+        self.backups[volid] = {"owner": vmid, "vm": copy.deepcopy(self._vm(vmid)), "notes": params.get("notes-template", ""), "ctime": 1765400000}
         return "UPID:vzdump"
 
     def _restore(self, vmid, params):

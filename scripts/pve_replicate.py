@@ -15,7 +15,8 @@ full test suite, which runs only on the source:
 4. promote it, retiring the target's previous `current`.
 
 The dump is deleted from the transfer storage whether or not the restore
-worked. The unit tests use a fake API, so a change here
+worked. It carries a note with the target's name, by which the next run finds
+what a run that broke off left there (remove_leftovers). The unit tests use a fake API, so a change here
 needs a run on a real target too.
 """
 
@@ -180,11 +181,35 @@ class Replicator:
         latest = max(existing, key=lambda t: t.order).vmid if existing else None
         vmid = ci.allocate_generation(ci.image_vmids(self.target.target.vmid_block, image["vmid_slot"]),
                                       self.target.taken_vmids(item.image_id), latest)
+        self.remove_leftovers(item.image_id)
         volid = self.dump(source)
         try:
             return self.restore(item, volid, vmid)
         finally:
             self.delete_dump(volid)
+
+    @property
+    def note(self) -> str:
+        """What this target's dumps say of themselves. Another target copies from the same source at its own time."""
+        return f"template replication from {self.source.node} to {self.target.node}; may be deleted"
+
+    def remove_leftovers(self, image_id: str) -> None:
+        """Delete this image's dumps that an earlier run for this target made and didn't get to delete.
+
+        The storage holds other people's backups too. So a dump has to have our own note, a template number of
+        this image, and an age that no run at work has: before its restore, a run shows nowhere else.
+        """
+        numbers = ci.image_vmids(self.source.target.vmid_block, self.source.config.image(image_id)["vmid_slot"])
+        content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content", {"content": "backup"}) or []
+        for entry in content:
+            made, hours = entry.get("ctime"), self.target.target.stale_vm_hours
+            if (entry.get("notes") or "").strip() != self.note or int(entry.get("vmid") or 0) not in numbers or not entry.get("volid"):
+                continue
+            if not made or self.now() - int(made) <= hours * 3600:
+                self.log(f"leaving dump {entry['volid']}: not older than {hours:g}h, so another run may be at work")
+                continue
+            self.log(f"dump {entry['volid']} is left from a run that broke off")
+            self.delete_dump(entry["volid"])
 
     def _backups(self, vmid: int) -> set[str]:
         content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content",
@@ -202,6 +227,7 @@ class Replicator:
             "mode": "stop",
             "compress": "zstd",
             "remove": 0,
+            "notes-template": self.note,
         }, timeout=3600)
         new = sorted(self._backups(source.vmid) - before)
         if len(new) != 1:

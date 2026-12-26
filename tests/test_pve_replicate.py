@@ -259,7 +259,8 @@ class ReplicateTests(unittest.TestCase):
         self.assertEqual(outcome.vmid, 9201)
         # Dumped on the source to the shared store, without pruning other backups.
         [(_, _, dump)] = [c for c in self.source_api.calls if c[1].endswith("/vzdump")]
-        self.assertEqual(dump, {"vmid": 9101, "storage": STORE, "mode": "stop", "compress": "zstd", "remove": 0})
+        self.assertEqual(dump, {"vmid": 9101, "storage": STORE, "mode": "stop", "compress": "zstd", "remove": 0,
+                                "notes-template": "template replication from node01 to node02; may be deleted"})
         # Restored into the target's block, pool, and storage.
         [(_, _, restore)] = [c for c in self.api.calls if c[0] == "POST" and c[1].endswith("/qemu")]
         self.assertEqual(restore["vmid"], 9201)
@@ -342,6 +343,55 @@ class ReplicateTests(unittest.TestCase):
         [outcome] = self.replicator.replicate(["debian-13"])
         self.assertEqual(outcome.result, "promoted", outcome.detail)
         self.assertEqual(list(self.shared), [f"{STORE}:backup/vzdump-qemu-9101-operator.vma.zst"])
+
+    def leftover(self, name, vmid=9101, hours=7, note=None, **extra):
+        volid = f"{STORE}:backup/vzdump-qemu-{vmid}-{name}.vma.zst"
+        self.shared[volid] = {"owner": vmid, "vm": {}, "notes": self.replicator.note if note is None else note, "ctime": 1765400000 - hours * 3600, **extra}
+        return volid
+
+    def test_a_dump_left_by_a_run_that_broke_off_is_removed(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        self.leftover("of-this-template")
+        self.leftover("of-the-one-before", vmid=9100, hours=700)
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "promoted", outcome.detail)
+        self.assertEqual(self.shared, {})
+        self.assertIn("9100-of-the-one-before.vma.zst is left from a run that broke off", "\n".join(self.logs))
+
+    def test_a_run_that_breaks_off_leaves_what_the_next_one_finds(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        with mock.patch.object(self.replicator, "restore", side_effect=KeyboardInterrupt), mock.patch.object(self.replicator, "delete_dump"), \
+                self.assertRaises(KeyboardInterrupt):
+            self.replicator.replicate(["debian-13"])
+        self.assertEqual(len(self.shared), 1)
+        self.replicator.now = lambda: 1765400000 + 7 * 3600
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "promoted", outcome.detail)
+        self.assertEqual(self.shared, {})
+
+    def test_no_dump_that_could_be_somebody_elses_is_removed(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        other = self.config.image("rocky-9")["vmid_slot"] * 10 + self.source_target.vmid_block.start
+        kept = [self.leftover("by-hand", note=""), self.leftover("another-target", note=self.replicator.note.replace("node02", "node03")),
+                self.leftover("like-ours", note=self.replicator.note + " no"), self.leftover("another-image", vmid=other), self.leftover("a-machine", vmid=101),
+                self.leftover("at-work", hours=5), self.leftover("no-age", ctime=None)]
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "promoted", outcome.detail)
+        self.assertEqual(sorted(self.shared), sorted(kept))
+        self.assertIn("at-work.vma.zst: not older than 6h, so another run may be at work", "\n".join(self.logs))
+
+    def test_a_leftover_that_cannot_be_removed_stops_nothing(self):
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        left = self.leftover("stuck")
+        self.source_api.fail_on = "stuck"
+        [outcome] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(outcome.result, "promoted", outcome.detail)
+        self.assertEqual(list(self.shared), [left])
+        self.assertIn("WARNING: could not delete dump", "\n".join(self.logs))
 
     def test_resume_boot_checks_an_existing_candidate_without_a_new_dump(self):
         self.boot()
