@@ -38,7 +38,7 @@ SANDBOX_ARGS ?=
 # Not exported, and said before the first $(shell): make would expand the value
 # to export it, and so run any $(shell ...) in a command meant for a guest.
 unexport SANDBOX_ARGS
-# The same for the texts of work-claim, work-block, work-release and work-file.
+# The same for the texts of work-claim, work-block, work-release, work-priority and work-file.
 unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR REPO TITLE BODY_FILE PRIORITY WHO
 # The configuration tree (docs/data-specification.md#configuration-tree), asked
 # once and exported. Unset, it is this checkout. A wrong value stops make, and so
@@ -67,7 +67,7 @@ GOALS := $(or $(MAKECMDGOALS),help)
 HOST_TARGETS := $(filter-out dns-install,$(OFFLINE_TARGETS)) certificates-collection example-names example-names-check \
 	publication-check publication-list tb \
 	bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate \
-	work-next work-claim work-block work-release work-file \
+	work-next work-claim work-block work-release work-priority work-file \
 	pinned-images linux-releases github-check github-fetch github-update pins-pr host-key-repin automation-host-key \
 	coordinator-github-check \
 	coordinator-github-token command-token-check recovery-bundles recovery-bundles-check \
@@ -330,6 +330,7 @@ help:
 	@echo "  make publication-check       [PUBLICATION_ARGS=<file>...]   (no value of the installation in the core; needs its configuration)"
 	@echo "  make work-next [WORK_ARGS='--who agent|operator --limit N --json | --ticket REPO#N']   (on the host: the next tickets, read-only through gh)"
 	@echo "  make work-claim|work-block|work-release TICKET=REPO#N [NEED_FILE=.ticket-text/NAME.txt | NEED='question' | BY=REPO#M] [NOTE_FILE=... | NOTE=...] [BRANCH=...]   (on the host: docs/work-priority.md)"
+	@echo "  make work-priority TICKET=REPO#N PRIORITY=1-4 NOTE_FILE=.ticket-text/NAME.txt | NOTE='why'   (on the host: another level for an open ticket)"
 	@echo "  make work-file REPO=NAME TITLE='...' BODY_FILE=.ticket-text/NAME.md PRIORITY=1-4 WHO=agent|operator|both [BY=REPO#M,...]   (on the host: a new ticket, complete)"
 	@echo "  make publication-list [PUBLICATION_ARGS=<file>...]    (the same, showing the values: for the screen only)"
 	@echo "  make example-names           (write the page example-names.yaml names: which machine each example name stands for)"
@@ -1189,8 +1190,8 @@ work-next: venv
 github-check: venv
 	@$(PYTHON) scripts/github_check.py
 
-# Claim, block or release one ticket (docs/work-priority.md#pulling-a-ticket): the
-# only commands that write to the Project. On the host too. The texts go through
+# Claim, block or release one ticket (docs/work-priority.md#pulling-a-ticket). These, work-priority
+# and work-file are the only commands that write to the Project. On the host too. The texts go through
 # the environment as they are, like SANDBOX_ARGS.
 .PHONY: work-claim work-block work-release
 work-claim work-block work-release: export WORK_TICKET := $(value TICKET)
@@ -1204,6 +1205,16 @@ work-claim work-block work-release: export WORK_NOTE_FILE := $(value NOTE_FILE)
 work-claim work-block work-release: export WORK_OPERATOR := $(value OPERATOR)
 work-claim work-block work-release: venv
 	@$(PYTHON) scripts/work_ticket.py $(patsubst work-%,%,$@)
+
+# Another level for an open ticket, with the reason on it (docs/work-priority.md#changing-a-level). On the host.
+.PHONY: work-priority
+work-priority: export WORK_TICKET := $(value TICKET)
+work-priority: export WORK_PRIORITY := $(value PRIORITY)
+work-priority: export WORK_NOTE := $(value NOTE)
+work-priority: export WORK_NOTE_FILE := $(value NOTE_FILE)
+work-priority: export WORK_OPERATOR := $(value OPERATOR)
+work-priority: venv
+	@$(PYTHON) scripts/work_ticket.py priority
 
 # A new ticket, complete: the issue, its item in the Project with Status, Priority and Who,
 # and the tickets it waits for (docs/work-priority.md#filing-a-ticket). On the host.

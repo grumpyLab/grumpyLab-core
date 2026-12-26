@@ -1,7 +1,8 @@
-"""make work-file (scripts/work_ticket.py): a new ticket, complete, on an invented GitHub."""
+"""make work-file and work-priority (scripts/work_ticket.py) on an invented GitHub."""
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -129,6 +130,14 @@ class FilingTests(Case):
         self.assertEqual(self.hub.writes, [])
         self.assertIn("is filed", self.filing().file("widget-private", "t", BODY, "1", "agent"))
 
+    def test_a_private_ticket_is_not_named_in_a_public_one(self):
+        for text in ("See widget-private#7.", "See https://github.com/example/widget-private/issues/7", "After example/widget-private/pull/8"):
+            for title, body in (("t", f"{BODY}\n\n{text}"), (text, BODY)):
+                with self.subTest(title=title, text=text), self.assertRaisesRegex(wn.WorkError, "widget-core is public.*names a private ticket"):
+                    self.filing().file("widget-core", title, body, "1", "agent")
+        self.assertEqual(self.hub.writes, [])
+        self.assertIn("is filed", self.filing().file("widget-private", "t", "See widget-private#7.", "1", "agent"))
+
     def test_a_failure_after_the_issue_exists_says_what_is_left(self):
         self.hub.fail = lambda query: query == wt.SET_OPTION
         with self.assertRaisesRegex(wn.WorkError, r"widget-core#100 is filed \(added to the Project\), "
@@ -218,6 +227,113 @@ class CommandTests(Case):
                                      f"TITLE={title}", "BODY_FILE=.ticket-text/b.md", "PRIORITY=2", "WHO=agent",
                                      f"BY={CORE}"], cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(result.stdout, f"file|widget-core|{title}|.ticket-text/b.md|2|agent|{CORE}", result.stderr)
+
+
+class PriorityTests(Case):
+    """An open ticket gets another level, and says so."""
+
+    def setUp(self):
+        super().setUp()
+        self.hub.issues[CORE]["values"]["Priority"] = PRIORITIES[1]
+        plain, self.fields = self.hub.ticket, ["Priority"]
+
+        def ticket(name, start):
+            answer = plain(name, start)
+            answer["data"]["organization"]["projectV2"]["fields"]["nodes"] += [
+                {"id": f, "name": f, "dataType": "SINGLE_SELECT", "options": [{"id": o, "name": o} for o in PRIORITIES]}
+                for f in self.fields]
+            return answer
+        self.hub.ticket = ticket
+
+    def level(self, name=CORE):
+        return self.hub.issues[name]["values"].get("Priority")
+
+    def test_the_level_and_the_reason(self):
+        done = self.filing().set_priority("widget-core#1", "4", "Nothing waits for it any more.")
+        self.assertEqual(done, "widget-core#1 is at level 4 now, before level 2.")
+        self.assertEqual(self.level(), PRIORITIES[3])
+        self.assertEqual(self.hub.bodies(CORE), ["Priority: from level 2 to level 4\n\nNothing waits for it any more.\n\n"
+                                                 "Written by: Agent A"])
+
+    def test_a_ticket_without_a_level_gets_one(self):
+        self.assertIn("before no level", self.filing().set_priority("widget-private#2", "1", "It is a hole."))
+        self.assertEqual(self.level(PRIVATE), PRIORITIES[0])
+
+    def test_what_is_refused_writes_nothing(self):
+        for priority, note, message in (("5", "why", "1 to 4"), ("2 Efficiency", "why", "1 to 4"), ("3", None, "say why"),
+                                        ("2", "why", "level 2 already")):
+            with self.subTest(priority=priority, note=note), self.assertRaisesRegex(wn.WorkError, message):
+                self.filing().set_priority("widget-core#1", priority, note)
+        self.hub.issues[CORE]["state"] = "CLOSED"
+        with self.assertRaisesRegex(wn.WorkError, "is closed"):
+            self.filing().set_priority("widget-core#1", "3", "why")
+        self.hub.issues[CORE]["state"], self.fields = "OPEN", []
+        with self.assertRaisesRegex(wn.WorkError, "no field 'Priority'"):
+            self.filing().set_priority("widget-core#1", "3", "why")
+        self.assertEqual((self.hub.writes, self.level()), ([], PRIORITIES[1]))
+
+    def test_a_ticket_outside_the_project(self):
+        inside = self.hub.ticket
+
+        def ticket(name, start):
+            answer = inside(name, start)
+            answer["data"]["repository"]["issue"]["projectItems"]["nodes"].pop()
+            return answer
+        self.hub.ticket = ticket
+        with self.assertRaisesRegex(wn.WorkError, "not in the Project"):
+            self.filing().set_priority("widget-core#1", "3", "why")
+        self.assertEqual(self.hub.writes, [])
+
+    def test_lab_values_stay_off_a_public_ticket_only(self):
+        self.lab = ["address"]
+        with self.assertRaisesRegex(wn.WorkError, r"lab values \(address\)"):
+            self.filing().set_priority("widget-core#1", "3", "why")
+        self.assertEqual(self.hub.writes, [])
+        self.filing().set_priority("widget-private#2", "3", "why")
+        self.assertEqual(self.level(PRIVATE), PRIORITIES[2])
+
+    def test_a_private_ticket_stays_off_a_public_one(self):
+        for note in ("widget-private#2 needs it first", "see https://github.com/example/widget-private/issues/2"):
+            with self.subTest(note), self.assertRaisesRegex(wn.WorkError, "widget-core#1 is public, and the reason names a private ticket"):
+                self.filing().set_priority("widget-core#1", "3", note)
+        self.assertEqual((self.hub.writes, self.level()), ([], PRIORITIES[1]))
+        self.filing().set_priority("widget-private#2", "3", "widget-private#2 needs it first")
+
+    def test_a_comment_that_fails_is_said(self):
+        self.hub.fail = lambda query: query == wt.COMMENT
+        with self.assertRaisesRegex(wn.WorkError, "is at level 3 now, before level 2, but the reason isn't on the ticket"):
+            self.filing().set_priority("widget-core#1", "3", "why")
+
+    def test_the_other_commands_don_t_need_the_field(self):
+        self.fields = []
+        self.assertIn("is yours", self.filing().claim("widget-core#1"))
+
+    def test_the_command_and_its_target(self):
+        def run(**values):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = wt.main(["priority"], desk=lambda me: self.filing(me), identity=lambda op: "Agent A",
+                               environment={f"WORK_{k}": v for k, v in values.items()})
+            return code, err.getvalue()
+        self.assertEqual(run(TICKET="widget-core#1", PRIORITY="3", NOTE="why")[0], 0)
+        self.assertEqual(self.level(), PRIORITIES[2])
+        for values, message in (({"PRIORITY": "3", "NOTE": "why"}, "TICKET"), ({"TICKET": "widget-core#1", "NOTE": "why"}, "needs PRIORITY"),
+                                ({"TICKET": "widget-core#1", "PRIORITY": "1", "NOTE": "why", "WHO": "agent"}, "takes no WHO")):
+            code, err = run(**values)
+            self.assertEqual(code, 2)
+            self.assertIn(message, err)
+
+        command = ["make", "work-priority", "TICKET=widget-core#1", "PRIORITY=3", "NOTE_FILE=.ticket-text/why.txt"]
+        guard = subprocess.run([sys.executable, "-I", ROOT / "scripts/agent-guard"], capture_output=True, text=True, check=True,
+                               input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(ROOT),
+                                                 "tool_input": {"command": " ".join(command)}}))
+        self.assertEqual(guard.stdout, "")
+        with tempfile.TemporaryDirectory() as folder:
+            show = Path(folder) / "show"
+            show.write_text("#!/bin/sh\nprintf '%s|%s|%s|%s' \"$2\" \"$WORK_TICKET\" \"$WORK_PRIORITY\" \"$WORK_NOTE_FILE\"\n")
+            show.chmod(0o755)
+            result = subprocess.run([*command, "-s", "-o", "venv", f"PYTHON={show}"], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(result.stdout, "priority|widget-core#1|3|.ticket-text/why.txt", result.stderr)
 
 
 if __name__ == "__main__":
