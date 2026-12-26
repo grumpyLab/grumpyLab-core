@@ -493,8 +493,12 @@ class Firewall:
         if expires and expires <= self.service.now().timestamp():
             raise SandboxError("the template's test certificates have expired: build it again with --replace")
 
-    def test(self, owner: str) -> None:
-        """A guest from the template starts, answers on its API, and is removed."""
+    def test(self, owner: str, script: str | None = None) -> None:
+        """A guest from the template starts, answers on its API, and is removed.
+
+        `script`, a file of this checkout, runs in between on the client guest, with the firewall's
+        URL and the credentials' file: a trial of something that needs a real firewall.
+        """
         self.check_bridge()
         templates = self.templates()
         if not templates:
@@ -525,6 +529,8 @@ class Firewall:
                 if self.driver.script(client, SEED_SCRIPT, check, self._step(run, 1200)):
                     raise SandboxError("the firewall's API did not answer (above)")
                 self.log(f"the guest from template {source} answers on its API")
+                if script and (code := self.driver.script(client, script, f"{self.url} {REMOTE_CREDENTIALS}", self._step(run, 5400))):
+                    raise SandboxError(f"{script} failed (exit {code})")
             finally:
                 with uninterrupted():
                     self._clean_up("test", owner)

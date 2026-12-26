@@ -157,11 +157,11 @@ class FakeDriver:
         self.calls.append(("removed",))
 
     def script(self, guest, script, arguments, timeout):
-        self.calls.append(("script", arguments))
+        self.calls.append(("script", arguments, script))
         self.timeouts.append(timeout)
         if self.during:
             self.during()
-        return 1 if self.fail == "script" else 0
+        return 1 if self.fail in ("script", script) else 0
 
     def push(self, guest, source, remote, timeout):
         return 0
@@ -630,6 +630,21 @@ class FirewallTests(unittest.TestCase):
         with self.assertRaises(SandboxError):
             firewall.test("wt")
         self.assertEqual(sorted(api.vms), [9040])
+
+    def test_a_script_runs_after_the_check_and_the_guests_go_either_way(self):
+        for fail in ("", ".sandbox/trial.py"):
+            with self.subTest(fail=fail):
+                firewall, api, driver = self.firewall(FakeApi([OLD]), fail=fail)
+                self.credentials()
+                if fail:
+                    with self.assertRaisesRegex(SandboxError, "trial.py failed"):
+                        firewall.test("wt", script=".sandbox/trial.py")
+                else:
+                    firewall.test("wt", script=".sandbox/trial.py")
+                ran = [(call[2], call[1]) for call in driver.calls if call[0] == "script"]
+                self.assertEqual([name for name, _ in ran], [fw.SEED_SCRIPT, ".sandbox/trial.py"])
+                self.assertEqual(ran[1][1], f"{firewall.url} {fw.REMOTE_CREDENTIALS}")
+                self.assertEqual(sorted(api.vms), [9040])
 
     def test_expired_certificates_are_named_before_anything_starts(self):
         firewall, _, driver = self.firewall(FakeApi([OLD]))
