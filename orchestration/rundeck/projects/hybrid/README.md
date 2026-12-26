@@ -2,13 +2,15 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-26
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/technical-specification.md`](../../../../docs/technical-specification.md#observability-and-operations) for the operations model.
 
 ## Purpose
 
 Use this directory for Rundeck jobs that coordinate **hybrid public/private operational workflows**.
+
+A job's definition belongs in the folder of its project, and the job runs an Ansible playbook ([rules](../../../../docs/access-specification.md#ansibles-login-and-rundeck)).
 
 ## Status
 
