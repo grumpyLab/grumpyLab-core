@@ -20,7 +20,7 @@ The rules are in the [access specification](../access-specification.md#secrets-m
 | 1, the workstation's token | your login to Bitwarden, a workstation with both checkouts and the toolbox | the lab, GitHub |
 | 2, the agent hosts' tokens | part 1, and the agent host running | GitHub |
 
-If the workstation is gone too, part 3 comes first. Then the checkouts and the toolbox come back from GitHub or from the [recovery bundles](./recover-from-git-bundles.md), and then part 1.
+If the workstation is gone too, part 3 comes first. Then the checkouts and the toolbox come back from GitHub or from the [recovery bundles](./recover-from-git-bundles.md) (`https://github.com/grumpyLab/grumpyLab-core/blob/main/docs/runbooks/recover-from-git-bundles.md`), and then part 1.
 
 ## As a trial
 
@@ -79,13 +79,13 @@ One host after the other. The other ones keep working meanwhile.
 
    Expect: a line that says what was fetched, by name, and the reminder to revoke the old token.
 3. Revoke the token that this host used before.
-4. **The next day,** look on the host whether the daily fetch worked with the new token. No make target shows this today:
+4. **The next day,** see whether the daily fetch worked with the new token:
 
    ```bash
-   systemctl status grumpylab-agent-secrets.service
+   scripts/toolbox make agent-host-status AGENT_HOST_LIMIT=workbench01
    ```
 
-   Expect: a run after the old token was revoked, with `status=0/SUCCESS`.
+   Expect: a line `secrets` with a date after the old token was revoked, and no warning. If it shows `?`, the host hasn't had a converge since this line exists. Then look on the host itself, with `systemctl status grumpylab-agent-secrets.service`: a run after that date, with `status=0/SUCCESS`.
 
 While a host has no working token, it keeps the secrets it fetched last, until it restarts.
 
