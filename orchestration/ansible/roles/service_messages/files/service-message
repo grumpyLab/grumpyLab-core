@@ -5,38 +5,79 @@
 set -euo pipefail
 
 folder="${SERVICE_MESSAGES_FOLDER:-/var/lib/service-messages}" sendmail="${SERVICE_MESSAGES_SENDMAIL:-/usr/sbin/sendmail}"
+faults="${SERVICE_MESSAGES_FAULTS:-/run/service-messages}"  # in memory: it works while the disk doesn't
+pause="${SERVICE_MESSAGES_PAUSE_HOURS:-12}"
 what="${1:-}" unit="${2:-}"
-[[ "$unit" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$what" =~ ^(failed|recovered)$ ]] || { echo "service-message: failed|recovered UNIT" >&2; exit 64; }
+[[ "$unit" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$what" =~ ^(failed|recovered)$ && "$pause" =~ ^[0-9]{1,4}$ ]] || { echo "service-message: failed|recovered UNIT" >&2; exit 64; }
+since="$folder/$unit"        # there as long as the service fails, from the message on
+quiet="$folder/$unit:quiet"  # when the last outage ended, in seconds, and how often it failed since without a message
+host="$(hostname)" now="$(date '+%F %H:%M %Z')" seconds="$(date +%s)"
+
+[[ "$what" == failed || -e "$since" ]] || exit 0
 [[ -x "$sendmail" ]] || { echo "service-message: this host has no mail program ($sendmail), so nobody is told that $unit $what" >&2; exit 69; }
-since="$folder/$unit"  # there as long as the service fails, from the message on
-host="$(hostname)"
 
 send() {  # SUBJECT, the text comes in
   # The name of the host and the unit only: a service's own output can show what isn't for a mail.
   { printf 'To: root\nSubject: %s\n\n' "$1"; cat; } | "$sendmail" -i root
 }
 
+look() {
+  cat <<END
+What it said:   sudo journalctl -u $unit -n 50
+Try it again:   sudo systemctl start $unit
+END
+}
+
+# Without a note of what went out, each failure would send its message again. So first: can one be written?
+noted() { mkdir -p "$1" && printf 'x' > "$1/$unit:try" && rm "$1/$unit:try"; } 2>/dev/null
+if ! noted "$folder"; then
+  echo "service-message: $folder can't be written, so there are no messages about $unit until it can" >&2
+  # One message says so. Where not even that can be noted, there is none.
+  [[ ! -e "$faults/$unit" ]] && noted "$faults" || exit 74
+  send "[$host] $unit $([[ "$what" == failed ]] && echo fails || echo works again), and its messages stop" <<END
+The service $unit on $host $([[ "$what" == failed ]] && echo failed || echo worked again) on $now.
+
+The folder $folder can't be written: it is missing or damaged, or the disk is full.
+Until it can, there are no more messages about this service, whether it fails or works.
+
+$(look)
+END
+  printf '%s\n' "$now" > "$faults/$unit"
+  exit 74
+fi
+rm -f "$faults/$unit"
+
 case "$what" in
   failed)
     if [[ -e "$since" ]]; then echo "$unit still fails; the message went out on $(cat "$since")"; exit 0; fi
-    now="$(date '+%F %H:%M %Z')"
+    ended=0 times=0
+    [[ ! -e "$quiet" ]] || read -r ended times < "$quiet" || true
+    [[ "$ended" =~ ^(0|[1-9][0-9]{0,11})$ && "$times" =~ ^(0|[1-9][0-9]{0,8})$ ]] || ended=0 times=0
+    # A service that fails and works in turn would send two messages each time. A clock that was ahead stops nothing.
+    if ((ended <= seconds && seconds < ended + pause * 3600)); then
+      printf '%s %s\n' "$ended" "$((times + 1))" > "$quiet"
+      echo "$unit failed, $((times + 1)) times since its last message; no message in the first $pause hours after an outage"; exit 0
+    fi
     send "[$host] $unit fails" <<END
 The service $unit on $host failed on $now.
+$( ((times == 0)) || echo "Since its last message, on $(date -d "@$ended" '+%F %H:%M %Z'), it had failed $times times more. It fails and works in turn.")
 
-What it said:   sudo journalctl -u $unit -n 50
-Try it again:   sudo systemctl start $unit
+$(look)
 
 There is no further message until it works again.
 END
     # Only now: if the mail program refused it, the next failure tries again.
     printf '%s\n' "$now" > "$since"
+    rm -f "$quiet"
     echo "$unit failed; the message went out" ;;
   recovered)
-    [[ -e "$since" ]] || exit 0
     send "[$host] $unit works again" <<END
-The service $unit on $host works again since $(date '+%F %H:%M %Z').
+The service $unit on $host works again since $now.
 It had failed since $(cat "$since").
+
+If it fails again within $pause hours, there is no message. The first one after that says how often it did.
 END
+    printf '%s 0\n' "$seconds" > "$quiet"
     rm -f "$since"
     echo "$unit works again; the message went out" ;;
 esac

@@ -1,3 +1,5 @@
 ---
 # The services that get a message, by their names without ".service". Each ends by itself, as one that a timer starts does.
 service_messages_units: []
+# After an outage has ended, another one of the same service is reported only after this time.
+service_messages_pause_hours: 12
