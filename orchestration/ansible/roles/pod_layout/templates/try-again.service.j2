@@ -1,0 +1,7 @@
+# Written by Ansible (role pod_layout).
+[Unit]
+Description=Start the containers that were refused, once they may start
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pod-layout try-again

@@ -427,11 +427,13 @@ docs/technical-specification.md:
     unchecked: >-
       That an image is pinned by its digest. The test only requires that its version can be read.
   the-pod-layout:
-    files: []
-    checks: []
+    files: [orchestration/ansible/roles/pod_layout, orchestration/ansible/playbooks/converge-podman-host.yml]
+    checks: [tests/test_pod_layout.py]
     unchecked: >-
-      All of it. The mount and the check before a start (#460), the check of the configuration (#461) and the
-      move (#466) are not built, and the services that exist have not moved (#462 to #465).
+      That a configuration keeps to it (#461): the role refuses wrong entries, but not a container that has none, a
+      quadlet that mounts another folder, or a database without a copy. That each cache/ keeps its limit, that the
+      shares are in the storage's backup and have room, and that a name is a CNAME. The move (#466) is not built, and
+      the services that exist have not moved (#462 to #465).
   operator-toolbox-prerequisites:
     files: [scripts/toolbox, services/containers/bootstrap/podman-compose, Makefile]
     checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py]

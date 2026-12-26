@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""The files of this host's containers: their folders, and whether a service may start here now.
+
+Written by Ansible (role pod_layout). The rules are in the core's docs/technical-specification.md#the-pod-layout.
+
+  pod-layout folders [--check]    makes each service's folders, as the service's account on network storage
+  pod-layout take SERVICE         writes a missing note for this host, once somebody has looked that no other host runs it;
+                                  with --empty also its folder, when that is gone and its files are lost or not needed
+  pod-layout may-start SERVICE    0 if it may start on this host now, 1 if not, with the reason; for systemd's ExecCondition
+  pod-layout failed SERVICE       notes that a start failed because a mount did; for systemd's OnFailure
+  pod-layout try-again            starts what was refused or never started; for the timer, every minute
+  pod-layout export-ready SERVICE 0 if a copy may be written to its export/ now; for the job that writes it
+  pod-layout status               what it finds for each service; changes nothing
+
+It reads /etc/grumpylab/pod-layout.json. Nothing here waits for a silent storage server longer than 5 seconds.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import subprocess
+import sys
+
+SETTINGS = Path("/etc/grumpylab/pod-layout.json")
+MOUNTS = Path("/proc/self/mountinfo")
+PLACES = {"pods": "/vol/pods", "scratch": "/vol/scratch", "local": "/local/pods"}
+LOCAL_TYPES = {"ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs"}
+# On this host only: which services it held last, and which were refused since the last start of the machine.
+HELD, REFUSED = Path("/var/lib/grumpylab-pods"), Path("/run/grumpylab-pods")
+NO_NOTE = ("its note is missing although the storage answers. Look whether another host runs it; if none does, "
+           "on the host that shall run it: sudo pod-layout take {service}")
+GONE = ("its folder is gone from /vol/pods, but this host had it there. Look whether the right share is mounted, and whether "
+        "its files are somewhere else. Only if they are lost or not needed: sudo pod-layout take {service} --empty, then converge")
+SECONDS = 5  # for one question to the storage
+DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server before it asks the next one
+
+
+class Silent(Exception):
+    """No answer in time, or none that says anything."""
+
+
+def limited(work, seconds=SECONDS):
+    """work() in a process of its own, because a read from a silent server can't be stopped from inside."""
+    reader, writer = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.close(reader)
+            signal.alarm(0)
+            try:
+                answer = {"value": work()}
+            except FileNotFoundError:
+                answer = {"value": None}
+            except LookupError as exc:  # a sentence of this program's own
+                answer = {"error": str(exc)}
+            except Exception as exc:
+                answer = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+            os.write(writer, json.dumps(answer).encode())
+        finally:
+            os._exit(0)
+    os.close(writer)
+    try:
+        if not select.select([reader], [], [], seconds)[0]:
+            raise Silent("no answer within %d seconds" % seconds)
+        text = os.read(reader, 65536)
+    finally:
+        os.close(reader)
+        os.kill(child, signal.SIGKILL)
+        # A process that waits for the server ends when the kernel lets it; it isn't waited for here.
+        try:
+            os.waitpid(child, os.WNOHANG)
+        except ChildProcessError:
+            pass
+    answer = json.loads(text) if text else {"error": "nothing"}
+    if "error" in answer:
+        raise Silent(answer["error"])
+    return answer["value"]
+
+
+class Host:
+    """What this machine and the storage say. The tests replace it."""
+
+    def __init__(self, settings=SETTINGS):
+        found = json.loads(Path(settings).read_text())
+        self.name, self.services, self.shares = found["host"], found["services"], found["shares"]
+
+    def mounts(self):
+        """[(folder, type)] of everything mounted, without asking any file system."""
+        found = []
+        for line in MOUNTS.read_text().splitlines():
+            before, after = line.split(" - ", 1)
+            found.append((before.split()[4].encode().decode("unicode_escape"), after.split()[0]))
+        return found
+
+    def type_of(self, path):
+        """The type of the file system that a path is on, by the list of mounts."""
+        best = ("", "")
+        for folder, kind in self.mounts():
+            if (path == folder or path.startswith(folder.rstrip("/") + "/")) and len(folder) >= len(best[0]):
+                best = (folder, kind)
+        return best[1]
+
+    def answers(self, place):
+        """Whether this share is mounted and answers."""
+        if PLACES[place] not in [folder for folder, _ in self.mounts()]:
+            return False
+        try:
+            limited(lambda: bool(os.listdir(PLACES[place]) or True))
+            return True
+        except Silent:
+            return False
+
+    def note(self, service):
+        """The host that the note names; None if there is no note."""
+        text = limited(lambda: Path(PLACES["pods"], service, "holder").read_text()[:300])
+        return text.strip() if text is not None else None
+
+    def points_here(self, name):
+        """Whether the service's name leads to an address of this machine."""
+        try:
+            there = limited(lambda: sorted({found[4][0] for found in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)}), DNS_SECONDS)
+        except Silent:
+            return False
+        own = subprocess.run(["ip", "-json", "address"], capture_output=True, text=True, check=True).stdout
+        here = {address["local"] for card in json.loads(own) if card.get("ifname") != "lo" for address in card.get("addr_info", []) if "local" in address}
+        return bool(set(there or []) & here)
+
+    def held_last(self, service):
+        return (HELD / service).exists()
+
+    def remember(self, service, held):
+        """Kept on this host for the time when the storage doesn't answer."""
+        try:
+            if held:
+                HELD.mkdir(mode=0o755, exist_ok=True)
+                (HELD / service).touch()
+            else:
+                (HELD / service).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"pod-layout: {service}: {HELD} can't be written ({exc.strerror})", file=sys.stderr)
+
+
+def decide(host, service):
+    """(may it start, is it worth trying again, why). The first rule that fits decides, as in the specification's table."""
+    entry = host.services.get(service)
+    if entry is None:
+        return False, False, "no entry gives it to this host"
+    parts = entry["parts"]
+    for part, reason in sorted(entry.get("reasons", {}).items()):
+        kind = host.type_of(f"{PLACES['local']}/{service}/{part}")
+        if reason == "cannot-run-from-nas" and (parts.get(part) != "local" or kind not in LOCAL_TYPES):
+            return False, False, f"{part}/ can't run from network storage, and is on {kind or 'an unknown file system'}"
+    if parts.get("cache") and not host.answers("scratch"):
+        return False, True, f"{PLACES['scratch']} isn't mounted or doesn't answer, and it has a cache/ there"
+    on_the_nas = [part for part, place in parts.items() if place != "local" and part != "export"]
+    if host.answers("pods"):
+        try:
+            holder, problem = host.note(service), NO_NOTE.format(service=service)
+        except Silent as exc:
+            holder, problem = None, f"its note can't be read ({exc})"
+        if holder:
+            host.remember(service, holder == host.name)
+            if holder == host.name:
+                return True, False, "the note names this host"
+            return False, False, f"the note names {holder}"
+        if on_the_nas:
+            return False, True, problem
+        # It needs nothing from there, so a lost note stops it as little as a storage that is down. But it is said each time.
+        ok, again, why = without_the_note(host, service, entry)
+        return ok, again, f"{why}. REPORT: {problem}"
+    if on_the_nas:
+        return False, True, f"{PLACES['pods']} isn't mounted or doesn't answer, and it has files there"
+    ok, again, why = without_the_note(host, service, entry)
+    return ok, again, f"the storage doesn't answer; {why}"
+
+
+def without_the_note(host, service, entry):
+    """For a service that needs nothing from the storage: what else shows that it belongs here now."""
+    if entry.get("twice_is_harmless"):
+        return True, False, "it has local parts only, and running twice does no harm"
+    if host.held_last(service) and host.points_here(entry["name"]):
+        return True, False, "it has local parts only, was here last, and its name leads here"
+    return False, True, "nothing shows that it belongs here now"
+
+
+def mark(service, why):
+    REFUSED.mkdir(mode=0o755, exist_ok=True)
+    (REFUSED / service).write_text(why + "\n")
+
+
+def may_start(host, service):
+    ok, again, why = decide(host, service)
+    print(f"pod-layout: {service} {'may start' if ok else 'is refused'}: {why}")
+    if not ok and again:
+        mark(service, why)
+    else:
+        (REFUSED / service).unlink(missing_ok=True)
+    return 0 if ok else 1
+
+
+def failed(host, service):
+    """Only a mount that isn't there is a reason to try again. A container that ended badly, or that somebody stopped, isn't."""
+    entry = host.services.get(service)
+    if entry is not None:
+        needed = {PLACES[place] for part, place in entry["parts"].items() if place != "local" and part != "export"}
+        needed |= {f"{PLACES['local']}/{service}/tmp"} if "tmp" in entry["parts"] else set()
+        if missing := sorted(needed - {folder for folder, _ in host.mounts()}):
+            mark(service, f"{', '.join(missing)} wasn't mounted")
+    return 0
+
+
+def unit_state(unit):
+    text = subprocess.run(["systemctl", "show", unit, "-p", "LoadState,ActiveState,ExecMainStartTimestampMonotonic"],
+                          capture_output=True, text=True, check=False).stdout
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def try_again(host, state=unit_state, start=None):
+    """Only what was refused, or has never run since the machine started. What somebody stopped stays stopped."""
+    # A mount is waited for, at most its own time limit, so that what needs it starts in the same round.
+    start = start or (lambda unit: subprocess.run(["systemctl", "start", *([] if unit.endswith(".mount") else ["--no-block"]), unit], check=False))
+    mounted = [folder for folder, _ in host.mounts()]
+    for place in host.shares:
+        if PLACES[place] not in mounted:  # systemd doesn't mount a share again by itself after it has failed
+            start(PLACES[place].strip("/").replace("/", "-") + ".mount")
+    for service, entry in sorted(host.services.items()):
+        unit = f"{entry['unit']}.service"
+        now = state(unit)
+        if now.get("LoadState") != "loaded" or now.get("ActiveState") not in ("inactive", "failed"):
+            continue
+        if (REFUSED / service).exists() or now.get("ExecMainStartTimestampMonotonic", "0") == "0":
+            if decide(host, service)[0]:
+                start(unit)
+    return 0
+
+
+def folders_of(service, entry):
+    """[(path, owner, group, mode, on the share)] in the order in which they are made."""
+    uid, found = entry["uid"], []
+    places = {place for place in entry["parts"].values()} | {"pods"}  # the note is always on the share
+    for place in ("pods", "scratch", "local"):
+        if place not in places:
+            continue
+        shared = place != "local"
+        if place != "pods":  # that one is made together with its note
+            found.append((f"{PLACES[place]}/{service}", uid if shared else 0, uid if shared else 0, 0o711 if shared else 0o755, shared))
+        for part, where in sorted(entry["parts"].items()):
+            if where != place:
+                continue
+            closed = not shared and part in ("config", "secrets")  # root's, and only this service may read them
+            found.append((f"{PLACES[place]}/{service}/{part}", 0 if closed else uid, uid, 0o750 if closed else 0o700, shared))
+    return found
+
+
+def as_account(uid, work):
+    """Run work() as the service's account: root is nobody on the share."""
+    def inside():
+        os.setgroups([])
+        os.setgid(uid)
+        os.setuid(uid)
+        os.umask(0)
+        return work()
+    return limited(inside, 20)
+
+
+def make_folder(path, owner, group, mode, check):
+    """What had to change, or None. A folder with files of another owner is never taken over."""
+    try:
+        now = os.stat(path)
+    except FileNotFoundError:
+        if not check:
+            os.mkdir(path, mode)
+            if os.getuid() == 0:
+                os.chown(path, owner, group)
+            os.chmod(path, mode)
+        return "made"
+    if (now.st_uid, now.st_gid) != (owner, group):
+        raise PermissionError(f"{path} belongs to {now.st_uid}:{now.st_gid}, not {owner}:{group}")
+    if now.st_mode & 0o7777 != mode:
+        if not check:
+            os.chmod(path, mode)
+        return "mode corrected"
+    return None
+
+
+def write_note(folder, name):
+    """Whole or not at all, and never over another one."""
+    new, path = f"{folder}/.holder.new", f"{folder}/holder"
+    with open(new, "w") as file:
+        file.write(name + "\n")
+        file.flush()
+        os.fsync(file.fileno())
+    os.chmod(new, 0o644)
+    try:
+        os.link(new, path)  # refuses if there is one already
+    finally:
+        os.unlink(new)
+
+
+def make_service(service, uid, name, check, held=False):
+    """A service's folder on /vol/pods with its note, both at once. So a folder without a note is one that lost it."""
+    folder = f"{PLACES['pods']}/{service}"
+    if os.path.lexists(folder):
+        done = make_folder(folder, uid, uid, 0o711, check)
+        try:
+            with open(f"{folder}/holder") as file:
+                if file.read().strip():
+                    return done
+        except FileNotFoundError:
+            pass
+        raise LookupError(NO_NOTE.format(service=service))
+    if held:  # no first time: an empty or a wrong share looks the same
+        raise LookupError(GONE.format(service=service))
+    if not check:
+        new = f"{PLACES['pods']}/.{service}.new"
+        if os.path.isdir(new):  # left by a run that was cut off
+            for left in os.listdir(new):
+                os.unlink(f"{new}/{left}")
+            os.rmdir(new)
+        os.mkdir(new, 0o711)
+        os.chmod(new, 0o711)
+        write_note(new, name)
+        os.rename(new, folder)
+    return f"made, with the note for {name}"
+
+
+def folders(host, check):
+    """Each service's folders and its note. Never below a share that isn't mounted."""
+    wrong = 0
+    for service, entry in sorted(host.services.items()):
+        def tell(path, done):
+            if done:
+                print(f"{'would be ' if check else ''}{done}: {path}")
+        shares = {"pods"} | {place for place in entry["parts"].values() if place != "local"}
+        missing = [PLACES[place] for place in sorted(shares) if not host.answers(place)]
+        try:
+            if not missing:
+                held = host.held_last(service)
+                tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check, held)))
+                if not check:  # from the first moment on, not only from its first start
+                    host.remember(service, host.note(service) == host.name)
+            for path, owner, group, mode, shared in folders_of(service, entry):
+                if not shared:
+                    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True) if not check else None
+                    tell(path, make_folder(path, owner, group, mode, check))
+                elif not missing:
+                    tell(path, as_account(entry["uid"], lambda: make_folder(path, owner, group, mode, check)))
+        except (OSError, LookupError, Silent) as exc:
+            print(f"pod-layout: {service}: its folders aren't right: {exc}", file=sys.stderr)
+            wrong = 1
+        if missing:
+            print(f"pod-layout: {service}: {', '.join(missing)} isn't mounted or doesn't answer; nothing was made there", file=sys.stderr)
+            wrong = 1
+    return wrong
+
+
+def take(host, service, empty=False):
+    """A person's decision: this host runs the service from now on, because its note is gone, or with `empty` its folder too."""
+    entry = host.services.get(service)
+    if entry is None:
+        print(f"pod-layout: no entry gives {service} to this host", file=sys.stderr)
+        return 1
+    if not host.answers("pods"):
+        print(f"pod-layout: {PLACES['pods']} isn't mounted or doesn't answer", file=sys.stderr)
+        return 1
+    try:
+        folder = f"{PLACES['pods']}/{service}"
+        if limited(lambda: os.path.lexists(folder)):
+            as_account(entry["uid"], lambda: write_note(folder, host.name))
+        elif empty:
+            as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, False))
+        else:
+            print(f"pod-layout: nothing was written: {GONE.format(service=service)}", file=sys.stderr)
+            return 1
+        host.remember(service, True)
+    except Silent as exc:
+        holder = None
+        try:
+            holder = host.note(service)
+        except Silent:
+            pass
+        print(f"pod-layout: nothing was written: {f'the note names {holder}' if holder else exc}", file=sys.stderr)
+        return 1
+    print(f"pod-layout: the note of {service} names {host.name} now")
+    return 0
+
+
+def export_ready(host, service):
+    entry = host.services.get(service)
+    if entry is None or entry["parts"].get("export") != "pods":
+        print(f"pod-layout: {service} has no export/ on this host", file=sys.stderr)
+        return 1
+    if not host.answers("pods"):
+        print(f"pod-layout: NO COPY of {service}: {PLACES['pods']} isn't mounted or doesn't answer", file=sys.stderr)
+        return 1
+    try:
+        holder = host.note(service)
+    except Silent as exc:
+        holder = f"nobody ({exc})"
+    if holder != host.name:
+        print(f"pod-layout: NO COPY of {service}: the note names {holder or 'nobody'}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def status(host):
+    for place in ("pods", "scratch"):
+        print(f"{PLACES[place]}: {'answers' if host.answers(place) else 'NOT MOUNTED, OR NO ANSWER'}")
+    for service, entry in sorted(host.services.items()):
+        ok, again, why = decide(host, service)
+        print(f"{service}: {unit_state(entry['unit'] + '.service').get('ActiveState', '?')}; {'may start' if ok else 'refused' + (', tries again' if again else '')}: {why}")
+    return 0
+
+
+def main(argv=None, host=None):
+    parser = argparse.ArgumentParser(prog="pod-layout", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("folders").add_argument("--check", action="store_true", help="only says what it would do")
+    commands.add_parser("may-start").add_argument("service")
+    commands.add_parser("export-ready").add_argument("service")
+    taking = commands.add_parser("take")
+    taking.add_argument("service")
+    taking.add_argument("--empty", action="store_true", help="its folder is gone too: begin with a new, empty one")
+    commands.add_parser("failed").add_argument("service")
+    commands.add_parser("try-again")
+    commands.add_parser("status")
+    args = parser.parse_args(argv)
+    host = host or Host()
+    if args.command == "folders":
+        return folders(host, args.check)
+    if args.command == "may-start":
+        return may_start(host, args.service)
+    if args.command == "failed":
+        return failed(host, args.service)
+    if args.command == "take":
+        return take(host, args.service, args.empty)
+    if args.command == "export-ready":
+        return export_ready(host, args.service)
+    return try_again(host) if args.command == "try-again" else status(host)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,9 @@
+---
+# The two shares, by their folder under /vol: {pods: {server: ..., export: ...}, scratch: {...}}
+pod_layout_shares: {}
+# The services' entries, of all hosts; the role takes those that name this one.
+pod_layout_services: []
+# Waits for the storage, and keeps file locks on the host: a service runs on one host at a time.
+pod_layout_mount_options: vers=3,hard,nolock,noatime
+# How long one try to mount may take. After it, the timer tries again.
+pod_layout_mount_seconds: 30

@@ -1,0 +1,7 @@
+# Written by Ansible (role pod_layout).
+[Unit]
+Description=Note that %i didn't start, so that it is tried again
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pod-layout failed %i

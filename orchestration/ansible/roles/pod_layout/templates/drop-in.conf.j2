@@ -1,0 +1,7 @@
+# Written by Ansible (role pod_layout): asked before each start. A refusal is no failure, and the timer tries again.
+# A mount that fails stops the start before anybody is asked; OnFailure tells the timer about that too.
+[Unit]
+OnFailure=pod-layout-failed@{{ item.key }}.service
+
+[Service]
+ExecCondition=/usr/local/sbin/pod-layout may-start {{ item.key }}

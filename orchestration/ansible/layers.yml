@@ -7,7 +7,7 @@ layers:
     roles: [agent_access, agent_accounts, ansible_login_keys, cloud_init_base, common_baseline, firewalld_firewall, local_users, package_cache_client, qemu_guest_agent, ufw_firewall]
     playbooks: [converge-base.yml]
   platform:
-    roles: [agent_host, autofs_client, ldap_client, mail_relay, podman_runtime, proxmox_access, sandbox_host]
+    roles: [agent_host, autofs_client, ldap_client, mail_relay, pod_layout, podman_runtime, proxmox_access, sandbox_host]
     playbooks:
       - bootstrap-proxmox-access.yml
       - converge-agent-host.yml
