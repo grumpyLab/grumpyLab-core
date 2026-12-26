@@ -15,3 +15,9 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   roles:
     - podman_runtime
+    # The containers' files (docs/technical-specification.md#the-pod-layout), once the configuration names the shares.
+    - role: pod_layout
+      when: podman_pod_shares | default({}) | length > 0
+      vars:
+        pod_layout_shares: "{{ podman_pod_shares }}"
+        pod_layout_services: "{{ podman_pod_services | default([]) }}"

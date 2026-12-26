@@ -1,0 +1,3 @@
+# Written by Ansible (role pod_layout): asked before each start. A refusal is no failure, and the timer tries again.
+[Service]
+ExecCondition=/usr/local/sbin/pod-layout may-start {{ item.key }}

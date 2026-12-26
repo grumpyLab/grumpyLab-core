@@ -1,0 +1,296 @@
+"""The role pod_layout: the program on the host (its start check, folders and notes) and what it is given."""
+
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+ROLE = ROOT / "orchestration/ansible/roles/pod_layout"
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        loader.exec_module(module)
+    return module
+
+
+PL = load("pod_layout_program", ROLE / "files/pod-layout")
+FILTERS = load("pod_layout_filters", ROLE / "filter_plugins/pod_layout.py")
+SHARES = {"pods": {"server": "nas", "export": "/a"}, "scratch": {"server": "nas", "export": "/b"}}
+LOCAL = {"local": {"data": {"reason": "runs-without-nas"}, "config": {"reason": "runs-without-nas"}}}
+
+
+def entry(**fields):
+    return {"name": "demo", "host": "app01", "dns_name": "demo.lab.example.net", "uid": 70501, "parts": ["config", "data"], **fields}
+
+
+class Machine:
+    """A host as the program sees it: what is mounted and answers, the note, the name, and what it held last."""
+
+    def __init__(self, *entries, pods=True, scratch=True, note="app01", points_here=True, held=False, types=None):
+        found = FILTERS.pod_layout_settings(list(entries), SHARES, "app01")
+        self.name, self.services, self.shares = found["host"], found["services"], found["shares"]
+        self.up, self.text, self.here, self.held, self.types = {"pods": pods, "scratch": scratch}, note, points_here, held, types or {}
+        self.remembered = []
+
+    def type_of(self, path):
+        return self.types.get(path, "ext4")
+
+    def answers(self, place):
+        return self.up[place]
+
+    def mounts(self):
+        return [(PL.PLACES[place], "nfs") for place, up in self.up.items() if up]
+
+    def note(self, service):
+        if isinstance(self.text, Exception):
+            raise self.text
+        return self.text
+
+    def points_here(self, name):
+        return self.here
+
+    def held_last(self, service):
+        return self.held
+
+    def remember(self, service, held):
+        self.remembered.append((service, held))
+
+
+class DecideTests(unittest.TestCase):
+    """Each row of the specification's table, in its order."""
+
+    def decide(self, services, **machine):
+        return PL.decide(Machine(services, **machine), "demo")
+
+    def test_a_part_that_cannot_run_from_the_storage(self):
+        fields = entry(local={"data": {"reason": "cannot-run-from-nas", "proof": "x"}})
+        self.assertTrue(self.decide(fields)[0])
+        for kind in ("nfs", "nfs4", "cifs", ""):
+            ok, again, why = self.decide(fields, types={"/local/pods/demo/data": kind})
+            self.assertEqual((ok, again), (False, False), kind)  # also with a note that names this host
+            self.assertIn("data/ can't run from network storage", why)
+
+    def test_the_cache_has_to_be_there_whatever_the_note_says(self):
+        fields = entry(parts=["config", "cache"], cache_max_gb=5)
+        self.assertTrue(self.decide(fields)[0])
+        self.assertEqual(self.decide(fields, scratch=False)[:2], (False, True))
+
+    def test_the_note(self):
+        self.assertEqual(self.decide(entry())[0], True)
+        ok, again, why = self.decide(entry(), note="app02")
+        self.assertEqual((ok, again, why), (False, False, "the note names app02"))
+        # A host that was off while its service moved: the note counts, not what it held or where the name leads.
+        self.assertFalse(self.decide(entry(**LOCAL), note="app02", held=True)[0])
+
+    def test_a_missing_or_unreadable_note(self):
+        for note in (None, ""):
+            ok, again, why = self.decide(entry(), note=note)
+            self.assertEqual((ok, again), (False, True))
+            self.assertIn("Look whether another host runs it; if none does", why)
+            self.assertIn("sudo pod-layout take demo", why)
+        self.assertEqual(self.decide(entry(), note=PL.Silent("no answer"))[:2], (False, True))
+
+    def test_without_the_storage(self):
+        self.assertEqual(self.decide(entry(), pods=False, held=True)[:2], (False, True))  # it has parts there
+        local = entry(**LOCAL)
+        self.assertEqual(self.decide(local, pods=False, held=True)[0], True)
+        more = {**local, "parts": ["config", "data", "export", "tmp"], "tmp_max_gb": 1}
+        self.assertEqual(self.decide(more, pods=False, held=True)[0], True)
+        self.assertEqual(self.decide(local, pods=False, held=False)[:2], (False, True))
+        self.assertEqual(self.decide(local, pods=False, held=True, points_here=False)[:2], (False, True))
+        self.assertEqual(self.decide({**local, "twice_is_harmless": True}, pods=False, points_here=False)[0], True)
+
+    def test_a_service_without_an_entry_here(self):
+        self.assertEqual(PL.decide(Machine(entry(host="app02")), "demo")[:2], (False, False))
+
+    def test_it_remembers_what_the_note_said(self):
+        for note, held in (("app01", True), ("app02", False)):
+            machine = Machine(entry(), note=note)
+            PL.decide(machine, "demo")
+            self.assertEqual(machine.remembered, [("demo", held)])
+
+
+class TryAgainTests(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(PL, "REFUSED", folder / "refused"))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def started(self, machine, **state):
+        units = []
+        now = {"LoadState": "loaded", "ActiveState": "inactive", "ExecMainStartTimestampMonotonic": "5", **state}
+        PL.try_again(machine, lambda unit: now, units.append)
+        return units
+
+    def test_a_refused_one_starts_once_it_may(self):
+        machine = Machine(entry(), pods=False)
+        self.assertEqual(PL.may_start(machine, "demo"), 1)
+        self.assertEqual(self.started(machine), ["vol-pods.mount"])
+        machine.up["pods"] = True
+        self.assertEqual(self.started(machine), ["demo.service"])
+        self.assertEqual(PL.may_start(machine, "demo"), 0)
+        self.assertEqual(self.started(machine), [])  # it ran, and somebody stopped it
+
+    def test_one_that_never_ran_since_the_start_of_the_machine(self):
+        self.assertEqual(self.started(Machine(entry()), ExecMainStartTimestampMonotonic="0"), ["demo.service"])
+        self.assertEqual(self.started(Machine(entry(), note="app02"), ExecMainStartTimestampMonotonic="0"), [])
+
+    def test_a_running_a_masked_and_a_missing_one(self):
+        for state in ({"ActiveState": "active"}, {"ActiveState": "activating"}, {"LoadState": "masked"}, {"LoadState": "not-found"}):
+            self.assertEqual(self.started(Machine(entry()), ExecMainStartTimestampMonotonic="0", **state), [], state)
+
+    def test_a_refusal_for_good_leaves_no_mark(self):
+        machine = Machine(entry(), pods=False)
+        PL.may_start(machine, "demo")
+        machine.up["pods"], machine.text = True, "app02"
+        PL.may_start(machine, "demo")
+        self.assertEqual(self.started(machine), [])
+
+
+@unittest.skipUnless(os.getuid() == os.getgid(), "needs an account whose group has the same number")
+class FolderTests(unittest.TestCase):
+    """As the account that runs the tests: its number stands for the service's."""
+
+    def setUp(self):
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for place in ("pods", "scratch", "local"):
+            (self.top / place).mkdir()
+        self.enterContext(mock.patch.object(PL, "PLACES", {place: str(self.top / place) for place in PL.PLACES}))
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work: work()))
+        self.machine = Machine(entry(parts=["config", "cache"], cache_max_gb=5))
+        self.machine.services["demo"]["uid"] = os.getuid()
+
+    def folders(self, check=False):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return PL.folders(self.machine, check), out.getvalue(), err.getvalue()
+
+    def test_the_first_time_and_the_second(self):
+        code, out, _ = self.folders(check=True)
+        self.assertEqual((code, list((self.top / "pods").iterdir())), (0, []))
+        self.assertIn("would be made", out)
+        code, out, err = self.folders()
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.top / "pods/demo/holder").read_text(), "app01\n")
+        for path, mode in (("pods/demo", 0o711), ("pods/demo/holder", 0o644), ("pods/demo/config", 0o700),
+                           ("scratch/demo", 0o711), ("scratch/demo/cache", 0o700)):
+            self.assertEqual((self.top / path).stat().st_mode & 0o7777, mode, path)
+        self.assertEqual(sorted(path.name for path in (self.top / "pods").iterdir()), ["demo"])
+        self.assertEqual(self.folders(), (0, "", ""))
+
+    def test_a_run_that_was_cut_off_before(self):
+        left = self.top / "pods/.demo.new"
+        left.mkdir()
+        (left / ".holder.new").write_text("app")
+        self.assertEqual(self.folders()[0], 0)
+        self.assertEqual((left.exists(), (self.top / "pods/demo/holder").read_text()), (False, "app01\n"))
+
+    def test_a_note_that_vanished_is_not_written_again(self):
+        self.folders()
+        note = self.top / "pods/demo/holder"
+        note.unlink()
+        code, _, err = self.folders()
+        self.assertEqual((code, note.exists()), (1, False))
+        self.assertIn("Look whether another host runs it", err)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(PL.take(self.machine, "demo"), 0)
+        self.assertEqual(note.read_text(), "app01\n")
+
+    def test_another_hosts_note_stays(self):
+        self.folders()
+        note = self.top / "pods/demo/holder"
+        note.write_text("app02\n")
+        self.assertEqual(self.folders()[0], 0)
+        with self.assertRaises(FileExistsError):
+            PL.write_note(str(note.parent), "app01")
+        self.assertEqual((note.read_text(), sorted(p.name for p in note.parent.iterdir())), ("app02\n", ["config", "holder"]))
+
+    def test_nothing_is_made_below_a_share_that_is_not_there(self):
+        self.machine.up["scratch"] = False
+        code, _, err = self.folders()
+        self.assertEqual((code, list((self.top / "pods").iterdir()), list((self.top / "scratch").iterdir())), (1, [], []))
+        self.assertIn("nothing was made there", err)
+
+    def test_a_folder_of_somebody_else_is_not_taken_over(self):
+        with self.assertRaisesRegex(PermissionError, "belongs to"):
+            PL.make_folder(str(self.top / "pods"), 70501, 70501, 0o711, False)
+
+
+class LimitTests(unittest.TestCase):
+    def test_a_silent_read_ends_in_time(self):
+        start = time.monotonic()
+        with self.assertRaises(PL.Silent):
+            PL.limited(lambda: time.sleep(30), 0.3)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_answers(self):
+        def fail():
+            raise ValueError("why")
+        self.assertEqual(PL.limited(lambda: "x"), "x")
+        self.assertIsNone(PL.limited(lambda: Path("/no/such/file").read_text()))
+        with self.assertRaisesRegex(PL.Silent, "ValueError: why"):
+            PL.limited(fail)
+
+    def test_the_type_of_a_path_comes_from_the_mounts(self):
+        host = PL.Host.__new__(PL.Host)
+        lines = ("1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 0:4 / /vol/pods rw shared:1 - nfs nas:/a rw\n"
+                 "3 1 8:2 / /local/pods/a\\040b rw - xfs /dev/b rw\n")
+        with tempfile.NamedTemporaryFile("w") as file, mock.patch.object(PL, "MOUNTS", Path(file.name)):
+            file.write(lines)
+            file.flush()
+            for path, kind in (("/vol/pods/demo", "nfs"), ("/vol/podsx", "ext4"), ("/local/pods/a b/data", "xfs"), ("/local/pods/demo", "ext4")):
+                self.assertEqual(host.type_of(path), kind, path)
+
+
+class ExportTests(unittest.TestCase):
+    def test_a_copy_only_where_the_service_is(self):
+        fields = entry(parts=["data", "export"], local={"data": {"reason": "runs-without-nas"}})
+        for machine, code, text in (({}, 0, ""), ({"pods": False}, 1, "NO COPY of demo"), ({"note": "app02"}, 1, "the note names app02"),
+                                    ({"note": None}, 1, "nobody")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(PL.export_ready(Machine(fields, **machine), "demo"), code)
+            self.assertIn(text, err.getvalue())
+
+
+class EntryTests(unittest.TestCase):
+    def test_a_right_one_and_what_the_host_gets(self):
+        service = entry(parts=["config", "secrets", "data", "cache", "export", "tmp"], cache_max_gb=5, tmp_max_gb=1,
+                        local={"data": {"reason": "runs-without-nas"}})
+        self.assertEqual(FILTERS.pod_layout_errors([service], SHARES), [])
+        found = FILTERS.pod_layout_settings([service, entry(name="other", host="app02", uid=70502)], SHARES, "app01")
+        self.assertEqual(list(found["services"]), ["demo"])
+        self.assertEqual(found["services"]["demo"]["parts"], {"config": "pods", "secrets": "local", "data": "local", "cache": "scratch",
+                                                              "export": "pods", "tmp": "local"})
+        json.dumps(found)
+
+    def test_what_is_refused(self):
+        cases = (({"uid": 1000}, "70500 to 70999"), ({"name": "De mo"}, "one label"), ({"parts": ["logs"]}, "parts is a list"),
+                 ({"typo": 1}, "unknown typo"), ({"local": {"data": {"reason": "it is a database"}}}, "a part and its reason"),
+                 ({"local": {"data": {"reason": "cannot-run-from-nas"}}}, "the proof is missing"), ({"parts": ["cache"]}, "cache_max_gb"),
+                 ({"tmp_max_gb": 1}, "tmp_max_gb"),
+                 ({"parts": ["cache"], "cache_max_gb": 1, "local": {"cache": {"reason": "runs-without-nas"}}}, "have their place"))
+        for fields, text in cases:
+            with self.subTest(fields=fields):
+                self.assertIn(text, "; ".join(FILTERS.pod_layout_errors([entry(**fields)], SHARES)))
+        self.assertIn("no other service has", "; ".join(FILTERS.pod_layout_errors([entry(), entry(name="b")], SHARES)))
+        self.assertIn("the share for /vol/pods is missing", "; ".join(FILTERS.pod_layout_errors([entry()], {})))
+
+    def test_the_name_of_a_mount_unit(self):
+        self.assertEqual(FILTERS.mount_unit("/local/pods/my-demo/tmp"), "local-pods-my\\x2ddemo-tmp.mount")
+
+
+if __name__ == "__main__":
+    unittest.main()

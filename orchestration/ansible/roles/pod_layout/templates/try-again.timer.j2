@@ -1,0 +1,11 @@
+# Written by Ansible (role pod_layout).
+[Unit]
+Description=Every minute: start the containers that were refused, once they may start
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,48 @@
+---
+# A file system in a file: it can't grow past its size, whatever the container writes.
+- name: Create the service's local folder
+  ansible.builtin.file:
+    path: "/local/pods/{{ item.name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Look for the file system of its temporary files
+  ansible.builtin.stat:
+    path: "/local/pods/{{ item.name }}/.tmp.img"
+    get_checksum: false
+  register: pod_layout_tmp
+
+- name: Stop when its size is another one than the entry's
+  ansible.builtin.assert:
+    that: not pod_layout_tmp.stat.exists or pod_layout_tmp.stat.size == item.tmp_max_gb * 1024 ** 3
+    fail_msg: >-
+      {{ item.name }}: tmp_max_gb has changed. Stop the service and unmount /local/pods/{{ item.name }}/tmp, delete
+      /local/pods/{{ item.name }}/.tmp.img (its content may be lost at any time), and converge again
+    quiet: true
+
+- name: Make the file system
+  when: not pod_layout_tmp.stat.exists and not ansible_check_mode
+  ansible.builtin.shell:
+    cmd: >-
+      set -e; f=/local/pods/{{ item.name }}/.tmp.img; rm -f "$f.new"; truncate -s {{ item.tmp_max_gb }}G "$f.new"; chmod 600 "$f.new";
+      mkfs.ext4 -q -m 0 -E root_owner={{ item.uid }}:{{ item.uid }} "$f.new"; mv "$f.new" "$f"
+  changed_when: true
+
+- name: Define its mount
+  ansible.builtin.template:
+    src: tmp.mount.j2
+    dest: "/etc/systemd/system/{{ ('/local/pods/' ~ item.name ~ '/tmp') | pod_layout_mount_unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: pod_layout_tmp_mount
+
+- name: Mount it, now and at each start of the host
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    name: "{{ ('/local/pods/' ~ item.name ~ '/tmp') | pod_layout_mount_unit }}"
+    daemon_reload: "{{ pod_layout_tmp_mount is changed }}"
+    state: started
+    enabled: true

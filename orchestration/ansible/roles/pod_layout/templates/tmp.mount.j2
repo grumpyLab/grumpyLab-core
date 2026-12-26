@@ -1,0 +1,12 @@
+# Written by Ansible (role pod_layout). A file system of its own is the limit of tmp/.
+[Unit]
+Description=Temporary files of {{ item.name }}
+
+[Mount]
+What=/local/pods/{{ item.name }}/.tmp.img
+Where=/local/pods/{{ item.name }}/tmp
+Type=ext4
+Options=loop,nosuid,nodev,noatime
+
+[Install]
+WantedBy=local-fs.target
