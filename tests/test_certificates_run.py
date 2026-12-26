@@ -344,28 +344,21 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertEqual(code, 0, shown[-3000:])
         self.assertIn(f"recreate {self.config}", self.calls())
 
-    def test_a_new_core_starts_its_own_version_of_the_script(self):
-        changed = SCRIPT.read_text().replace("'OK    %s", "'NEW    %s")
-        core = self.commit(self.folder / "origin/core", {"scripts/certificates-run": changed})
-        self.commit(self.folder / "origin/config", {"core.ref": core + "\n"})
-        code, shown = self.run_script("request", "request")
-        self.assertEqual(code, 0, shown[-3000:])
-        self.assertIn("starting its version of this script", shown)
-        self.assertIn("NEW    staging: works", shown)
-
     def test_a_checkout_with_local_changes_or_on_another_branch_stops_and_is_left_alone(self):
         def state(folder):
             return [git(folder, *command) for command in
                     (("rev-parse", "HEAD"), ("rev-parse", "--abbrev-ref", "HEAD"), ("status", "--porcelain"), ("stash", "list"), ("diff",))]
 
-        tracked = {self.config: "core.ref", self.core: "Makefile"}
         changes = {
-            "not main": lambda folder: git(folder, "switch", "-q", "-c", "work"),
-            "has local changes": lambda folder: (folder / tracked[folder]).write_text("x\n"),
-            "aren't on GitHub": lambda folder: self.commit(folder, {"own": "x\n"}),
+            self.config: [("not main", lambda folder: git(folder, "switch", "-q", "-c", "work")),
+                          ("has local changes", lambda folder: (folder / "core.ref").write_text("x\n")),
+                          ("aren't on GitHub", lambda folder: self.commit(folder, {"own": "x\n"}))],
+            # The core may be on any branch, or on none, but everything in it is committed.
+            self.core: [("has local changes", lambda folder: (folder / "Makefile").write_text("x\n")),
+                        ("has local changes", lambda folder: (folder / "new-role").write_text("x\n"))],
         }
         for folder in (self.config, self.core):
-            for text, change in changes.items():
+            for text, change in changes[folder]:
                 with self.subTest(folder=folder.name, text=text):
                     for name in ("core", "config"):
                         shutil.rmtree(self.folder / name)
@@ -378,21 +371,49 @@ class CertificatesRunTests(unittest.TestCase):
                     self.assertEqual(self.calls(), [])
                     self.assertEqual(state(folder), before)
 
-    def test_a_core_ahead_of_core_ref_is_told_and_checked_with_config_check(self):
-        self.commit(self.folder / "origin/core", {"note": "x\n"})
-        code, shown = self.run_script("no")
-        self.assertRegex(shown, r"core: main, \w{7}, 1 commit\(s\) after core.ref \w{7}\n      \+ \w+ x\n")
-        self.assertIn("make config-check", self.calls())
+    def test_config_check_that_fails_stops(self):
         (self.lab / "bad-config").touch()
         code, shown = self.run_script()
         self.assertEqual(code, 1)
         self.assertIn("config-check fails with this core.", shown)
 
+    def test_a_core_at_another_commit_stops_and_says_how_to_go_on(self):
+        tested = git(self.core, "rev-parse", "HEAD")
+        newer = self.commit(self.core, {"note": "x\n"})
+        code, shown = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertIn(f"The core is at {newer}, but the configuration was tested with {tested} (core.ref).", shown)
+        self.assertEqual((self.calls(), git(self.core, "rev-parse", "HEAD")), ([], newer))
+        self.assertEqual(git(self.core, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        # The first line it names is enough, and the run doesn't move the core again.
+        line = re.search(r"Use the tested one: +(git .+)", shown)[1]
+        subprocess.run(["bash", "-c", line], check=True, capture_output=True)
+        code, shown = self.run_script("no")
+        self.assertIn(f"core: at core.ref, {tested[:7]}", shown)
+        self.assertIn("make config-check", self.calls())
+        self.assertEqual(git(self.core, "rev-parse", "HEAD"), tested)
+
+    def test_a_named_commit_runs_and_reaches_make(self):
+        tested = git(self.core, "rev-parse", "HEAD")
+        newer = self.commit(self.core, {"note": "x\n"})
+        for wrong in (tested, newer[:12]):
+            code, shown = self.run_script(env={"CORE_COMMIT": wrong}.items())
+            self.assertEqual(code, 1)
+            self.assertIn(f"CORE_COMMIT names {wrong}, but the core is at {newer}", shown)
+        self.assertEqual(self.calls(), [])
+        code, shown = self.run_script("request", "request", env={"CORE_COMMIT": newer}.items())
+        self.assertEqual(code, 0, shown[-3000:])
+        self.assertRegex(shown, r"core: at \w{7}, not at core.ref \w{7}, because CORE_COMMIT names it\n      \+ \w+ x\n")
+        requests = [call for call in self.calls() if "certificates-bootstrap" in call]
+        self.assertTrue(requests)
+        for call in requests:
+            self.assertIn(f"CORE_COMMIT={newer}", call)
+
     def test_a_core_without_core_ref_stops(self):
         self.commit(self.folder / "origin/config", {"core.ref": "0" * 40 + "\n"})
         code, shown = self.run_script()
         self.assertEqual(code, 1)
-        self.assertIn("doesn't contain the configuration's core.ref", shown)
+        self.assertIn("doesn't have the configuration's core.ref", shown)
         self.assertEqual(self.calls(), [])
 
     def test_an_old_copy_of_github_does_not_pass(self):

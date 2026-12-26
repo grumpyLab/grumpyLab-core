@@ -154,8 +154,15 @@ class CommandTests(unittest.TestCase):
                 self.asked.append(node)
                 return answer
 
-            code = APPLY.main(list(argv), runner=runner, root=root, now=lambda: NOW, out=output.append, ask=ask)
+            with mock.patch.object(APPLY, "require_core_commit") as self.core_asked:  # its own tests: test_core_commit.py
+                code = APPLY.main(list(argv), runner=runner, root=root, now=lambda: NOW, out=output.append, ask=ask)
         return code, calls, "\n".join(output)
+
+    def test_only_an_installation_on_a_real_node_asks_for_the_tested_core(self):
+        for argv, times in ((["node03"], 1), (["node03", "--check"], 0), (["--sandbox"], 0)):
+            with self.subTest(argv=argv):
+                self.run_apply(*argv)
+                self.assertEqual(self.core_asked.call_count, times)
 
     def test_check_reads_and_installs_nothing(self):
         code, calls, output = self.run_apply("node03", "--check")

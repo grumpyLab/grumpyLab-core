@@ -16,6 +16,8 @@ scripts/checkout_paths.py the same question, so the answer is decided in one pla
 
 from __future__ import annotations
 
+import atexit
+import functools
 import os
 from pathlib import Path
 import shutil
@@ -86,6 +88,30 @@ def passthrough(name: str) -> str:
     return f'#!/bin/sh\nexec {real} "$@"\n'
 
 
+def git_without_changes() -> str:
+    """The real git, but the one question whether this core has changes gets "no": while somebody works on it, it has."""
+    real = shutil.which("git") or "git"
+    return (f'#!/bin/sh\ncase "$*" in *"core.fsmonitor=false"*" status --porcelain "*) exit 0 ;; esac\n'
+            f'exec {real} "$@"\n')
+
+
+@functools.cache
+def _git_folder() -> str:
+    folder = tempfile.mkdtemp(prefix="grumpylab-tests-git-")
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    stub = Path(folder) / "git"
+    stub.write_text(git_without_changes())
+    stub.chmod(0o755)
+    return folder
+
+
+def tested_core(config: Path) -> dict[str, str]:
+    """For a test with a small configuration of its own: it was tested with this core. The result goes into make's environment."""
+    if Path(config).resolve() != ROOT.resolve():
+        (Path(config) / checkout_paths.CORE_REF).write_text(checkout_paths.core_state(ROOT)[0] + "\n")
+    return {"PATH": f"{_git_folder()}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+
 # Environment variables that may hold a credential or point to real data.
 SCRUBBED_PREFIXES = ("GRUMPYLAB_", "BWS_", "AWS_", "CLOUDFLARE_", "GITHUB_", "GH_", "SSH_AUTH_SOCK", "TF_VAR_")
 SCRUBBED_WORDS = ("TOKEN", "SECRET", "PASSWORD", "KEY", "CREDENTIAL")
@@ -118,13 +144,15 @@ def live_copy(owner, fakes: dict[str, str] | None = None) -> Path:
         config = folder / "config"
         shutil.copytree(TEST_DATA, config, ignore=shutil.ignore_patterns(".terraform"))
         (config / checkout_paths.MARKER).write_text("# A temporary copy of tests/config for one test.\nexample: false\n")
+        # Tested with the core as it is here. That a core with changes is refused has its own test (test_core_commit.py).
+        (config / checkout_paths.CORE_REF).write_text(checkout_paths.core_state(ROOT)[0] + "\n")
     guard = folder / "bin"
     guard.mkdir()
     for name in GUARDED:
         stub = guard / name
         stub.write_text(f"#!/bin/sh\necho 'tests/configuration.py: no fake for {name} in this test' >&2\nexit 127\n")
         stub.chmod(0o755)
-    for name, script in (fakes or {}).items():
+    for name, script in {"git": git_without_changes(), **(fakes or {})}.items():
         fake = guard / name
         fake.write_text(script)
         fake.chmod(0o755)
