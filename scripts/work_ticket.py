@@ -71,9 +71,11 @@ ANSWER_SHOWN = 4000  # characters of an answer that work-claim prints
 TEXT_FOLDER = Path(__file__).resolve().parents[1] / ".ticket-text"
 TEXT_NAME = re.compile(r"\w[\w.-]*\.(?:txt|md)")
 # What GitHub reads as a mention, and tells that account or team about: not an e-mail address or an image's digest.
-MENTION = re.compile(r"(?<![\w@/.+-])@[A-Za-z0-9][A-Za-z0-9-]*(?:/[\w.-]+)?")
-# Where it doesn't look for one: a fenced block, to its end or the text's, and code between backticks.
-CODE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)|(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)", re.M | re.S)
+MENTION = re.compile(r"(?<![A-Za-z0-9])@[A-Za-z0-9][A-Za-z0-9-]*(?:/[\w.-]+)?")
+# Where it doesn't look for one: a fenced block, to its end or the text's; code between backticks, which ends at an empty
+# line; and a web address.
+CODE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)|(?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)", re.M | re.S)
+ADDRESS = re.compile(r"https?://[^\s)>]+")
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
 TICKET_QUERY = """
@@ -647,7 +649,7 @@ def one_line(name: str, text: str | None) -> str | None:
 
 def quiet(name: str, text: str | None) -> str | None:
     """The text, unless GitHub would tell somebody about it: a name with an @ that isn't in backticks."""
-    if found := sorted({match[0] for match in MENTION.finditer(CODE.sub(" ", text or ""))}):
+    if found := sorted({match[0] for match in MENTION.finditer(ADDRESS.sub(" ", CODE.sub(" ", text or "")))}):
         raise WorkError(f"{name} holds {', '.join(found)}, and GitHub would notify that account. Put it in backticks, or leave "
                         "the @ out; if you mean to notify somebody, write that comment on GitHub")
     return text

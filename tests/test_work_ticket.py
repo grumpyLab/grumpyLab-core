@@ -671,11 +671,14 @@ class CommandTests(Case):
 
     def test_what_github_reads_as_a_name(self):
         for text in ("mail pat@example.org", "image@sha256:0123abcd", "in `@pat` ticks", "``a ` @pat``", "```\n@pat\n```", "~~~text\n@pat\n~~~\nafter",
-                     "```\n@pat, and no end", "an @ alone", "root@app01", "example/widget@v1.2", "a.@pat", None, ""):
+                     "```\n@pat, and no end", "an @ alone", "root@app01", "example/widget@v1.2",
+                     "https://example.org/@pat", "(https://example.org/@pat) and more", "`two\nlines @pat`", None, ""):
             with self.subTest(text):
                 self.assertEqual(wt.quiet("NOTE", text), text)
         for text, name in (("@pat", "@pat"), ("ask (@pat)", "@pat"), ("one\n@pat two", "@pat"), ("`code` and @example/team.", "@example/team."),
-                           ("```\ncode\n```\n@pat", "@pat"), ("a ` tick and @pat", "@pat"), ("@types/node", "@types/node")):
+                           ("```\ncode\n```\n@pat", "@pat"), ("a ` tick and @pat", "@pat"), ("@types/node", "@types/node"),
+                           ("a.@pat", "@pat"), ("cc/@pat", "@pat"), ("-@pat", "@pat"), ("+@pat", "@pat"), ("_@pat_", "@pat"), ("__@pat__", "@pat"), ("@@pat", "@pat"),
+                           ("caf\u00e9@pat", "@pat"), ("a ` tick\n\n@pat and ` another", "@pat"), ("https://example.org/ @pat", "@pat")):
             with self.subTest(text), self.assertRaisesRegex(wn.WorkError, f"NOTE holds {name}, "):
                 wt.quiet("NOTE", text)
 
