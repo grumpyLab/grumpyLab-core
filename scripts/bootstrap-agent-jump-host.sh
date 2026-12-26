@@ -11,7 +11,8 @@
 # See --help for options and docs/technical-specification.md#agent-execution-and-access.
 set -euo pipefail
 
-SCRIPT_NAME="$(basename "$0")"
+# Not from $0: piped to `bash -s`, that is bash.
+SCRIPT_NAME="bootstrap-agent-jump-host.sh"
 MANAGED_MARKER="Managed by grumpyLab ${SCRIPT_NAME}"
 
 AGENT_ROLE=""
@@ -431,8 +432,8 @@ summary() {
   key source:   $( ((NO_SOURCE_RESTRICTION)) && echo any || echo "$SOURCE_CIDR")
   key expiry:   ${KEY_EXPIRY:-none}
   sudo:         $( ((SUDO_HOURS > 0)) && echo "${SUDO_HOURS}h (timer ${EXPIRY_UNIT}.timer)" || echo "not granted by this run")
-  revoke sudo:  sudo $0 --role $AGENT_ROLE --revoke-sudo --user $AGENT_USER
-  disable:      sudo $0 --role $AGENT_ROLE --disable --user $AGENT_USER
+  revoke sudo:  sudo $SCRIPT_NAME --role $AGENT_ROLE --revoke-sudo --user $AGENT_USER
+  disable:      sudo $SCRIPT_NAME --role $AGENT_ROLE --disable --user $AGENT_USER
 EOF
 }
 
