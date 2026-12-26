@@ -103,6 +103,28 @@ class DecideTests(unittest.TestCase):
             self.assertIn("sudo pod-layout take demo", why)
         self.assertEqual(self.decide(entry(), note=PL.Silent("no answer"))[:2], (False, True))
 
+    def test_a_service_that_needs_nothing_from_the_storage_starts_without_its_note_and_says_so(self):
+        """As if the storage were down (decided on 2026-12-26). One with files there stays refused."""
+        local = entry(**LOCAL)
+        copies = {**local, "parts": ["config", "data", "export"]}
+        cached = {**local, "parts": ["config", "data", "cache"], "cache_max_gb": 1}
+        for note in (None, "", PL.Silent("no answer within 5 seconds")):
+            with self.subTest(note=note):
+                for fields in (local, copies):
+                    ok, _, why = self.decide(fields, note=note, held=True)
+                    self.assertTrue(ok)
+                    self.assertIn("REPORT: its note", why)
+                self.assertTrue(self.decide({**local, "twice_is_harmless": True}, note=note, points_here=False)[0])
+                self.assertEqual(self.decide(local, note=note, held=False)[:2], (False, True))
+                self.assertEqual(self.decide(local, note=note, held=True, points_here=False)[:2], (False, True))
+                for fields in (entry(), cached):
+                    self.assertEqual(self.decide(fields, note=note, held=True)[:2], (False, True))
+        self.assertFalse(self.decide(local, note="app02", held=True)[0])  # a note that names another host still counts
+
+    def test_a_cache_alone_is_a_part_on_the_storage(self):
+        cached = {**entry(**LOCAL), "parts": ["config", "data", "cache"], "cache_max_gb": 1}
+        self.assertEqual(self.decide(cached, pods=False, held=True)[:2], (False, True))
+
     def test_without_the_storage(self):
         self.assertEqual(self.decide(entry(), pods=False, held=True)[:2], (False, True))  # it has parts there
         local = entry(**LOCAL)

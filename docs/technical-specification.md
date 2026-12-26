@@ -1000,7 +1000,8 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 | the service has a `cache/`, and `/vol/scratch` isn't mounted or doesn't answer | refuses, tries again |
 | the note names this host | starts |
 | the note names another host | refuses |
-| the storage answers, and the note is missing or can't be read | refuses, tries again |
+| the storage answers, the note is missing or can't be read, and the service has a part there, `cache/` among them; an `export/` doesn't count | refuses, tries again |
+| the storage answers, the note is missing or can't be read, and the service has local parts only besides `export/` | decides as without network storage, by the rows below, and reports the note each time |
 | no network storage, and the service has a part there, `cache/` among them; an `export/` doesn't count | refuses, tries again |
 | no network storage, local parts only besides `export/`, and the entry says that running twice does no harm | starts, whatever the name says |
 | no network storage, local parts only besides `export/`, this host held it last, and its name still points here | starts |

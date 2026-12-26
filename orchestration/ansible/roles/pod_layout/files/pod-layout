@@ -158,24 +158,35 @@ def decide(host, service):
             return False, False, f"{part}/ can't run from network storage, and is on {kind or 'an unknown file system'}"
     if parts.get("cache") and not host.answers("scratch"):
         return False, True, f"{PLACES['scratch']} isn't mounted or doesn't answer, and it has a cache/ there"
+    on_the_nas = [part for part, place in parts.items() if place != "local" and part != "export"]
     if host.answers("pods"):
         try:
-            holder = host.note(service)
+            holder, problem = host.note(service), NO_NOTE.format(service=service)
         except Silent as exc:
-            return False, True, f"its note can't be read ({exc})"
+            holder, problem = None, f"its note can't be read ({exc})"
         if holder:
             host.remember(service, holder == host.name)
             if holder == host.name:
                 return True, False, "the note names this host"
             return False, False, f"the note names {holder}"
-        return False, True, NO_NOTE.format(service=service)
-    if [part for part, place in parts.items() if place == "pods" and part != "export"]:
+        if on_the_nas:
+            return False, True, problem
+        # It needs nothing from there, so a lost note stops it as little as a storage that is down. But it is said each time.
+        ok, again, why = without_the_note(host, service, entry)
+        return ok, again, f"{why}. REPORT: {problem}"
+    if on_the_nas:
         return False, True, f"{PLACES['pods']} isn't mounted or doesn't answer, and it has files there"
+    ok, again, why = without_the_note(host, service, entry)
+    return ok, again, f"the storage doesn't answer; {why}"
+
+
+def without_the_note(host, service, entry):
+    """For a service that needs nothing from the storage: what else shows that it belongs here now."""
     if entry.get("twice_is_harmless"):
-        return True, False, "the storage doesn't answer; it has local parts only, and running twice does no harm"
+        return True, False, "it has local parts only, and running twice does no harm"
     if host.held_last(service) and host.points_here(entry["name"]):
-        return True, False, "the storage doesn't answer; it has local parts only, was here last, and its name leads here"
-    return False, True, "the storage doesn't answer, and nothing else shows that it belongs here now"
+        return True, False, "it has local parts only, was here last, and its name leads here"
+    return False, True, "nothing shows that it belongs here now"
 
 
 def mark(service, why):
