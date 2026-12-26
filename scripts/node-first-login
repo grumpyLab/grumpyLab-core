@@ -23,6 +23,7 @@ A wrong fingerprint or password changes nothing. Safe to run again after a failu
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -44,10 +47,34 @@ PLAYBOOKS = ("bootstrap-agent-access.yml", "bootstrap-proxmox-access.yml")
 CONSOLE_COMMAND = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
 # What ssh needs from the caller. Make loads secrets for the playbooks; none of them reaches ssh.
 SSH_ENVIRONMENT = ("HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER")
+ENDINGS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+# Closing the connection is a word between two programs on this machine.
+CLOSING_SECONDS = 10
+# How long an ssh gets to end after each word to it: to close, to stop, and to be killed.
+ENDING_SECONDS = 3
+
+
+class Process(NamedTuple):
+    """A number is used again some day; with the moment of its start it means one process only."""
+    number: int
+    started: str
 
 
 class Stop(Exception):
     """A reason to stop that the operator reads."""
+
+
+def ignore_endings() -> None:
+    """From here on this run only closes and tidies up. ssh inherits it, so a second Ctrl-C doesn't end its closing either."""
+    for number in ENDINGS:
+        signal.signal(number, signal.SIG_IGN)
+
+
+def end(received: int, _frame) -> None:
+    ignore_endings()
+    if received == signal.SIGINT:
+        raise KeyboardInterrupt
+    sys.exit(128 + received)
 
 
 def node_address(hosts_file: Path, node: str) -> str:
@@ -164,10 +191,65 @@ def open_connection(address: str, offered: Path, socket: Path) -> None:
                    "docs/runbooks/converge-proxmox-node.md")
 
 
-def close_connection(address: str, socket: Path) -> None:
+def ask_connection(word: str, address: str, socket: Path) -> str:
+    """What the ssh that holds the connection answers; nothing when it doesn't answer in time."""
+    try:
+        done = subprocess.run(["ssh", "-F", "/dev/null", "-o", f"ControlPath={socket}", "-O", word, f"root@{address}"],
+                              env=ssh_environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=CLOSING_SECONDS)
+    except subprocess.TimeoutExpired:
+        return ""
+    return done.stdout + done.stderr
+
+
+def started(number: int) -> str:
+    """When the process with this number started, in the machine's own count; empty when it has ended."""
+    try:
+        # The name in brackets can hold spaces. Behind it: the state first, the start as the twentieth.
+        fields = Path(f"/proc/{number}/stat").read_text().rpartition(")")[2].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+    return "" if fields[0] in "ZX" else fields[19]
+
+
+def connection_process(address: str, socket: Path) -> Process:
+    """The ssh that stays in the background with the connection. It is asked right after the login, while all is well."""
+    match = re.search(r"pid=([0-9]+)", ask_connection("check", address, socket))
+    since = started(int(match[1])) if match else ""
+    if not since:
+        raise Stop("ssh doesn't say which process holds the connection, so nothing could end it for sure later; nothing was changed")
+    return Process(int(match[1]), since)
+
+
+def has_ended(process: Process) -> bool:
+    end = time.monotonic() + ENDING_SECONDS
+    while (running := started(process.number) == process.started) and time.monotonic() < end:
+        time.sleep(0.05)
+    return not running
+
+
+def close_connection(address: str, socket: Path, process: Process | None) -> bool:
+    """Whether it is closed for sure: its ssh has ended, by itself or stopped from here."""
     if socket.exists():
-        subprocess.run(["ssh", "-F", "/dev/null", "-o", f"ControlPath={socket}", "-O", "exit", f"root@{address}"],
-                       env=ssh_environment(), stdin=subprocess.DEVNULL, capture_output=True)
+        ask_connection("exit", address, socket)
+    if process is None:  # no login, or one whose process ssh didn't name
+        if not socket.exists():
+            return True
+        print("node-first-login: root's connection to the node may still be open, and its process isn't known. Restart the toolbox, "
+              "which ends it.", file=sys.stderr)
+        return False
+    if has_ended(process):
+        return True
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        # Still the same one: has_ended has just seen its start.
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(process.number, number)
+        if has_ended(process):
+            print(f"node-first-login: root's connection to the node didn't close by itself; its ssh (process {process.number}) was stopped.",
+                  file=sys.stderr)
+            return True
+    print(f"node-first-login: root's connection to the node is STILL OPEN: its ssh, process {process.number}, can't be stopped. "
+          f"In this toolbox: kill -9 {process.number}. If that doesn't end it, restart the toolbox.", file=sys.stderr)
+    return False
 
 
 def playbook_argv(playbook: Path, inventory: Path, node: str, pins: Path, socket: Path, hours: int) -> list[str]:
@@ -194,8 +276,10 @@ def first_login(node: str, inventory: Path, hours: int) -> None:
         offered, socket = Path(folder) / "offered", Path(folder) / "connection"
         key = read_key(address, offered)
         replace = confirm_key(node, names, key, pins)
+        process, closed = None, False
         try:
             open_connection(address, offered, socket)
+            process = connection_process(address, socket)
             pins.parent.mkdir(parents=True, exist_ok=True)
             pin(pins, names, key, replace)
             print(f"Logged in. {node}'s host key is pinned in {pins}.", flush=True)
@@ -208,8 +292,11 @@ def first_login(node: str, inventory: Path, hours: int) -> None:
                     raise Stop(f"{name} failed (exit {status}). The host key stays pinned. Correct the cause and "
                                "run this again")
         finally:
-            close_connection(address, socket)
-    print(f"\n{node} has the agent accounts and its access model; the connection is closed.\n"
+            ignore_endings()
+            closed = close_connection(address, socket, process)
+        if not closed:
+            raise Stop(f"{node} has the agent accounts and its access model, but the connection is still open: see above")
+    print(f"\n{node} has the agent accounts and its access model.\n"
           "Now commit the pins (SSH host key and API CA) in a pull request, and store each new token secret "
           "in the secrets manager.")
 
@@ -225,15 +312,15 @@ def main(argv: list[str]) -> int:
         parser.error("--sudo-hours must be from 0 to 72")
     require_live()
     # Closes the connection on a kill and with the terminal too: `finally` runs only for an exception.
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, lambda received, _frame: sys.exit(128 + received))
+    for number in ENDINGS:
+        signal.signal(number, end)
     try:
         first_login(args.node, args.inventory, args.sudo_hours)
     except (Stop, ValueError) as exc:
         print(f"node-first-login: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("\nnode-first-login: stopped; the connection is closed", file=sys.stderr)
+        print("\nnode-first-login: stopped", file=sys.stderr)
         return 130
     return 0
 
