@@ -186,10 +186,19 @@ def outside_links(config: Path) -> list[str]:
     return sorted(str(path.relative_to(config)) for path in found)
 
 
+# Valid for Ansible alone: every script here reads the configuration as plain YAML.
+ANSIBLE_TAGS = ("!vault", "!vault-encrypted", "!unsafe")
+
+
 def yaml_problem(error: Exception) -> str:
-    """A YAML error without the text it quotes: only the line it is in."""
+    """A YAML error without the text it quotes: only the line it is in, and the tag if it is one of Ansible's own."""
     mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
-    return f"not valid YAML (line {mark.line + 1})" if mark else "not valid YAML"
+    line = f" (line {mark.line + 1})" if mark else ""
+    for tag in ANSIBLE_TAGS:
+        if f"the tag '{tag}'" in (getattr(error, "problem", None) or ""):
+            advice = "a secret belongs in the secrets store" if tag.startswith("!vault") else "write the value without it"
+            return f"not supported: it uses Ansible's tag {tag}{line}, which only Ansible can read; {advice}"
+    return f"not valid YAML{line}"
 
 
 def own_configuration(core: Path = CORE) -> bool:
