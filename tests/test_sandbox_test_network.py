@@ -43,6 +43,13 @@ class TestNetworkTests(unittest.TestCase):
             f"post-up   iptables -C {rule} 2>/dev/null || iptables -I {rule}",
             f"post-down while iptables -D {rule} 2>/dev/null; do :; done"])
 
+    def test_a_reload_adds_no_second_nat_rule_and_all_go_with_the_bridge(self):
+        nat = self.tasks["Define the NAT bridge for sandbox guests"]["ansible.builtin.blockinfile"]["block"]
+        rule = "POSTROUTING -s {{ sandbox_host_nat.cidr }} -o {{ ansible_facts.default_ipv4.interface }} -j MASQUERADE"
+        self.assertEqual([line.strip() for line in nat.splitlines() if "iptables" in line], [
+            f"post-up   iptables -t nat -C {rule} 2>/dev/null || iptables -t nat -A {rule}",
+            f"post-down while iptables -t nat -D {rule} 2>/dev/null; do :; done"])
+
     def test_it_has_its_own_marker_and_goes_with_the_setting(self):
         nat = self.tasks["Define the NAT bridge for sandbox guests"]["ansible.builtin.blockinfile"]
         self.assertNotEqual(self.block["marker"], nat["marker"])
