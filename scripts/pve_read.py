@@ -21,6 +21,7 @@ PVEAuditor (docs/access-specification.md#tier-1-proxmox-identity).
 from __future__ import annotations
 
 import argparse
+from http.client import HTTPException
 import json
 import sys
 from typing import Callable
@@ -53,6 +54,13 @@ def without_notes(data):
     return [without_notes(value) for value in data] if isinstance(data, list) else data
 
 
+def without_comment_lines(text: str) -> str:
+    """A machine's settings as text, where its notes are the lines that start with a number sign."""
+    lines = text.splitlines()
+    kept = [line for line in lines if not line.lstrip().startswith("#")]
+    return "\n".join(([LEFT_OUT] if len(kept) < len(lines) else []) + kept)
+
+
 def main(argv: list[str], config: Config | None = None, api_factory: Callable | None = None,
          out=print, err=None) -> int:
     err = err or (lambda message: print(message, file=sys.stderr))
@@ -71,8 +79,17 @@ def main(argv: list[str], config: Config | None = None, api_factory: Callable | 
         config = config or Config()
         api = (api_factory or (lambda node: node_api(config, node, TIER1_IDENTITY)))(args.node)
         data = api.get(args.path, params or None)
-    except (ConfigError, ApiError, OSError) as exc:
+    except ApiError as exc:  # the path and the number, not the server's own text
+        err(f"pve-read: {exc.path} gave the status {exc.status}")
+        return 1
+    except HTTPException as exc:
+        err(f"pve-read: {args.path} could not be read ({type(exc).__name__})")
+        return 1
+    except (ConfigError, OSError) as exc:
         err(f"pve-read: {exc}")
         return 1
-    out(json.dumps(data if args.notes else without_notes(data), indent=2, sort_keys=True))
+    if not args.notes:
+        # The settings in a backup come as one text.
+        data = without_comment_lines(data) if isinstance(data, str) else without_notes(data)
+    out(json.dumps(data, indent=2, sort_keys=True))
     return 0

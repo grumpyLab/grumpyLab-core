@@ -35,8 +35,11 @@ KINDS = (
 )
 ALONE = "a word on a line of its own that could be a password"
 LOGIN = "a word behind a login or the word password that could be one"
-# "admin / WORD", and "password WORD" anywhere in a line.
-BEHIND_A_LOGIN = (re.compile(r"^[\w.@-]+\s*/\s*(\S+)$"), re.compile(r"(?i)\b(?:pass(?:word|wort|wd|phrase|code)?|pwd|pw|kennwort)\b\s+(\S+)"))
+# "admin / WORD" on its own or behind a name such as "login:", "password WORD" anywhere in a line, also with a verb between
+# them, and "WORD (admin)".
+BEHIND_A_LOGIN = (re.compile(r"(?:^|[:=]\s*)[\w.@-]+\s*/\s*(\S+)$"),
+                  re.compile(r"(?i)\b(?:pass(?:word|wort|wd|phrase|code)?|pwd|pw|kennwort)\b(?:\s+(?:is|was|ist|war|lautet))?\s+(\S+)"),
+                  re.compile(r"(?i)^(\S+)\s+\((?:admin\w*|root|user|login|account|operator|benutzer|konto)\)$"))
 BULLET = re.compile(r"^(?:[-+*>\u2022]|\d+[.)])\s+")
 # What often stands alone on a line and is no password: an address of any kind, a path, a file, a date, a version.
 HARMLESS = re.compile(r"https?://\S+|[\w.+-]+@[\w.-]+|[\w-]+(?:\.[\w-]+)+|[~/\\]\S*|(?=[0-9a-f]*[:.])[0-9a-f:.]+(?:/\d+)?|v?\d[\d.:-]*", re.I)
