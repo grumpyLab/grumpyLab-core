@@ -40,16 +40,6 @@ def vip_rows(state, extra=()):
 
 
 @unittest.skipUnless(Templar, "ansible-core is needed")
-class BootstrapTests(unittest.TestCase):
-    def test_the_bootstrap_converges_the_firewall_pair_not_a_placeholder(self):
-        plays = yaml.safe_load((PLAYBOOKS / "bootstrap.yml").read_text())
-        imports = [play.get("ansible.builtin.import_playbook") for play in plays]
-        self.assertIn("configure-opnsense.yml", imports)
-        for play in plays:
-            if play.get("hosts") == "opnsense":
-                self.assertNotIn("ansible.builtin.debug", str(play.get("tasks")), play["name"])
-
-
 class ValidateOpnsenseTests(unittest.TestCase):
     def setUp(self):
         [self.play] = yaml.safe_load((PLAYBOOKS / "validate-opnsense.yml").read_text())

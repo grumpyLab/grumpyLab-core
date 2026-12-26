@@ -31,6 +31,32 @@ layers:
       - converge-watcher.yml
       - deploy-podman-services.yml
 
+# site.yml: every layer in order, on one host. Each layer playbook is in one of the two lists (tests/test_ansible_site.py).
+site:
+  # In the order in which they run, each with the inventory group that it takes its hosts from.
+  runs:
+    converge-base.yml: managed_linux
+    converge-podman-host.yml: podman_hosts
+    converge-mail-relay.yml: mail_relays
+    converge-dhcp-server.yml: dhcp_servers
+    converge-package-cache.yml: package_cache
+    converge-playbook-runner.yml: automation_hosts
+    converge-watcher.yml: lab_watcher
+  # Left to a run of their own. A host of the group is told so.
+  leaves_out:
+    converge-agent-host.yml: {group: agent_hosts, reason: it compares the guardrails with main and needs those commits}
+    converge-ldap-client.yml: {group: ldap_clients, reason: it needs the bind account's password}
+    converge-podman-firewall.yml: {group: podman_hosts, reason: it arms a way back that its own target ends after a check}
+    converge-dns-server.yml: {group: dns_servers, reason: it finds its hosts itself, in a play that a limit to one host skips}
+    converge-identity-server.yml: {group: identity_servers, reason: it finds its hosts itself and needs the reader's password}
+    converge-mail-hub.yml: {group: mail_hub, reason: it needs the mail provider's login}
+    deploy-podman-services.yml: {group: podman_hosts, reason: it can need the token of the secrets manager}
+    converge-proxmox-node.yml: {group: proxmox, reason: it logs in as the agents' own account, on one node}
+    bootstrap-proxmox-access.yml: {group: proxmox, reason: it logs in before a node has the agents' accounts}
+    converge-sandbox-host.yml: {reason: the sandbox host is in no inventory}
+    converge-firewall-and-mounts.yml: {reason: 'translated from the old setup, and no target runs it: it would mount network storage on hosts that have none'}
+    converge-network-services.yml: {reason: 'translated from the old setup, and no target runs it'}
+
 # Not the configuration of a running managed host.
 outside:
   roles:
@@ -40,7 +66,6 @@ outside:
     synology: Appliance
   playbooks:
     bootstrap-agent-access.yml: Creates the agent accounts before Ansible has a login
-    bootstrap.yml: Runs other playbooks
     certificates-get.yml: Runs the cert_get_put collection's jobs
     certificates-put.yml: Runs the cert_get_put collection's jobs
     certificates-put-files.yml: Runs the cert_get_put collection's jobs

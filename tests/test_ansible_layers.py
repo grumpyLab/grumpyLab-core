@@ -93,7 +93,7 @@ class LayerTests(unittest.TestCase):
     def test_every_role_and_playbook_is_in_exactly_one_place(self):
         roles = [r for layer in LAYERS.values() for r in layer["roles"]] + list(OUTSIDE["roles"])
         self.assertCountEqual(roles, [p.name for p in ROLES.iterdir() if p.is_dir()])
-        playbooks = [p for layer in LAYERS.values() for p in layer["playbooks"]] + list(OUTSIDE["playbooks"])
+        playbooks = [p for layer in LAYERS.values() for p in layer["playbooks"]] + list(OUTSIDE["playbooks"]) + ["site.yml"]
         self.assertCountEqual(playbooks, [p.name for p in PLAYBOOKS.glob("*.yml") if not p.name.startswith("validate-")])
         self.assertEqual(list(LAYERS), ORDER)
 
