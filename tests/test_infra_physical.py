@@ -65,7 +65,7 @@ class CheckTests(WithHost):
                              ({"roles": ["dns-secondary", "ldap"]}, "a physical host is a secondary"),
                              ({"name": "Dns03"}, "invalid host name"), ({"name": "infra01"}, "the name is used by another machine"),
                              ({"fqdn": "dns03.example.org"}, "must be dns03.lab.example.net"),
-                             ({"segment": "nowhere"}, "'nowhere' is not in"), ({"address": "203.0.113.9"}, "is outside segment primary"),
+                             ({"segment": "nowhere"}, "'nowhere' is not in"), ({"segment": ["primary"]}, "['primary'] is not in"), ({"address": "203.0.113.9"}, "is outside segment primary"),
                              ({"address": "192.0.2.54"}, "192.0.2.54 is used by another machine"), ({"address": None}, "missing address"),
                              ({"address": "x"}, "invalid IPv4 address 'x'"), ({"location": ""}, "missing location"), ({"host_type": "virtual"}, "a VM belongs in hosts/infra/infra-vms.yaml"), ({"host_type": None}, "missing host_type"),
                              ({"service_addresses": ["192.0.2.55"]}, "192.0.2.55 is used by another machine"),
@@ -74,7 +74,8 @@ class CheckTests(WithHost):
                 self.assertTrue(any(text in error for error in self.errors({**HOST, **change})), self.errors({**HOST, **change}))
         self.assertTrue(any("the name is used" in error for error in self.errors(HOST, HOST)))
         for text, said in (("dns_host: []\n", "infra_physical_hosts must be a list"), ("infra_physical_hosts: {a: b}\n", "infra_physical_hosts must be a list"),
-                           ("infra_physical_hosts: [dns03]\n", "each host must be a mapping")):
+                           ("infra_physical_hosts: [dns03]\n", "each host must be a mapping"),
+                           ("- dns03\n", "the file must be a mapping with infra_physical_hosts, not a list")):
             (self.config / dns_server_config.HOSTS).write_text(text)
             self.assertTrue(any(said in error for error in dns_server_config.validate(self.config)[0]), text)
 

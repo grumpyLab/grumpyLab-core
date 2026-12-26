@@ -3,7 +3,8 @@
 
 `address_plan` in metadata/networks/segments.yaml is optional. `validate(root)` returns (errors, warnings):
 a plan that contradicts itself and a fixed address that DHCP also hands out are errors; an address in no range,
-or a machine outside the range of its kind, is a warning. `make config-check` runs `python3 scripts/address_plan.py`.
+or a machine outside the range of its kind, is a warning. With or without a plan, one fixed address on two machines
+is an error. `make config-check` runs `python3 scripts/address_plan.py`.
 """
 
 from __future__ import annotations
@@ -21,8 +22,9 @@ INVENTORY = Path("metadata/inventory/private/hosts.yml")
 ZONES = "services/dns/zones/*.yaml"
 HOSTS = "hosts/**/*.yaml"
 FIELDS = {"first", "last", "use", "segments", "dhcp", "files"}
-# Where a host file keeps a machine's own addresses.
-ADDRESS_FIELDS = ("address", "ansible_endpoint", "storage_address", "service_addresses")
+# Where a host file keeps a machine's own addresses, at any depth. Addresses under other keys are somebody else's: a client of
+# an export, a gateway, a name server.
+ADDRESS_FIELDS = ("address", "addresses", "ansible_endpoint", "storage_address", "service_addresses")
 
 
 def _load(path: Path) -> dict:
@@ -30,54 +32,86 @@ def _load(path: Path) -> dict:
 
 
 def _addresses(value) -> list[ipaddress.IPv4Address]:
-    found = []
-    for item in value if isinstance(value, list) else [value]:
-        try:
-            found.append(ipaddress.IPv4Address(str(item).split("/")[0]))
-        except ValueError:
-            continue
-    return found
+    """The hosts' addresses in a value, also in a list or a mapping; 192.0.2.11/24 is one, the network 192.0.2.0/24 isn't."""
+    if isinstance(value, (list, dict)):
+        return [address for item in (value.values() if isinstance(value, dict) else value) if isinstance(item, (str, list)) for address in _addresses(item)]
+    try:
+        interface = ipaddress.IPv4Interface(str(value))
+    except ValueError:
+        return []
+    return [] if interface.network.prefixlen < 31 and interface.ip == interface.network.network_address else [interface.ip]
 
 
-def fixed_addresses(root) -> dict[ipaddress.IPv4Address, dict[str, set]]:
-    """address -> {"names": who has it, "files": the host files that describe it}."""
+def fixed_addresses(root) -> tuple[dict[ipaddress.IPv4Address, dict], list[str]]:
+    """address -> {"names": who has it, "files": the host files that say its kind, "machines": machine -> its files}, and what can't be read.
+
+    A name in a zone alone is no machine: many names may point to one. An entry in a host file or the inventory is one."""
     found: dict = {}
+    errors: list[str] = []
 
-    def add(value, name, file=None) -> None:
+    def add(value, name, file, machine=False, kind=False) -> None:
         for address in _addresses(value):
-            entry = found.setdefault(address, {"names": set(), "files": set()})
+            entry = found.setdefault(address, {"names": set(), "files": set(), "machines": {}})
             entry["names"].add(str(name))
-            if file:
+            if machine:
+                entry["machines"].setdefault(str(name).split(".")[0].lower(), set()).add(file)
+            if kind:
                 entry["files"].add(file)
 
     base = (root / SEGMENTS).parents[2]  # the configuration's folder: `root` may be a checkout_paths.Tree of two
     for path in sorted(base.glob(ZONES)):
-        for name, entry in _load(path).items():
+        records = _load(path)
+        if not isinstance(records, dict):
+            errors.append(f"{path.relative_to(base).as_posix()}: a zone is a mapping of names to records, not a {type(records).__name__}")
+            continue
+        for name, entry in records.items():
             for record in entry if isinstance(entry, list) else [entry]:
                 if isinstance(record, dict) and record.get("type") == "A":
-                    add(record.get("values") or record.get("value"), name)
+                    add(record.get("values") or record.get("value"), name, path.name)
 
     def inventory(node) -> None:
         for key, value in node.items() if isinstance(node, dict) else ():
             if isinstance(value, dict) and "ansible_host" in value:
-                add(value["ansible_host"], key)
+                add(value["ansible_host"], key, INVENTORY.as_posix(), machine=True)
             inventory(value)
 
     inventory(_load(root / INVENTORY))
 
-    def machines(node, file) -> None:
+    def machines(node, file, owner) -> None:
+        """`owner` is the nearest `name` around an address, or without one the key that it stands under. An address that doesn't stand
+        at the name itself, such as one that a firewall pair answers for another machine, doesn't say what kind of machine it is."""
         if isinstance(node, dict):
-            if isinstance(node.get("name"), str):
-                for field in ADDRESS_FIELDS:
-                    if node.get(field):
-                        add(node[field], node["name"], file)
-            node = list(node.values())
+            own = node["name"] if isinstance(node.get("name"), str) else owner
+            for key, value in node.items():
+                if key in ADDRESS_FIELDS:
+                    add(value, own or file, file, machine=True, kind=isinstance(node.get("name"), str))
+                machines(value, file, own or str(key))
         for item in node if isinstance(node, list) else ():
-            machines(item, file)
+            machines(item, file, owner)
 
     for path in sorted(base.glob(HOSTS)):
-        machines(_load(path), path.relative_to(base).as_posix())
-    return found
+        machines(_load(path), path.relative_to(base).as_posix(), None)
+    return found, errors
+
+
+def _shared(data: dict, fixed: dict) -> tuple[list[str], list[str]]:
+    """One address on two machines is an outage as soon as both run, unless `shared_addresses` says why it is right."""
+    where, shared = f"{SEGMENTS} shared_addresses", data.get("shared_addresses") or {}
+    if not isinstance(shared, dict) or not all(isinstance(why, str) and why.strip() for why in shared.values()):
+        return [f"{where}: give each address with its reason"], []
+    errors, warnings, allowed = [], [], {}
+    for text in shared:
+        try:
+            allowed[ipaddress.IPv4Address(str(text))] = text
+        except ValueError:
+            errors.append(f"{where}: {text!r} is no IPv4 address")
+    several = {address: entry["machines"] for address, entry in fixed.items() if len(entry["machines"]) > 1}
+    for address, machines in sorted(several.items()):
+        if address not in allowed:
+            who = "; ".join(f"{name} ({', '.join(sorted(files))})" for name, files in sorted(machines.items()))
+            errors.append(f"{address} is the fixed address of {len(machines)} machines: {who}. Correct one, or give the reason in {where}")
+    warnings += [f"{where}: {address} is on no two machines, so its line can go" for address in sorted(set(allowed) - set(several))]
+    return errors, warnings
 
 
 def _plan_errors(plan, networks: dict) -> list[str]:
@@ -89,6 +123,12 @@ def _plan_errors(plan, networks: dict) -> list[str]:
     if not isinstance(covered, list) or not covered or set(map(str, covered)) - set(networks):
         return [f"{where}.segments: list segments of network_segments"]
     for name in covered:
+        cidr = networks[name].get("cidr") if isinstance(networks[name], dict) else None
+        try:
+            ipaddress.IPv4Network(str(cidr))
+        except ValueError:
+            errors.append(f"{SEGMENTS} network_segments.{name}: " + (f"cidr {cidr!r} is no IPv4 network" if cidr else "it has no cidr, which the plan needs"))
+            continue
         if ipaddress.IPv4Network(networks[name]["cidr"]).prefixlen != 24:
             errors.append(f"{where}.segments: {name} is no /24, so its last octet isn't the host's number")
     if not isinstance(plan.get("outside", {}), dict) or not all(isinstance(why, str) and why.strip() for why in plan.get("outside", {}).values()):
@@ -136,16 +176,21 @@ def _claims(entry: dict, files: set) -> bool:
 
 def validate(root) -> tuple[list[str], list[str]]:
     data = _load(root / SEGMENTS)
+    fixed, unread = fixed_addresses(root)
+    errors, warnings = _shared(data, fixed)
+    errors = unread + errors
     plan = data.get("address_plan")
     if plan is None:
-        return [], []
+        return errors, warnings
     networks = data.get("network_segments") or {}
-    errors, warnings = _plan_errors(plan, networks), []
-    if errors:
-        return errors, []
+    wrong = _plan_errors(plan, networks)
+    if wrong:
+        return errors + wrong, []
     segments = {name: ipaddress.IPv4Network(networks[name]["cidr"]) for name in plan["segments"]}
     outside = plan.get("outside", {})
-    for address, entry in sorted(fixed_addresses(root).items()):
+    gone = sorted(set(outside) - {name for entry in fixed.values() for name in entry["names"]})
+    warnings += [f"{SEGMENTS} address_plan.outside: {name} has no fixed address any more, so its line can go" for name in gone]
+    for address, entry in sorted(fixed.items()):
         segment = next((name for name, network in segments.items() if address in network), None)
         if segment is None:
             continue
