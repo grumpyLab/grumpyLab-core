@@ -1006,7 +1006,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 | no network storage, local parts only besides `export/`, this host held it last, and its name still points here | starts |
 | no network storage, any other case: the name points elsewhere, or can't be looked up | refuses, tries again |
 
-**A missing note.** The role writes a service's folder and its note in one step, the first time only. So a folder without a note is one that lost it, and it **MUST NOT** be written again by a converge, because another host may be running the service. Somebody looks there first; then `pod-layout take SERVICE` writes it on the host that shall run the service. The refusal says so.
+**A missing note.** The role writes a service's folder and its note in one step, the first time only. So a folder without a note is one that lost it, and it **MUST NOT** be written again by a converge, because another host may be running the service. Somebody looks there first; then `pod-layout take SERVICE` writes it on the host that shall run the service. The same holds for a service's folder that is gone from a host that had it: a converge **MUST NOT** make it anew, because a wrong or an empty share looks the same. The refusals say so.
 
 **Trying again.** A timer on the host does it every minute, for the mounts too, because systemd doesn't start again what failed by a mount. A container that somebody stopped **MUST** stay stopped.
 

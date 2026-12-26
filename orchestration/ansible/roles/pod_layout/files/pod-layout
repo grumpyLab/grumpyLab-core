@@ -4,7 +4,8 @@
 Written by Ansible (role pod_layout). The rules are in the core's docs/technical-specification.md#the-pod-layout.
 
   pod-layout folders [--check]    makes each service's folders, as the service's account on network storage
-  pod-layout take SERVICE         writes a missing note for this host, once somebody has looked that no other host runs it
+  pod-layout take SERVICE         writes a missing note for this host, once somebody has looked that no other host runs it;
+                                  with --empty also its folder, when that is gone and its files are lost or not needed
   pod-layout may-start SERVICE    0 if it may start on this host now, 1 if not, with the reason; for systemd's ExecCondition
   pod-layout failed SERVICE       notes that a start failed because a mount did; for systemd's OnFailure
   pod-layout try-again            starts what was refused or never started; for the timer, every minute
@@ -34,7 +35,10 @@ LOCAL_TYPES = {"ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs"}
 HELD, REFUSED = Path("/var/lib/grumpylab-pods"), Path("/run/grumpylab-pods")
 NO_NOTE = ("its note is missing although the storage answers. Look whether another host runs it; if none does, "
            "on the host that shall run it: sudo pod-layout take {service}")
-SECONDS = 5  # for one question to the storage or to DNS
+GONE = ("its folder is gone from /vol/pods, but this host had it there. Look whether the right share is mounted, and whether "
+        "its files are somewhere else. Only if they are lost or not needed: sudo pod-layout take {service} --empty, then converge")
+SECONDS = 5  # for one question to the storage
+DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server before it asks the next one
 
 
 class Silent(Exception):
@@ -120,7 +124,7 @@ class Host:
     def points_here(self, name):
         """Whether the service's name leads to an address of this machine."""
         try:
-            there = limited(lambda: sorted({found[4][0] for found in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)}))
+            there = limited(lambda: sorted({found[4][0] for found in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)}), DNS_SECONDS)
         except Silent:
             return False
         own = subprocess.run(["ip", "-json", "address"], capture_output=True, text=True, check=True).stdout
@@ -288,7 +292,7 @@ def write_note(folder, name):
         os.unlink(new)
 
 
-def make_service(service, uid, name, check):
+def make_service(service, uid, name, check, held=False):
     """A service's folder on /vol/pods with its note, both at once. So a folder without a note is one that lost it."""
     folder = f"{PLACES['pods']}/{service}"
     if os.path.lexists(folder):
@@ -300,6 +304,8 @@ def make_service(service, uid, name, check):
         except FileNotFoundError:
             pass
         raise LookupError(NO_NOTE.format(service=service))
+    if held:  # no first time: an empty or a wrong share looks the same
+        raise LookupError(GONE.format(service=service))
     if not check:
         new = f"{PLACES['pods']}/.{service}.new"
         if os.path.isdir(new):  # left by a run that was cut off
@@ -324,7 +330,10 @@ def folders(host, check):
         missing = [PLACES[place] for place in sorted(shares) if not host.answers(place)]
         try:
             if not missing:
-                tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check)))
+                held = host.held_last(service)
+                tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check, held)))
+                if not check:  # from the first moment on, not only from its first start
+                    host.remember(service, host.note(service) == host.name)
             for path, owner, group, mode, shared in folders_of(service, entry):
                 if not shared:
                     os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True) if not check else None
@@ -340,8 +349,8 @@ def folders(host, check):
     return wrong
 
 
-def take(host, service):
-    """A person's decision: this host runs the service from now on, because its note is gone."""
+def take(host, service, empty=False):
+    """A person's decision: this host runs the service from now on, because its note is gone, or with `empty` its folder too."""
     entry = host.services.get(service)
     if entry is None:
         print(f"pod-layout: no entry gives {service} to this host", file=sys.stderr)
@@ -350,7 +359,15 @@ def take(host, service):
         print(f"pod-layout: {PLACES['pods']} isn't mounted or doesn't answer", file=sys.stderr)
         return 1
     try:
-        as_account(entry["uid"], lambda: write_note(f"{PLACES['pods']}/{service}", host.name))
+        folder = f"{PLACES['pods']}/{service}"
+        if limited(lambda: os.path.lexists(folder)):
+            as_account(entry["uid"], lambda: write_note(folder, host.name))
+        elif empty:
+            as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, False))
+        else:
+            print(f"pod-layout: nothing was written: {GONE.format(service=service)}", file=sys.stderr)
+            return 1
+        host.remember(service, True)
     except Silent as exc:
         holder = None
         try:
@@ -396,7 +413,9 @@ def main(argv=None, host=None):
     commands.add_parser("folders").add_argument("--check", action="store_true", help="only says what it would do")
     commands.add_parser("may-start").add_argument("service")
     commands.add_parser("export-ready").add_argument("service")
-    commands.add_parser("take").add_argument("service")
+    taking = commands.add_parser("take")
+    taking.add_argument("service")
+    taking.add_argument("--empty", action="store_true", help="its folder is gone too: begin with a new, empty one")
     commands.add_parser("failed").add_argument("service")
     commands.add_parser("try-again")
     commands.add_parser("status")
@@ -409,7 +428,7 @@ def main(argv=None, host=None):
     if args.command == "failed":
         return failed(host, args.service)
     if args.command == "take":
-        return take(host, args.service)
+        return take(host, args.service, args.empty)
     if args.command == "export-ready":
         return export_ready(host, args.service)
     return try_again(host) if args.command == "try-again" else status(host)

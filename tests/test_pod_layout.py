@@ -66,6 +66,7 @@ class Machine:
 
     def remember(self, service, held):
         self.remembered.append((service, held))
+        self.held = held
 
 
 class DecideTests(unittest.TestCase):
@@ -219,6 +220,40 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(PL.take(self.machine, "demo"), 0)
         self.assertEqual(note.read_text(), "app01\n")
 
+    def test_a_share_that_came_back_empty_is_no_first_time(self):
+        self.folders()
+        self.assertEqual(self.machine.remembered[-1], ("demo", True))  # also before its first start
+        (self.top / "pods/demo/config/data").write_text("kept")
+        (self.top / "pods").rename(self.top / "the-right-one")
+        (self.top / "pods").mkdir()
+        for _ in range(2):  # a second converge doesn't help it either
+            code, _, err = self.folders()
+            self.assertEqual((code, list((self.top / "pods").iterdir())), (1, []))
+            self.assertIn("this host had it there. Look whether the right share is mounted", err)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(PL.take(self.machine, "demo"), 1)  # writes only into a folder that exists
+        self.assertEqual(list((self.top / "pods").iterdir()), [])
+        self.assertIn("sudo pod-layout take demo --empty", err.getvalue())
+        # The right share again: nothing has to be done.
+        (self.top / "pods").rmdir()
+        (self.top / "the-right-one").rename(self.top / "pods")
+        self.assertEqual(self.folders(), (0, "", ""))
+        self.assertEqual((self.top / "pods/demo/config/data").read_text(), "kept")
+
+    def test_a_person_may_begin_again_with_an_empty_folder(self):
+        self.machine.held = True
+        self.assertEqual(self.folders()[0], 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(PL.main(["take", "demo", "--empty"], self.machine), 0)
+        self.assertEqual((self.top / "pods/demo/holder").read_text(), "app01\n")
+        self.assertEqual(self.folders()[0], 0)
+        self.assertTrue((self.top / "pods/demo/config").is_dir())
+
+    def test_a_preview_remembers_nothing(self):
+        self.folders(check=True)
+        self.assertEqual(self.machine.remembered, [])
+
     def test_another_hosts_note_stays(self):
         self.folders()
         note = self.top / "pods/demo/holder"
@@ -263,6 +298,27 @@ class LimitTests(unittest.TestCase):
             file.flush()
             for path, kind in (("/vol/pods/demo", "nfs"), ("/vol/podsx", "ext4"), ("/local/pods/a b/data", "xfs"), ("/local/pods/demo", "ext4")):
                 self.assertEqual(host.type_of(path), kind, path)
+
+
+class NameTests(unittest.TestCase):
+    """Where a service's name leads. The resolver waits 5 seconds for a silent server before it asks the next one."""
+
+    def points_here(self, answer, seconds=0.0):
+        def look_up(*_, **__):
+            time.sleep(seconds)
+            return [(None, None, None, "", (answer, 0))]
+        cards = json.dumps([{"ifname": "lo", "addr_info": [{"local": "127.0.0.1"}]}, {"ifname": "eth0", "addr_info": [{"local": "192.0.2.5"}]}])
+        with mock.patch.object(PL.socket, "getaddrinfo", look_up), mock.patch.object(PL.subprocess, "run", return_value=mock.Mock(stdout=cards)):
+            return PL.Host.__new__(PL.Host).points_here("demo.lab.example.net")
+
+    def test_this_host_another_one_and_itself_only(self):
+        self.assertEqual([self.points_here(answer) for answer in ("192.0.2.5", "192.0.2.6", "127.0.0.1")], [True, False, False])
+
+    def test_a_slow_first_server_is_waited_for_and_a_silent_one_is_not(self):
+        self.assertGreater(PL.DNS_SECONDS, 2 * 5)
+        with mock.patch.object(PL, "SECONDS", 0.2), mock.patch.object(PL, "DNS_SECONDS", 2):
+            self.assertTrue(self.points_here("192.0.2.5", 0.6))
+            self.assertFalse(self.points_here("192.0.2.5", 30))
 
 
 class ExportTests(unittest.TestCase):

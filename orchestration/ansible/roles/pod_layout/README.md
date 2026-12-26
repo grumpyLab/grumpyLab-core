@@ -42,6 +42,8 @@ podman_pod_services:
 |---|---|
 | `sudo pod-layout status` | what it finds for each service, and why one is refused |
 | `sudo pod-layout export-ready SERVICE` | for the job that writes a copy to `export/`: ends with an error and says `NO COPY` when the share isn't there or the service belongs to another host |
-| `sudo pod-layout take SERVICE` | writes a note that is missing, for this host |
+| `sudo pod-layout take SERVICE` | writes a note that is missing, for this host. With `--empty` also the service's folder, when that is gone |
 
 **A note that is missing:** the role writes a service's folder and its note in one step, the first time only. A folder without a note is therefore one that lost it, and nothing starts and nothing is written again by itself: another host may be running the service. Look there first. If none does, run `take` on the host that shall run it.
+
+**A folder that is gone:** when this host had the service on the share and its folder isn't there any more, that is no first time. The share may be mounted from a wrong or an empty folder, and new folders would let the service start without its files. So the role makes nothing and says so. With the right share mounted, everything goes on by itself. Only if the files are really lost or not needed, `take SERVICE --empty` begins anew, and the next converge makes the rest.
