@@ -1,0 +1,6 @@
+---
+package_cache_client_use: false      # whether this host asks the cache; false takes everything of this role away again
+package_cache_client_name: ""        # the cache's full name
+package_cache_client_port: 3142
+package_cache_client_places: []      # what the cache fetches, as server/folder
+package_cache_client_replaces: []    # files in /etc/apt/apt.conf.d that name an older cache

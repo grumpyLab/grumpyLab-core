@@ -249,6 +249,16 @@ docs/technical-specification.md:
     unchecked: >-
       That dns.inside has a single A record, and that a rename changes what names the old key in the same pull
       request.
+  package-cache:
+    files:
+      - orchestration/ansible/playbooks/filter_plugins/package_cache.py
+      - scripts/package_cache_config.py
+      - orchestration/ansible/roles/package_cache
+      - orchestration/ansible/roles/package_cache_client
+      - orchestration/ansible/playbooks/converge-package-cache.yml
+    checks: [tests/test_package_cache.py, make config-check, make ansible-validate-package-cache]
+    unchecked: >-
+      That a bootstrap doesn't need the cache.
   mail:
     files:
       - orchestration/ansible/roles/mail_hub

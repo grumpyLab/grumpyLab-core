@@ -1,0 +1,19 @@
+---
+# Shared by converge-package-cache.yml and validate-package-cache.yml.
+- name: Read the package cache's settings
+  when: package_cache is not defined  # the sandbox may give its own
+  ansible.builtin.include_vars:
+    file: "{{ lookup('grumpylab_path', 'metadata/config/private/package-cache.yaml') }}"
+
+- name: Read which ports the firewall lets through to containers
+  when: not (sandbox_guest | default(false) | bool)
+  ansible.builtin.include_vars:
+    file: "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+
+- name: Stop on wrong settings
+  vars:
+    _errors: "{{ package_cache | package_cache_errors([], none if sandbox_guest | default(false) | bool else podman_container_ports | default([], true)) }}"
+  ansible.builtin.assert:
+    that: _errors | length == 0
+    fail_msg: "package-cache.yaml: {{ _errors | join('; ') }}"
+    quiet: true

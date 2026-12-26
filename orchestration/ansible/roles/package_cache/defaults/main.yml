@@ -1,0 +1,11 @@
+---
+# The image, by digest, with its version behind it (https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng).
+# Empty until the first published one is entered here; the role refuses to run without it.
+package_cache_image: ""
+# Where its files are on the host. No default: the installation says where a container's files go.
+package_cache_config_folder: ""   # what it may fetch
+package_cache_cache_folder: ""    # the packages
+package_cache_port: 3142
+package_cache_max_gb: 0
+package_cache_clients: []
+package_cache_upstreams: ""       # what it may fetch (filter package_cache_upstreams)

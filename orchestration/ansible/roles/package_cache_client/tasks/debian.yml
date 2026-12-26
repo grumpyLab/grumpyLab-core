@@ -1,0 +1,64 @@
+---
+# apt asks a small program for each server: the cache if it fetches from that server and answers, else directly.
+- name: Install the program that apt asks
+  when: package_cache_client_use
+  ansible.builtin.template:
+    src: package-cache-proxy.j2
+    dest: /usr/local/lib/package-cache-proxy
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Have apt ask it
+  when: package_cache_client_use
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/80package-cache
+    content: |
+      // Written by Ansible (role package_cache_client).
+      Acquire::http::Proxy-Auto-Detect "/usr/local/lib/package-cache-proxy";
+      // apt asks once for each server, and would take the answer for https:// too, which the cache refuses.
+      {% for server in package_cache_client_places | map('split', '/') | map('first') | unique %}
+      Acquire::https::Proxy::{{ server }} "DIRECT";
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Remove both where the cache isn't used
+  when: not package_cache_client_use
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/etc/apt/apt.conf.d/80package-cache, /usr/local/lib/package-cache-proxy]
+
+# A fixed proxy would win over the program, and has no way past a cache that is down.
+- name: Remove an older cache's setting
+  when: package_cache_client_use
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ package_cache_client_replaces }}"
+
+# Debian's cloud images name their servers with https://, which no cache can read, in two lists of mirrors. One line of our
+# own goes in front; apt takes the next line when it fails, and a line without a priority comes last. Nothing else in the
+# files is touched: another mirror there is somebody's choice.
+- name: Read Debian's lists of mirrors
+  ansible.builtin.slurp:
+    src: "/etc/apt/mirrors/{{ item }}.list"
+  loop: [debian, debian-security]
+  register: package_cache_client_mirrors
+  failed_when: false  # only the cloud images have them
+
+- name: Put the address that the cache can read in front, or take that line away
+  when: item.content is defined
+  vars:
+    _theirs: "https://deb.debian.org/{{ item.item }}"
+    _named: "{{ _theirs in item.content | b64decode | regex_findall('(?m)^\\S+') | map('regex_replace', '/$', '') }}"
+  ansible.builtin.lineinfile:
+    path: "/etc/apt/mirrors/{{ item.item }}.list"
+    line: "http://deb.debian.org/{{ item.item }}\tpriority:1"
+    insertbefore: BOF
+    state: "{{ 'present' if package_cache_client_use and _named else 'absent' }}"
+  loop: "{{ package_cache_client_mirrors.results }}"
+  loop_control:
+    label: "{{ item.item }}"

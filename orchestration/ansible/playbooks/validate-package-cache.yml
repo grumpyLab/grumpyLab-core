@@ -1,0 +1,55 @@
+---
+# The package cache as it runs, reading only; it also shows how full it is and how often it made room.
+#   make ansible-validate-package-cache
+- name: Validate the package cache
+  hosts: package_cache
+  become: true
+  gather_facts: true
+  vars:
+    address: "http://{{ ansible_facts.default_ipv4.address }}:{{ package_cache.port | default(3142) }}"
+    # One small file of each distribution, which the cache asks its servers for.
+    samples:
+      debian: debian/dists/stable/InRelease
+      ubuntu: ubuntu/dists/noble/InRelease
+      rocky: rocky/9/BaseOS/x86_64/os/repodata/repomd.xml
+      proxmox: proxmox/pve/dists/trixie/InRelease
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/package-cache-settings.yml
+
+    - name: Ask the cache whether it is well
+      ansible.builtin.command: podman exec package-cache healthcheck
+      changed_when: false
+      retries: 6
+      delay: 5
+      register: package_cache_health
+      until: package_cache_health.rc == 0
+
+    # From this machine by its own address, so it has to be in one of the client networks.
+    - name: Fetch a small file of each distribution
+      ansible.builtin.command:
+        argv: [curl, --silent, --show-error, --max-time, "60", --output, /dev/null, --write-out, "%{http_code}", "{{ address }}/{{ samples[item] }}"]
+      register: package_cache_answers
+      changed_when: false
+      failed_when: package_cache_answers.stdout != '200'
+      loop: "{{ package_cache.distributions | select('in', samples) | list }}"
+
+    - name: Ask for what no list names, for its own pages, and for a connection
+      ansible.builtin.command:
+        argv: "{{ ['curl', '--silent', '--max-time', '20', '--output', '/dev/null', '--write-out', '%{http_code}'] + item }}"
+      register: package_cache_refusals
+      changed_when: false
+      failed_when: package_cache_refusals.stdout in ['200', '']
+      loop:
+        - ["{{ address }}/example.com/"]
+        - ["{{ address }}/acng-report.html"]
+        - [--proxy, "{{ address }}", http://example.com/]
+
+    - name: Read how full it is
+      ansible.builtin.command: podman exec package-cache status
+      register: package_cache_status
+      changed_when: false
+
+    - name: Show it
+      ansible.builtin.debug:
+        msg: "{{ package_cache_status.stdout_lines }}"

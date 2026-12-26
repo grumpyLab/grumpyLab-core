@@ -1,0 +1,62 @@
+---
+- name: Check what the role was given
+  ansible.builtin.assert:
+    that:
+      - package_cache_config_folder is match('/[^/]+/[^/]+')
+      - package_cache_cache_folder is match('/[^/]+/[^/]+')
+      - package_cache_max_gb | int > 0
+      - package_cache_clients | length > 0
+      - package_cache_upstreams | length > 0
+    fail_msg: The package cache needs its two folders, a size, the networks that may use it, and what it may fetch.
+    quiet: true
+
+- name: Require an image by its digest
+  when: not (sandbox_guest | default(false) | bool)  # a guest may run one that was built there
+  ansible.builtin.assert:
+    that: package_cache_image is match('[a-z0-9./-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$')
+    fail_msg: "package_cache_image isn't an image with its digest: '{{ package_cache_image }}'"
+    quiet: true
+
+# The numbers are the image's: its account has no rights and no name on the host.
+- name: Create the cache's folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ package_cache_config_folder }}", owner: "0", mode: "0755"}
+    - {path: "{{ package_cache_cache_folder }}", owner: "3142", mode: "0750"}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Write what it may fetch
+  ansible.builtin.copy:
+    dest: "{{ package_cache_config_folder }}/upstreams.conf"
+    content: |
+      # Written by Ansible (role package_cache).
+      {{ package_cache_upstreams }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the package cache
+
+- name: Define the container
+  ansible.builtin.template:
+    src: package-cache.container.j2
+    dest: /etc/containers/systemd/package-cache.container
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the package cache
+
+- name: Apply the changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Start it
+  when: not ansible_check_mode
+  ansible.builtin.systemd_service:
+    name: package-cache
+    state: started
+    daemon_reload: true

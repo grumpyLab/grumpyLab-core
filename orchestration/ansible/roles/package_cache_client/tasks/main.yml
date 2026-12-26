@@ -1,0 +1,8 @@
+---
+- name: Use the package cache with apt
+  when: ansible_facts.os_family == 'Debian'
+  ansible.builtin.include_tasks: debian.yml
+
+- name: Use the package cache with dnf
+  when: ansible_facts.os_family == 'RedHat'
+  ansible.builtin.include_tasks: redhat.yml

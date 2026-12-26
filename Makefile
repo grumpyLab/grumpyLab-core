@@ -360,6 +360,8 @@ help:
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
+	@echo "  make package-cache-converge [ANSIBLE_CHECK=1]   (Tier 3: the package cache, from package-cache.yaml)"
+	@echo "  make ansible-validate-package-cache   (the package cache as it runs, how full it is and how often it made room; read-only)"
 	@echo "  make ansible-validate-watcher   (the lab watcher as it runs, read-only)"
 	@echo "  make mail-hub-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab's one way out for mail, from mail.yaml)"
 	@echo "  make ansible-validate-mail-hub   (the mail hub as it runs, read-only)"
@@ -693,6 +695,14 @@ ldap-client-converge: ansible-keys-prepare
 .PHONY: watcher-converge ansible-validate-watcher
 watcher-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-watcher.yml $(ANSIBLE_CHECK_ARGS)
+
+# The package cache on the one host of the inventory group package_cache; the hosts' own setting comes with their base.
+.PHONY: package-cache-converge ansible-validate-package-cache
+package-cache-converge: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-package-cache.yml $(ANSIBLE_CHECK_ARGS)
+
+ansible-validate-package-cache: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-package-cache.yml
 
 ansible-validate-watcher: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-watcher.yml

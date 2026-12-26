@@ -22,6 +22,7 @@ import sys
 
 import yaml
 
+import package_cache_config
 from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
@@ -101,7 +102,7 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
     errors += [f"{file} holds a password's hash; a password is set on the host or in the directory, never here" for file in files
                # A program that Terraform fetched holds such text too; Git ignores that folder.
                if "/.terraform/" not in f"/{file}" and (folder / file).is_file() and PASSWORD_HASH.search((folder / file).read_bytes())]
-    return errors + shared_firewall_rules(folder)
+    return errors + shared_firewall_rules(folder) + package_cache_config.validate(folder)
 
 
 def main(argv: list[str]) -> int:

@@ -1,0 +1,21 @@
+---
+# A file of its own beside Rocky Linux's, which stay as they are. dnf prefers its repositories, because they cost less, and
+# asks the second address when the cache doesn't answer. (A cache in front of the distribution's own mirrors isn't
+# possible: with a metalink, dnf ignores baseurl.)
+- name: Name the cache's repositories, or take them away
+  when: ansible_facts.distribution == 'Rocky'
+  block:
+    - name: Write them
+      when: package_cache_client_use
+      ansible.builtin.template:
+        src: package-cache.repo.j2
+        dest: /etc/yum.repos.d/package-cache.repo
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Remove them
+      when: not package_cache_client_use
+      ansible.builtin.file:
+        path: /etc/yum.repos.d/package-cache.repo
+        state: absent

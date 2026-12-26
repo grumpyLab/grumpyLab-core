@@ -1,0 +1,30 @@
+# Written by Ansible (role package_cache).
+[Unit]
+Description=The package cache (apt-cacher-ng)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image={{ package_cache_image }}
+ContainerName=package-cache
+Network=podman
+PublishPort={{ package_cache_port }}:3142
+# The cache's own list of who may use it; the host's firewall is the other one.
+Environment="ACNG_NETWORKS={{ package_cache_clients | join(' ') }}"
+Environment=ACNG_MAX_GB={{ package_cache_max_gb }}
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+Tmpfs=/run/acng:rw,size=64m,mode=0700,U
+Tmpfs=/tmp
+Volume={{ package_cache_cache_folder }}:/var/cache/apt-cacher-ng
+Volume={{ package_cache_config_folder }}:/etc/acng:ro
+HealthCmd=/usr/local/bin/healthcheck
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
