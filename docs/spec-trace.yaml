@@ -905,6 +905,11 @@ docs/work-priority.md:
     unchecked: >-
       That the question is complete, that comments are read again before a step that can't be undone, and that a
       session signs what it writes by hand.
+  changing-a-level:
+    files: [scripts/work_ticket.py]
+    checks: [tests/test_work_file.py]
+    unchecked: >-
+      That the new level follows the rules for levels. The command only asks for a reason.
   the-projects-fields:
     files: [scripts/work_ticket.py, scripts/work_comments.py, scripts/github_check.py]
     checks: [tests/test_work_ticket.py, tests/test_work_next.py, make github-check]

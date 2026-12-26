@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Claim, block and release one ticket, and file a new one (docs/work-priority.md#pulling-a-ticket).
+"""Claim, block and release one ticket, change its level, and file a new one (docs/work-priority.md#pulling-a-ticket).
 
   make work-file    REPO=NAME TITLE='...' BODY_FILE=.ticket-text/NAME.md PRIORITY=1-4 WHO=agent|operator|both [BY=REPO#M,...]
   make work-claim   TICKET=REPO#N
   make work-block   TICKET=REPO#N NEED_FILE=.ticket-text/NAME.txt [FOR=coordinator] [BRANCH=...] [NOTE_FILE=...]
   make work-block   TICKET=REPO#N BY=REPO#M [BRANCH=...] [NOTE_FILE=...]
   make work-release TICKET=REPO#N [NOTE_FILE=...]
+  make work-priority TICKET=REPO#N PRIORITY=1-4 NOTE_FILE=.ticket-text/NAME.txt
 
 NEED='...' and NOTE='...' do the same for one line of text. A text that quotes a
 gated command needs the file: the agent guard reads the command line, and asks.
 
 Writes only to the ticket (comments, "blocked by") and to its item in the Project
-(Status, Holder, Blocked), through `gh` and its own login. Runs on the host.
+(Status, Holder, Blocked, Priority), through `gh` and its own login. Runs on the host.
 
 A claim is a comment. Setting a field can't decide between two agents, because
 both writes succeed; comments keep their order. So claim() writes a comment,
@@ -30,6 +31,9 @@ and Who, and marks the tickets it waits for. In a repository that isn't
 "-private" it first scans the title and the text for the lab's values
 (publication_check.py) and refuses them. It checks everything it can before it
 writes; if a write fails after the issue exists, it says what is left to set.
+
+work-priority sets the ticket's own level, and says on the ticket what it was, what
+it is now and why. The reason has to be given.
 
 Exit codes: 0 done, 2 can't be done, 3 another agent has it or it isn't ready.
 """
@@ -256,6 +260,9 @@ class Desk:
             if fields[name] is None or fields[name]["dataType"] != kind:
                 raise WorkError(f"the Project has no field {self.settings.fields[name]!r} of type {kind}; "
                                 "nothing was changed (docs/work-priority.md#the-projects-fields)")
+        # Only work-priority needs it, so the other commands don't stop without it.
+        if (by_name.get(self.settings.fields["priority"]) or {}).get("dataType") == "SINGLE_SELECT":
+            fields["priority"] = by_name[self.settings.fields["priority"]]
         found = {v["field"]["name"]: v.get("name") or v.get("text") for v in item["fieldValues"]["nodes"]
                  if v and v.get("field")}
         blocked_by = issue["blockedBy"]
@@ -487,11 +494,46 @@ class Desk:
 
 
 class Filing(Desk):
-    """work-file: a new ticket, complete, in one command."""
+    """work-file: a new ticket, complete, in one command; and work-priority, which has the same checks."""
 
     def __init__(self, *args, lab_check: Callable[[str], list[str]] | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         self.lab_check = lab_check or lab_values_in
+
+    def set_priority(self, ticket: str, priority: str, note: str | None) -> str:
+        """Another level for an open ticket, with the reason on it."""
+        level = wn.level_of(priority)
+        if level is None or priority.strip() != str(level):
+            raise WorkError("PRIORITY is a level, 1 to 4 (docs/work-priority.md#levels)")
+        if not note:
+            raise WorkError("say why the level changes: NOTE_FILE=.ticket-text/NAME.txt or NOTE='...'")
+        key = self.key(ticket)
+        name = self.short(key)
+        if not is_private(key) and (found := self.lab_check(note)):
+            raise WorkError(f"{name} is public, and the reason holds lab values ({', '.join(found)}); write it "
+                            "without them (docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+        state = self.read(key)
+        if not state.open:
+            raise WorkError(f"{name} is closed")
+        field = state.fields.get("priority")
+        if field is None:
+            raise WorkError(f"the Project has no field {self.settings.fields['priority']!r} of type SINGLE_SELECT; "
+                            "nothing was changed (docs/work-priority.md#the-projects-fields)")
+        match = [o for o in field["options"] if wn.level_of(o["name"]) == level]
+        if len(match) != 1:
+            raise WorkError(f"the Project's {field['name']} has no single option for {level}; "
+                            f"it has: {', '.join(o['name'] for o in field['options'])}")
+        old = wn.level_of(state.values["priority"])
+        if old == level:
+            raise WorkError(f"{name} is at level {level} already; nothing was changed")
+        self.query(SET_OPTION, {"project": state.project, "item": state.item, "field": field["id"], "value": match[0]["id"]})
+        was = f"level {old}" if old else "no level"
+        try:
+            self.comment(state, f"Priority: from {was} to level {level}", note)
+        except WorkError as exc:
+            raise WorkError(f"{name} is at level {level} now, before {was}, but the reason isn't on the ticket: {exc}. "
+                            "Write it there as a comment") from exc
+        return f"{name} is at level {level} now, before {was}."
 
     def file(self, repository: str, title: str, body: str, priority: str, who: str, by: str | None = None) -> str:
         if repository not in self.settings.repositories:
@@ -643,7 +685,7 @@ def main(argv: list[str], *, desk: Callable[[str], Filing] | None = None,
          identity: Callable[[bool], str] = who_am_i, environment: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="work-ticket", description=__doc__.splitlines()[0],
                                      epilog="The values come from make through WORK_TICKET, WORK_NEED and so on.")
-    parser.add_argument("command", choices=["claim", "block", "release", "file"])
+    parser.add_argument("command", choices=["claim", "block", "release", "priority", "file"])
     command = parser.parse_args(argv).command
     environment = dict(os.environ) if environment is None else environment
     try:
@@ -658,12 +700,15 @@ def main(argv: list[str], *, desk: Callable[[str], Filing] | None = None,
         value["BODY"] = from_file("BODY_FILE", environment.get("WORK_BODY_FILE"), BODY_LIMIT)
         allowed = {"claim": {"TICKET"}, "block": {"TICKET", "NEED", "FOR", "BY", "BRANCH", "NOTE"},
                    "release": {"TICKET", "NOTE"},
+                   "priority": {"TICKET", "PRIORITY", "NOTE"},
                    "file": {"REPO", "TITLE", "BODY", "PRIORITY", "WHO", "BY"}}[command]
         if command != "file" and not value["TICKET"]:
             raise WorkError("TICKET=REPO#N is missing")
         if command == "file" and (missing := [n + ("_FILE" if n == "BODY" else "") for n in
                                               ("REPO", "TITLE", "BODY", "PRIORITY", "WHO") if not value[n]]):
             raise WorkError(f"work-file needs {', '.join(missing)}")
+        if command == "priority" and not value["PRIORITY"]:
+            raise WorkError("work-priority needs PRIORITY, a level from 1 to 4")
         if extra := sorted(n for n, v in value.items() if v and n not in allowed | {"OPERATOR"}):
             raise WorkError(f"work-{command} takes no {', '.join(extra)}")
         waits_for = (value["FOR"] or OPERATOR).lower()
@@ -677,6 +722,8 @@ def main(argv: list[str], *, desk: Callable[[str], Filing] | None = None,
             if value["WHO"].lower() not in (OPERATOR, "agent", WHO_BOTH):
                 raise WorkError("WHO is agent, operator or both")
             done = at.file(value["REPO"], value["TITLE"], value["BODY"], value["PRIORITY"], value["WHO"], value["BY"])
+        elif command == "priority":
+            done = at.set_priority(value["TICKET"], value["PRIORITY"], value["NOTE"])
         elif command == "claim":
             done = at.claim(value["TICKET"])
         elif command == "block":
