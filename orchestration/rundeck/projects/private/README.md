@@ -12,8 +12,8 @@ Use this directory for Rundeck jobs that work on **systems reachable only from i
 
 ## Scope
 
-- Only the job definitions belong here. Hosts, addresses and schedules of a real installation belong in its own configuration, because this repository is [published](../../../../docs/data-specification.md#publication).
-- Jobs **MUST** run Ansible playbooks from this repository, and log in as Ansible does ([Ansible's login and Rundeck](../../../../docs/access-specification.md#ansibles-login-and-rundeck)). The older job in [`orchestration/rundeck/jobs/`](../../jobs/) doesn't follow this yet (#496).
+- A job's definition belongs in the folder of its project. Hosts, addresses and schedules of a real installation belong in its own configuration, because this repository is [published](../../../../docs/data-specification.md#publication).
+- Jobs **MUST** run Ansible playbooks from this repository, and log in as Ansible does ([Ansible's login and Rundeck](../../../../docs/access-specification.md#ansibles-login-and-rundeck)).
 - A job that also touches public systems belongs in [`hybrid`](../hybrid/README.md).
 
 ## Status
