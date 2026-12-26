@@ -27,7 +27,7 @@ IMAGE="${GRUMPYLAB_TOOLBOX_IMAGE:-localhost/grumpylab-bootstrap-toolbox:latest}"
 MOUNT_DEST="/workspace/grumpyLab"
 CONFIG_DEST="/workspace/config"
 CHECKOUT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FORWARD_VARS=(BWS_ACCESS_TOKEN BWS_PROJECT_ID BWS_PROJECT_ID_AGENTS ANSIBLE_LIMIT)
+FORWARD_VARS=(BWS_ACCESS_TOKEN BWS_PROJECT_ID BWS_PROJECT_ID_AGENTS ANSIBLE_LIMIT CORE_COMMIT)
 
 die() {
   printf 'toolbox: %s\n' "$*" >&2

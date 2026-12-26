@@ -19,6 +19,7 @@ commands. It never confirms anything itself.
 from __future__ import annotations
 
 import argparse
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 import subprocess
@@ -53,13 +54,15 @@ class Step:
 
 def steps() -> list[Step]:
     make = [TOOLBOX, "make"]
+    # The commit that the operator named for this run reaches the step that changes the real node.
+    named = [f"CORE_COMMIT={os.environ['CORE_COMMIT']}"] if os.environ.get("CORE_COMMIT") else []
     return [
         Step("check", "No guest has time left; the old host's firewall is as configured",
              [[*make, "sandbox-host-check", "SANDBOX_ARGS=--empty"]]),
         Step("plan", "Preview: the VM and its four firewall resources are replaced, nothing else",
              [[*make, "sandbox-host-plan", "SANDBOX_HOST_REBUILD=1"]]),
         Step("apply", "Replace the VM and its firewall",
-             [[*make, "sandbox-host-apply", "SANDBOX_HOST_REBUILD=1"]], operator=True),
+             [[*make, "sandbox-host-apply", "SANDBOX_HOST_REBUILD=1", *named]], operator=True),
         Step("firewall", "The new VM is behind the configured firewall", [[*make, "sandbox-host-check"]]),
         Step("host-key", "Pin the new SSH host key, read through the outer node's API",
              [[*make, "sandbox-host-key", "SANDBOX_ARGS=--write --replace"]], retry=600),

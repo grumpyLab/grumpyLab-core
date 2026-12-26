@@ -10,6 +10,11 @@ which is a SystemExit so that no `except Exception` can fall back to another
 tree. `require_live` refuses a tree marked `example: true` for anything that
 reaches a live system (docs/data-specification.md#configuration-tree).
 
+The core's commit. `require_core_commit` refuses a core at another commit than the
+configuration's core.ref for anything that changes a live system
+(docs/technical-specification.md#the-core-commit). The Makefile asks it for every
+target that it doesn't list as free, and so do the scripts that are started without make.
+
 Keys.
 They belong to the configuration: with GRUMPYLAB_CONFIG_DIR set, its main
 checkout's `secrets/runtime`. Unset, the checkout's own, as follows.
@@ -33,6 +38,9 @@ is expired or lacks a key is an error, not a fall back to an empty folder.
   checkout_paths.py check-config-dir         the configuration make check uses
   checkout_paths.py own-configuration        yes or no: does this checkout hold one
   checkout_paths.py live-config-dir          the same, refused for an example
+  checkout_paths.py core-commit change|preview CONFIG [COMMIT]
+                                             ok, when this core is at CONFIG's core.ref, or at the
+                                             COMMIT that the command names; a preview is only warned
   checkout_paths.py path RELATIVE            a path of the core or the configuration
   checkout_paths.py core-dir-from ROOT       the core, relative to a Terraform root
   checkout_paths.py key-path VALUE ROOT      a key path the operator gives, made absolute
@@ -296,6 +304,83 @@ def require_live(config: Path | Tree | None = None, environ: Mapping[str, str] |
     return config
 
 
+CORE_REF = "core.ref"
+COMMIT = re.compile(r"[0-9a-f]{40}")
+COMMIT_VARIABLE = "CORE_COMMIT"
+
+
+def core_state(core: Path) -> tuple[str, bool]:
+    """(commit, whether every file is as that commit has it) of a core.
+
+    Another user may own the checkout (the toolbox runs as root). None of the programs
+    that its own settings name is started.
+    """
+    def git(*words: str) -> str:
+        try:
+            result = subprocess.run(["git", "-c", f"safe.directory={core}", "-c", "core.fsmonitor=false",
+                                     "-c", f"core.hooksPath={os.devnull}", "-C", str(core), *words],
+                                    capture_output=True, text=True)
+        except OSError as exc:
+            raise ConfigError(f"the core's commit can't be read: {exc}") from None
+        if result.returncode != 0:
+            raise ConfigError(f"the core's commit can't be read in {core}: {result.stderr.strip()[:300]}")
+        return result.stdout.strip()
+
+    commit, above = git("rev-parse", "HEAD"), git("rev-parse", "--show-prefix")
+    if above or not COMMIT.fullmatch(commit):
+        raise ConfigError(f"the core's commit can't be read: {core} is no checkout of its own")
+    return commit, not git("status", "--porcelain", "--untracked-files=normal")
+
+
+def core_commit_problem(config: Path, core: Path, named: str | None) -> str | None:
+    """Why this core may not change a live system with this configuration; None if it may.
+
+    `named` is the commit that the command itself names, for a deliberate run at another one.
+    """
+    if config.resolve() == core.resolve():
+        return None  # one checkout holds both, so they can't differ
+    reference = config / CORE_REF
+    wanted = reference.read_text().strip() if reference.is_file() else ""
+    if not COMMIT.fullmatch(wanted):
+        return f"{reference} doesn't hold the full commit of the core that this configuration was tested with"
+    commit, clean = core_state(core)
+    if not clean:
+        return (f"the core {core} has changed or new files, so it is at no commit at all. Commit them or put them away; "
+                f"to see them: git -C {core} status")
+    if named and named != commit:
+        return f"{COMMIT_VARIABLE} names {named}, but the core is at {commit}. Name the full commit that is checked out"
+    if commit in (wanted, named):
+        return None
+    return (f"the core is at {commit}, but the configuration was tested with {wanted} ({CORE_REF}).\n"
+            f"  Use the tested one:    git -C {core} checkout --detach {wanted}\n"
+            f"  Afterwards, back:      git -C {core} switch main\n"
+            f"  Or name this one, for this one command only: {COMMIT_VARIABLE}={commit}")
+
+
+def require_core_commit(config: Path | Tree | None = None, core: Path | None = None, named: str | None = None) -> None:
+    """For a step that changes a live system: the core is at core.ref, or at the commit that the command names.
+
+    Make passes the one from its command line; a script that is started without make takes
+    CORE_COMMIT from its environment.
+    """
+    config = config.config if isinstance(config, Tree) else config
+    config = config_dir() if config is None else Path(config)
+    named = os.environ.get(COMMIT_VARIABLE) if named is None else named
+    problem = core_commit_problem(config, CORE if core is None else Path(core), named)
+    if problem:
+        raise ConfigError(problem)
+
+
+def core_commit(kind: str, config: str, named: str) -> None:
+    """The same for make. A preview changes nothing, so it is warned and goes on."""
+    try:
+        require_core_commit(Path(config), named=named)
+    except ConfigError as exc:
+        if kind == "change":
+            raise ConfigError(f"nothing was changed: {exc}") from None
+        print(f"WARNING: this only previews and goes on; the run itself would stop: {exc}", file=sys.stderr)
+
+
 def core_dir_from(root: str | os.PathLike, core: str | os.PathLike | None = None) -> str:
     """The core checkout relative to the Terraform root `root`, for TF_VAR_core_dir.
 
@@ -416,7 +501,7 @@ def key_path(value: str, root: Path, environ: Mapping[str, str] | None = None) -
 
 
 USAGE = ("usage: checkout_paths.py main-checkout|secrets-dir|agent-keys-dir|env-file|core-dir-from ROOT | config-dir"
-         " | live-config-dir | offline-config-dir | check-config-dir | own-configuration | path RELATIVE"
+         " | core-commit change|preview CONFIG [COMMIT] | live-config-dir | offline-config-dir | check-config-dir | own-configuration | path RELATIVE"
          " | key-path VALUE ROOT")
 
 

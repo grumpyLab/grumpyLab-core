@@ -48,6 +48,11 @@ if (( $# > 0 )) && [[ "$1" != -* ]]; then
   config_file="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
   shift
 fi
+# A change of live DNS needs the core that the configuration was tested with, also without make
+# (docs/technical-specification.md#the-core-commit); CORE_COMMIT names another one.
+case "$action" in
+  apply|doit|force) python3 "$core_dir/scripts/checkout_paths.py" core-commit change "$config_dir" "${CORE_COMMIT:-}" >/dev/null ;;
+esac
 # The config file's zone directories are relative to the configuration tree.
 cd "$config_dir"
 
