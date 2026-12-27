@@ -20,6 +20,8 @@ DIRECTORY = "metadata/config/private/ldap/directory.yaml"
 WATCHER = "metadata/config/private/watcher.yaml"
 SHORTEST = 45  # days that the CA's certificates last from 2028-02-16 on
 LATEST_START = SHORTEST * 2 // 3  # a new certificate rests at least a third of its life before the next renewal
+COMMON = "cert_get_put_renew_before_days"  # the number for the whole list
+COLLECTION_DEFAULT = 21  # its value in the collection, when the configuration has no number at all
 
 _spec = importlib.util.spec_from_file_location("lab_watcher", CORE / "orchestration/ansible/playbooks/filter_plugins/lab_watcher.py")
 _watcher = importlib.util.module_from_spec(_spec)
@@ -35,28 +37,58 @@ def _days(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def warnings(folder: Path) -> list[tuple[str, int]]:
-    """(who, days) of everything that warns about a certificate's end. A number that isn't one is its own check's to refuse."""
+def _part(folder: Path, file: str, key: str, kind: type, errors: list[str], data: dict | None = None):
+    """The value of a key, empty when it isn't there. One of the wrong kind is an error, and counts as empty."""
+    value = (_load(folder / file) if data is None else data).get(key)
+    if value is None or isinstance(value, kind):
+        return value or kind()
+    errors.append(f"{file}: {key} must be {'a list' if kind is list else 'names with values (a mapping)'}")
+    return kind()
+
+
+def _has(certificate: dict, name) -> bool:
+    """Whether the certificate is for this host name, by itself or by a wildcard."""
+    names = certificate.get("names") if isinstance(certificate.get("names"), list) else []
+    return name in names or "*." + str(name).partition(".")[2] in names
+
+
+def warnings(folder: Path, errors: list[str]) -> list[tuple[str, int, object]]:
+    """(who, days, host name) of everything that warns about a certificate's end; without a host name it is about each certificate.
+
+    A number that isn't one is its own check's to refuse."""
     found = []
-    floor = (_load(folder / DIRECTORY).get("identity_server") or {}).get("tls_min_days")
+    floor = _part(folder, DIRECTORY, "identity_server", dict, errors).get("tls_min_days")
     if _days(floor):
-        found.append((f"{DIRECTORY}: tls_min_days", floor))
-    watcher = _load(folder / WATCHER).get("watcher") or {}
+        found.append((f"{DIRECTORY}: tls_min_days", floor, None))
+    watcher = _part(folder, WATCHER, "watcher", dict, errors)
     if watcher:
-        found.append(("the lab watcher's own number", _watcher.DAYS))
-        found += [(f"{WATCHER}: days of the check {check.get('name')}", check["days"]) for check in watcher.get("checks") or []
-                  if isinstance(check, dict) and _days(check.get("days"))]
+        found.append(("the lab watcher's own number", _watcher.DAYS, None))
+        found += [(f"{WATCHER}: days of the check {check.get('name')}", check["days"], check.get("server_name"))
+                  for check in _part(folder, WATCHER, "checks", list, errors, watcher) if isinstance(check, dict) and _days(check.get("days"))]
     return found
 
 
 def validate(folder: Path) -> list[str]:
-    errors, late = [], warnings(folder)
-    for certificate in _load(folder / CERTIFICATES).get("cert_get_put_certificates") or []:
-        renewal = certificate.get("renew_before_days") if isinstance(certificate, dict) else None
-        if not _days(renewal):  # the collection's own check has the rest of the list
+    errors: list[str] = []
+    late = warnings(folder, errors)
+    settings = _load(folder / CERTIFICATES)
+    common = settings.get(COMMON, COLLECTION_DEFAULT)
+    if isinstance(common, str) and common.strip().isascii() and common.strip().isdigit():  # the collection takes this one as text too
+        common = int(common)
+    for certificate in _part(folder, CERTIFICATES, "cert_get_put_certificates", list, errors, settings):
+        # The collection's own check has the rest of the list. A certificate from files isn't renewed here.
+        source = certificate.get("source") if isinstance(certificate, dict) else "none"
+        if source is not None and not (isinstance(source, dict) and source.get("type") == "certbot"):
             continue
-        where = f"{CERTIFICATES}: {certificate.get('name')}: renew_before_days {renewal}"
+        own = certificate.get("renew_before_days")
+        renewal = common if own is None else own
+        if not _days(renewal):
+            continue
+        said = (f"renew_before_days {renewal}" if own is not None else f"{COMMON} {renewal}" if COMMON in settings
+                else f"no renew_before_days, so the collection's {renewal}")
+        where = f"{CERTIFICATES}: {certificate.get('name')}: {said}"
         if renewal > LATEST_START:
             errors.append(f"{where}: more than {LATEST_START} doesn't fit certificates of {SHORTEST} days, which the CA gives from 2028-02-16 on")
-        errors += [f"{where}: must be more than {days} ({who}), or it warns although the renewal isn't late" for who, days in late if renewal <= days]
+        errors += [f"{where}: must be more than {days} ({who}), or it warns although the renewal isn't late"
+                   for who, days, name in late if renewal <= days and (name is None or _has(certificate, name))]
     return errors
