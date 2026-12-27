@@ -16,7 +16,7 @@
     quiet: true
 
 # A sandbox guest gets the get host's set-up only: a timer that does not fire, a
-# stand-in for the credentials file the timer requires, and, unless in check mode
+# credentials file with a fake token (certificates-dns-token.yml), and, unless in check mode
 # (which requests nothing), an empty list. Tests never reach a CA or a DNS provider.
 # In check mode the real list is kept, its targets pointed at the guest: a sandbox
 # run's inventory holds only the guest, and the collection checks every target.

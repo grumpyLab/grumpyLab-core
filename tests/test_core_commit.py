@@ -175,7 +175,7 @@ class MakeTests(unittest.TestCase):
         return subprocess.run(["make", "-n", *words], cwd=ROOT, capture_output=True, text=True, env=configuration.child_env())
 
     def test_a_change_at_another_commit_does_not_start(self):
-        for words in (["base-converge", "BASE_LIMIT=infra01"], ["dns-apply"], ["podman-converge"], ["podman-converge", "ANSIBLE_CHECK=1"], ["bws-push"],
+        for words in (["base-converge", "BASE_LIMIT=infra01"], ["dns-apply"], ["podman-converge"], ["podman-deploy", "ANSIBLE_CHECK=1"], ["bws-push"],
                       ["agent-access-sudo-grant"], ["template-build", "TEMPLATE_TARGET=node01"], ["help", "dns-apply"], ["ansible-validate-dns", "dns-apply"],
                       ["sandbox-host-apply"], ["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--force --target node01"],
                       ["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--targ=node01"],
@@ -194,7 +194,8 @@ class MakeTests(unittest.TestCase):
     def test_reads_previews_and_the_sandbox_go_on(self):
         for words, warned in ((["ansible-validate-dns"], False), (["sandbox-converge"], False), (["template-build", "TEMPLATE_TARGET=sandbox"], False),
                               (["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--force"], False),
-                              (["pve-read"], False), (["dns-plan"], True), (["base-converge", "BASE_LIMIT=infra01", "ANSIBLE_CHECK=1"], True)):
+                              (["pve-read"], False), (["dns-plan"], True), (["base-converge", "BASE_LIMIT=infra01", "ANSIBLE_CHECK=1"], True),
+                              (["podman-converge", "ANSIBLE_CHECK=1"], True)):
             with self.subTest(words=words):
                 result = self.make(*words, ref="1" * 40)
                 self.assertEqual(result.returncode, 0, result.stderr[-600:])
