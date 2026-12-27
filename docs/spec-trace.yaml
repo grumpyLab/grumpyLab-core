@@ -165,10 +165,11 @@ docs/technical-specification.md:
       That a change is merged before it is planned and applied, that the plan is read and shows only that
       change, and that it is applied only from an approved environment.
   certificates:
-    files: [orchestration/ansible/playbooks/tasks/certificates-targets.yml]
-    checks: [tests/test_certificates.py]
+    files: [orchestration/ansible/playbooks/tasks/certificates-targets.yml, scripts/certificate_days.py]
+    checks: [tests/test_certificates.py, tests/test_certificate_days.py]
     unchecked: >-
-      That a replaced provider token is updated both in Secrets Manager and in the get host's file.
+      That a replaced provider token is updated both in Secrets Manager and in the get host's file. That a fetched
+      certificate is installed within the days between its renewal and the first warning.
   bootstrap-from-the-toolbox:
     files:
       - orchestration/ansible/playbooks/certificates-bootstrap.yml

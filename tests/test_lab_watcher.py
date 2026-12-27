@@ -239,9 +239,9 @@ class GatusTests(Case):
         self.assertIn("[BODY] == 192.0.2.53", found["dns_infra01-inside"]["conditions"])
         self.assertIn("has([BODY]) == true", found["dns_infra01-outside"]["conditions"])
         self.assertEqual(found["directory_infra01"]["url"], "tls://infra01.lab.example.net:636")
-        self.assertIn("[CERTIFICATE_EXPIRATION] > 504h", found["directory_infra01"]["conditions"])
+        self.assertIn("[CERTIFICATE_EXPIRATION] > 336h", found["directory_infra01"]["conditions"])
         self.assertEqual(found["web_whoami"]["url"], "https://whoami.lab.example.net:443/health")
-        self.assertEqual(found["web_whoami"]["conditions"], ["[STATUS] < 400", "[CERTIFICATE_EXPIRATION] > 504h"])
+        self.assertEqual(found["web_whoami"]["conditions"], ["[STATUS] < 400", "[CERTIFICATE_EXPIRATION] > 336h"])
 
     def test_days_of_its_own(self):
         for kind in ("tls", "https"):

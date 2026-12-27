@@ -100,7 +100,7 @@ Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpy
      names:
        - infra01.lab.example.net
        - ldap<NN>.lab.example.net   # one line for each of tls_service_names
-     renew_before_days: 45        # earlier than tls_min_days, so validation fails only when renewal did
+     renew_before_days: 20        # earlier than tls_min_days, so validation fails only when renewal did
      targets:
        - hosts: [infra01]
          files:

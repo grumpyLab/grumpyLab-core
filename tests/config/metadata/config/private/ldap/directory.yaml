@@ -14,7 +14,7 @@ identity_server:
   reader_dn_env: LDAP_READER_DN
   reader_password_env: LDAP_READER_PASSWORD
   tls_service_names: [ldap01, ldap02]
-  tls_min_days: 30
+  tls_min_days: 14
 identity_client:
   bind_password_env: LDAP_BIND_PASSWORD
   admin_group: lab-admins
