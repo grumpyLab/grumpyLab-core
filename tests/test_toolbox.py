@@ -6,14 +6,18 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import checkout_paths  # noqa: E402
 
 
 COMPOSE = ROOT / "services/containers/bootstrap/podman-compose/compose.yaml"
@@ -81,6 +85,12 @@ exit 0
 """
 
 
+def podman_calls(log):
+    """The calls other than inspect, without the mounts' host paths, which have a test of their own."""
+    return [re.sub(r"-e GRUMPYLAB_HOST_PATHS=\S+ ", "", line) for line in log.read_text().splitlines()
+            if not line.startswith(("inspect ", "image inspect "))]
+
+
 class ToolboxPathMappingTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -123,9 +133,7 @@ class ToolboxPathMappingTests(unittest.TestCase):
             text=True,
             check=False,
         )
-        calls = [line for line in self.log.read_text().splitlines()
-                 if not line.startswith(("inspect ", "image inspect "))]
-        return result, calls
+        return result, podman_calls(self.log)
 
     def test_main_checkout_runs_at_mount_root(self):
         result, calls = self.run_toolbox(self.main, str(self.main))
@@ -232,9 +240,28 @@ class ToolboxConfigurationMountTests(unittest.TestCase):
         result = subprocess.run([str(checkout / "scripts" / "toolbox"), "make", "check"], cwd=checkout,
                                 env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                 check=False)
-        calls = [line for line in self.log.read_text().splitlines()
-                 if not line.startswith(("inspect ", "image inspect "))]
-        return result, calls
+        return result, podman_calls(self.log)
+
+    def test_a_message_in_the_container_names_the_hosts_paths(self):
+        """From the toolbox's call to the message of a refused change (scripts/checkout_paths.py)."""
+        for checkout, config, config_source in ((self.core, self.config, self.config), (self.core_wt, self.config_wt, self.config),
+                                                (self.core_wt, None, None)):
+            with self.subTest(checkout=checkout.name, config=config):
+                self.run_toolbox(checkout, config=config, config_source=config_source)
+                call = self.log.read_text().splitlines()[-1]
+                paths = re.search(r"-e GRUMPYLAB_HOST_PATHS=(\S+)", call)[1]
+                inside = Path(re.search(r"-w (\S+)", call)[1])
+                with mock.patch.dict(os.environ, {"GRUMPYLAB_HOST_PATHS": paths}), \
+                        mock.patch.object(checkout_paths, "core_state", return_value=("2" * 40, True)) as state:
+                    (self.tmp / "core.ref").write_text("1" * 40)
+                    found = checkout_paths.core_commit_problem(self.tmp, inside, None)
+                    self.assertIn(f"git -C {checkout} checkout --detach {'1' * 40}", found)
+                    state.return_value = ("2" * 40, False)
+                    self.assertIn(f"git -C {checkout} status", checkout_paths.core_commit_problem(self.tmp, inside, None))
+                    self.assertNotIn(MOUNT_DEST, found)
+                    if config:
+                        there = Path(re.search(r"-e GRUMPYLAB_CONFIG_DIR=(\S+)", call)[1])
+                        self.assertEqual(checkout_paths.on_host(there), str(config))
 
     def test_without_a_configuration_nothing_changes(self):
         # Every session uses this container: unset, the call is the one from before the second mount,
@@ -443,8 +470,7 @@ class ToolboxClockTests(unittest.TestCase):
                  "FAKE_MOUNT_SOURCE": str(self.checkout), "FAKE_VM_OFFSET": str(self.offset),
                  "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "none"), **environment},
             stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-        calls = [line for line in self.log.read_text().splitlines() if not line.startswith(("inspect ", "image "))]
-        return result, calls
+        return result, podman_calls(self.log)
 
     def test_a_vm_clock_in_time_is_left_alone(self):
         result, calls = self.run_toolbox(vm_behind=2)

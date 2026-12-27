@@ -132,10 +132,15 @@ docs/architecture-specification.md:
 docs/technical-specification.md:
   the-core-and-a-configuration:
     files: [scripts/checkout_paths.py, Makefile, scripts/toolbox, scripts/config_check.py]
-    checks: [tests/test_checkout_paths.py, tests/test_toolbox.py, tests/test_publication_check.py, make config-check]
+    checks:
+      - tests/test_checkout_paths.py
+      - tests/test_core_commit.py
+      - tests/test_toolbox.py
+      - tests/test_publication_check.py
+      - make config-check
     unchecked: >-
-      That every target that changes a live system refuses a core at another commit than core.ref; no general
-      gate does it.
+      That a saved Terraform plan was made at the commit that applies it. That a new script which changes a live
+      system without make asks for the core's commit; the test names those of today.
   terraform-roots-and-modules:
     files: [scripts/checkout_paths.py, scripts/private-tf, scripts/sandbox-host-tf, Makefile]
     checks:

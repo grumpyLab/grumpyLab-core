@@ -82,7 +82,7 @@ import tempfile
 import time
 from typing import Callable
 
-from checkout_paths import require_live, secrets_dir, tree
+from checkout_paths import require_core_commit, require_live, secrets_dir, tree
 import login_key
 from operator_env import NAME, present, read_env, recipe_environment
 from secrets_manager_catalog import UNNAMED, project_ids
@@ -496,6 +496,8 @@ def cmd_agent_keys(ctx: Context) -> int:
             raise EnvSetError(f"{path.name}: not in agent_access_public_keys, so no host accepts it; nothing changed")
         if path == source[user] and path.with_name(current[user].name + leave).exists():
             raise EnvSetError(f"{current[user].name}{leave} is in the way; remove it and its .pub first; nothing changed")
+    if not args.dry_run:
+        require_core_commit()  # the push asks too, but then the keys would be in use here and stored nowhere
     for user, path in chosen.items():
         if path == current[user]:
             ctx.out(f"{path.name}: no {take} key, left as it is")

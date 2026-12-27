@@ -30,6 +30,7 @@ sys.dont_write_bytecode = True  # no compiled copies next to the role's files
 import agent_secrets  # noqa: E402
 from agent_secrets import FetchedSet, SetError  # noqa: E402
 import checkout_paths  # noqa: E402
+import configuration  # noqa: E402  (the configuration the tests are given)
 import operator_env  # noqa: E402
 import proxmox_config  # noqa: E402
 import secrets_runtime  # noqa: E402
@@ -306,7 +307,8 @@ class AgentKeysTests(SetTestCase):
         env = {key: value for key, value in os.environ.items() if key not in ("GRUMPYLAB_SECRETS_DIR", "MAKEFLAGS")}
         run = subprocess.run(["make", "--no-print-directory", "-s", "-f", str(ROOT / "Makefile"), "-f", str(show),
                               "-C", str(self.checkout), "show-agent-keys"],
-                             env={**env, "GRUMPYLAB_CONFIG_DIR": str(self.checkout), **self.settings},
+                             env={**env, **configuration.tested_core(self.checkout),
+                                  "GRUMPYLAB_CONFIG_DIR": str(self.checkout), **self.settings},
                              capture_output=True, text=True, check=False)
         self.assertEqual(run.returncode, 0, run.stderr)
         return [Path(word) for word in run.stdout.split()], run.stderr

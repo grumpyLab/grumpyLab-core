@@ -20,7 +20,7 @@ import re
 import sys
 from uuid import UUID
 
-from checkout_paths import require_live, tree
+from checkout_paths import require_core_commit, require_live, tree
 import login_key
 from operator_env import read_env
 from secrets_manager_catalog import (
@@ -155,6 +155,7 @@ def main() -> int:
     if args.prompt and args.only:
         parser.error("--prompt pushes one key; leave out --only")
     require_live()  # it writes to the lab's Secrets Manager
+    require_core_commit()  # also started without make, which asks this for its targets
     try:
         values = read_env(args.env_file)
         catalog = catalog_projects(args.catalog)

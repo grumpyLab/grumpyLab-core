@@ -227,7 +227,7 @@ class MakeEnvironmentTests(unittest.TestCase):
             result = subprocess.run(
                 ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-key-paths"],
                 cwd=root,
-                env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(root)),
+                env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(root)), **configuration.tested_core(root),
                      "TMPDIR": os.environ.get("TMPDIR", str(root))},
                 capture_output=True,
                 check=False,
@@ -418,7 +418,7 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         return subprocess.run(
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "test.mk", "verify-env-file"],
             cwd=cwd,
-            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)),
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), **self.core,
                  "TMPDIR": os.environ.get("TMPDIR", str(cwd)),
                  "EXPECTED_TOKEN": expected_token},
             capture_output=True,
@@ -432,6 +432,7 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         (self.main / ".env").write_text("INTERNAL_DNS_KEY_SECRET=main-token\n")
         # The keys and .env follow the configuration's checkout: this fake one is it.
         (self.main / "grumpylab-config.yaml").write_text("example: false\n")
+        self.core = configuration.tested_core(self.main)
         self.worktree = self.main / ".claude" / "worktrees" / "stream"
         self.worktree.mkdir(parents=True)
 
@@ -451,7 +452,8 @@ class WorktreeEnvironmentTests(unittest.TestCase):
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", "print-key"],
             cwd=cwd,
             # No fetched set, so that an agent host's own set doesn't decide (tests/test_agent_secrets.py covers it).
-            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), "TMPDIR": os.environ.get("TMPDIR", str(cwd)),
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), **self.core,
+                 "TMPDIR": os.environ.get("TMPDIR", str(cwd)),
                  "GRUMPYLAB_AGENT_SECRETS": str(cwd / "no-fetched-set")},
             capture_output=True,
             check=False,
@@ -471,7 +473,8 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         result = subprocess.run(
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", "print-automation-key"],
             cwd=cwd,
-            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), "TMPDIR": os.environ.get("TMPDIR", str(cwd))},
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), **self.core,
+                 "TMPDIR": os.environ.get("TMPDIR", str(cwd))},
             capture_output=True,
             check=False,
         )

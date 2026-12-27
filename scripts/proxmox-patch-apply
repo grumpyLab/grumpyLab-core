@@ -37,7 +37,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from checkout_paths import require_live, tree  # noqa: E402
+from checkout_paths import require_core_commit, require_live, tree  # noqa: E402
 import patch_sets  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +105,8 @@ def main(argv: list[str], *, runner: Callable[[list[str]], int] = run, root: Pat
         parser.error("name one node, or --sandbox")
     config = tree(root)
     require_live(config)
+    if args.node and not args.check:
+        require_core_commit(config)  # it is started without make, which asks this for its targets
 
     record = patch_sets.ready(config, now())
     if record is None:
