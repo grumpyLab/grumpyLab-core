@@ -31,8 +31,8 @@ def running(name="web", networks=("podman",), ports=()):
 class RuleTests(unittest.TestCase):
     def test_nothing_is_forwarded_by_default(self):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-        self.assertEqual((defaults["ufw_container_networks"], defaults["ufw_container_ports"]), (None, None))
-        self.assertEqual(defaults["ufw_default_policies"]["routed"], "deny")
+        self.assertEqual((defaults["ufw_firewall_container_networks"], defaults["ufw_firewall_container_ports"]), (None, None))
+        self.assertEqual(defaults["ufw_firewall_default_policies"]["routed"], "deny")
         self.assertEqual(containers.ufw_container_rules([], []), [])
         self.assertEqual(containers.ufw_container_before([], []), "")
 
@@ -155,11 +155,11 @@ class RoleTests(unittest.TestCase):
     def sysctl(self, **values) -> str:
         env = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-        return env.from_string((ROLE / "templates/ufw-sysctl.conf.j2").read_text()).render({**defaults, "ufw_named_networks": [], **values})
+        return env.from_string((ROLE / "templates/ufw-sysctl.conf.j2").read_text()).render({**defaults, "ufw_firewall_named_networks": [], **values})
 
     def test_forwarding_is_on_only_for_containers(self):
         self.assertEqual([line for line in self.sysctl().splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=0"])
-        self.assertEqual([line for line in self.sysctl(ufw_named_networks=NETWORKS).splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=1"])
+        self.assertEqual([line for line in self.sysctl(ufw_firewall_named_networks=NETWORKS).splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=1"])
 
     def test_the_refusal_comes_before_any_change(self):
         first = yaml.safe_load((ROLE / "tasks/main.yml").read_text())[0]
@@ -171,21 +171,21 @@ class RoleTests(unittest.TestCase):
         role = next(role for role in play["roles"] if isinstance(role, dict) and role["role"] == "ufw_firewall")
         check = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-podman-services.yml").read_text())[0]["tasks"][-1]["vars"]
         for name in ("networks", "ports"):
-            self.assertIn(f"podman_container_{name}", role[f"ufw_container_{name}"])
-            self.assertIn(f"podman_container_{name}", check[f"ufw_container_{name}"])
+            self.assertIn(f"podman_container_{name}", role[f"ufw_firewall_container_{name}"])
+            self.assertIn(f"podman_container_{name}", check[f"ufw_firewall_container_{name}"])
 
     def test_the_lines_need_their_place(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         place = next(task for task in tasks if task["name"].startswith("Let others reach containers only"))["ansible.builtin.blockinfile"]["insertafter"]
         refusal = yaml.safe_load((ROLE / "tasks/check-containers.yml").read_text())[-1]
         self.assertEqual(re.search(r"search\('\(\?m\)([^']+)'\)", refusal["ansible.builtin.assert"]["that"])[1], place)
-        self.assertEqual(refusal["when"], "ufw_named_networks | length > 0 and ufw_before_rules.content is defined")
+        self.assertEqual(refusal["when"], "ufw_firewall_named_networks | length > 0 and ufw_firewall_before_rules.content is defined")
 
     def test_a_playbook_that_says_nothing_deletes_nothing(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         for start in ("Delete rules for containers", "Let others reach containers only"):
-            self.assertEqual(next(task for task in tasks if task["name"].startswith(start))["when"], "ufw_containers_said")
-        self.assertEqual(yaml.safe_load((ROLE / "vars/main.yml").read_text())["ufw_containers_said"], "{{ ufw_container_networks is not none }}")
+            self.assertEqual(next(task for task in tasks if task["name"].startswith(start))["when"], "ufw_firewall_containers_said")
+        self.assertEqual(yaml.safe_load((ROLE / "vars/main.yml").read_text())["ufw_firewall_containers_said"], "{{ ufw_firewall_container_networks is not none }}")
 
     def test_stopped_containers_count_and_silence_is_no_answer(self):
         tasks = yaml.safe_load((ROLE / "tasks/read-containers.yml").read_text())
@@ -194,7 +194,7 @@ class RoleTests(unittest.TestCase):
         env.tests["match"] = lambda text, pattern: re.match(pattern, text) is not None
         check = env.compile_expression(next(task for task in tasks if task["name"].startswith("Require an answer"))["ansible.builtin.assert"]["that"])
         for answers, good in ((["[]", "[{}]"], True), (["", "[]"], False), (["[]", "\n"], False), (["Error: x", "[]"], False)):
-            self.assertEqual(check(ufw_podman_answers={"results": [{"stdout": answer} for answer in answers]}), good, answers)
+            self.assertEqual(check(ufw_firewall_podman_answers={"results": [{"stdout": answer} for answer in answers]}), good, answers)
 
     def test_checking_and_validating_change_nothing(self):
         modules = set()

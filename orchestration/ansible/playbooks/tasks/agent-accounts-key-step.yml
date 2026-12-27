@@ -6,8 +6,8 @@
     name: agent_accounts
   vars:
     agent_accounts_key_sources: [127.0.0.1]
-    _keys: "{{ rehearsal_public.results | selectattr('item', 'in', rehearsal_keys) | map(attribute='stdout') | map('community.general.dict_kv', 'key') | list }}"
-    agent_accounts_public_keys: {agent-ro: "{{ _keys }}", agent-rw: "{{ _keys }}"}
+    agent_accounts_rehearsal_keys: "{{ rehearsal_public.results | selectattr('item', 'in', rehearsal_keys) | map(attribute='stdout') | map('community.general.dict_kv', 'key') | list }}"
+    agent_accounts_public_keys: {agent-ro: "{{ agent_accounts_rehearsal_keys }}", agent-rw: "{{ agent_accounts_rehearsal_keys }}"}
 
 - name: Pin the guest's own host key
   ansible.builtin.shell: echo "127.0.0.1 $(cat /etc/ssh/ssh_host_ed25519_key.pub)" >/root/rehearsal-known-hosts

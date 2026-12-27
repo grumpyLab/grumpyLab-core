@@ -42,6 +42,12 @@
     # so unattended upgrades stay off there.
     common_baseline_manage_unattended_upgrades: "{{ 'proxmox' not in group_names }}"
   pre_tasks:
+    - name: Refuse settings by their old names
+      ansible.builtin.include_tasks:
+        file: tasks/refuse-old-names.yml
+        apply: {tags: [always]}
+      tags: [always]
+
     # Ansible only warns about an unknown name next to a known one, and passes. localhost is always there without being
     # listed; a limit names it where a playbook's first play runs on it.
     - name: Require known names in the limit

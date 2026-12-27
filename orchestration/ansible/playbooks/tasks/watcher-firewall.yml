@@ -5,6 +5,6 @@
     name: ufw_firewall
     tasks_from: own-rules
   vars:
-    ufw_rules: "{{ watcher | watcher_firewall }}"
-    ufw_prune_comment: lab watcher (watcher.yaml)
-    ufw_own_open: "The page's port {{ watcher.port | default(443) }} is open to every network that reaches this host; only nginx refuses those that aren't in page_from."
+    ufw_firewall_rules: "{{ watcher | watcher_firewall }}"
+    ufw_firewall_prune_comment: lab watcher (watcher.yaml)
+    ufw_firewall_own_open: "The page's port {{ watcher.port | default(443) }} is open to every network that reaches this host; only nginx refuses those that aren't in page_from."

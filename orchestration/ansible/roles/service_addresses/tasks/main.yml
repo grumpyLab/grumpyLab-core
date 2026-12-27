@@ -6,7 +6,7 @@
 
 - name: Refuse a host without netplan
   ansible.builtin.assert:
-    that: service_addresses_netplan_dir.stat.isdir | default(false) or service_addresses | length == 0
+    that: service_addresses_netplan_dir.stat.isdir | default(false) or service_addresses_list | length == 0
     fail_msg: service_addresses works with netplan (Debian and Ubuntu cloud images); this host has no /etc/netplan.
     quiet: true
 
@@ -24,8 +24,8 @@
 
 - name: Work out what to add and remove
   ansible.builtin.set_fact:
-    service_addresses_add: "{{ service_addresses | map('string') | difference(_present) | list }}"
-    service_addresses_remove: "{{ _old | difference(service_addresses | map('string') | list) | intersect(_present) | list }}"
+    service_addresses_add: "{{ service_addresses_list | map('string') | difference(_present) | list }}"
+    service_addresses_remove: "{{ _old | difference(service_addresses_list | map('string') | list) | intersect(_present) | list }}"
   vars:
     _present: >-
       {{ service_addresses_ip.stdout_lines | map('regex_replace', '^.* inet ([0-9.]+)/.*$', '\1') | list }}
@@ -79,20 +79,20 @@
   loop: "{{ service_addresses_remove }}"
 
 - name: Keep the addresses after a restart
-  when: service_addresses | length > 0
+  when: service_addresses_list | length > 0
   ansible.builtin.copy:
     dest: "{{ service_addresses_netplan }}"
     content: |
       # Managed by grumpyLab (service_addresses): service addresses beside the VM's own.
       {{ {'network': {'version': 2, 'ethernets': {service_addresses_interface:
-          {'addresses': service_addresses | map('string') | map('regex_replace', '$', '/' ~ service_addresses_prefix) | list}}}}
+          {'addresses': service_addresses_list | map('string') | map('regex_replace', '$', '/' ~ service_addresses_prefix) | list}}}}
          | to_nice_yaml(indent=2) }}
     owner: root
     group: root
     mode: "0600"  # netplan warns about files others can read
 
 - name: Remove the file when no service address is left
-  when: service_addresses | length == 0
+  when: service_addresses_list | length == 0
   ansible.builtin.file:
     path: "{{ service_addresses_netplan }}"
     state: absent

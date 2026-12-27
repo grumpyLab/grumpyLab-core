@@ -3,7 +3,7 @@
   ansible.builtin.include_tasks: state.yml
 
 - name: Stop its timer
-  when: ufw_way_back_waiting
+  when: ufw_firewall_way_back_waiting
   ansible.builtin.systemd_service:
     name: ufw-way-back.timer
     state: stopped
@@ -12,18 +12,18 @@
 # Only now: until its timer stood still it could still have turned the firewall off.
 - name: Read whether the firewall is still on
   ansible.builtin.command: ufw status
-  register: ufw_state_at_the_end
+  register: ufw_firewall_state_at_the_end
   changed_when: false
   failed_when: false
 
 - name: Stop if it has gone off meanwhile
   ansible.builtin.assert:
-    that: "'Status: active' in ufw_state_at_the_end.stdout | default('')"
+    that: "'Status: active' in ufw_firewall_state_at_the_end.stdout | default('')"
     fail_msg: The firewall is off. Its way back was quicker than this check; run the converge again.
     quiet: true
 
 - name: Remove the way back's files
-  when: ufw_way_back_waiting
+  when: ufw_firewall_way_back_waiting
   block:
     - name: Remove them
       ansible.builtin.file:

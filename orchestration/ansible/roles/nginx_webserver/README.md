@@ -18,7 +18,7 @@ Active migration-oriented role for hosts that need repo-managed nginx configurat
 
 - installs nginx and helper packages
 - optionally removes the default site
-- renders templated virtual-host configs from `nginx_sites`
+- renders templated virtual-host configs from `nginx_webserver_sites`
 - enables and reloads nginx
 
-Set `nginx_manage: true` and define one or more `nginx_sites` to activate the role.
+Set `nginx_webserver_manage: true` and define one or more `nginx_webserver_sites` to activate the role.

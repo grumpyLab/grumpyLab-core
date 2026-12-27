@@ -31,7 +31,7 @@
 
     - name: Assert that it is
       ansible.builtin.assert:
-        that: ufw_is_on
+        that: ufw_firewall_is_on
         fail_msg: The firewall is off.
         quiet: true
 
@@ -40,15 +40,15 @@
         name: ufw_firewall
         tasks_from: listeners
       vars:
-        ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+        ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) }}"
 
     - name: Check that each container gets through, and nothing else
       ansible.builtin.include_role:
         name: ufw_firewall
         tasks_from: validate-containers
       vars:
-        ufw_container_networks: "{{ podman_container_networks | default([], true) }}"
-        ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+        ufw_firewall_container_networks: "{{ podman_container_networks | default([], true) }}"
+        ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) }}"
 
     - name: Load the watcher's settings
       when: has_watcher
@@ -127,13 +127,13 @@
       delay: 10
       until: >-
         watcher_now.rc == 0 and
-        watcher_now.stdout | watcher_worse(watcher_before.stdout, ufw_way_back_on.stat.mtime | default(0)) | length == 0
+        watcher_now.stdout | watcher_worse(watcher_before.stdout, ufw_firewall_way_back_on.stat.mtime | default(0)) | length == 0
       failed_when: false
 
     - name: Assert that it reaches what it reached before
       when: has_watcher and watcher_before.rc | default(1) == 0
       vars:
-        _worse: "{{ watcher_now.stdout | default('') | watcher_worse(watcher_before.stdout, ufw_way_back_on.stat.mtime | default(0)) }}"
+        _worse: "{{ watcher_now.stdout | default('') | watcher_worse(watcher_before.stdout, ufw_firewall_way_back_on.stat.mtime | default(0)) }}"
       ansible.builtin.assert:
         that: _worse | length == 0
         fail_msg: "Since the firewall came on, the watcher doesn't reach: {{ _worse | join(', ') }}"

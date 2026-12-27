@@ -17,7 +17,7 @@ Active migration-oriented baseline role derived from the SaltStack transition wo
 ## What it does
 
 - installs baseline packages from `common_baseline_packages`
-- removes legacy packages listed in `common_remove_packages`
+- removes legacy packages listed in `common_baseline_remove_packages`
 - on Ubuntu, when that list names `snapd`: removes snap completely, with its folders and mounts, and keeps it away with an apt preference, so that a package that needs it fails to install and says so. It stops before any change, and names them, when somebody installed snaps of their own, when a removed snap's saved copy is still in `/var/lib/snapd/snapshots`, or when its data is still in `/var/snap`: the package's own purge would delete all of that. Of what the purge leaves behind it deletes only empty folders
 - installs and enables `sshguard` when requested (from EPEL on RHEL-family hosts)
 - deploys the `sshguard` whitelist and points `WHITELIST_FILE` at it
@@ -30,7 +30,7 @@ Supported OS families are Debian and RedHat. Package names in host data use Debi
 ## Main variables
 
 - `common_baseline_packages`
-- `common_remove_packages`
+- `common_baseline_remove_packages`
 - `common_baseline_manage_sshguard`
 - `common_baseline_manage_unattended_upgrades`
 - `common_baseline_family` (per OS family packages, sshguard config path, update tooling)

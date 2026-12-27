@@ -77,7 +77,7 @@ bind9_server_dnssec_copy_dir: /var/lib/grumpylab-dnssec-keys
 bind9_server_dnssec_new_keys: false
 
 # With recursion on: whether named may ask other name servers over IPv6. Keep it
-# false on a host without working IPv6, or while ufw_ipv6 is false: each failed
+# false on a host without working IPv6, or while ufw_firewall_ipv6 is false: each failed
 # IPv6 attempt counts against max-recursion-queries, so first lookups fail with
 # SERVFAIL (README.md).
 bind9_server_query_ipv6: false

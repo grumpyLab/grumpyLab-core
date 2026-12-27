@@ -1,13 +1,13 @@
 ---
 - name: Install autofs packages
   ansible.builtin.package:
-    name: "{{ autofs_packages }}"
+    name: "{{ autofs_client_packages }}"
     state: present
 
 - name: Manage autofs master map include
   ansible.builtin.template:
     src: auto.master.j2
-    dest: "/etc/auto.master.d/{{ autofs_map_name }}.autofs"
+    dest: "/etc/auto.master.d/{{ autofs_client_map_name }}.autofs"
     owner: root
     group: root
     mode: "0644"
@@ -16,7 +16,7 @@
 - name: Manage autofs map entries
   ansible.builtin.template:
     src: auto.map.j2
-    dest: "/etc/auto.{{ autofs_map_name }}"
+    dest: "/etc/auto.{{ autofs_client_map_name }}"
     owner: root
     group: root
     mode: "0644"
@@ -24,6 +24,6 @@
 
 - name: Ensure autofs service is enabled
   ansible.builtin.service:
-    name: "{{ autofs_service_name }}"
+    name: "{{ autofs_client_service_name }}"
     state: started
     enabled: true

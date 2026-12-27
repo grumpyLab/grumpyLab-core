@@ -80,7 +80,7 @@ class Playbooks(unittest.TestCase):
         play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
         self.assertEqual([task["ansible.builtin.include_role"]["tasks_from"] for task in play["pre_tasks"][1:]], ["state", "way-back"])
         # Also in a second run, where the firewall is on and the way back of the first one still waits.
-        self.assertEqual(play["pre_tasks"][2]["when"], "not ansible_check_mode and (not ufw_is_on or ufw_way_back_waiting)")
+        self.assertEqual(play["pre_tasks"][2]["when"], "not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)")
         names = [task["name"] for task in play["tasks"][-1]["block"]]
         on = next(name for name in names if name.startswith("Turn it on"))
         self.assertLess(names.index("Refuse to cut off a service that no rule names"), names.index(on))
@@ -90,15 +90,15 @@ class Playbooks(unittest.TestCase):
     def test_the_role_itself_never_turns_it_on_here(self):
         """What was read at the start may be long past: a way back may have turned the firewall off meanwhile."""
         play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
-        self.assertIs(play["roles"][0]["ufw_leave_state"], True)
+        self.assertIs(play["roles"][0]["ufw_firewall_leave_state"], True)
         last = yaml.safe_load((TASKS / "main.yml").read_text())[-1]
         self.assertIn("state", last["community.general.ufw"])
-        self.assertEqual(last["when"], "not ufw_leave_state | bool")
+        self.assertEqual(last["when"], "not ufw_firewall_leave_state | bool")
 
     def test_it_comes_on_only_with_a_way_back_that_has_its_whole_time(self):
         look, arm, on = yaml.safe_load((TASKS / "turn-on.yml").read_text())
         self.assertEqual(look["ansible.builtin.include_tasks"], "state.yml")  # anew, not what the run's start saw
-        self.assertEqual(arm["when"], "not ansible_check_mode and (not ufw_is_on or ufw_way_back_waiting)")
+        self.assertEqual(arm["when"], "not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)")
         # Armed, then noted, and only then on: a run that breaks off anywhere leaves a way back and its time behind.
         self.assertEqual(arm["block"][0]["ansible.builtin.include_tasks"], "way-back.yml")
         self.assertEqual(arm["block"][1]["ansible.builtin.file"]["path"], "/var/lib/ufw-way-back/on")
@@ -109,7 +109,7 @@ class Playbooks(unittest.TestCase):
         start = next(n for n, task in enumerate(tasks) if "ansible.builtin.systemd_service" in task)
         self.assertEqual(tasks[start]["ansible.builtin.systemd_service"]["state"], "restarted")
         self.assertEqual(tasks[start + 1]["ansible.builtin.systemd_service"], {"name": "ufw-way-back.timer"})  # only asks
-        self.assertEqual(tasks[-1]["ansible.builtin.assert"]["that"], "(ufw_way_back_runs.status | default({})).ActiveState | default('') == 'active'")
+        self.assertEqual(tasks[-1]["ansible.builtin.assert"]["that"], "(ufw_firewall_way_back_runs.status | default({})).ActiveState | default('') == 'active'")
 
     def test_the_timers_file_says_whether_a_way_back_waits(self):
         """Not the note of the time: a run may have broken off before or after it."""
@@ -119,13 +119,13 @@ class Playbooks(unittest.TestCase):
         self.assertIn("Restart=on-failure", service)
         tasks = yaml.safe_load((TASKS / "way-back-check.yml").read_text())
         refusal = next(task for task in tasks if task["name"] == "Stop when nobody knows when that was")
-        self.assertEqual(refusal["ansible.builtin.assert"]["that"], "not ufw_way_back_waiting or ufw_way_back_on.stat.exists")
-        self.assertEqual([task["when"] for task in tasks if "when" in task], ["ufw_way_back_waiting"] * 2)
+        self.assertEqual(refusal["ansible.builtin.assert"]["that"], "not ufw_firewall_way_back_waiting or ufw_firewall_way_back_on.stat.exists")
+        self.assertEqual([task["when"] for task in tasks if "when" in task], ["ufw_firewall_way_back_waiting"] * 2)
         end = yaml.safe_load((TASKS / "way-back-end.yml").read_text())
         self.assertEqual([task["name"] for task in end[1:4]], ["Stop its timer", "Read whether the firewall is still on", "Stop if it has gone off meanwhile"])
 
     def test_a_preview_counts_the_rules_it_would_add(self):
-        self.assertIn("ufw_closed_ports + (ufw_planned_ports if ansible_check_mode else [])", (TASKS / "listeners.yml").read_text())
+        self.assertIn("ufw_firewall_closed_ports + (ufw_firewall_planned_ports if ansible_check_mode else [])", (TASKS / "listeners.yml").read_text())
 
     def test_only_the_last_play_of_the_validation_takes_the_way_back_away(self):
         plays = yaml.safe_load((PLAYBOOKS / "validate-podman-firewall.yml").read_text())

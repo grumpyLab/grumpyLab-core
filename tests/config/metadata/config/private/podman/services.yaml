@@ -1,9 +1,9 @@
 # Test data: invented, written for the tests.
 ---
-podman_quadlet_services: []
+podman_quadlet_deploy_services: []
 podman_image_sources: {}
-podman_bitwarden_enabled: false
-podman_bitwarden_secret_entries: []
+podman_bitwarden_secrets_enabled: false
+podman_bitwarden_secrets_entries: []
 
 podman_container_networks:
   - {name: podman, interface: podman0, subnet: 10.88.0.0/16}

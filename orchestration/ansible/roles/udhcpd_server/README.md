@@ -17,19 +17,19 @@ Active migration-oriented role for the small number of hosts that should provide
 ## What it does
 
 - installs the `udhcpd` package
-- merges a host profile from `udhcpd_profiles` with `udhcpd_settings`
+- merges a host profile from `udhcpd_server_profiles` with `udhcpd_server_settings`
 - renders `/etc/default/udhcpd`
 - renders `/etc/udhcpd.conf`
-- ensures the service state matches `udhcpd_manage` and the effective profile
+- ensures the service state matches `udhcpd_server_manage` and the effective profile
 
-Use `udhcpd_manage: true` only on intended DHCP servers.
+Use `udhcpd_server_manage: true` only on intended DHCP servers.
 
 ## Profiles by hostname or label
 
-`udhcpd_profiles` is keyed by inventory hostname or by label, an inventory group. A host's effective settings are `udhcpd_settings`, then the profile of each of its groups that has one (in sorted order), then its own profile (`udhcpd_profile`, the hostname by default). So a label such as `dhcp_lan` can carry what its servers share, and each host only its range:
+`udhcpd_server_profiles` is keyed by inventory hostname or by label, an inventory group. A host's effective settings are `udhcpd_server_settings`, then the profile of each of its groups that has one (in sorted order), then its own profile (`udhcpd_server_profile`, the hostname by default). So a label such as `dhcp_lan` can carry what its servers share, and each host only its range:
 
 ```yaml
-udhcpd_profiles:
+udhcpd_server_profiles:
   dhcp_lan:
     domain: lab.example.net
     router: 192.0.2.1

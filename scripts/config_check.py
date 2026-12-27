@@ -28,6 +28,7 @@ import package_cache_config
 from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
+OLD_NAMES = CORE / "orchestration/ansible/playbooks/files/old-variable-names.yml"
 # As in /etc/shadow (docs/access-specification.md#logins-on-hosts), and OpenLDAP's schemes.
 PASSWORD_HASH = re.compile(rb"\$(?:y|gy|7|6|5|2[aby]|1)\$[^\s\"']{20}|\{(?:S?SHA(?:256|384|512)?|S?MD5|CRYPT|ARGON2)\}[A-Za-z0-9+/$=]{16}")
 
@@ -88,7 +89,22 @@ def shared_firewall_rules(folder: Path) -> list[str]:
     path = folder / "metadata/config/shared/defaults/legacy-baseline.yaml"
     settings = yaml.safe_load(path.read_text()) if path.is_file() else {}
     return [f"{path.name}: {key}: remove it; a host gets its firewall rules from the playbook of each service, with "
-            "that service's own settings" for key in ("ufw_rules", "ufw_application_rules") if key in (settings or {})]
+            "that service's own settings" for key in ("ufw_firewall_rules", "ufw_firewall_application_rules") if key in (settings or {})]
+
+
+def old_variable_names(folder: Path) -> list[str]:
+    """Role variables that a file still sets by their old names: the role would take its own empty default instead."""
+    old = yaml.safe_load(OLD_NAMES.read_text())
+
+    def keys(node):
+        for key, value in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():
+            yield key
+            yield from keys(value)
+
+    # A file may hold more than one YAML document, and a folder's name may end like a file's.
+    return [f"{path.relative_to(folder)}: {key} is called {old[key]} now" for part in ("metadata/config", "metadata/inventory")
+            for path in sorted((folder / part).rglob("*.y*ml")) if path.is_file()
+            for key in sorted({key for key in keys(list(yaml.safe_load_all(path.read_text()))) if key in old})]
 
 
 def check(folder: Path, layout: list | None = None) -> list[str]:
@@ -104,7 +120,8 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
     errors += [f"{file} holds a password's hash; a password is set on the host or in the directory, never here" for file in files
                # A program that Terraform fetched holds such text too; Git ignores that folder.
                if "/.terraform/" not in f"/{file}" and (folder / file).is_file() and PASSWORD_HASH.search((folder / file).read_bytes())]
-    return errors + shared_firewall_rules(folder) + package_cache_config.validate(folder) + certificate_days.validate(folder)
+    return (errors + old_variable_names(folder) + shared_firewall_rules(folder) + package_cache_config.validate(folder)
+            + certificate_days.validate(folder))
 
 
 def main(argv: list[str]) -> int:

@@ -5,7 +5,7 @@
   ansible.builtin.include_tasks: state.yml
 
 - name: Start the way back's time anew
-  when: not ansible_check_mode and (not ufw_is_on or ufw_way_back_waiting)
+  when: not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)
   block:
     - name: Arm it
       ansible.builtin.include_tasks: way-back.yml
@@ -21,6 +21,6 @@
         mode: "0600"
 
 - name: Turn the firewall on
-  when: not ufw_is_on
+  when: not ufw_firewall_is_on
   community.general.ufw:
     state: enabled

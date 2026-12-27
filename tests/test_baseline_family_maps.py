@@ -70,7 +70,7 @@ class FamilyMapTests(unittest.TestCase):
     def test_debian_keeps_package_and_group_names(self):
         install, remove = self.packages("Debian")
         self.assertEqual(sorted(install), sorted(self.data["common_baseline_packages"]))
-        self.assertEqual(remove, self.data["common_remove_packages"])
+        self.assertEqual(remove, self.data["common_baseline_remove_packages"])
         self.assertEqual(sorted(self.groups("Debian")),
                          sorted(USER["groups"]))
 
@@ -107,7 +107,7 @@ class FamilyMapTests(unittest.TestCase):
         self.assertEqual(sorted(render(variables, "{{ _missing }}")), ["cdrom", "docker", "lpadmin", "plugdev"])
 
     def test_an_empty_list_renders_in_every_loop(self):
-        variables = {**load(ROLES / "local_users/defaults/main.yml"), "managed_local_users": [], "local_users_accounts": [],
+        variables = {**load(ROLES / "local_users/defaults/main.yml"), "local_users_managed_users": [], "local_users_accounts": [],
                      "local_users_uid_owner": {"results": []}, "local_users_gid_owner": {"results": []},
                      "local_users_operators_present": [], "local_users_operators_known": {"results": []},
                      "local_users_group_ids": {"results": []}, "ansible_facts": {"os_family": "Debian"}}
@@ -127,7 +127,7 @@ class NoEmergencyAccountTests(unittest.TestCase):
     """VMs have no emergency account: a console login goes through the hypervisor."""
 
     def test_no_host_gets_an_extra_local_account(self):
-        self.assertEqual(load(DATA)["managed_local_users"], [])
+        self.assertEqual(load(DATA)["local_users_managed_users"], [])
 
     def test_no_password_hash_is_in_the_configuration(self):
         crypt = re.compile(r"\$(y|gy|7|6|5|2[aby]|1)\$[^ ]{20}")

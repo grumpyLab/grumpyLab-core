@@ -1,7 +1,7 @@
 """UFW's rules for a host whose containers have a network of their own.
 
 Such a container needs its host to forward packets, and UFW's policy refuses that. So the configuration names each
-container network (`ufw_container_networks`: name, interface, subnet) and each published port (`ufw_container_ports`:
+container network (`ufw_firewall_container_networks`: name, interface, subnet) and each published port (`ufw_firewall_container_ports`:
 name, network, port, container_port, proto, from). The policy stays "deny": the host passes packets for these
 containers only, never between its own networks.
 

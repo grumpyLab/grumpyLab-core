@@ -7,6 +7,9 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   tasks:
+    - name: Refuse settings by their old names
+      ansible.builtin.include_tasks: tasks/refuse-old-names.yml
+
     - name: Gather systemd service facts
       ansible.builtin.service_facts:
 
@@ -16,7 +19,7 @@
           - "(item.name + '.service') in ansible_facts.services"
           - "ansible_facts.services[item.name + '.service'].state == 'running'"
         fail_msg: "Expected {{ item.name }}.service to be running"
-      loop: "{{ podman_quadlet_services }}"
+      loop: "{{ podman_quadlet_deploy_services }}"
       loop_control:
         label: "{{ item.name }}"
 
@@ -31,7 +34,7 @@
         that:
           - "item.name in podman_ps_names.stdout_lines"
         fail_msg: "Container {{ item.name }} is not listed in podman ps"
-      loop: "{{ podman_quadlet_services }}"
+      loop: "{{ podman_quadlet_deploy_services }}"
       loop_control:
         label: "{{ item.name }}"
 
@@ -40,5 +43,5 @@
         name: ufw_firewall
         tasks_from: validate-containers
       vars:
-        ufw_container_networks: "{{ podman_container_networks | default([], true) }}"
-        ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+        ufw_firewall_container_networks: "{{ podman_container_networks | default([], true) }}"
+        ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) }}"

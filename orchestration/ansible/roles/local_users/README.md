@@ -12,14 +12,14 @@ Manage repo-declared local Unix users and groups on target hosts.
 
 ## Status
 
-Part of the [base](../../../../docs/technical-specification.md#base-configuration). It makes the [operators](../../../../docs/access-specification.md#operators) of a host, which the base passes in from the configuration's `operators.yaml`. `managed_local_users`, for any other local account, is an empty list today; an account that leaves that list is not removed.
+Part of the [base](../../../../docs/technical-specification.md#base-configuration). It makes the [operators](../../../../docs/access-specification.md#operators) of a host, which the base passes in from the configuration's `operators.yaml`. `local_users_managed_users`, for any other local account, is an empty list today; an account that leaves that list is not removed.
 
 ## What it does
 
 - checks first that every account can be made, and stops before the first change when one can't: a name, UID or GID that is somebody else's, on the host or in its directory; a group of that name with another GID; an sshd that doesn't read its drop-in folder
 - on a host that takes accounts from a directory, also stops when an account is new and the directory gives no answer: `getent` says the same for "no such person" and "no answer". It asks sssd; another kind of directory can't be asked, so a new account stops there too. Accounts that are there already are converged without the directory
 - ensures each declared primary group exists
-- creates or updates local user accounts from `managed_local_users`
+- creates or updates local user accounts from `local_users_managed_users`
 - applies UID, group, supplementary groups, shell and home when provided, and a password hash, which **MUST NOT** come from Git
 - for the operators, also:
   - installs their keys, exactly as listed, in root-owned files under `/etc/ssh/authorized_keys.d`, and has sshd read them only there and take no password (`/etc/ssh/sshd_config.d/11-grumpylab-operators.conf`, root's in every run)
@@ -34,7 +34,7 @@ Supplementary group names in host data use Debian names. On RHEL-family hosts `l
 
 ## Main variables
 
-- `managed_local_users`
+- `local_users_managed_users`
 - `local_users_operators` (from `playbooks/filter_plugins/operators.py`)
 - `local_users_group_names` (per OS family group renames; null drops a group)
 - `local_users_skip_missing_groups` (default `true`)

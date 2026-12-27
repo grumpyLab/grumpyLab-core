@@ -103,13 +103,13 @@
     # Role parameters override the example UFW rules in legacy-baseline.yaml.
     - role: ufw_firewall
       tags: [firewall]
-      ufw_application_rules:
+      ufw_firewall_application_rules:
         - name: OpenSSH
           rule: allow
-      ufw_rules: "{{ identity_server_ufw_rules }}"
+      ufw_firewall_rules: "{{ identity_server_ufw_rules }}"
       # Changed subnets or peers remove their old rules; BIND's rules carry
       # another comment and stay.
-      ufw_prune_comment: LDAP (directory.yaml)
+      ufw_firewall_prune_comment: LDAP (directory.yaml)
 
   tasks:
     - name: Make the sandbox's throwaway CA

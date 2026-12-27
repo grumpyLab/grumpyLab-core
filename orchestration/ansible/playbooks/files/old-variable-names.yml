@@ -1,0 +1,44 @@
+---
+# Role variables that a configuration may still set by the name they had before they got their role's prefix. make config-check
+# refuses them, and so does a run (playbooks/tasks/refuse-old-names.yml): the role wouldn't see such a setting.
+autofs_default_options: autofs_client_default_options
+autofs_map_mount: autofs_client_map_mount
+autofs_map_name: autofs_client_map_name
+autofs_mounts: autofs_client_mounts
+autofs_packages: autofs_client_packages
+autofs_service_name: autofs_client_service_name
+common_remove_packages: common_baseline_remove_packages
+managed_local_users: local_users_managed_users
+nginx_manage: nginx_webserver_manage
+nginx_packages: nginx_webserver_packages
+nginx_remove_default_site: nginx_webserver_remove_default_site
+nginx_service_name: nginx_webserver_service_name
+nginx_sites: nginx_webserver_sites
+podman_bitwarden_enabled: podman_bitwarden_secrets_enabled
+podman_bitwarden_secret_dir: podman_bitwarden_secrets_dir
+podman_bitwarden_secret_entries: podman_bitwarden_secrets_entries
+podman_quadlet_services: podman_quadlet_deploy_services
+podman_quadlet_source_dir: podman_quadlet_deploy_source_dir
+podman_quadlet_target_dir: podman_quadlet_deploy_target_dir
+sshguard_whitelist: common_baseline_sshguard_whitelist
+udhcpd_manage: udhcpd_server_manage
+udhcpd_package_name: udhcpd_server_package_name
+udhcpd_profile: udhcpd_server_profile
+udhcpd_profiles: udhcpd_server_profiles
+udhcpd_service_name: udhcpd_server_service_name
+udhcpd_settings: udhcpd_server_settings
+ufw_application_rules: ufw_firewall_application_rules
+ufw_closed_ports: ufw_firewall_closed_ports
+ufw_container_networks: ufw_firewall_container_networks
+ufw_container_ports: ufw_firewall_container_ports
+ufw_default_policies: ufw_firewall_default_policies
+ufw_ipv6: ufw_firewall_ipv6
+ufw_leave_state: ufw_firewall_leave_state
+ufw_logging: ufw_firewall_logging
+ufw_manage_sysctl: ufw_firewall_manage_sysctl
+ufw_packages: ufw_firewall_packages
+ufw_planned_ports: ufw_firewall_planned_ports
+ufw_prune_comment: ufw_firewall_prune_comment
+ufw_rules: ufw_firewall_rules
+ufw_sysctl: ufw_firewall_sysctl
+ufw_way_back_minutes: ufw_firewall_way_back_minutes

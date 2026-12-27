@@ -5,7 +5,7 @@
 #
 # The first time: a way back is armed before anything changes, then the firewall is set up while it is off, with the rules
 # of the services that run here. Directly before it comes on, the way back's time starts anew. The way back turns it off
-# again after ufw_way_back_minutes, unless the validation passes, which logs in anew. While the firewall is on already,
+# again after ufw_firewall_way_back_minutes, unless the validation passes, which logs in anew. While the firewall is on already,
 # this only keeps its rules; a way back that still waits gets its whole time again.
 - name: Take one container host only
   hosts: localhost
@@ -45,20 +45,20 @@
         tasks_from: state
 
     - name: Arm the way back
-      when: not ansible_check_mode and (not ufw_is_on or ufw_way_back_waiting)
+      when: not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)
       ansible.builtin.include_role:
         name: ufw_firewall
         tasks_from: way-back
   roles:
     - role: ufw_firewall
-      ufw_leave_state: true  # it comes on below, once every service has its rule
+      ufw_firewall_leave_state: true  # it comes on below, once every service has its rule
       # Role parameters, so no file can add a rule, or take SSH away.
-      ufw_application_rules:
+      ufw_firewall_application_rules:
         - name: OpenSSH
           rule: allow
-      ufw_rules: []
-      ufw_container_networks: "{{ podman_container_networks | default([], true) }}"
-      ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
+      ufw_firewall_rules: []
+      ufw_firewall_container_networks: "{{ podman_container_networks | default([], true) }}"
+      ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) }}"
   tasks:
     - name: Load the watcher's settings
       when: has_watcher
@@ -89,12 +89,12 @@
             name: ufw_firewall
             tasks_from: listeners
           vars:
-            ufw_container_ports: "{{ podman_container_ports | default([], true) }}"
-            ufw_planned_ports: "{{ [22] + ([watcher.port | default(443)] if has_watcher else []) }}"
+            ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) }}"
+            ufw_firewall_planned_ports: "{{ [22] + ([watcher.port | default(443)] if has_watcher else []) }}"
 
         # So that the validation can tell what the firewall broke from what was down before.
         - name: Note which of the watcher's checks fail already
-          when: has_watcher and not ufw_is_on and not ansible_check_mode
+          when: has_watcher and not ufw_firewall_is_on and not ansible_check_mode
           block:
             - name: Ask the watcher
               ansible.builtin.command:
@@ -116,8 +116,8 @@
             tasks_from: turn-on
 
         - name: Say what comes next
-          when: ufw_way_back_waiting and not ansible_check_mode
+          when: ufw_firewall_way_back_waiting and not ansible_check_mode
           ansible.builtin.debug:
             msg: >-
-              The firewall is on. It goes off again by itself after {{ ufw_way_back_minutes | default(15) }} minutes, unless
+              The firewall is on. It goes off again by itself after {{ ufw_firewall_way_back_minutes | default(15) }} minutes, unless
               make ansible-validate-podman-firewall FIREWALL_HOST={{ inventory_hostname }} passes (podman-firewall-converge runs it next).

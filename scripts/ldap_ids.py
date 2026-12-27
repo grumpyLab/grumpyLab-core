@@ -1,6 +1,6 @@
 """Keep LDAP placeholder uidNumber/gidNumber in step with managed accounts.
 
-Managed accounts (agent-access.yaml, and managed_local_users in
+Managed accounts (agent-access.yaml, and local_users_managed_users in
 legacy-baseline.yaml, which is empty today) mirror an LDAP placeholder entry, and their IDs must
 match it (docs/access-specification.md#account-uid-and-gid-allocation).
 
@@ -30,7 +30,7 @@ from checkout_paths import Tree, tree
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
     ("metadata/config/shared/defaults/agent-access.yaml", "agent_access_accounts", "user", "uid", "gid"),
-    ("metadata/config/shared/defaults/legacy-baseline.yaml", "managed_local_users", "name", "uid", "group_id"),
+    ("metadata/config/shared/defaults/legacy-baseline.yaml", "local_users_managed_users", "name", "uid", "group_id"),
 )
 NAME = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 IDENTITIES = {"reader": "LDAP_READER", "bind": "LDAP_BIND", "admin": "LDAP_ADMIN"}

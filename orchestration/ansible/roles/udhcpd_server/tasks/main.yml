@@ -3,17 +3,17 @@
 # then the host's own profile: a host gets its DHCP part from the configuration alone.
 - name: Merge udhcpd profile with base settings
   ansible.builtin.set_fact:
-    udhcpd_effective_config: >-
-      {{ ([udhcpd_settings]
-          + (group_names | sort | select('in', udhcpd_profiles) | map('extract', udhcpd_profiles) | list)
-          + [udhcpd_profiles.get(udhcpd_profile, {})])
+    udhcpd_server_effective_config: >-
+      {{ ([udhcpd_server_settings]
+          + (group_names | sort | select('in', udhcpd_server_profiles) | map('extract', udhcpd_server_profiles) | list)
+          + [udhcpd_server_profiles.get(udhcpd_server_profile, {})])
          | combine(recursive=True) }}
-  when: udhcpd_manage | bool
+  when: udhcpd_server_manage | bool
 
 # Addresses compared as lists of numbers, so the role needs no extra collection.
 - name: Validate this server's range and reservations
   vars:
-    cfg: "{{ udhcpd_effective_config }}"
+    cfg: "{{ udhcpd_server_effective_config }}"
     start: "{{ cfg.range_start.split('.') | map('int') | list }}"
     end: "{{ cfg.range_end.split('.') | map('int') | list }}"
     leases: "{{ cfg.static_leases | default([]) }}"
@@ -28,12 +28,12 @@
     fail_msg: >-
       udhcpd on {{ inventory_hostname }}: the range must run from start to end, and no address or MAC
       may be reserved twice or reserved inside the dynamic range.
-  when: udhcpd_manage | bool
+  when: udhcpd_server_manage | bool
 
 - name: Refuse dynamic ranges that overlap another server's
   vars:
-    mine: "{{ [udhcpd_effective_config.range_start, udhcpd_effective_config.range_end] | map('split', '.') | map('map', 'int') | map('list') | list }}"
-    other: "{{ hostvars[item].udhcpd_effective_config }}"
+    mine: "{{ [udhcpd_server_effective_config.range_start, udhcpd_server_effective_config.range_end] | map('split', '.') | map('map', 'int') | map('list') | list }}"
+    other: "{{ hostvars[item].udhcpd_server_effective_config }}"
     theirs: "{{ [other.range_start, other.range_end] | map('split', '.') | map('map', 'int') | map('list') | list }}"
   ansible.builtin.assert:
     that:
@@ -42,14 +42,14 @@
     quiet: true
   loop: "{{ ansible_play_hosts | difference([inventory_hostname]) }}"
   when:
-    - udhcpd_manage | bool
-    - hostvars[item].udhcpd_effective_config is defined
+    - udhcpd_server_manage | bool
+    - hostvars[item].udhcpd_server_effective_config is defined
 
 - name: Install udhcpd package
   ansible.builtin.package:
-    name: "{{ udhcpd_package_name }}"
+    name: "{{ udhcpd_server_package_name }}"
     state: present
-  when: udhcpd_manage | bool
+  when: udhcpd_server_manage | bool
 
 - name: Manage /etc/default/udhcpd
   ansible.builtin.template:
@@ -58,7 +58,7 @@
     owner: root
     group: root
     mode: "0644"
-  when: udhcpd_manage | bool
+  when: udhcpd_server_manage | bool
   notify: Restart udhcpd
 
 - name: Manage /etc/udhcpd.conf
@@ -68,7 +68,7 @@
     owner: root
     group: root
     mode: "0644"
-  when: udhcpd_manage | bool
+  when: udhcpd_server_manage | bool
   notify: Restart udhcpd
 
 # Check mode only pretends to install the package, so on a fresh host there is
@@ -77,14 +77,14 @@
 - name: Read the installed packages (check mode)
   ansible.builtin.package_facts:
   when:
-    - udhcpd_manage | bool
+    - udhcpd_server_manage | bool
     - ansible_check_mode
 
 - name: Ensure udhcpd service state
   ansible.builtin.service:
-    name: "{{ udhcpd_service_name }}"
-    state: "{{ 'started' if udhcpd_effective_config.enabled | bool else 'stopped' }}"
-    enabled: "{{ udhcpd_effective_config.enabled | bool }}"
+    name: "{{ udhcpd_server_service_name }}"
+    state: "{{ 'started' if udhcpd_server_effective_config.enabled | bool else 'stopped' }}"
+    enabled: "{{ udhcpd_server_effective_config.enabled | bool }}"
   when:
-    - udhcpd_manage | bool
-    - not ansible_check_mode or udhcpd_package_name in ansible_facts.packages | default({})
+    - udhcpd_server_manage | bool
+    - not ansible_check_mode or udhcpd_server_package_name in ansible_facts.packages | default({})

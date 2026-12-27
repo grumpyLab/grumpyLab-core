@@ -1,5 +1,5 @@
 ---
-# Ubuntu only, when common_remove_packages names snapd: snap goes completely and stays away. Removing
+# Ubuntu only, when common_baseline_remove_packages names snapd: snap goes completely and stays away. Removing
 # the package alone leaves /var/lib/snapd and its units, and any package that depends on it brings it back.
 # Installed snaps are known by their files, so this also works where snapd itself is gone already.
 - name: Look for installed snaps
@@ -13,7 +13,7 @@
     that: _own | length == 0
     fail_msg: >-
       {{ inventory_hostname }} has snaps that the base would delete: {{ _own | join(', ') }}. Snap was left as it is. Move what they
-      do to another package and remove them (snap remove --purge NAME), or take snapd out of common_remove_packages.
+      do to another package and remove them (snap remove --purge NAME), or take snapd out of common_baseline_remove_packages.
     quiet: true
   vars:
     # snapd and the runtimes that it installs by itself for other snaps.
@@ -57,7 +57,7 @@
     group: root
     mode: "0644"
     content: |
-      # Managed by Ansible (common_baseline): snapd is in common_remove_packages.
+      # Managed by Ansible (common_baseline): snapd is in common_baseline_remove_packages.
       Package: snapd
       Pin: release *
       Pin-Priority: -10

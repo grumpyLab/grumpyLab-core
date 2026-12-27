@@ -125,7 +125,7 @@ def inside(source, networks):
 class KeyTests(unittest.TestCase):
     def test_sshguard_never_blocks_the_addresses_agents_come_from(self):
         """Every agent login to a host comes from the jump host, so a block there locks agents out."""
-        allowed = [ipaddress.ip_network(entry) for entry in load("metadata/config/shared/defaults/legacy-baseline.yaml")["sshguard_whitelist"]]
+        allowed = [ipaddress.ip_network(entry) for entry in load("metadata/config/shared/defaults/legacy-baseline.yaml")["common_baseline_sshguard_whitelist"]]
         for source in ACCESS["agent_access_key_sources"]:
             self.assertTrue(inside(source, allowed), source)
 

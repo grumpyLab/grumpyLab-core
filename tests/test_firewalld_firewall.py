@@ -146,7 +146,7 @@ class DnsPlaybookTests(unittest.TestCase):
     def test_both_open_dns_to_the_same_sources(self):
         [entry] = self.roles["firewalld_firewall"]["firewalld_firewall_sources"]
         self.assertIn("dns_server_ufw_rules", entry["sources"])
-        self.assertEqual(self.roles["ufw_firewall"]["ufw_rules"], "{{ dns_server_ufw_rules }}")
+        self.assertEqual(self.roles["ufw_firewall"]["ufw_firewall_rules"], "{{ dns_server_ufw_rules }}")
         self.assertEqual(entry["ports"], [{"port": 53, "proto": "tcp"}, {"port": 53, "proto": "udp"}])
 
 

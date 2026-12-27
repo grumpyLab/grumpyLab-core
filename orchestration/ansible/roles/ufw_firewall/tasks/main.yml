@@ -8,17 +8,17 @@
   when: ufw_firewall_enabled | bool
   ansible.builtin.assert:
     that: >-
-      ufw_application_rules | selectattr('name', 'equalto', 'OpenSSH') | map(attribute='rule', default='allow')
+      ufw_firewall_application_rules | selectattr('name', 'equalto', 'OpenSSH') | map(attribute='rule', default='allow')
       | select('in', ['allow', 'limit']) | list | length > 0
-      or (ufw_rules | rejectattr('proto', 'defined') | list + ufw_rules | selectattr('proto', 'defined') | selectattr('proto', 'in', ['any', 'tcp']) | list)
+      or (ufw_firewall_rules | rejectattr('proto', 'defined') | list + ufw_firewall_rules | selectattr('proto', 'defined') | selectattr('proto', 'in', ['any', 'tcp']) | list)
       | selectattr('port', 'defined') | selectattr('port', 'in', [22, '22', 'ssh', 'OpenSSH'])
       | map(attribute='rule', default='allow') | select('in', ['allow', 'limit']) | list | length > 0
-    fail_msg: No rule in ufw_application_rules or ufw_rules lets SSH in (TCP 22), so the firewall would shut everyone out. Add OpenSSH.
+    fail_msg: No rule in ufw_firewall_application_rules or ufw_firewall_rules lets SSH in (TCP 22), so the firewall would shut everyone out. Add OpenSSH.
     quiet: true
 
 - name: Install UFW packages
   ansible.builtin.package:
-    name: "{{ ufw_packages }}"
+    name: "{{ ufw_firewall_packages }}"
     state: present
 
 # Check mode only pretends to install UFW, and every task below needs its
@@ -58,36 +58,36 @@
     owner: root
     group: root
     mode: "0644"
-  when: ufw_manage_sysctl
+  when: ufw_firewall_manage_sysctl
   notify: Reload ufw
 
 # UFW's own rules can't say this (filter_plugins/ufw_containers.py).
 - name: Let others reach containers only through a published port, and forward for nobody else
-  when: ufw_containers_said
+  when: ufw_firewall_containers_said
   ansible.builtin.blockinfile:
     path: /etc/ufw/before.rules
     insertafter: '^# End required lines'
     marker: "# {mark} containers (ufw_firewall)"
-    block: "{{ ufw_named_networks | ufw_container_before(ufw_named_ports) }}"
-    state: "{{ 'present' if ufw_named_networks else 'absent' }}"
+    block: "{{ ufw_firewall_named_networks | ufw_container_before(ufw_firewall_named_ports) }}"
+    state: "{{ 'present' if ufw_firewall_named_networks else 'absent' }}"
   notify: Reload ufw
 
 - name: Set UFW logging
   community.general.ufw:
-    logging: "{{ ufw_logging }}"
+    logging: "{{ ufw_firewall_logging }}"
 
 - name: Set default UFW policies
   community.general.ufw:
     direction: "{{ item.key }}"
     policy: "{{ item.value }}"
-  loop: "{{ ufw_default_policies | dict2items }}"
+  loop: "{{ ufw_firewall_default_policies | dict2items }}"
 
 - name: Apply application-based UFW rules
   community.general.ufw:
     rule: "{{ item.rule | default('allow') }}"
     name: "{{ item.name }}"
-  loop: "{{ ufw_application_rules }}"
-  when: ufw_application_rules | length > 0
+  loop: "{{ ufw_firewall_application_rules }}"
+  when: ufw_firewall_application_rules | length > 0
 
 - name: Apply port-based UFW rules
   community.general.ufw:
@@ -97,8 +97,8 @@
     from_ip: "{{ item.from_ip | default(omit) }}"
     to_ip: "{{ item.to_ip | default(omit) }}"
     comment: "{{ item.comment | default(omit) }}"
-  loop: "{{ ufw_rules }}"
-  when: ufw_rules | length > 0
+  loop: "{{ ufw_firewall_rules }}"
+  when: ufw_firewall_rules | length > 0
 
 # The policy refuses every forwarded packet; these let the named containers through (filter_plugins/ufw_containers.py).
 - name: Let containers out, and in to their published ports
@@ -112,17 +112,17 @@
     to_port: "{{ item.port if item.port != 'any' else omit }}"
     proto: "{{ item.proto }}"
     comment: containers (ufw_container_networks)
-  loop: "{{ ufw_named_networks | ufw_container_rules(ufw_named_ports) }}"
+  loop: "{{ ufw_firewall_named_networks | ufw_container_rules(ufw_firewall_named_ports) }}"
 
 - name: Read the current UFW rules
   ansible.builtin.slurp:
     src: /etc/ufw/user.rules
-  register: ufw_user_rules
+  register: ufw_firewall_user_rules
   failed_when: false
 
-# filter_plugins/ufw_rules.py: only rules with ufw_prune_comment are touched.
+# filter_plugins/ufw_rules.py: only rules with ufw_firewall_prune_comment are touched.
 - name: Delete rules with the managed comment that are no longer wanted
-  when: ufw_prune_comment | length > 0
+  when: ufw_firewall_prune_comment | length > 0
   community.general.ufw:
     rule: "{{ item.rule }}"
     port: "{{ item.port if item.port != 'any' else omit }}"
@@ -131,13 +131,13 @@
     to_ip: "{{ item.to_ip }}"
     delete: true
   loop: >-
-    {{ (ufw_user_rules.content | default('') | b64decode)
-       | ufw_stale_rules(ufw_rules, ufw_prune_comment) }}
+    {{ (ufw_firewall_user_rules.content | default('') | b64decode)
+       | ufw_stale_rules(ufw_firewall_rules, ufw_firewall_prune_comment) }}
   loop_control:
     label: "{{ item.rule }} {{ item.proto }}/{{ item.port }} from {{ item.from_ip }}"
 
 - name: Delete rules for containers that are no longer named
-  when: ufw_containers_said
+  when: ufw_firewall_containers_said
   community.general.ufw:
     rule: allow
     route: true
@@ -149,10 +149,10 @@
     proto: "{{ item.proto }}"
     delete: true
   loop: >-
-    {{ (ufw_user_rules.content | default('') | b64decode)
-       | ufw_container_stale(ufw_named_networks | ufw_container_rules(ufw_named_ports)) }}
+    {{ (ufw_firewall_user_rules.content | default('') | b64decode)
+       | ufw_container_stale(ufw_firewall_named_networks | ufw_container_rules(ufw_firewall_named_ports)) }}
 
 - name: Enable or disable UFW
-  when: not ufw_leave_state | bool  # then tasks/turn-on.yml does it, with a way back
+  when: not ufw_firewall_leave_state | bool  # then tasks/turn-on.yml does it, with a way back
   community.general.ufw:
     state: "{{ 'enabled' if ufw_firewall_enabled else 'disabled' }}"

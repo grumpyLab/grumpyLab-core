@@ -1,10 +1,10 @@
 ---
-udhcpd_manage: false
-udhcpd_package_name: udhcpd
-udhcpd_service_name: udhcpd
-udhcpd_profile: "{{ inventory_hostname }}"
-udhcpd_profiles: {}
-udhcpd_settings:
+udhcpd_server_manage: false
+udhcpd_server_package_name: udhcpd
+udhcpd_server_service_name: udhcpd
+udhcpd_server_profile: "{{ inventory_hostname }}"
+udhcpd_server_profiles: {}
+udhcpd_server_settings:
   enabled: true
   interface: ens18
   range_start: 192.0.2.170
