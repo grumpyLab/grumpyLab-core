@@ -85,6 +85,7 @@ class CertificateDaysTests(unittest.TestCase):
         self.assertEqual(check("elsewhere.example.org"), 0)
         self.assertEqual(check("web.example.net", ["*.example.net"]), 1)
         self.assertEqual(check("a.web.example.net", ["*.example.net"]), 0)
+        self.assertEqual(check("web.example.net", ["Web.Example.net"]), 1)
 
     def test_a_part_of_the_wrong_kind_is_named_with_its_file_and_key(self):
         for file, content, said in (

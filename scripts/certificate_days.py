@@ -47,8 +47,8 @@ def _part(folder: Path, file: str, key: str, kind: type, errors: list[str], data
 
 
 def _has(certificate: dict, name) -> bool:
-    """Whether the certificate is for this host name, by itself or by a wildcard."""
-    names = certificate.get("names") if isinstance(certificate.get("names"), list) else []
+    """Whether the certificate is for this host name, by itself or by a wildcard. The collection takes capitals for small letters."""
+    names = [str(one).lower() for one in certificate["names"]] if isinstance(certificate.get("names"), list) else []
     return name in names or "*." + str(name).partition(".")[2] in names
 
 
