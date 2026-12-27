@@ -4,23 +4,23 @@
 # deprecated key in vendor data; the instance is configured, so report it.
 - name: Wait for cloud-init completion
   ansible.builtin.command: cloud-init status --wait
-  register: cloud_init_wait
+  register: cloud_init_base_wait
   changed_when: false
-  failed_when: cloud_init_wait.rc not in [0, 2]
+  failed_when: cloud_init_base_wait.rc not in [0, 2]
   check_mode: false  # read-only; must run in check mode too
 
 - name: Read cloud-init's recoverable errors
   ansible.builtin.command: cloud-init status --long
-  register: cloud_init_long
+  register: cloud_init_base_long
   changed_when: false
   failed_when: false
   check_mode: false  # read-only
-  when: cloud_init_wait.rc == 2
+  when: cloud_init_base_wait.rc == 2
 
 - name: Report cloud-init's recoverable errors
   ansible.builtin.debug:
-    msg: "{{ cloud_init_long.stdout_lines }}"
-  when: cloud_init_wait.rc == 2
+    msg: "{{ cloud_init_base_long.stdout_lines }}"
+  when: cloud_init_base_wait.rc == 2
 
 # The marker file records that cloud-init was cleaned and disabled, so a
 # re-run changes nothing.

@@ -23,7 +23,7 @@ RECORDER = ansible_play.Recorder()
 ROLE = Path(__file__).resolve().parents[1] / "orchestration/ansible/roles/udhcpd_server"
 TASKS = {task["name"]: task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text())}
 DEFAULTS = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-MERGE = TASKS["Merge udhcpd profile with base settings"]["ansible.builtin.set_fact"]["udhcpd_effective_config"]
+MERGE = TASKS["Merge udhcpd profile with base settings"]["ansible.builtin.set_fact"]["udhcpd_server_effective_config"]
 VALIDATE = TASKS["Validate this server's range and reservations"]
 OVERLAP = TASKS["Refuse dynamic ranges that overlap another server's"]
 
@@ -35,8 +35,8 @@ def lease(mac, ip):
 @unittest.skipUnless(Templar, "ansible-core is needed")
 class ProfileTests(unittest.TestCase):
     def effective(self, host, groups, profiles):
-        variables = {**DEFAULTS, "inventory_hostname": host, "group_names": groups, "udhcpd_profile": host,
-                     "udhcpd_profiles": profiles}
+        variables = {**DEFAULTS, "inventory_hostname": host, "group_names": groups, "udhcpd_server_profile": host,
+                     "udhcpd_server_profiles": profiles}
         return RECORDER.render(variables, MERGE.strip())
 
     def test_a_label_gives_its_hosts_their_part_and_the_host_profile_wins(self):
@@ -45,18 +45,18 @@ class ProfileTests(unittest.TestCase):
         config = self.effective("dhcp-a", ["dhcp_lan", "linux"], profiles)
         self.assertEqual((config["range_start"], config["range_end"]), ("192.0.2.100", "192.0.2.124"))
         self.assertEqual(config["domain"], "lab.example.net")
-        self.assertEqual(config["router"], DEFAULTS["udhcpd_settings"]["router"])
+        self.assertEqual(config["router"], DEFAULTS["udhcpd_server_settings"]["router"])
 
     def test_a_host_in_no_labelled_group_keeps_the_defaults(self):
         config = self.effective("other", ["linux"], {"dhcp_lan": {"range_start": "192.0.2.100"}})
-        self.assertEqual(config["range_start"], DEFAULTS["udhcpd_settings"]["range_start"])
+        self.assertEqual(config["range_start"], DEFAULTS["udhcpd_server_settings"]["range_start"])
 
 
 @unittest.skipUnless(Templar, "ansible-core is needed")
 class ValidationTests(unittest.TestCase):
     def valid(self, **changes):
-        config = {**DEFAULTS["udhcpd_settings"], **changes}
-        variables = {**VALIDATE["vars"], "udhcpd_effective_config": config}
+        config = {**DEFAULTS["udhcpd_server_settings"], **changes}
+        variables = {**VALIDATE["vars"], "udhcpd_server_effective_config": config}
         return RECORDER.condition(variables, " and ".join(f"({c})" for c in VALIDATE["ansible.builtin.assert"]["that"]))
 
     def test_a_good_server_passes(self):
@@ -81,7 +81,7 @@ class ValidationTests(unittest.TestCase):
         for theirs, expected in ((("192.0.2.180", "192.0.2.189"), True), (("192.0.2.175", "192.0.2.185"), False)):
             with self.subTest(theirs=theirs):
                 variables = {**OVERLAP["vars"], "item": "other",
-                             "udhcpd_effective_config": {"range_start": "192.0.2.170", "range_end": "192.0.2.179"},
+                             "udhcpd_server_effective_config": {"range_start": "192.0.2.170", "range_end": "192.0.2.179"},
                                           "other": {"range_start": theirs[0], "range_end": theirs[1]}}
                 self.assertEqual(RECORDER.condition(variables, condition), expected)
 
@@ -104,8 +104,8 @@ class CheckModeTests(unittest.TestCase):
         steps = [t for t in tasks if t["name"] == "Ensure udhcpd service state"]
         with tempfile.TemporaryDirectory() as folder:
             play = [{"hosts": "localhost", "gather_facts": False, "tasks": steps, "vars": {
-                "udhcpd_manage": True, "udhcpd_service_name": "udhcpd-not-installed",
-                "udhcpd_package_name": "udhcpd-not-installed", "udhcpd_effective_config": {"enabled": True}}}]
+                "udhcpd_server_manage": True, "udhcpd_server_service_name": "udhcpd-not-installed",
+                "udhcpd_server_package_name": "udhcpd-not-installed", "udhcpd_server_effective_config": {"enabled": True}}}]
             path = Path(folder) / "play.yml"
             path.write_text(json.dumps(play))
             (Path(folder) / "ansible.cfg").write_text("[defaults]\n")
@@ -119,7 +119,7 @@ class CheckModeTests(unittest.TestCase):
 
     def test_the_restart_handler_has_the_same_condition(self):
         [handler] = yaml.safe_load((ROLE / "handlers/main.yml").read_text())
-        self.assertIn("not ansible_check_mode or udhcpd_package_name in ansible_facts.packages", handler["when"])
+        self.assertIn("not ansible_check_mode or udhcpd_server_package_name in ansible_facts.packages", handler["when"])
 
 
 if __name__ == "__main__":

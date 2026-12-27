@@ -14,6 +14,6 @@ Deploys and manages Podman quadlet units on Podman VM hosts.
 
 ## Key Variables
 
-- `podman_quadlet_services`
-- `podman_quadlet_source_dir`
-- `podman_quadlet_target_dir`
+- `podman_quadlet_deploy_services`
+- `podman_quadlet_deploy_source_dir`
+- `podman_quadlet_deploy_target_dir`

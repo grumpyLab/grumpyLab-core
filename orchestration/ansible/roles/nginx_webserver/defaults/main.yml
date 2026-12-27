@@ -1,9 +1,9 @@
 ---
-nginx_manage: false
-nginx_packages:
+nginx_webserver_manage: false
+nginx_webserver_packages:
   - nginx
   - rsync
   - curl
-nginx_service_name: nginx
-nginx_remove_default_site: true
-nginx_sites: []
+nginx_webserver_service_name: nginx
+nginx_webserver_remove_default_site: true
+nginx_webserver_sites: []

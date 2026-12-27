@@ -17,7 +17,7 @@
       ansible.builtin.include_role:
         name: local_users
       vars:
-        managed_local_users: []
+        local_users_managed_users: []
         local_users_operators: "{{ refusal.list }}"
         local_users_skip_missing_groups: "{{ refusal.skip_missing_groups | default(true) }}"
 

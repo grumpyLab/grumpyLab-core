@@ -51,9 +51,9 @@
         name: ufw_firewall
         tasks_from: own-rules
       vars:
-        ufw_rules: "{{ [{'port': '25', 'proto': 'tcp', 'from_ip': mail_network, 'to_ip': mail_address}] if mail_network else [] }}"
-        ufw_prune_comment: mail relay (mail.yaml)
-        ufw_own_open: The relay itself takes mail only from this host and its named container network.
+        ufw_firewall_rules: "{{ [{'port': '25', 'proto': 'tcp', 'from_ip': mail_network, 'to_ip': mail_address}] if mail_network else [] }}"
+        ufw_firewall_prune_comment: mail relay (mail.yaml)
+        ufw_firewall_own_open: The relay itself takes mail only from this host and its named container network.
   roles:
     - role: mail_relay
       mail_relay_hub: "{{ 'hub.sandbox.test' if mail_sandbox else mail.hub.name }}"

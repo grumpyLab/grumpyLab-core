@@ -1,0 +1,12 @@
+---
+# Stops a run whose configuration still sets a role's variable by its old name (files/old-variable-names.yml). The role
+# wouldn't see it, take its own empty default, and could delete what the host has. make config-check says the same earlier.
+- name: Refuse a setting by its old name
+  ansible.builtin.assert:
+    that: _found | length == 0
+    fail_msg: "{{ inventory_hostname }}: {{ _said | join('; ') }}. Rename it in the configuration; nothing was changed."
+    quiet: true
+  vars:
+    _old: "{{ lookup('ansible.builtin.file', 'old-variable-names.yml') | from_yaml }}"
+    _found: "{{ lookup('ansible.builtin.varnames', '^(' ~ _old.keys() | join('|') ~ ')$', wantlist=true) | sort }}"
+    _said: "{% set lines = [] %}{% for name in _found %}{{ lines.append(name ~ ' is called ' ~ _old[name] ~ ' now') }}{% endfor %}{{ lines }}"

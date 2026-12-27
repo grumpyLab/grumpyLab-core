@@ -28,9 +28,9 @@
         name: ufw_firewall
         tasks_from: own-rules
       vars:
-        ufw_rules: "{{ mail_hub_rules }}"
-        ufw_prune_comment: mail hub (mail.yaml)
-        ufw_own_open: "The hub's port {{ mail_hub_now.port }} is open to every network that reaches this host; only the hub itself refuses hosts that aren't in mail_relays."
+        ufw_firewall_rules: "{{ mail_hub_rules }}"
+        ufw_firewall_prune_comment: mail hub (mail.yaml)
+        ufw_firewall_own_open: "The hub's port {{ mail_hub_now.port }} is open to every network that reaches this host; only the hub itself refuses hosts that aren't in mail_relays."
   roles:
     - podman_runtime
     - role: mail_hub

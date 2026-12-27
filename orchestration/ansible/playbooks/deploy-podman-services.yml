@@ -11,7 +11,11 @@
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  pre_tasks:
+    - name: Refuse settings by their old names
+      ansible.builtin.include_tasks: tasks/refuse-old-names.yml
+
   roles:
     - podman_bitwarden_secrets
     - role: podman_quadlet_deploy
-      podman_quadlet_source_dir: "{{ lookup('grumpylab_path', 'services/containers/podman/quadlets') }}"
+      podman_quadlet_deploy_source_dir: "{{ lookup('grumpylab_path', 'services/containers/podman/quadlets') }}"

@@ -34,10 +34,10 @@
       tags: [always]
   roles:
     - role: ufw_firewall
-      ufw_application_rules:
+      ufw_firewall_application_rules:
         - name: OpenSSH
           rule: allow
-      ufw_rules: []
+      ufw_firewall_rules: []
     - podman_runtime
     - role: playbook_runner
       playbook_runner_config_repository: "{{ (playbook_runner | default({})).configuration.repository | default('') }}"

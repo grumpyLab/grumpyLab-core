@@ -86,7 +86,7 @@ class FreshHostCheckModeTests(unittest.TestCase):
             self.assertIn("ansible.builtin.package_facts", items[position - 1])
             defaults = yaml.safe_load((ROLES / role / "defaults/main.yml").read_text())
             packages = (defaults["bind9_server_family"]["Debian"]["packages"] if role == "bind9_server"
-                        else defaults["ufw_packages" if role == "ufw_firewall" else f"{role}_packages"])
+                        else defaults["ufw_firewall_packages" if role == "ufw_firewall" else f"{role}_packages"])
             self.assertIn(package, packages)
             rest = {"ansible.builtin.debug": {"msg": "REST OF THE ROLE"}}
             after = [{"ansible.builtin.debug": {"msg": "NEEDS THE SERVER"},

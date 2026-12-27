@@ -1,40 +1,40 @@
 ---
-ufw_packages:
+ufw_firewall_packages:
   - ufw
 ufw_firewall_enabled: true
 # true: set everything up, and leave the firewall on or off as it is.
-ufw_leave_state: false
-ufw_ipv6: false
-ufw_logging: low
-ufw_manage_sysctl: true
-ufw_default_policies:
+ufw_firewall_leave_state: false
+ufw_firewall_ipv6: false
+ufw_firewall_logging: low
+ufw_firewall_manage_sysctl: true
+ufw_firewall_default_policies:
   incoming: deny
   outgoing: allow
   routed: deny
-ufw_sysctl:
+ufw_firewall_sysctl:
   net/ipv4/ip_forward: 0
   net/ipv4/conf/default/rp_filter: 1
   net/ipv4/conf/all/accept_redirects: 0
   net/ipv4/conf/all/accept_source_route: 0
   net/ipv4/icmp_echo_ignore_broadcasts: 1
   net/ipv4/icmp_ignore_bogus_error_responses: 1
-ufw_application_rules: []
+ufw_firewall_application_rules: []
 # For containers with a network of their own (filter_plugins/ufw_containers.py). Without a value, the default, the
 # playbook says nothing of containers: the role forwards nothing, and refuses a host that has such a container or
 # rules for one. [] says that there are none, and deletes earlier rules. Example:
-#   ufw_container_networks: [{name: podman, interface: podman0, subnet: 10.88.0.0/16}]
-#   ufw_container_ports: [{name: web, network: podman, port: 8080, container_port: 80, from: [192.0.2.0/24]}]
-ufw_container_networks:
-ufw_container_ports:
-ufw_rules: []
+#   ufw_firewall_container_networks: [{name: podman, interface: podman0, subnet: 10.88.0.0/16}]
+#   ufw_firewall_container_ports: [{name: web, network: podman, port: 8080, container_port: 80, from: [192.0.2.0/24]}]
+ufw_firewall_container_networks:
+ufw_firewall_container_ports:
+ufw_firewall_rules: []
 # How long a firewall that came on for the first time stays on without a check that passed (tasks/way-back.yml).
-ufw_way_back_minutes: 15
+ufw_firewall_way_back_minutes: 15
 # TCP ports that listen for other machines and may be closed all the same (tasks/listeners.yml):
 # 5355 is the name service for a link (LLMNR) of systemd-resolved.
-ufw_closed_ports: [5355]
+ufw_firewall_closed_ports: [5355]
 # In a preview only: the ports whose rules this playbook would add, which aren't there yet.
-ufw_planned_ports: []
+ufw_firewall_planned_ports: []
 # When set, port rules carrying exactly this comment that are no longer in
-# ufw_rules are deleted, so changed sources do not leave old rules behind.
-# Give every rule in ufw_rules this comment. Empty (the default) never deletes.
-ufw_prune_comment: ""
+# ufw_firewall_rules are deleted, so changed sources do not leave old rules behind.
+# Give every rule in ufw_firewall_rules this comment. Empty (the default) never deletes.
+ufw_firewall_prune_comment: ""

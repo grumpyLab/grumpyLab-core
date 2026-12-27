@@ -19,7 +19,7 @@ It needs netplan (Debian and Ubuntu cloud images) and refuses a host without it.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `service_addresses` | `[]` | The addresses, without a prefix length |
+| `service_addresses_list` | `[]` | The addresses, without a prefix length |
 | `service_addresses_interface` | the default route's interface | Where they go |
 | `service_addresses_prefix` | that interface's prefix length | Their prefix length |
 

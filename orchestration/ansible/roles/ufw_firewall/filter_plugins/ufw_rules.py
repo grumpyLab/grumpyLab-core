@@ -3,7 +3,7 @@
 `ufw_stale_rules(user_rules, wanted, comment)` reads the text of
 /etc/ufw/user.rules, keeps the rule tuples whose comment equals `comment`
 (UFW stores comments hex-encoded), and returns those not in `wanted` (the
-role's ufw_rules) as community.general.ufw parameters for deletion. Rules
+role's ufw_firewall_rules) as community.general.ufw parameters for deletion. Rules
 without that comment, including application rules, are never returned.
 """
 

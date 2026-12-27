@@ -85,7 +85,7 @@
           ansible.builtin.include_role:
             name: ufw_firewall
           vars:
-            ufw_application_rules: "{{ rehearsal_ssh }}"
+            ufw_firewall_application_rules: "{{ rehearsal_ssh }}"
         - name: Remember that it wasn't refused
           ansible.builtin.set_fact:
             rehearsal_accepted: true
@@ -112,9 +112,9 @@
       ansible.builtin.include_role:
         name: ufw_firewall
       vars: &named
-        ufw_application_rules: "{{ rehearsal_ssh }}"
-        ufw_container_networks: "{{ rehearsal_networks }}"
-        ufw_container_ports: "{{ rehearsal_ports }}"
+        ufw_firewall_application_rules: "{{ rehearsal_ssh }}"
+        ufw_firewall_container_networks: "{{ rehearsal_networks }}"
+        ufw_firewall_container_ports: "{{ rehearsal_ports }}"
 
     - name: Reload the firewall now
       ansible.builtin.meta: flush_handlers
@@ -198,7 +198,7 @@
           ansible.builtin.include_role:
             name: ufw_firewall
           vars:
-            ufw_application_rules: "{{ rehearsal_ssh }}"
+            ufw_firewall_application_rules: "{{ rehearsal_ssh }}"
         - name: Remember that it wasn't refused
           ansible.builtin.set_fact:
             rehearsal_silent_accepted: true

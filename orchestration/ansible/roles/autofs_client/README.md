@@ -18,7 +18,7 @@ Active migration-oriented role for systems that mount shared storage through aut
 
 - installs `autofs` and `nfs-common`
 - manages an autofs master include file
-- renders a direct-map file from `autofs_mounts`
+- renders a direct-map file from `autofs_client_mounts`
 - enables and starts the `autofs` service
 
 Each mount can optionally include `hosts` or `groups` selectors to control where it appears.

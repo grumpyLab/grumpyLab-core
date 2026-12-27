@@ -50,7 +50,7 @@ When signing may be stopped is in the [technical specification](../../../../docs
 
 ## Recursion without IPv6
 
-With recursion on, the role writes `query-source-v6 none;` ([on RedHat](#debian-and-redhat) named's option `-4`) unless `bind9_server_query_ipv6` is true, so named asks other name servers over IPv4 only. Set the variable to true only on a host with working IPv6 to the internet, and set `ufw_ipv6` to true with it: while that is false (the [`ufw_firewall`](../ufw_firewall/README.md) default, which the DNS servers use), ufw drops all outgoing IPv6 except loopback. It does not affect AAAA records, which clients can still look up.
+With recursion on, the role writes `query-source-v6 none;` ([on RedHat](#debian-and-redhat) named's option `-4`) unless `bind9_server_query_ipv6` is true, so named asks other name servers over IPv4 only. Set the variable to true only on a host with working IPv6 to the internet, and set `ufw_firewall_ipv6` to true with it: while that is false (the [`ufw_firewall`](../ufw_firewall/README.md) default, which the DNS servers use), ufw drops all outgoing IPv6 except loopback. It does not affect AAAA records, which clients can still look up.
 
 Without it, named on a host that cannot send IPv6 still tries the IPv6 addresses of name servers, and each failed attempt counts against `max-recursion-queries` (50 per name in Debian 13's BIND 9.20). While the cache is cold, some first lookups then run out and return SERVFAIL, and the same name resolves a few seconds later. The role leaves that limit at its default, because IPv4 alone stays within it.
 

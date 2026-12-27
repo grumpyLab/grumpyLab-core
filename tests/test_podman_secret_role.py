@@ -72,9 +72,9 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
                 "connection": "local",
                 "gather_facts": False,
                 "vars": {
-                    "podman_bitwarden_enabled": True,
-                    "podman_bitwarden_secret_dir": str(root / "secrets"),
-                    "podman_bitwarden_secret_entries": entries,
+                    "podman_bitwarden_secrets_enabled": True,
+                    "podman_bitwarden_secrets_dir": str(root / "secrets"),
+                    "podman_bitwarden_secrets_entries": entries,
                 },
                 "roles": ["podman_bitwarden_secrets"],
             }]))

@@ -77,7 +77,7 @@ class OwnRulesTests(unittest.TestCase):
         modules = {key for task in tasks for key in task if "." in key} - {"community.general.ufw"}
         self.assertEqual(modules, {f"ansible.builtin.{name}" for name in ("stat", "command", "debug", "slurp", "assert")})
         self.assertEqual([task["ansible.builtin.command"] for task in tasks if "ansible.builtin.command" in task], ["ufw status"])
-        self.assertIn("ufw_stale_rules(ufw_rules, ufw_prune_comment)", changing[1]["loop"])
+        self.assertIn("ufw_stale_rules(ufw_firewall_rules, ufw_firewall_prune_comment)", changing[1]["loop"])
 
 
 if __name__ == "__main__":

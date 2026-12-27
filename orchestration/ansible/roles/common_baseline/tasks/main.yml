@@ -18,8 +18,8 @@
       {{ (common_baseline_packages | reject('in', _names) | list)
          + (common_baseline_packages | select('in', _names) | map('extract', _names) | select | list) }}
     common_baseline_remove: >-
-      {{ (common_remove_packages | reject('in', _names) | list)
-         + (common_remove_packages | select('in', _names) | map('extract', _names) | select | list) }}
+      {{ (common_baseline_remove_packages | reject('in', _names) | list)
+         + (common_baseline_remove_packages | select('in', _names) | map('extract', _names) | select | list) }}
   vars:
     _release: "{{ ansible_facts.distribution | default('') }}-{{ ansible_facts.distribution_major_version | default('') }}"
     _names: >-

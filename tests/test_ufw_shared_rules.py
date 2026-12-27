@@ -28,8 +28,8 @@ class SharedFile(unittest.TestCase):
             return config_check.check(Path(folder), layout=[(SHARED, True, config_check.pattern(SHARED))])
 
     def test_rules_in_the_shared_file_are_refused(self):
-        self.assertEqual(self.errors({"timezone_name": "Etc/UTC", "ufw_logging": "low"}), [])
-        for key in ("ufw_rules", "ufw_application_rules"):
+        self.assertEqual(self.errors({"timezone_name": "Etc/UTC", "ufw_firewall_logging": "low"}), [])
+        for key in ("ufw_firewall_rules", "ufw_firewall_application_rules"):
             for value in ([{"port": 80}], []):
                 [error] = self.errors({key: value})
                 self.assertIn(f"legacy-baseline.yaml: {key}: remove it", error)
@@ -47,8 +47,8 @@ class Playbooks(unittest.TestCase):
                 for role in play.get("roles") or []:
                     if isinstance(role, dict) and role.get("role") == "ufw_firewall":
                         found += 1
-                        self.assertIn("ufw_rules", role, path.name)
-                        self.assertIn("OpenSSH", [rule["name"] for rule in role["ufw_application_rules"]], path.name)
+                        self.assertIn("ufw_firewall_rules", role, path.name)
+                        self.assertIn("OpenSSH", [rule["name"] for rule in role["ufw_firewall_application_rules"]], path.name)
                     self.assertNotEqual(role, "ufw_firewall", path.name)
         self.assertGreaterEqual(found, 3)
 
@@ -79,7 +79,7 @@ class WithoutSsh(unittest.TestCase):
             "the firewall stays off": ([], [], False, True),
         }
         plays = [{"hosts": "localhost", "gather_facts": False, "tasks": [
-            {"name": name, "vars": {"ufw_application_rules": application, "ufw_rules": rules, "ufw_firewall_enabled": enabled},
+            {"name": name, "vars": {"ufw_firewall_application_rules": application, "ufw_firewall_rules": rules, "ufw_firewall_enabled": enabled},
              "block": [{key: value for key, value in refusal.items() if key != "name"}], "rescue": [{"ansible.builtin.debug": {"msg": f"REFUSED<{name}>"}}]}
             for name, (application, rules, enabled, _) in cases.items()]}]
         with tempfile.TemporaryDirectory() as folder:

@@ -29,28 +29,28 @@ In check mode on a host without UFW, the role ends after the package step and sa
 ## Main variables
 
 - `ufw_firewall_enabled`
-- `ufw_ipv6`
-- `ufw_logging`
-- `ufw_default_policies`
-- `ufw_application_rules`
-- `ufw_rules`
-- `ufw_prune_comment`: opt-in. When set, IPv4 port rules that carry exactly this comment but are no longer in `ufw_rules` are deleted after the wanted rules are applied. Rules without that comment (application rules, rules added by hand or by other playbooks) are never touched. Empty by default: the role only adds rules.
+- `ufw_firewall_ipv6`
+- `ufw_firewall_logging`
+- `ufw_firewall_default_policies`
+- `ufw_firewall_application_rules`
+- `ufw_firewall_rules`
+- `ufw_firewall_prune_comment`: opt-in. When set, IPv4 port rules that carry exactly this comment but are no longer in `ufw_firewall_rules` are deleted after the wanted rules are applied. Rules without that comment (application rules, rules added by hand or by other playbooks) are never touched. Empty by default: the role only adds rules.
 
-- `ufw_container_networks`, `ufw_container_ports`: see below. Empty by default.
+- `ufw_firewall_container_networks`, `ufw_firewall_container_ports`: see below. Empty by default.
 
 ## Hosts with containers
 
 A container with a network of its own needs its host to forward packets, and this firewall refuses that by default. The container then looks healthy, but reaches nothing, and nobody else reaches its published port.
 
-- **Name each container network** in `ufw_container_networks`, with `name`, `interface` and `subnet` as `podman network inspect` shows them. The role compares them with Podman's.
-- **Name each published port** in `ufw_container_ports`: `name`, `network`, `port`, `container_port`, `from` (the networks that may use it, never everyone) and `proto` if it isn't `tcp`.
+- **Name each container network** in `ufw_firewall_container_networks`, with `name`, `interface` and `subnet` as `podman network inspect` shows them. The role compares them with Podman's.
+- **Name each published port** in `ufw_firewall_container_ports`: `name`, `network`, `port`, `container_port`, `from` (the networks that may use it, never everyone) and `proto` if it isn't `tcp`.
 - **"Out" allows much:** the containers of a named network may ask everything that their host reaches, in all its networks and outside. The one exception is another container network, which they reach only through a published port whose `from` names them.
 - **"In" is only the way through a published port.** A machine that sends packets straight to a container's address gets nothing, even if it is in `from`.
 - **What isn't named stays closed.** The role stops before it changes anything if a container exists, running or stopped, whose network or published port isn't named. A port that is published for `127.0.0.1` only needs no entry.
 - **The host never becomes a router** between its own networks: what has no container on either side isn't forwarded, pings included.
 - **Two containers with the same port inside** need the same `from`, or different container networks, because the firewall's rule sees only that port. Otherwise the role refuses.
 - **A playbook that says nothing of containers** leaves both variables without a value. The role then refuses a host that has such a container, or rules for one. `[]` says that there are none, and deletes earlier rules.
-- Containers on the host's own network aren't forwarded; they need an ordinary rule in `ufw_rules`.
+- Containers on the host's own network aren't forwarded; they need an ordinary rule in `ufw_firewall_rules`.
 
 **What the role doesn't see or cover**
 - A quadlet whose container doesn't exist at that moment, because its service is stopped: Podman doesn't list it. Name it in the settings all the same.
@@ -64,9 +64,9 @@ A container with a network of its own needs its host to forward packets, and thi
 
 `converge-podman-firewall.yml` does this for a container host, with these parts of the role:
 
-- `tasks_from: way-back` writes and starts a timer on the host that turns the firewall off again after `ufw_way_back_minutes` (15). It starts at boot too, so it also works after a restart, and when nobody can log in any more.
-- `tasks_from: listeners` refuses while a TCP service listens for other machines and no rule names it, and says its port and program. A port that nobody needs goes into `ufw_closed_ports`; the name service for a link (5355) is in there.
-- `tasks_from: turn-on` starts the timer's time anew, stops if the timer doesn't run, notes the time, and only then turns the firewall on. So the firewall never comes on without its whole time to be checked, however long the run took before. The role itself leaves the firewall as it is with `ufw_leave_state: true`.
+- `tasks_from: way-back` writes and starts a timer on the host that turns the firewall off again after `ufw_firewall_way_back_minutes` (15). It starts at boot too, so it also works after a restart, and when nobody can log in any more.
+- `tasks_from: listeners` refuses while a TCP service listens for other machines and no rule names it, and says its port and program. A port that nobody needs goes into `ufw_firewall_closed_ports`; the name service for a link (5355) is in there.
+- `tasks_from: turn-on` starts the timer's time anew, stops if the timer doesn't run, notes the time, and only then turns the firewall on. So the firewall never comes on without its whole time to be checked, however long the run took before. The role itself leaves the firewall as it is with `ufw_firewall_leave_state: true`.
 - `tasks_from: way-back-check` fails for a login that is older than that, because an open connection survives a new firewall. `tasks_from: way-back-end` takes the timer away.
 
 It doesn't see UDP services, nor a service that is stopped at that moment.

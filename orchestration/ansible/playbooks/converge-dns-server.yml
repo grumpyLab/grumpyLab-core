@@ -169,12 +169,12 @@
     - role: ufw_firewall
       when: ansible_facts.os_family == 'Debian'
       tags: [firewall]
-      ufw_application_rules:
+      ufw_firewall_application_rules:
         - name: OpenSSH
           rule: allow
-      ufw_rules: "{{ dns_server_ufw_rules }}"
+      ufw_firewall_rules: "{{ dns_server_ufw_rules }}"
       # Changed query sources or peers remove their old rules.
-      ufw_prune_comment: DNS (dns-server.yaml)
+      ufw_firewall_prune_comment: DNS (dns-server.yaml)
     # The same rules on RedHat-family hosts, which have firewalld.
     - role: firewalld_firewall
       when: ansible_facts.os_family == 'RedHat'
@@ -187,7 +187,7 @@
     # infra-vms.yaml); named listens on every address.
     - role: service_addresses
       tags: [dns, service_addresses]
-      service_addresses: "{{ dns_server_service_addresses }}"
+      service_addresses_list: "{{ dns_server_service_addresses }}"
     - role: bind9_server
       tags: [dns]
       bind9_server_zones: "{{ dns_server_zones }}"

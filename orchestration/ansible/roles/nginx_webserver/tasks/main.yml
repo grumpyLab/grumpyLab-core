@@ -1,17 +1,17 @@
 ---
 - name: Install nginx and helper packages
   ansible.builtin.package:
-    name: "{{ nginx_packages }}"
+    name: "{{ nginx_webserver_packages }}"
     state: present
-  when: nginx_manage | bool
+  when: nginx_webserver_manage | bool
 
 - name: Remove default nginx site
   ansible.builtin.file:
     path: /etc/nginx/sites-enabled/default
     state: absent
   when:
-    - nginx_manage | bool
-    - nginx_remove_default_site
+    - nginx_webserver_manage | bool
+    - nginx_webserver_remove_default_site
   notify: Reload nginx
 
 - name: Render nginx site definitions
@@ -21,10 +21,10 @@
     owner: root
     group: root
     mode: "0644"
-  loop: "{{ nginx_sites }}"
+  loop: "{{ nginx_webserver_sites }}"
   loop_control:
     label: "{{ item.name }}"
-  when: nginx_manage | bool
+  when: nginx_webserver_manage | bool
   notify: Reload nginx
 
 - name: Enable nginx site definitions
@@ -32,15 +32,15 @@
     src: "/etc/nginx/sites-available/{{ item.name }}.conf"
     dest: "/etc/nginx/sites-enabled/{{ item.name }}.conf"
     state: link
-  loop: "{{ nginx_sites }}"
+  loop: "{{ nginx_webserver_sites }}"
   loop_control:
     label: "{{ item.name }}"
-  when: nginx_manage | bool
+  when: nginx_webserver_manage | bool
   notify: Reload nginx
 
 - name: Ensure nginx service is enabled
   ansible.builtin.service:
-    name: "{{ nginx_service_name }}"
+    name: "{{ nginx_webserver_service_name }}"
     state: started
     enabled: true
-  when: nginx_manage | bool
+  when: nginx_webserver_manage | bool

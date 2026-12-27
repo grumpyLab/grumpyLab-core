@@ -1,7 +1,7 @@
 ---
 common_baseline_packages: []
-common_remove_packages: []
-sshguard_whitelist: []
+common_baseline_remove_packages: []
+common_baseline_sshguard_whitelist: []
 common_baseline_manage_sshguard: true
 common_baseline_manage_unattended_upgrades: true
 common_baseline_manage_at: true

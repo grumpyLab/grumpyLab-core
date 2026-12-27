@@ -1,4 +1,4 @@
 ---
-podman_bitwarden_enabled: false
-podman_bitwarden_secret_dir: /etc/grumpylab/podman/secrets
-podman_bitwarden_secret_entries: []
+podman_bitwarden_secrets_enabled: false
+podman_bitwarden_secrets_dir: /etc/grumpylab/podman/secrets
+podman_bitwarden_secrets_entries: []

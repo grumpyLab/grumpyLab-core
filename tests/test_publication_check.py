@@ -62,7 +62,7 @@ CONFIG = {
           bind_dn: uid=larkbind,ou=people,dc=lab,dc=example,dc=net
         """,
     "metadata/config/shared/defaults/base.yaml": f"""\
-        managed_local_users:
+        local_users_managed_users:
           - name: finchops
             password: "{HASH}"
         interfaces: [enx02a1b2c3d4e5]

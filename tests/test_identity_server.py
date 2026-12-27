@@ -348,7 +348,7 @@ class PlaybookTests(unittest.TestCase):
         plays = yaml.safe_load(playbook)
         [play] = [p for p in plays if "roles" in p]
         firewall = next(role for role in play["roles"] if role["role"] == "ufw_firewall")
-        self.assertEqual(firewall["ufw_prune_comment"], "LDAP (directory.yaml)")
+        self.assertEqual(firewall["ufw_firewall_prune_comment"], "LDAP (directory.yaml)")
         self.assertEqual(play["serial"], 1)
         self.assertNotIn("bind9", "\n".join(role["role"] for role in play["roles"]))
 
