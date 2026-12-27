@@ -38,7 +38,8 @@ class Tree(unittest.TestCase):
 
 class ProblemTests(Tree):
     def problems(self):
-        return settings_files.problems(self.config)
+        """As it will be once the plugin is enabled."""
+        return settings_files.problems(self.config, plugin=True)
 
     def test_a_scope_wins_over_the_shared_file_and_that_is_no_problem(self):
         self.write(SHARED, {"podman_size": 1})
@@ -77,10 +78,34 @@ class ProblemTests(Tree):
         self.write(f"{HOSTS}/one.yaml", {"podman_sise": 3})
         self.assertIn("podman_sise is in no file for all hosts", self.problems()[0])
 
-    def test_a_file_that_is_no_list_of_names_is_said_without_its_text(self):
-        self.write(SCOPE, ["a value"])
-        run = subprocess.run([sys.executable, str(ROOT / "scripts/settings_files.py"), "check", str(self.config)], capture_output=True, text=True)
-        self.assertEqual((run.returncode, run.stderr), (1, "settings: services.yaml isn't a list of names with values\n"))
+    def test_a_file_that_is_no_list_of_names_or_no_yaml_is_said_without_its_text(self):
+        self.write(SCOPE, {})
+        for text, said in (("- a value\n", "isn't a list of names with values"), ("a: [a value\nb: 1\n", "is not valid YAML"),
+                           ("a: 1\n---\nb: a value\n", "is not valid YAML"), ("a: 2026-02-31\n", "is not valid YAML")):
+            with self.subTest(text=text):
+                (self.config / SCOPE).write_text(text)
+                run = subprocess.run([sys.executable, str(ROOT / "scripts/settings_files.py"), "check", str(self.config)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 1)
+                self.assertRegex(run.stderr, rf"\Asettings: {re.escape(SCOPE)} {re.escape(said)}( \(line \d\))?\n\Z")
+
+    def test_a_name_that_stands_twice_in_one_file_is_refused(self):
+        self.write(SCOPE, {})
+        (self.config / SCOPE).write_text("podman_size: 1\nother_one: 2\npodman_size: 3\n")
+        self.assertEqual(self.problems(), [f"{SCOPE}: podman_size is there 2 times, and only the last one would count"])
+
+    def test_a_groups_or_hosts_own_file_is_refused_in_each_scope_while_nobody_reads_it(self):
+        self.write(SHARED, {"podman_size": 1})
+        paths = [f"metadata/config/{scope}/{kind}/x.yaml" for scope in ("private", "public", "hybrid") for kind in ("groups", "hosts")]
+        for path in paths:
+            self.write(path, {"podman_size": 2})
+        self.assertFalse(settings_files.enabled())
+        self.assertEqual([problem.split(": nobody reads")[0] for problem in settings_files.problems(self.config)], paths)
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
+    def test_ansibles_own_list_of_its_words_is_used(self):
+        self.assertLessEqual({"become_method", "check_mode", "delegate_to", "no_log"}, settings_files.reserved())
+        self.write(SCOPE, {"check_mode": True})
+        self.assertIn("check_mode is a word of Ansible's own", self.problems()[0])
 
     def test_the_tests_own_configuration_has_none(self):
         self.assertEqual(settings_files.problems(ROOT / "tests/config"), [])
@@ -163,15 +188,20 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(settings_compare.compare(before, before), [])
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
-    def test_a_playbook_that_loads_all_it_uses_has_nothing_to_say_but_its_base(self):
-        done = subprocess.run([sys.executable, str(ROOT / "scripts/settings_compare.py"), "converge-podman-host.yml"], capture_output=True, text=True,
+    def test_an_invented_playbook_shows_what_it_uses_without_loading_it(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        task = [{"ansible.builtin.debug": {"msg": "{{ podman_container_ports }} {{ zones | default([]) }}"}}]
+        loads = ["{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"]
+        (folder / "invented.yml").write_text(yaml.safe_dump([
+            {"name": "Loads one of two", "hosts": "podman_hosts", "vars_files": loads, "tasks": task},
+            {"name": "Has a value of its own", "hosts": "podman_hosts", "vars": {"podman_container_ports": []}, "vars_files": loads, "tasks": []},
+            {"name": "Uses nothing", "hosts": "podman_hosts", "tasks": []}]))
+        done = subprocess.run([sys.executable, str(ROOT / "scripts/settings_compare.py"), str(folder / "invented.yml")], capture_output=True, text=True,
                               check=False, env={**os.environ, "GRUMPYLAB_CONFIG_DIR": str(ROOT / "tests/config")})
         self.assertEqual(done.returncode, 0, done.stderr)
-        lines = done.stdout.splitlines()
-        self.assertIn("settings-compare: 1 playbooks;", lines[-1])
-        self.assertTrue(lines[:-1])
-        for line in lines[:-1]:
-            self.assertRegex(line, r"^APPEARS: converge-podman-host\.yml, play 1 \(Converge the base\): agent_access_\w+, on ")
+        self.assertEqual([line.split("invented.yml, ")[-1] for line in done.stdout.splitlines()], [
+            "play 1 (Loads one of two): zones, on app01", "play 2 (Has a value of its own): podman_container_ports, on app01",
+            "settings-compare: 1 playbooks; 1 APPEARS, 1 CHANGES"])
 
 
 if __name__ == "__main__":
