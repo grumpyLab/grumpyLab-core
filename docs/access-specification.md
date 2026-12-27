@@ -423,6 +423,7 @@ How to grant, renew and revoke it is in the runbook [Grant agents sudo for a lim
 ### Reissuable secrets
 
 - **Recreated, not stored.** Where the issuer makes a new secret at no cost and the old one can be revoked (GitHub App keys, API tokens, the agents' SSH keys, machine tokens), the secret **MUST** exist only where it is used. A lost one **MUST** be replaced, never restored: each stored copy would only be one more place to leak from. A workstation's machine token for the secrets manager that reads every secret, as with a single project, would also hand any such copy to every session there.
+  - **One exception:** a reissuable secret that a [disposable host](./architecture-specification.md#disposable-hosts) needs to be rebuilt without a hand step, such as the certificates' DNS token, **MUST** be stored in the secrets manager, scoped as narrowly as the issuer allows. It is still replaced, never restored, when it may have leaked. The exception never covers an agent host's own credentials (its GitHub App key and its secrets-manager token): a rebuilt agent host gets new ones from the operator.
 - **Stored.** Secrets that can't be reissued **MUST** be kept in the secrets manager and in the installation's offline copy: root passwords of physical devices, recovery codes, encryption keys of backups, and a CA's private key.
 
 ### Leakage prevention
@@ -476,6 +477,7 @@ Secrets Manager push and retrieval helpers use a project ID and a key catalog. T
 
 Secret sourcing:
 
+- A secret **MUST** reach a VM or container only through automation: its converge, its deployment, or a target of its own. It is never placed there by hand ([disposable hosts](./architecture-specification.md#disposable-hosts)).
 - Secret sources **MUST** be platform-agnostic: each source works on every host that runs the tooling (operator workstations, the jump hosts, and scheduled contexts), supports unattended refresh, and does not depend on an OS-specific credential store.
 - Any change to how a secret is sourced or injected **MUST** be an operator decision recorded in the installation's decision records before it is implemented. The record **MUST** argue from concrete deltas: which secrets and hosts change, what each host can then read or write, and what risk is added or removed. Agents **MUST NOT** change sourcing or injection on their own initiative.
 

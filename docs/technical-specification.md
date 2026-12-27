@@ -245,6 +245,8 @@ What configuration management and orchestration are, and where each lives, is in
 
 ### Configuration management
 
+A converge rebuilds a [disposable](./architecture-specification.md#disposable-hosts) VM or container from the repositories and the configuration, its secrets included.
+
 #### Converge layers
 
 Ansible configures a host in layers. They are not the platform layers L0-L9 of the [architecture specification](./architecture-specification.md#layered-operating-model), which say what the lab depends on.
@@ -804,7 +806,7 @@ make sandbox-firewall SANDBOX_ARGS=test
 <a id="sandbox-host-rules"></a>
 #### The sandbox host's lifetime
 
-The sandbox host itself is disposable, with a maximum lifetime before it is rebuilt. The numbers are in `outer.lifetime` and `outer.idle`:
+The sandbox host itself is [disposable](./architecture-specification.md#disposable-hosts), with a maximum lifetime before it is rebuilt. The numbers are in `outer.lifetime` and `outer.idle`:
 
 | Rule | Check |
 |---|---|

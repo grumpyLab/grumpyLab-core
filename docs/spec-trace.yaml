@@ -80,6 +80,12 @@ docs/architecture-specification.md:
     unchecked: >-
       All of them, such as no one-off manual host configuration and no public service that depends on private
       identity.
+  disposable-hosts:
+    files: [orchestration/ansible/playbooks/site.yml, Makefile]
+    checks: [tests/test_bind9_dnssec_keys.py, tests/test_host_key_repin.py]
+    unchecked: >-
+      Most of it. The tests see only that signing keys come back from their copy and that a new host key gets its
+      pull request. None rebuilds a whole host, or sees a secret that somebody placed by hand.
   layered-operating-model:
     files: []
     checks: []
