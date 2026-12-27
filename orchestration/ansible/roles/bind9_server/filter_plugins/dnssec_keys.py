@@ -15,6 +15,9 @@ KEY = re.compile(r"K(?P<zone>.+)\.\+(?P<algorithm>\d{3})\+(?P<number>\d{5})\Z")
 ENDS = (".key", ".state", ".private")  # in the order in which they are written: a key with its private half is a whole one
 # The numbers of bytes in the halves of a key, by its algorithm. RSA keys vary.
 PRIVATE_SIZE = {13: 32, 14: 48, 15: 32, 16: 57}
+# BIND 9.18 writes the private half of an ECDSA key as a number, without the zero bytes at its beginning; 9.20 fills them up. So one key
+# in 256 lacks a byte there and is whole. More than three are lacking in one of four thousand million, so that is a cut-off file.
+MAY_LACK = {13: 3, 14: 3}
 PUBLIC_SIZE = {13: 64, 14: 96, 15: 32, 16: 57}
 RSA = ("Modulus", "PublicExponent", "PrivateExponent", "Prime1", "Prime2", "Exponent1", "Exponent2", "Coefficient")
 
@@ -38,9 +41,11 @@ def _private(text: str, algorithm: int, number: int) -> tuple[str, object]:
         return "names no or another algorithm", None
     names = ("PrivateKey",) if algorithm in PRIVATE_SIZE else RSA
     material = tuple(_bytes(fields.get(name, "")) for name in names)
-    if not all(material) or len(material[0]) != PRIVATE_SIZE.get(algorithm, len(material[0])):
+    lacking = PRIVATE_SIZE.get(algorithm, len(material[0])) - len(material[0])
+    # named ends each line, so a file without a last line end was cut off, also when only a few bytes are missing.
+    if not all(material) or not 0 <= lacking <= MAY_LACK.get(algorithm, 0) or not text.endswith("\n"):
         return "holds no whole private key", None
-    return "", material
+    return "", tuple(number.lstrip(b"\0") for number in material) if algorithm in MAY_LACK else material
 
 
 def _public(text: str, algorithm: int, number: int) -> tuple[str, object]:

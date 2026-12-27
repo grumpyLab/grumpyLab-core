@@ -129,6 +129,37 @@ class LookTests(unittest.TestCase):
         found = self.look([dated], [ONE.files])
         self.assertEqual((found.get("other"), found["uncopied"]), (None, [f"{ONE.name}.private"]))
 
+    def test_a_private_half_without_the_zero_bytes_at_its_beginning_is_whole(self):
+        """BIND 9.18 leaves them out, and 9.20 writes the same key with them."""
+        for algorithm, size in ((13, 32), (14, 48)):
+            def private(half, end="\nCreated: 20261227000000\n"):
+                return dnssec_keys._private(f"Private-key-format: v1.3\nAlgorithm: {algorithm} (X)\nPrivateKey: "
+                                            f"{base64.b64encode(half).decode()}{end}", algorithm, 1)
+
+            for zeros in range(4):
+                short = bytes(range(1, size + 1 - zeros))
+                with self.subTest(algorithm=algorithm, zeros=zeros):
+                    self.assertEqual(private(short)[0], "")
+                    self.assertEqual(private(short), private(bytes(zeros) + short))
+                    self.assertNotEqual(private(short), private(short[:-1] + b"x"))
+            for half in (bytes(range(1, size - 3)), bytes(range(size + 1))):  # four too few, and one too many
+                self.assertEqual(private(half)[0], "holds no whole private key")
+            # Cut off in the middle of the line: a few bytes are missing at the end, not at the beginning.
+            self.assertEqual(private(bytes(range(1, size - 1)), end="")[0], "holds no whole private key")
+        self.assertEqual(dnssec_keys._private("Algorithm: 15 (ED25519)\nPrivateKey: " + base64.b64encode(b"x" * 31).decode() + "\n", 15, 1)[0],
+                         "holds no whole private key")
+
+    def test_a_short_key_goes_through_and_its_filled_up_copy_is_the_same_key(self):
+        half = b"\0" + bytes(range(1, 32))
+        name = f"{ONE.name}.private"
+        filled = changed(ONE, "private", ONE.files[name].replace(ONE.half, base64.b64encode(half).decode()))
+        short = changed(ONE, "private", ONE.files[name].replace(ONE.half, base64.b64encode(half[1:]).decode()))
+        for own, kept in ((short, short), (short, filled), (filled, short)):
+            found = self.look([own], [kept])
+            self.assertFalse({"broken", "other"} & set(found), found)
+            self.assertEqual(found.get("uncopied"), None if own == kept else [name])
+        self.assertEqual(self.look([], [short])["back"], ONE.paths())
+
     def test_a_zone_inside_another_is_another_zone(self):
         self.assertEqual(dnssec_keys.look(["example.net"], [], read("/b", ONE.files))["unkept"], ["example.net"])
 
