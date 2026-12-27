@@ -691,9 +691,16 @@ foundation-converge:
 dns-key-rotate: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/rotate-dns-key.yml $(ANSIBLE_CHECK_ARGS)
 
+# DNS_NEW_SIGNING_KEYS=1 lets named make new DNSSEC keys for this one run, when the kept ones are lost or nobody trusts them
+# (docs/technical-specification.md#dnssec-signing-keys). It counts only on the command line: from the environment or .env it would
+# outlast that run, so the target stops there.
+DNS_NEW_KEYS_ARGS = $(if $(DNS_NEW_SIGNING_KEYS),$(if $(filter command,$(origin DNS_NEW_SIGNING_KEYS)),$(if \
+	$(filter 1,$(DNS_NEW_SIGNING_KEYS)),-e bind9_server_dnssec_new_keys=true,$(error DNS_NEW_SIGNING_KEYS takes only 1)),$(error \
+	DNS_NEW_SIGNING_KEYS is set outside the command line. Unset it, and give it to the one run that needs it: \
+	make dns-server-converge DNS_NEW_SIGNING_KEYS=1)))
 dns-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-dns-server.yml \
-		$(DNS_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		$(DNS_LIMIT_ARGS) $(DNS_NEW_KEYS_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Read-only checks on the DNS servers and their validation clients (uses become
 # on the servers).

@@ -21,7 +21,8 @@
 # on one guest or on each guest of a pair, outside the NAT's DHCP range
 # (roles/service_addresses/README.md has what a pair rehearsal showed).
 # DNSSEC signing (the profile's dnssec_policy) is rehearsed with
-# -e dns_server_dnssec_policy=default on both runs.
+# -e dns_server_dnssec_policy=default on both runs. The copy of the signing keys, in
+# production on the first secondary, stays on the primary's guest then.
 # Recursion, off in the sandbox profile, is rehearsed with -e dns_server_sandbox_forwarders=<resolver IP>.
 # Signed transfers (the profile's transfer_key) are rehearsed with a throwaway key, the same
 # one on both runs: -e dns_server_transfer_key_secret=<base64>. In production the primary makes
@@ -205,3 +206,4 @@
       bind9_server_transfer_key_from: "{{ dns_server_transfer_key_from }}"
       # Primaries sign; secondaries serve the signed zone they transfer.
       bind9_server_dnssec_policy: "{{ dns_server_dnssec_policy if dns_server_my_role == 'primary' else 'none' }}"
+      bind9_server_dnssec_copy_on: "{{ dns_server_dnssec_copy_on }}"

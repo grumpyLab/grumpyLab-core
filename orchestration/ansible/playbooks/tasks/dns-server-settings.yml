@@ -43,6 +43,8 @@
     # With a transfer_key, the primary makes that key and each secondary fetches it there.
     dns_server_transfer_key: "{{ profiles.production.transfer_key | default({}, true) }}"
     dns_server_transfer_key_from: "{{ dns_machines | selectattr('roles', 'contains', 'dns-primary') | map(attribute='name') | first | default('') }}"
+    # With a dnssec_policy, the first secondary keeps the only copy of the primary's signing keys.
+    dns_server_dnssec_copy_on: "{{ dns_machines | selectattr('roles', 'contains', 'dns-secondary') | map(attribute='name') | first | default('') }}"
 
 # A sandbox guest stands in for one infra VM (-e infra_vm=infra01) and takes
 # its roles; without infra_vm it is a lone primary.
@@ -74,6 +76,8 @@
       {{ {'name': 'grumpylab-sandbox-transfer', 'algorithm': 'hmac-sha256', 'secret': dns_server_transfer_key_secret}
          if dns_server_transfer_key_secret | default('') | length > 0 else {} }}
     dns_server_transfer_key_from: ""
+    # A guest's run reaches no other guest, so a folder of the guest itself stands in for the secondary's.
+    dns_server_dnssec_copy_on: "{{ inventory_hostname }}"
 
 - name: Require a known infra VM
   when: dns_server_profile_name == 'sandbox' and infra_vm is defined

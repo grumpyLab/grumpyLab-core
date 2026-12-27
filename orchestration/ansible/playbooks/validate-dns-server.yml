@@ -210,6 +210,17 @@
       when: dns_server_profile_name == 'sandbox' and dns_server_dnssec_policy == 'default'
       ansible.builtin.include_tasks: tasks/dns-server-validating-resolver.yml
 
+    # Whoever trusts these zones trusts their keys, so each one and its copy have to be right before that. No key is shown.
+    - name: Check the signing keys and their copy on the secondary
+      when: dns_server_my_role == 'primary' and dns_server_dnssec_policy == 'default'
+      ansible.builtin.include_role:
+        name: bind9_server
+        tasks_from: dnssec-check
+      vars:
+        bind9_server_zones: "{{ dns_server_zones }}"
+        bind9_server_dnssec_policy: "{{ dns_server_dnssec_policy }}"
+        bind9_server_dnssec_copy_on: "{{ dns_server_dnssec_copy_on }}"
+
     # A primary that doesn't answer (dig exits 9: no server reached) is reported,
     # and the secondary is checked alone: it serves on its own while its primary
     # is down. Any other exit (10: an unusable address, 1: a usage error) is a

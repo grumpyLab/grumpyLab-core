@@ -1,0 +1,32 @@
+---
+# For the validation: every zone has a signing key that is whole, and the copy on the secondary has the same ones and no others.
+# Whoever trusts these zones trusts their keys, so all of it has to be right before that. It changes nothing and shows no key.
+- name: See which signing keys are where
+  ansible.builtin.import_tasks: dnssec-look.yml
+
+- name: Assert that each zone has a signing key
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.new | length == 0
+    fail_msg: >-
+      ZONE WITHOUT A SIGNING KEY on {{ inventory_hostname }}, in {{ bind9_server_dnssec_key_dir }}: {{ bind9_server_dnssec_seen.new | join(', ') }}.
+      No DS record or trust anchor may be published for it.
+    quiet: true
+
+- name: Assert that the copy has each of them
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.uncopied | length == 0
+    fail_msg: >-
+      SIGNING KEY WITHOUT A COPY: {{ bind9_server_dnssec_seen.uncopied | join(', ') }} of {{ inventory_hostname }}. It belongs on
+      {{ bind9_server_dnssec_copy_on | default('a secondary, and there is none', true) }}
+      ({{ 'NOT REACHED' if bind9_server_dnssec_kept.unreachable | default(false) else 'reached, but not there or not the same' }}).
+      Converge the primary. Until then no DS record or trust anchor may be published for its zones.
+    quiet: true
+
+- name: Assert that the copy has no other ones
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.old | length == 0
+    fail_msg: >-
+      OLD SIGNING KEYS IN THE COPY on {{ bind9_server_dnssec_copy_on }}, in {{ bind9_server_dnssec_copy_dir }}:
+      {{ bind9_server_dnssec_seen.old | join(', ') }}. A rebuilt primary would get them back beside its own. Once no DS record or trust
+      anchor needs them, move them out of that folder.
+    quiet: true

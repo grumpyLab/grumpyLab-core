@@ -1,0 +1,64 @@
+---
+# On a primary that signs, before named loads its zones: a rebuilt one gets the signing keys back that its secondary keeps
+# (dnssec-copy.yml), and new keys are never made beside kept ones.
+- name: See which signing keys are where
+  ansible.builtin.import_tasks: dnssec-look.yml
+
+# Also under the policy insecure: without its keys named drops the signatures at once, instead of in steps.
+- name: Refuse to go on without keys while nobody can say whether there are kept ones
+  when: bind9_server_dnssec_kept.unreachable | default(false)
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.new | length == 0 or bind9_server_dnssec_new_keys | bool
+    fail_msg: >-
+      {{ inventory_hostname }} has no signing keys for {{ bind9_server_dnssec_seen.new | join(', ') }}, and {{ bind9_server_dnssec_copy_on }},
+      which would have them if these zones were signed before, can't be reached.
+      {{ 'named would make new ones' if bind9_server_dnssec_policy == 'default' else 'The zones would lose their signatures at once' }},
+      and whoever trusts the old ones would refuse the zones. Bring {{ bind9_server_dnssec_copy_on }} up and converge again. Only if it is
+      lost, or no zone was ever signed: DNS_NEW_SIGNING_KEYS=1.
+    quiet: true
+
+- name: Refuse to go on without keys when the kept ones are no good
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.kept_broken | length == 0 or bind9_server_dnssec_new_keys | bool
+    fail_msg: >-
+      {{ inventory_hostname }} has no signing keys for {{ bind9_server_dnssec_seen.new | join(', ') }}, and the copy on
+      {{ bind9_server_dnssec_copy_on }}, in {{ bind9_server_dnssec_copy_dir }}, is no good: {{ bind9_server_dnssec_seen.kept_broken | join('; ') }}.
+      Look for the keys in a backup of either machine. Only if there is none, or nobody trusts them: DNS_NEW_SIGNING_KEYS=1.
+    quiet: true
+
+- name: Refuse to sign with other keys than the kept ones
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.strange | length == 0 or bind9_server_dnssec_new_keys | bool
+    fail_msg: >-
+      {{ inventory_hostname }} has signing keys for {{ bind9_server_dnssec_seen.strange | join(', ') }}, but not those that
+      {{ bind9_server_dnssec_copy_on }} keeps in {{ bind9_server_dnssec_copy_dir }}. Whoever trusts the kept ones would refuse the zones.
+      If the kept ones are right, stop named, move this server's own out of {{ bind9_server_dnssec_key_dir }}, and converge again.
+      If nobody trusts the kept ones: DNS_NEW_SIGNING_KEYS=1.
+    quiet: true
+
+- name: Say which zones get new keys
+  when: bind9_server_dnssec_policy == 'default' and bind9_server_dnssec_seen.unkept | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      NEW SIGNING KEYS{{ ' WOULD BE MADE' if ansible_check_mode else '' }} on {{ inventory_hostname }} for
+      {{ bind9_server_dnssec_seen.unkept | join(', ') }}. A DS record or trust anchor for an older key of these zones must be replaced.
+
+- name: Say which keys come back
+  when: bind9_server_dnssec_seen.back | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      SIGNING KEYS {{ 'WOULD COME' if ansible_check_mode else 'COME' }} BACK to {{ inventory_hostname }} from {{ bind9_server_dnssec_copy_on }}:
+      {{ bind9_server_dnssec_seen.back | map('basename') | join(', ') }}
+
+# A key's private half comes last, and with it the key counts as there. So a run that was cut off here begins again.
+- name: Bring the kept keys back
+  when: not ansible_check_mode
+  dnssec_key_file:
+    path: "{{ bind9_server_dnssec_key_dir }}/{{ item.item | basename }}"
+    content: "{{ item.content }}"
+    owner: "{{ bind9_server_user }}"
+    group: "{{ bind9_server_user }}"
+    mode: "{{ '0600' if item.item is match('.*[.]private$') else '0644' }}"
+  loop: "{{ bind9_server_dnssec_theirs.results | default([]) | selectattr('item', 'in', bind9_server_dnssec_seen.back) | list }}"
+  no_log: true
+  notify: Reload named

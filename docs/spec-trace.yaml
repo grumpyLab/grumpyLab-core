@@ -227,6 +227,7 @@ docs/technical-specification.md:
       - scripts/dns_serials.py
     checks:
       - tests/test_bind9_dnssec.py
+      - tests/test_bind9_dnssec_keys.py
       - tests/test_bind9_recursion.py
       - tests/test_dns_serials.py
       - tests/test_dns_server_config.py

@@ -1,0 +1,59 @@
+---
+# Reads this primary's signing keys and the ones its secondary keeps, and says in bind9_server_dnssec_seen what is there and what is
+# missing (filter_plugins/dnssec_keys.py): names only. It stops at a file that is no good, before anything is changed, and above all
+# before such a file could replace a good one in the copy. No task shows a key: what reads one runs under no_log.
+- name: Look for this primary's own signing keys
+  ansible.builtin.find:
+    paths: "{{ bind9_server_dnssec_key_dir }}"
+    patterns: ["K*.key", "K*.state", "K*.private"]
+  register: bind9_server_dnssec_own
+
+- name: Look for the kept signing keys on the secondary
+  when: bind9_server_dnssec_copy_on | length > 0
+  ansible.builtin.find:
+    paths: "{{ bind9_server_dnssec_copy_dir }}"
+    patterns: ["K*.key", "K*.state", "K*.private"]
+  # Never empty: Ansible stops on an empty name also where the task is skipped.
+  delegate_to: "{{ bind9_server_dnssec_copy_on | default(inventory_hostname, true) }}"
+  register: bind9_server_dnssec_kept
+  ignore_unreachable: true  # what that means depends on whether this primary has its keys
+
+- name: Read this primary's own signing keys
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  register: bind9_server_dnssec_mine
+  no_log: true
+  loop: "{{ bind9_server_dnssec_own.files | map(attribute='path') | list | dnssec_in_order }}"
+
+- name: Read the kept signing keys
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  delegate_to: "{{ bind9_server_dnssec_copy_on | default(inventory_hostname, true) }}"
+  register: bind9_server_dnssec_theirs
+  no_log: true
+  loop: "{{ bind9_server_dnssec_kept.files | default([]) | map(attribute='path') | list | dnssec_in_order }}"
+
+- name: Compare them, zone by zone
+  ansible.builtin.set_fact:
+    bind9_server_dnssec_seen: >-
+      {{ bind9_server_zones | map(attribute='name') | list
+         | dnssec_look(bind9_server_dnssec_mine.results | default([]), bind9_server_dnssec_theirs.results | default([])) }}
+  no_log: true
+
+- name: Refuse a signing key that is no good
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.broken | length == 0
+    fail_msg: >-
+      BROKEN SIGNING KEY on {{ inventory_hostname }}, in {{ bind9_server_dnssec_key_dir }}: {{ bind9_server_dnssec_seen.broken | join('; ') }}.
+      Nothing was copied. Stop named, move all files of this key out of the folder, and converge again: a good copy comes back from
+      {{ bind9_server_dnssec_copy_on | default('a secondary, but none is set', true) }}. Its folder is {{ bind9_server_dnssec_copy_dir }}.
+    quiet: true
+
+- name: Refuse a signing key that isn't the kept one of the same name
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_seen.other | length == 0
+    fail_msg: >-
+      ANOTHER SIGNING KEY UNDER THE SAME NAME: {{ bind9_server_dnssec_seen.other | join(', ') }} on {{ inventory_hostname }} isn't what
+      {{ bind9_server_dnssec_copy_on }} keeps in {{ bind9_server_dnssec_copy_dir }}. Nothing was copied. Find out which one the DS records and
+      trust anchors belong to, move all files of the other one away, and converge again.
+    quiet: true

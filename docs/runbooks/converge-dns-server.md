@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-26  
+**Last updated:** 2026-12-27  
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, signing the zone transfers, and rolling back
 
@@ -153,6 +153,7 @@ This takes a good day for zones that were signed longer than a few hours, and tw
    sudo sh -c 'mv /var/lib/bind/keys/K* /root/old-dnssec-keys/'
    ```
 
+   Do the same with their copy on the first secondary, in `/var/lib/grumpylab-dnssec-keys`. While it is there, a zone that is signed again later has to use the old keys.
 6. **Switch it off:** set `dnssec_policy: none`, and converge.
 7. **Fetch every zone again on each secondary.** With `none` the primary goes back to the lower serial of its own unsigned file, so a secondary would keep its copy and take no more changes. The converge names such a zone with `SERIAL TOO HIGH`:
 
@@ -165,7 +166,70 @@ This takes a good day for zones that were signed longer than a few hours, and tw
 
 **Changed your mind?** Before step 6, a zone that is unsigned already can be signed again: set `default` and converge. It gets a new key, so a DS record or trust anchor from before no longer fits. Going back during the 25 hours, while a zone is still signed, has not been tried.
 
-## 9. Roll back
+## 9. Sign the zones, and rebuild a primary that signs
+
+The primary's signing keys have their only copy on the first secondary ([rules](../technical-specification.md#dnssec-signing-keys)).
+
+### Turn signing on (Tier 3)
+
+**In one run over all DNS VMs,** without `DNS_LIMIT`, and with the secondary converged and running before: the primary asks it for kept keys first, makes its own, and hands them over in the same run. Its steps come before the secondary's.
+
+1. Set `dnssec_policy: default` in the production profile of `dns-server.yaml`, preview, then converge:
+
+   ```bash
+   make dns-server-converge ANSIBLE_CHECK=1
+   make dns-server-converge
+   ```
+
+2. **In the first real converge, look at this.** The hand-over between two machines was tested only in local plays, not between two real hosts:
+   - The run ends with `failed=0` and says neither `SIGNING KEYS NOT COPIED` nor `NO COPY OF THE SIGNING KEYS`.
+   - The task `Write them on the secondary` ran against the secondary (`primary -> secondary`), and shows no key, only that its output is hidden.
+   - On the secondary, `sudo ls -l /var/lib/grumpylab-dnssec-keys` lists three files for each zone, all `-rw------- root root`.
+3. `make ansible-validate-dns` passes. It checks that each zone has a whole key, and that both servers have the same ones.
+4. `make dns-server-converge` again reports `changed=0`.
+
+Only after that may a DS record or trust anchor be published.
+
+After `rndc dnssec -checkds published`, named writes the key's `.private` file again, with the date. The validation then says `SIGNING KEY WITHOUT A COPY` until the next converge.
+
+### Rebuild the primary (Tier 3)
+
+Its keys come back from the first secondary, so **keep that secondary running** until the primary's converge has ended.
+
+1. **Before the rebuild,** `make ansible-validate-dns` must pass: it checks that the copy has every key.
+2. Rebuild the primary, and converge all DNS VMs in one run. The output says `SIGNING KEYS COME BACK` and names them.
+3. `make ansible-validate-dns` again. DS records and trust anchors stay as they are.
+
+| It stops with | What to do |
+|---|---|
+| `has no signing keys for …, and … can't be reached` | Bring the secondary up and converge again |
+| `has signing keys for …, but not those that … keeps` | The primary made new ones. If a DS record or trust anchor exists, the kept ones are right: do what the message says |
+| `BROKEN SIGNING KEY` | A key file on the primary is empty or cut off; the copy was left alone. Do what the message says, and the good one comes back |
+| `ANOTHER SIGNING KEY UNDER THE SAME NAME` | Compare the public halves (`.key`) on both servers with the DS record or trust anchor, and move the wrong key's files away |
+| `the copy on …, is no good` | Look for the keys in a backup of either machine, and put them into the primary's key folder or the copy |
+
+**If both servers are lost,** look for the keys in a backup of one of the two machines first. Without them, make new ones.
+
+### After new signing keys
+
+`make dns-server-converge DNS_NEW_SIGNING_KEYS=1` lets named make new keys. Give it on the command line of this one run; set in the environment, it stops the converge.
+
+1. **Note the zones** that the run names under `NEW SIGNING KEYS`.
+2. **Replace every DS record and trust anchor** for them, before any resolver validates again.
+3. **If the secondary was down,** bring it up and converge again. Has it still got the old keys, the converge stops with `but not those that … keeps`, and step 4 comes first.
+4. **Move the old keys out of the copy.** A rebuilt primary would otherwise get both back, and named would begin to retire one of them. On the primary, list the keys that are right; on the first secondary, move every other one away, with all three files:
+
+   ```bash
+   sudo ls /var/lib/bind/keys                       # on the primary: the keys that stay
+   sudo ls /var/lib/grumpylab-dnssec-keys           # on the secondary: more than those?
+   sudo install -d -m 700 /root/old-dnssec-keys
+   sudo sh -c 'mv /var/lib/grumpylab-dnssec-keys/K<zone>.+013+<old number>.* /root/old-dnssec-keys/'
+   ```
+
+5. `make dns-server-converge` and `make ansible-validate-dns`: neither may say `OLD SIGNING KEYS IN THE COPY` any more.
+6. Delete `/root/old-dnssec-keys` once nothing trusts the old keys.
+
+## 10. Roll back
 
 - **Records:** [undo the change](./change-a-dns-zone.md#undo-a-change).
 - **octoDNS target:** revert the cut-over commit so the private zone targets `private_yaml` again. The server keeps the records it last received.
