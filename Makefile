@@ -46,7 +46,7 @@ unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR REPO TITLE 
 # that reaches a live system until it is listed here.
 OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox tf-check \
 	test ansible-syntax ansible-lint yaml-lint secret-scan identity-check check check-fast test-changed bootstrap-order config-validate \
-	config-check dns-install venv show-venv clean-venv certificates-collection
+	config-check settings-compare dns-install venv show-venv clean-venv certificates-collection
 # Goals that need no installation's configuration: in a core alone they use its
 # test data, so `make help` works on a fresh clone. Every other goal stops there.
 NO_CONFIG_TARGETS := help venv show-venv clean-venv tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox \
@@ -348,7 +348,7 @@ proxmox-access-bootstrap node-first-login: private export GRUMPYLAB_SECRETS = $(
 podman-deploy: private export GRUMPYLAB_SECRETS = BWS_ACCESS_TOKEN
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin automation-host-key automation-host-key-read pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-validate-nfs ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin automation-host-key automation-host-key-read pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check settings-compare publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-validate-nfs ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -356,6 +356,7 @@ help:
 	@echo "  make show-venv"
 	@echo "  make clean-venv"
 	@echo "  make check                 (all local validation gates, the gate before every push; about 4 min)"
+	@echo "  make settings-compare      (what would change if every play got its settings from the vars plugin)"
 	@echo "  make check-fast            (while working: the quick gates and the tests related to the change; seconds)"
 	@echo "  make test"
 	@echo "  make tf-fmt"
@@ -1341,6 +1342,7 @@ dns-install: venv
 # silent on an example.
 config-check:
 	python3 scripts/config_check.py
+	python3 scripts/settings_files.py check
 	python3 scripts/operators_config.py
 	python3 scripts/ansible_login_keys.py
 	python3 scripts/address_plan.py
@@ -1349,6 +1351,11 @@ config-check:
 	python3 scripts/publication_check.py check --allow-example --config-dir "$(GRUMPYLAB_CONFIG_DIR)"
 	python3 tests/configuration.py real-checks
 	@python3 scripts/agent-key-expiry
+
+# What would change if the vars plugin gave each play its settings (grumpyLab-core#36). Reads the playbooks and the
+# configuration, contacts no host, and prints names of settings, never a value.
+settings-compare: certificates-collection
+	@python3 scripts/settings_compare.py
 
 config-validate: dns-install
 	$(PYTHON) scripts/validate-config.py

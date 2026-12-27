@@ -491,10 +491,18 @@ docs/data-specification.md:
       That a new address comes from the range of its use, where that range names no host files, and what the
       DHCP server really hands out.
   inheritance-and-override-order:
-    files: [scripts/vm_size_classes.py]
-    checks: [tests/test_vm_size_classes.py]
+    files:
+      - scripts/settings_files.py
+      - scripts/settings_compare.py
+      - orchestration/ansible/plugins/vars/grumpylab_settings.py
+      - metadata/configuration-layout.tsv
+      - scripts/vm_size_classes.py
+    checks:
+      - tests/test_settings_order.py
+      - tests/test_vm_size_classes.py
+      - make config-check
     unchecked: >-
-      The order itself. Only for VM sizes a test shows that a host's own value wins over the general one.
+      That the playbooks follow the order: the plugin isn't enabled yet. For VM sizes a test shows that a host's own value wins.
   required-operational-metadata:
     files: [scripts/validate-config.py]
     checks: [tests/test_validate_config_services.py, make config-validate]

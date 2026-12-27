@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-26  
+**Last updated:** 2026-12-27  
 **Status:** Accepted modeling baseline  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -255,10 +255,14 @@ Configuration and metadata **MUST** inherit in this order:
 
 1. `metadata/config/shared/`
 2. scope-specific overrides under `metadata/config/{public,private,hybrid}/`
-3. platform or role overlays from `hosts/`
-4. host- or service-specific overrides
+3. a group's own settings, in `metadata/config/<scope>/groups/<group>.yaml`; a group inside another one wins over it
+4. a host's own settings, in `metadata/config/<scope>/hosts/<host>.yaml`
 
 Host-specific values **MUST** win over broader defaults.
+
+- **Which files are settings** for every host is marked with `settings` in the [layout list](../metadata/configuration-layout.tsv). Every file that a playbook takes settings from, below `metadata/config/`, **MUST** have the mark. The descriptions of machines under `hosts/` are no settings: a playbook that needs one loads it by its path.
+- **One place for each name.** Within one step a setting **MUST** be in one file only, because nothing says which of two wins. A setting **MUST NOT** have a name that Ansible gives a meaning of its own, and one that a group or a host sets **MUST** also have its usual value in step 1 or 2. `make config-check` refuses all of these.
+- **How Ansible gets them:** through the vars plugin `grumpylab_settings`. **It isn't enabled yet** ([grumpyLab-core#36](https://github.com/grumpyLab/grumpyLab-core/issues/36)): the playbooks load the files of steps 1 and 2 themselves, and those values win over every other one. So steps 3 and 4 don't work today, and `make config-check` refuses their files as unknown. `make settings-compare` shows which plays would get other values with the plugin.
 
 ---
 
