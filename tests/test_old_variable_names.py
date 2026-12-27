@@ -50,6 +50,13 @@ class OldNames(unittest.TestCase):
             inventory.write_text(yaml.safe_dump(data))
             self.assertIn("metadata/inventory/private/hosts.yml: ufw_ipv6 is called ufw_firewall_ipv6 now", config_check.old_variable_names(config))
 
+    def test_a_file_with_two_documents_and_a_folder_named_like_a_file_are_read_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp)
+            (config / "metadata/config/private/notes.yaml").mkdir(parents=True)
+            (config / "metadata/config/private/two.yaml").write_text("---\nfine: 1\n---\nufw_ipv6: true\n")
+            self.assertEqual(config_check.old_variable_names(config), ["metadata/config/private/two.yaml: ufw_ipv6 is called ufw_firewall_ipv6 now"])
+
     @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
     def test_a_run_stops_before_it_changes_anything(self):
         tasks = yaml.safe_load((ANSIBLE / "playbooks/tasks/refuse-old-names.yml").read_text())

@@ -101,8 +101,10 @@ def old_variable_names(folder: Path) -> list[str]:
             yield key
             yield from keys(value)
 
+    # A file may hold more than one YAML document, and a folder's name may end like a file's.
     return [f"{path.relative_to(folder)}: {key} is called {old[key]} now" for part in ("metadata/config", "metadata/inventory")
-            for path in sorted((folder / part).rglob("*.y*ml")) for key in sorted({key for key in keys(yaml.safe_load(path.read_text())) if key in old})]
+            for path in sorted((folder / part).rglob("*.y*ml")) if path.is_file()
+            for key in sorted({key for key in keys(list(yaml.safe_load_all(path.read_text()))) if key in old})]
 
 
 def check(folder: Path, layout: list | None = None) -> list[str]:
