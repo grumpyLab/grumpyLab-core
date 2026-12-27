@@ -210,44 +210,16 @@
       when: dns_server_profile_name == 'sandbox' and dns_server_dnssec_policy == 'default'
       ansible.builtin.include_tasks: tasks/dns-server-validating-resolver.yml
 
-    # Whoever trusts these zones trusts their keys, so the copy has to be there before that. Checksums are compared, no key is read.
-    - name: Check the copy of the signing keys on the secondary
+    # Whoever trusts these zones trusts their keys, so each one and its copy have to be right before that. No key is shown.
+    - name: Check the signing keys and their copy on the secondary
       when: dns_server_my_role == 'primary' and dns_server_dnssec_policy == 'default'
-      block:
-        - name: Read the signing keys' checksums here
-          ansible.builtin.find:
-            paths: "{{ '/var/named/dynamic' if ansible_facts.os_family == 'RedHat' else '/var/lib/bind' }}/keys"
-            patterns: ["K*.private"]
-            get_checksum: true
-          register: dns_server_keys_here
-
-        - name: Read them in the copy
-          when: dns_server_dnssec_copy_on | length > 0
-          ansible.builtin.find:
-            paths: /var/lib/grumpylab-dnssec-keys
-            patterns: ["K*.private"]
-            get_checksum: true
-          delegate_to: "{{ dns_server_dnssec_copy_on | default(inventory_hostname, true) }}"
-          register: dns_server_keys_kept
-          ignore_unreachable: true
-
-        - name: Assert that the copy has each of them
-          vars:
-            _kept: "{{ dict(dns_server_keys_kept.files | default([]) | map(attribute='path') | map('basename')
-                            | zip(dns_server_keys_kept.files | default([]) | map(attribute='checksum'))) }}"
-          ansible.builtin.assert:
-            that:
-              - dns_server_keys_here.matched > 0
-              - _kept[item.path | basename] | default('') == item.checksum
-            fail_msg: >-
-              SIGNING KEY WITHOUT A COPY: {{ item.path | basename }} of {{ inventory_hostname }}. It belongs on
-              {{ dns_server_dnssec_copy_on | default('a secondary, and there is none', true) }}
-              ({{ 'NOT REACHED' if dns_server_keys_kept.unreachable | default(false) else 'reached, but not there or another one' }}).
-              Converge the primary. Until then no DS record or trust anchor may be published for its zones.
-            quiet: true
-          loop: "{{ dns_server_keys_here.files }}"
-          loop_control:
-            label: "{{ item.path | basename }}"
+      ansible.builtin.include_role:
+        name: bind9_server
+        tasks_from: dnssec-check
+      vars:
+        bind9_server_zones: "{{ dns_server_zones }}"
+        bind9_server_dnssec_policy: "{{ dns_server_dnssec_policy }}"
+        bind9_server_dnssec_copy_on: "{{ dns_server_dnssec_copy_on }}"
 
     # A primary that doesn't answer (dig exits 9: no server reached) is reported,
     # and the secondary is checked alone: it serves on its own while its primary

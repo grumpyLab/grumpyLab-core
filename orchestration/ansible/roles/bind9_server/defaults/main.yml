@@ -72,7 +72,7 @@ bind9_server_dnssec_key_dir: "{{ bind9_server_zone_dir }}/keys"
 # there before named starts. Empty: nobody keeps one, and the run says so.
 bind9_server_dnssec_copy_on: ""
 bind9_server_dnssec_copy_dir: /var/lib/grumpylab-dnssec-keys
-# true for one run lets named make new keys although kept ones exist or can't be looked at.
+# true for one run lets named make new keys although kept ones exist, are no good or can't be looked at.
 # Every DS record and trust anchor for the zones must be replaced after it.
 bind9_server_dnssec_new_keys: false
 

@@ -1,11 +1,11 @@
 ---
 # On a primary that signs, after named has read its files: its signing keys go to the secondary, where only root can read them; named
 # there never gets them. A rebuilt primary takes them back from there (dnssec-restore.yml). Keys that this primary doesn't have any
-# more stay in the copy. No task shows a key: the contents are read and written under no_log.
+# more stay in the copy, and the run names them.
 - name: Wait until named has made a key for each zone
   ansible.builtin.find:
     paths: "{{ bind9_server_dnssec_key_dir }}"
-    patterns: ["K*.key", "K*.state", "K*.private"]
+    patterns: ["K*.private"]
   register: bind9_server_dnssec_made
   until: >-
     bind9_server_dnssec_policy != 'default'
@@ -14,6 +14,9 @@
   retries: "{{ bind9_server_transfer_retries }}"
   delay: 2
 
+- name: See which signing keys are where now
+  ansible.builtin.import_tasks: dnssec-look.yml
+
 - name: Say that nobody keeps a copy
   when: bind9_server_dnssec_copy_on | length == 0
   ansible.builtin.debug:
@@ -21,8 +24,16 @@
       NO COPY OF THE SIGNING KEYS: {{ inventory_hostname }} has no secondary that could keep one. If this server is lost, the keys are
       too, so no DS record or trust anchor may be published for its zones.
 
+# A secondary that is down doesn't stop its primary's converge; the validation names it.
+- name: Say that the keys were not copied
+  when: bind9_server_dnssec_kept.unreachable | default(false)
+  ansible.builtin.debug:
+    msg: >-
+      SIGNING KEYS NOT COPIED: {{ bind9_server_dnssec_copy_on }} can't be reached. Converge again once it is back; until then no DS
+      record or trust anchor may be published.
+
 - name: Hand the signing keys to the secondary
-  when: bind9_server_dnssec_copy_on | length > 0
+  when: bind9_server_dnssec_copy_on | length > 0 and not bind9_server_dnssec_kept.unreachable | default(false)
   block:
     - name: Create the folder that only root can read
       ansible.builtin.file:
@@ -32,33 +43,23 @@
         group: root
         mode: "0700"
       delegate_to: "{{ bind9_server_dnssec_copy_on | default(inventory_hostname, true) }}"
-      register: bind9_server_dnssec_folder
-      ignore_unreachable: true  # a secondary that is down doesn't stop its primary's converge; the validation names it
-
-    - name: Say that the keys were not copied
-      when: bind9_server_dnssec_folder.unreachable | default(false)
-      ansible.builtin.debug:
-        msg: >-
-          SIGNING KEYS NOT COPIED: {{ bind9_server_dnssec_copy_on }} can't be reached. Converge again once it is back; until then no DS
-          record or trust anchor may be published.
 
     # The private halves go last here too, so that a key in the copy is a whole one.
-    - name: Read this primary's signing keys
-      when: not bind9_server_dnssec_folder.unreachable | default(false)
-      ansible.builtin.slurp:
-        src: "{{ item }}"
-      register: bind9_server_dnssec_mine
-      no_log: true
-      loop: "{{ bind9_server_dnssec_made.files | map(attribute='path') | list | dnssec_in_order }}"
-
     - name: Write them on the secondary
-      when: not bind9_server_dnssec_folder.unreachable | default(false)
-      ansible.builtin.copy:
-        content: "{{ item.content | b64decode }}"
-        dest: "{{ bind9_server_dnssec_copy_dir }}/{{ item.item | basename }}"
+      dnssec_key_file:
+        path: "{{ bind9_server_dnssec_copy_dir }}/{{ item.item | basename }}"
+        content: "{{ item.content }}"
         owner: root
         group: root
         mode: "0600"
       delegate_to: "{{ bind9_server_dnssec_copy_on | default(inventory_hostname, true) }}"
-      loop: "{{ bind9_server_dnssec_mine.results | default([]) }}"
+      loop: "{{ bind9_server_dnssec_mine.results | default([]) | selectattr('item', 'in', bind9_server_dnssec_seen.whole) | list }}"
       no_log: true
+
+    - name: Say which keys in the copy are not this primary's any more
+      when: bind9_server_dnssec_seen.old | length > 0
+      ansible.builtin.debug:
+        msg: >-
+          OLD SIGNING KEYS IN THE COPY on {{ bind9_server_dnssec_copy_on }}, in {{ bind9_server_dnssec_copy_dir }}:
+          {{ bind9_server_dnssec_seen.old | join(', ') }}. {{ inventory_hostname }} has other ones. A rebuilt primary would get both
+          back, so once no DS record or trust anchor needs them, move them out of that folder.
