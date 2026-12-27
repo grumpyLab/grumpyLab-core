@@ -36,6 +36,16 @@
       {{ 'sandbox-fake-token-not-a-credential' if certificates_sandbox
          else lookup('ansible.builtin.env', 'CERT_GET_PUT_DNS_TOKEN') }}
   block:
+    # The folder is closed for everybody but root below.
+    - name: Require a folder of the file's own
+      ansible.builtin.assert:
+        that: cert_get_put_dns_credentials_file | shared_folder | length == 0
+        fail_msg: >-
+          cert_get_put_dns_credentials_file is {{ cert_get_put_dns_credentials_file }}, in
+          {{ cert_get_put_dns_credentials_file | shared_folder }}. Only root could use that folder afterwards: name a file in a
+          folder of its own, such as /etc/cert_get_put/credentials.
+        quiet: true
+
     - name: Require a known line for the plugin
       ansible.builtin.assert:
         that: certificates_dns_token_field | length > 0

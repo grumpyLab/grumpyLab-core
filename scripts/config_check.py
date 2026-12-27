@@ -7,8 +7,8 @@
 Refuses a link that doesn't lead to another of the configuration's files, before
 anything is read through it, a YAML file that isn't valid, a required path that is
 missing, a file that matches no line of the list (unknown), firewall rules in the settings that all hosts
-share, a file that holds a password's hash, and days of a certificate's renewal
-that don't fit together (certificate_days.py). Only the configuration's side is looked at (scripts/checkout_paths.py
+share, a file that holds a password's hash, days of a certificate's renewal that don't fit
+together (certificate_days.py), and a DNS token's file directly in a shared folder. Only the configuration's side is looked at (scripts/checkout_paths.py
 CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
 every file when the tree is not a Git checkout. The YAML is read here first, so that
 no later step prints a line of a file it can't read.
@@ -16,6 +16,7 @@ no later step prints a line of a file it can't read.
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -26,6 +27,10 @@ import yaml
 import certificate_days
 import package_cache_config
 from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
+
+_spec = importlib.util.spec_from_file_location("own_folder", CORE / "orchestration/ansible/playbooks/filter_plugins/own_folder.py")
+own_folder = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(own_folder)
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
 OLD_NAMES = CORE / "orchestration/ansible/playbooks/files/old-variable-names.yml"
@@ -107,6 +112,17 @@ def old_variable_names(folder: Path) -> list[str]:
             for key in sorted({key for key in keys(list(yaml.safe_load_all(path.read_text()))) if key in old})]
 
 
+def token_folder(folder: Path) -> list[str]:
+    """The DNS token's file gets a folder that only root can use, so it can't lie directly in one that others need."""
+    path = folder / "metadata/config/private/certificates.yaml"
+    settings = yaml.safe_load(path.read_text()) if path.is_file() else None
+    file = settings.get("cert_get_put_dns_credentials_file") if isinstance(settings, dict) else None
+    # The run judges a value that is worked out only there.
+    shared = own_folder.shared_folder(file) if file and "{{" not in str(file) else ""
+    return [f"{path.name}: cert_get_put_dns_credentials_file is in {shared}, which only root could use afterwards; name a file in a "
+            "folder of its own, such as /etc/cert_get_put/credentials"] if shared else []
+
+
 def check(folder: Path, layout: list | None = None) -> list[str]:
     if errors := unreadable(folder):
         return errors
@@ -121,7 +137,7 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
                # A program that Terraform fetched holds such text too; Git ignores that folder.
                if "/.terraform/" not in f"/{file}" and (folder / file).is_file() and PASSWORD_HASH.search((folder / file).read_bytes())]
     return (errors + old_variable_names(folder) + shared_firewall_rules(folder) + package_cache_config.validate(folder)
-            + certificate_days.validate(folder))
+            + certificate_days.validate(folder) + token_folder(folder))
 
 
 def main(argv: list[str]) -> int:

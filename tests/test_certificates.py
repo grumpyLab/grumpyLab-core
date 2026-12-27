@@ -3,6 +3,7 @@
 The wiring only: the collection's own tests cover what it does. Nothing here
 reaches a certificate authority or a DNS provider."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ANSIBLE = ROOT / "orchestration/ansible"
 PLAYBOOKS = ANSIBLE / "playbooks"
 MAKEFILE = (ROOT / "Makefile").read_text()
+_spec = importlib.util.spec_from_file_location("own_folder", PLAYBOOKS / "filter_plugins/own_folder.py")
+_own_folder = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_own_folder)
 
 
 def recipe(target):
@@ -198,6 +202,7 @@ class DnsTokenTests(unittest.TestCase):
     the secrets store to its credentials file."""
 
     TOKEN = "Zx9-fake_token_for_tests_only_0123456789"
+    TASKS = PLAYBOOKS / "tasks/certificates-dns-token.yml"
 
     def setUp(self):
         if not shutil.which("ansible-playbook"):
@@ -206,19 +211,53 @@ class DnsTokenTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.folder)
         self.file = self.folder / "etc/cert_get_put/credentials"
 
-    def run_play(self, *options, token=None, sandbox=False, plugin="dns-cloudflare"):
+    def run_play(self, *options, token=None, sandbox=False, plugin="dns-cloudflare", file=None, tasks=TASKS):
         variables = {"sandbox_guest": sandbox, "cert_get_put_get_become": False,
-                     "cert_get_put_dns_plugin": plugin, "cert_get_put_dns_credentials_file": str(self.file)}
+                     "cert_get_put_dns_plugin": plugin, "cert_get_put_dns_credentials_file": str(file or self.file)}
         play = [{"hosts": "localhost", "connection": "local", "gather_facts": False, "vars": variables,
-                 "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-dns-token.yml")}]}]
+                 "tasks": [{"ansible.builtin.include_tasks": str(tasks)}]}]
         (self.folder / "play.yml").write_text(json.dumps(play))
         environment = {key: value for key, value in os.environ.items() if key != "CERT_GET_PUT_DNS_TOKEN"}
         if token is not None:
             environment["CERT_GET_PUT_DNS_TOKEN"] = token
         run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-v", *options, "play.yml"], cwd=self.folder,
                              capture_output=True, text=True,
-                             env={**environment, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+                             env={**environment, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default",
+                                  "ANSIBLE_FILTER_PLUGINS": str(PLAYBOOKS / "filter_plugins")})
         return run.returncode, run.stdout + run.stderr
+
+    def test_a_diff_never_shows_the_token(self):
+        # First that this test would see it: the same tasks without the two lines that keep it out.
+        text = self.TASKS.read_text()
+        self.assertEqual((text.count("      no_log: true\n"), text.count("      diff: false\n")), (1, 1))
+        open_tasks = self.folder / "open.yml"
+        open_tasks.write_text(text.replace("      no_log: true\n", "").replace("      diff: false\n", ""))
+        self.assertIn(self.TOKEN, self.run_play("--diff", token=self.TOKEN, tasks=open_tasks)[1])
+        shutil.rmtree(self.file.parent)
+        for options in (("--diff", "--check"), ("--diff", "-vvvv"), ("--diff",)):  # a preview, the first write, and nothing to do
+            code, shown = self.run_play(*options, token=self.TOKEN)
+            self.assertEqual(code, 0, shown)
+            self.assertNotIn(self.TOKEN, shown)
+        self.assertIn(self.TOKEN, self.file.read_text())
+
+    def test_a_file_directly_in_a_shared_folder_is_refused(self):
+        """In check mode alone: if the refusal were gone, a real run would close that folder on the machine that runs the tests."""
+        for file, folder in (("/etc/dns-token.ini", "/etc"), ("/root/token", "/root"), ("/token", "/"), ("/var/lib/token", "/var/lib"),
+                             ("/etc/cert_get_put/../token", "an unclear place")):
+            with self.subTest(file=file):
+                code, shown = self.run_play("--check", token=self.TOKEN, file=file)
+                said = " ".join(shown.split())
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"in {folder}. Only root could use that folder afterwards: name a file in a folder of its own", said)
+                self.assertNotIn("Create the credentials folder", said)
+
+    def test_which_folders_are_shared(self):
+        shared = _own_folder.shared_folder
+        for file in ("/opt/token", "/tmp/token", "/srv/token", "/home/deploy/token", "/usr/local/etc/token", "/etc/ssl/private/token",
+                     "/etc/systemd/system/x.service", "/var/log/token", "token", "etc/x/token"):
+            self.assertTrue(shared(file), file)
+        for file in ("/etc/cert_get_put/credentials", "/var/lib/cert_get_put/token", "/opt/tokens/dns", "/root/tokens/dns", "/srv/a/b/c"):
+            self.assertEqual(shared(file), "", file)
 
     def test_the_token_is_written_for_root_only_and_never_shown(self):
         code, shown = self.run_play(token=self.TOKEN)

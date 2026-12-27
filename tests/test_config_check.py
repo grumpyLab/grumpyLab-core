@@ -84,6 +84,18 @@ class ConfigCheckTests(unittest.TestCase):
         self.add("hosts/infra/infra-vms.yaml", "scripts/x.py", "metadata/config/shared/templates/t.yaml")
         self.assertEqual(config_check.check(self.tree, self.layout), [])
 
+    def test_the_dns_tokens_file_needs_a_folder_of_its_own(self):
+        name = "metadata/config/private/certificates.yaml"
+        self.add(name)
+        for file, errors in (("/etc/dns-token.ini", 1), ("/etc/cert_get_put/credentials", 0), ("''", 0), ("'{{ worked_out }}'", 0)):
+            (self.tree / name).write_text(f"cert_get_put_dns_credentials_file: {file}\n")
+            found = config_check.token_folder(self.tree)
+            self.assertEqual(len(found), errors, file)
+            self.assertLessEqual(set(found), set(config_check.check(self.tree, self.layout)))
+        (self.tree / name).write_text("cert_get_put_dns_credentials_file: /etc/dns-token.ini\n")
+        self.assertIn("certificates.yaml: cert_get_put_dns_credentials_file is in /etc, which only root could use afterwards; name a file in a folder "
+                      "of its own, such as /etc/cert_get_put/credentials", config_check.token_folder(self.tree))
+
     def test_the_layout_needs_required_or_optional(self):
         (self.tmp / "bad.tsv").write_text("hosts/x.yaml\tmaybe\n")
         with self.assertRaisesRegex(ValueError, "required or optional"):
