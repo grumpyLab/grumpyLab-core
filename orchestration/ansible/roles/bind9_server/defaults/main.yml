@@ -64,9 +64,17 @@ bind9_server_transfer_key_from: ""
 # so validators never see a zone lose its signatures at once). Signing is inline:
 # the zone file stays unsigned, named keeps the signed copy (db.<zone>.signed)
 # beside it, and secondaries transfer the signed zone. named makes the keys in
-# bind9_server_dnssec_key_dir; they never leave the primary (README.md).
+# bind9_server_dnssec_key_dir. The only copy is on one secondary (README.md).
 bind9_server_dnssec_policy: none
 bind9_server_dnssec_key_dir: "{{ bind9_server_zone_dir }}/keys"
+# On a primary that signs: the secondary, by its name in the inventory, that keeps a copy of
+# the signing keys in a folder that only root can read. A rebuilt primary gets them back from
+# there before named starts. Empty: nobody keeps one, and the run says so.
+bind9_server_dnssec_copy_on: ""
+bind9_server_dnssec_copy_dir: /var/lib/grumpylab-dnssec-keys
+# true for one run lets named make new keys although kept ones exist or can't be looked at.
+# Every DS record and trust anchor for the zones must be replaced after it.
+bind9_server_dnssec_new_keys: false
 
 # With recursion on: whether named may ask other name servers over IPv6. Keep it
 # false on a host without working IPv6, or while ufw_ipv6 is false: each failed

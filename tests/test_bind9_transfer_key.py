@@ -215,7 +215,8 @@ class CatchUpTests(unittest.TestCase):
         # The role from its reload to its end, in a real play. dig, rndc and the service are stand-ins.
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         start = [task["name"] for task in tasks].index("Apply configuration changes before checking transfers")
-        self.tasks = tasks[start:]
+        # Not the hand-over of the signing keys: a file of its own, with a test of its own (test_bind9_dnssec_keys.py).
+        self.tasks = [task for task in tasks[start:] if "ansible.builtin.import_tasks" not in task]
         [block] = [task["block"] for task in self.tasks if task["name"] == "Make sure that named has read its files"]
         reload = block[-1].pop("ansible.builtin.systemd_service")
         self.assertEqual(reload["state"], "reloaded")

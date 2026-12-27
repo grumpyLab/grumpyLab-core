@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-27  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -544,6 +544,7 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 | Cloudflare DNS credentials | `CLOUDFLARE_TOKEN` (a scoped API token, no account email) | — | — |
 | Internal DNS update key | Not in Secrets Manager | Only on the primary DNS server, readable by root and `named` ([rules](#the-dns-update-key)) | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
 | Internal DNS transfer key, if used | Not in Secrets Manager | Only on the primary DNS server and its own secondaries, readable by root and `named` ([rules](#the-dns-transfer-key)) | [Sign the zone transfers](./runbooks/converge-dns-server.md#7-sign-the-zone-transfers) |
+| DNSSEC signing keys, if zones are signed | Not in Secrets Manager | On the primary DNS server, readable by root and `named`, and one copy on the first secondary, readable by root ([rules](./technical-specification.md#dnssec-signing-keys)) | They don't expire. A new one needs every DS record and trust anchor replaced |
 | OPNsense API credentials | `OPNSENSE_API_KEY`, `OPNSENSE_API_SECRET` | — | — |
 | Ansible key | `ANSIBLE_PRIVATE_KEY_B64` | Also a key file under `secrets/runtime/`; the public half is on every VM that Terraform builds | — |
 | Agent SSH keys | `AGENT_RO_SSH_PRIVATE_KEY_B64`, `AGENT_RW_SSH_PRIVATE_KEY_B64` | Also key files under `secrets/runtime/` | Before the date recorded with each key |

@@ -124,7 +124,7 @@
       so a zone here was signed. Set the policy to insecure first, and to none only once every zone
       is served unsigned and its DS record or trust anchor is gone; then remove the keys (README.md#dnssec-keys).
 
-# named writes the zones' signing keys here; they stay on this host.
+# named writes the zones' signing keys here. Their only copy is the one on the secondary (dnssec-copy.yml).
 - name: Create the DNSSEC key directory
   when: bind9_server_dnssec_policy != 'none'
   ansible.builtin.file:
@@ -133,6 +133,11 @@
     owner: "{{ bind9_server_user }}"
     group: "{{ bind9_server_user }}"
     mode: "0750"
+
+# Before the zones are declared: named makes keys as soon as it loads a signed zone.
+- name: Bring kept signing keys back before named makes new ones
+  when: bind9_server_role == 'primary' and bind9_server_dnssec_policy != 'none'
+  ansible.builtin.import_tasks: dnssec-restore.yml
 
 - name: Write the update key from the controller
   when:
@@ -394,6 +399,10 @@
       ansible.builtin.systemd_service:
         name: "{{ bind9_server_service }}"
         state: reloaded
+
+- name: Give the secondary a copy of the signing keys
+  when: bind9_server_role == 'primary' and bind9_server_dnssec_policy != 'none' and not ansible_check_mode
+  ansible.builtin.import_tasks: dnssec-copy.yml
 
 - name: Wait for each secondary zone's first transfer
   when:

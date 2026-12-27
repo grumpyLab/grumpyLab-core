@@ -1,0 +1,77 @@
+---
+# On a primary that signs, before named loads its zones: a rebuilt one gets the signing keys back that its secondary keeps
+# (dnssec-copy.yml), and new keys are never made beside kept ones. No task shows a key: the contents are read and written under
+# no_log, and only the names of files are said.
+- name: Look for this primary's own signing keys
+  ansible.builtin.find:
+    paths: "{{ bind9_server_dnssec_key_dir }}"
+    patterns: ["K*.private"]
+  register: bind9_server_dnssec_own
+
+- name: Look for the kept signing keys on the secondary
+  when: bind9_server_dnssec_copy_on | length > 0
+  ansible.builtin.find:
+    paths: "{{ bind9_server_dnssec_copy_dir }}"
+    patterns: ["K*.key", "K*.state", "K*.private"]
+  # Never empty: Ansible stops on an empty name also where the task is skipped.
+  delegate_to: "{{ bind9_server_dnssec_copy_on | default(inventory_hostname, true) }}"
+  register: bind9_server_dnssec_kept
+  ignore_unreachable: true
+
+- name: Compare them, zone by zone
+  ansible.builtin.set_fact:
+    bind9_server_dnssec_compared: >-
+      {{ bind9_server_zones | map(attribute='name') | list
+         | dnssec_compare(bind9_server_dnssec_own.files | map(attribute='path') | list,
+                          bind9_server_dnssec_kept.files | default([]) | map(attribute='path') | list) }}
+
+- name: Refuse to make new keys while nobody can say whether there are kept ones
+  when: bind9_server_dnssec_policy == 'default' and bind9_server_dnssec_kept.unreachable | default(false)
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_compared.new | length == 0 or bind9_server_dnssec_new_keys | bool
+    fail_msg: >-
+      {{ inventory_hostname }} has no signing keys for {{ bind9_server_dnssec_compared.new | join(', ') }}, and {{ bind9_server_dnssec_copy_on }},
+      which would have them if these zones were signed before, can't be reached. named would make new ones, and whoever trusts the old
+      ones would refuse the zones. Bring {{ bind9_server_dnssec_copy_on }} up and converge again. Only if it is lost, or no zone was
+      ever signed: DNS_NEW_SIGNING_KEYS=1.
+    quiet: true
+
+- name: Refuse to sign with other keys than the kept ones
+  ansible.builtin.assert:
+    that: bind9_server_dnssec_compared.strange | length == 0 or bind9_server_dnssec_new_keys | bool
+    fail_msg: >-
+      {{ inventory_hostname }} has signing keys for {{ bind9_server_dnssec_compared.strange | join(', ') }}, but not those that
+      {{ bind9_server_dnssec_copy_on }} keeps in {{ bind9_server_dnssec_copy_dir }}. Whoever trusts the kept ones would refuse the zones.
+      If the kept ones are right, stop named, move this server's own out of {{ bind9_server_dnssec_key_dir }}, and converge again.
+      If nobody trusts the kept ones: DNS_NEW_SIGNING_KEYS=1.
+    quiet: true
+
+- name: Say which keys come back
+  when: bind9_server_dnssec_compared.back | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      SIGNING KEYS {{ 'WOULD COME' if ansible_check_mode else 'COME' }} BACK to {{ inventory_hostname }} from {{ bind9_server_dnssec_copy_on }}:
+      {{ bind9_server_dnssec_compared.back | map('basename') | join(', ') }}
+
+# A key's private half comes last, and with it the key counts as there. So a run that was cut off here begins again.
+- name: Bring the kept keys back
+  when: bind9_server_dnssec_compared.back | length > 0 and not ansible_check_mode
+  block:
+    - name: Read the kept keys
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      delegate_to: "{{ bind9_server_dnssec_copy_on | default(inventory_hostname, true) }}"
+      register: bind9_server_dnssec_read
+      no_log: true
+      loop: "{{ bind9_server_dnssec_compared.back }}"
+
+    - name: Write them for named
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ bind9_server_dnssec_key_dir }}/{{ item.item | basename }}"
+        owner: "{{ bind9_server_user }}"
+        group: "{{ bind9_server_user }}"
+        mode: "{{ '0600' if item.item is match('.*[.]private$') else '0644' }}"
+      loop: "{{ bind9_server_dnssec_read.results }}"
+      no_log: true
+      notify: Reload named

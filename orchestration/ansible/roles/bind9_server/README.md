@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-27
 
 > See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and the [technical specification](../../../../docs/technical-specification.md#dns) for the octoDNS workflow.
 
@@ -37,7 +37,13 @@ In check mode on a host without BIND, the role ends after the package step and s
 
 `bind9_server_dnssec_policy: default` gives each zone one combined signing key (CSK, ECDSAP256SHA256) that does not expire, with NSEC. named makes the keys itself in `bind9_server_dnssec_key_dir` (`/var/lib/bind/keys`, `bind:bind`, mode 0750) and keeps the signed copy as `db.<zone>.signed` beside the unsigned file, so RFC2136 updates and the seed stay as they were. Secondaries need no keys: they transfer the signed zone.
 
-The private keys never leave the primary, and the role neither backs them up nor restores them. A rebuilt primary makes new keys, so every DS record or trust anchor for its zones must then be replaced; until that is done, validators refuse the zones. When signing may be stopped is in the [technical specification](../../../../docs/technical-specification.md#private-dns-servers).
+**Their only copy** is on the secondary that `bind9_server_dnssec_copy_on` names, in `bind9_server_dnssec_copy_dir`, for root only ([rules](../../../../docs/technical-specification.md#dnssec-signing-keys)):
+
+- **`tasks/dnssec-copy.yml`** hands the key files over at the end of each converge of the primary. Keys that named has taken away on the primary stay in the copy.
+- **`tasks/dnssec-restore.yml`** brings them back to a primary that has none for a zone, before the zones are declared. A key counts as there once its private half is; both files write that half last, so a run that was cut off begins again.
+- **It stops** instead of letting named make new keys beside kept ones, or while the secondary can't be asked. `bind9_server_dnssec_new_keys: true` for one run lets named make them; then every DS record or trust anchor for the zones must be replaced, and until that is done, validators refuse the zones. The new keys go into the copy beside the old ones: move the old ones out of it by hand, or a rebuilt primary gets both back.
+
+When signing may be stopped is in the [technical specification](../../../../docs/technical-specification.md#private-dns-servers).
 
 ## Recursion without IPv6
 
