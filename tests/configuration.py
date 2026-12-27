@@ -44,6 +44,9 @@ CONFIG = _given()
 # The configuration given is an installation's own (example: false), not test data or an example.
 REAL = not checkout_paths.example(CONFIG)
 
+# Where the real programs are, before any test puts a folder of its own first in PATH.
+REAL_PATH = os.environ.get("PATH")
+
 
 def real_configuration(test):
     """For a test that checks an installation's own configuration on purpose.
@@ -77,20 +80,20 @@ GUARDED = ("ssh", "scp", "sftp", "rsync", "curl", "wget", "terraform", "ansible"
 
 def ssh_print_only() -> str:
     """A fake ssh that runs only `ssh -G`, which prints the resolved settings and connects nowhere."""
-    real = shutil.which("ssh") or "/usr/bin/ssh"
+    real = shutil.which("ssh", path=REAL_PATH) or "/usr/bin/ssh"
     return (f'#!/bin/sh\nif [ "$1" = "-G" ]; then exec {real} "$@"; fi\n'
             "echo 'tests/configuration.py: this test may only print ssh settings (ssh -G)' >&2\nexit 127\n")
 
 
 def passthrough(name: str) -> str:
     """The real program, for a test that needs it and reaches nothing: ssh and the others stay guarded."""
-    real = shutil.which(name) or name
+    real = shutil.which(name, path=REAL_PATH) or name
     return f'#!/bin/sh\nexec {real} "$@"\n'
 
 
 def git_without_changes() -> str:
     """The real git, but the one question whether this core has changes gets "no": while somebody works on it, it has."""
-    real = shutil.which("git") or "git"
+    real = shutil.which("git", path=REAL_PATH) or "git"
     return (f'#!/bin/sh\ncase "$*" in *"core.fsmonitor=false"*" status --porcelain "*) exit 0 ;; esac\n'
             f'exec {real} "$@"\n')
 

@@ -116,12 +116,23 @@ class CoverageTests(unittest.TestCase):
         self.assertNotIn("new01", covered_hosts())
 
 
+def inside(source, networks):
+    """Whether the address or network lies in one of the networks. IPv4 and IPv6 can't be compared with each other."""
+    source = ipaddress.ip_network(source)
+    return any(source.version == network.version and source.subnet_of(network) for network in networks)
+
+
 class KeyTests(unittest.TestCase):
     def test_sshguard_never_blocks_the_addresses_agents_come_from(self):
         """Every agent login to a host comes from the jump host, so a block there locks agents out."""
         allowed = [ipaddress.ip_network(entry) for entry in load("metadata/config/shared/defaults/legacy-baseline.yaml")["sshguard_whitelist"]]
         for source in ACCESS["agent_access_key_sources"]:
-            self.assertTrue(any(ipaddress.ip_network(source).subnet_of(network) for network in allowed), source)
+            self.assertTrue(inside(source, allowed), source)
+
+    def test_a_network_of_the_other_ip_version_is_passed_over(self):
+        allowed = [ipaddress.ip_network(entry) for entry in ("::1", "192.0.2.0/24")]
+        self.assertTrue(inside("192.0.2.7", allowed))
+        self.assertFalse(inside("198.51.100.7", allowed))
 
     def test_every_account_has_one_or_two_dated_public_keys(self):
         keys = ACCESS["agent_access_public_keys"]

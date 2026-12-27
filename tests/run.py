@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run the unit tests in tests/, one module per worker process.
+"""Run the unit tests in tests/, each module in a process of its own.
 
 The same tests as `python3 -m unittest discover -s tests`, in parallel: most of
 them wait on subprocesses (make, ansible-playbook, shell scripts). Each module
-runs in its own process, so modules share no state. The output of a module is
+gets a fresh process, which ends with it, so modules share no state. The output of a module is
 printed only when it fails; the totals match unittest's.
 
 The tests never get the operator's Secrets Manager settings, which Make and the
@@ -24,6 +24,7 @@ import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import io
+import multiprocessing
 import os
 from pathlib import Path
 import sys
@@ -155,9 +156,10 @@ def main() -> int:
     os.environ["GRUMPYLAB_TOOLBOX"] = "1"
     start = time.perf_counter()
     sys.path.insert(0, str(TESTS))
+    # A new interpreter for each module: a worker that took a second one would hand on what the first one left in memory.
     # Unlike multiprocessing.Pool, this fails when a worker dies, and does not wait forever.
     try:
-        with ProcessPoolExecutor(max(1, args.jobs)) as pool:
+        with ProcessPoolExecutor(max(1, args.jobs), mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1) as pool:
             results = list(pool.map(run_module, [str(p) for p in modules]))
     except BrokenProcessPool:
         print("FAILED: a test process died before it reported. Run the modules one by one (-j 1 PATTERN) to find it.")

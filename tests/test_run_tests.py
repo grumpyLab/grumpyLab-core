@@ -10,6 +10,8 @@ import importlib.util
 import io
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -79,6 +81,69 @@ class SelectionTests(unittest.TestCase):
         for path in marked:
             with self.subTest(module=path.name):
                 self.assertTrue(path.read_text().startswith(run_tests.SLOW_MARK))
+
+
+class ProcessTests(unittest.TestCase):
+    """What one module leaves in memory never reaches the next one."""
+
+    def run_modules(self, *modules: str) -> str:
+        """Runs them one after the other, the first one first, with one job, through a copy of the runner."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tests"
+        folder.mkdir()
+        shutil.copy2(ROOT / "tests/run.py", folder)
+        self.notes = folder / "notes"
+        for number, text in enumerate(modules):
+            body = f"NOTES = {str(self.notes)!r}\nTESTS = {str(ROOT / 'tests')!r}\n{text}"
+            (folder / f"test_{number}.py").write_text(body + "#" * (9000 - 1000 * number) + "\n")  # the largest file goes first
+        done = subprocess.run([sys.executable, str(folder / "run.py"), "-j", "1"], capture_output=True, text=True, check=False)
+        self.assertIn(f"({len(modules)} modules, 1 jobs)", done.stdout, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return self.notes.read_text()
+
+    def test_two_modules_never_share_a_process(self):
+        module = """
+import os, sys, unittest
+class T(unittest.TestCase):
+    def test(self):
+        self.assertFalse(hasattr(sys, "left_behind"))
+        sys.left_behind = True
+        os.environ["LEFT_BEHIND"] = "1"
+        with open(NOTES, "a") as notes:
+            notes.write(f"{os.getpid()}\\n")
+"""
+        used = self.run_modules(module, module, module).split()
+        self.assertEqual((len(used), len(set(used))), (3, 3))
+
+    def test_the_stand_in_for_git_outlives_the_folder_that_was_first_in_the_path(self):
+        """As test_make_env left it to test_ansible_config_lookup."""
+        ask = """
+import os, pathlib, subprocess, sys, tempfile, unittest
+sys.path.insert(0, TESTS)
+import configuration
+class T(unittest.TestCase):
+    def ask(self):
+        return subprocess.run([configuration._git_folder() + "/git", "--version"], capture_output=True, text=True)
+"""
+        first = ask + """
+    def test(self):
+        path = os.environ["PATH"]
+        with tempfile.TemporaryDirectory() as folder:
+            own = pathlib.Path(folder, "git")
+            own.write_text("#!/bin/sh\\necho the test's own\\n")
+            own.chmod(0o755)
+            os.environ["PATH"] = folder + os.pathsep + path
+            self.ask()
+        os.environ["PATH"] = path
+        self.assertIn("git version", self.ask().stdout)
+        pathlib.Path(NOTES).write_text("first ")
+"""
+        second = ask + """
+    def test(self):
+        self.assertIn("git version", self.ask().stdout)
+        with open(NOTES, "a") as notes:
+            notes.write("second")
+"""
+        self.assertEqual(self.run_modules(first, second), "first second")
 
 
 class TargetTests(unittest.TestCase):
