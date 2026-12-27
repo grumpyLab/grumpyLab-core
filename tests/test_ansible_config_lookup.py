@@ -166,6 +166,30 @@ class LookupTests(unittest.TestCase):
         with self.assertRaisesRegex(AnsibleError, "not both"):
             self.lookup("hosts/a.yaml", folder="core")
 
+    def test_a_link_leads_to_one_of_the_configurations_files_or_is_refused(self):
+        config = mark(self.tmp / "config", example=False)
+        for name in ("hosts/real.yaml", "hosts/notes.txt", "metadata/config/private/ca/one.pem", "secrets/runtime/key.yaml", "other.yaml"):
+            (config / name).parent.mkdir(parents=True, exist_ok=True)
+            (config / name).write_text("INVENTED: 1\n")
+        (self.tmp / "away.yaml").write_text("INVENTED: 1\n")
+        for name, target in (("good.yaml", "real.yaml"), ("twice.yaml", "good.yaml"), ("away.yaml", self.tmp / "away.yaml"), ("away2.yaml", "away.yaml"),
+                             ("key.yaml", "../secrets/runtime/key.yaml"), ("top.yaml", "../other.yaml"), ("ending.yaml", "notes.txt"), ("folder", self.tmp)):
+            (config / "hosts" / name).symlink_to(target)
+        (config / "metadata/config/private/linked").symlink_to("ca")
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_CONFIG_DIR": str(config)}):
+            for name in ("hosts/real.yaml", "hosts/good.yaml", "hosts/twice.yaml", "hosts/not-there.yaml", "metadata/config/private/linked/one.pem",
+                         "metadata/config/private/ca/"):
+                self.assertEqual(self.lookup(name), [str(config / name)])
+            for name in ("away.yaml", "away2.yaml", "key.yaml", "top.yaml", "ending.yaml", "folder/away.yaml"):
+                with self.subTest(name=name), self.assertRaisesRegex(AnsibleError, f"hosts/{name} is a link that doesn't lead to one of the "):
+                    self.lookup(f"hosts/{name}")
+
+    def test_a_configuration_whose_own_folder_is_a_link_is_used(self):
+        config = mark(self.tmp / "config", example=False)
+        (self.tmp / "linked").symlink_to(config)
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_CONFIG_DIR": str(self.tmp / "linked")}):
+            self.assertEqual(len(self.lookup("hosts/a.yaml", "metadata/config")), 2)
+
 
 @unittest.skipUnless(HAS_ANSIBLE, "needs Ansible (run in the toolbox)")
 class AnsibleRunTests(unittest.TestCase):

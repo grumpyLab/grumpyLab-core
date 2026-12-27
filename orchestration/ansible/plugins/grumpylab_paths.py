@@ -39,9 +39,18 @@ def tree() -> checkout_paths.Tree:
 
 
 def path(relative: str) -> str:
-    """A repository path in the tree it belongs to (checkout_paths.side)."""
+    """A repository path in the tree it belongs to (checkout_paths.side).
+
+    One of the configuration's leads to one of its files, links followed, as in every check (checkout_paths.outside_links).
+    """
     try:
-        checkout_paths.side(relative)  # a repository path: not absolute, not across both sides
-        return str(tree() / relative)
+        side = checkout_paths.side(relative)  # a repository path: not absolute, not across both sides
+        both = tree()
+        found = both / relative
     except ValueError as exc:
         raise AnsibleError(str(exc)) from None
+    if side == "config":
+        target = checkout_paths.link_target(both.config, found)
+        if target is None or not checkout_paths.of_the_configuration(target) or target.suffix != Path(relative).suffix:
+            raise AnsibleError(f"{relative} is a link that doesn't lead to one of the configuration's files")
+    return str(found)
