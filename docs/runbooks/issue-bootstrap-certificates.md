@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-21  
+**Last updated:** 2026-12-27  
 **Status:** Draft until its first run against Let's Encrypt. `make certificates-bootstrap` is built ([core#262](https://github.com/grumpyLab/grumpyLab-core/issues/262)) and tested in local plays  
 **Scope:** Issuing and installing certificates from the operator's toolbox, at bootstrap and as the failsafe when the get host is lost: the token, staging, production, renewal, and what a recreate or a killed run leaves
 
@@ -11,7 +11,7 @@ Names here are examples: the certificates `dir-a-ldap` and `dir-b-ldap` for the 
 ## How it works
 
 - `make certificates-bootstrap` runs certbot inside the toolbox, through the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection, and installs what it got in the same run, one target after the other.
-- It requests only what a target serves as due: missing, a service's own temporary certificate, or fewer than `renew_before_days` (45) left. A run with nothing due changes nothing.
+- It requests only what a target serves as due: missing, a service's own temporary certificate, or fewer than `renew_before_days` (20) left. A run with nothing due changes nothing.
 - A line with `PROBLEM` stops the run before anything is requested: an installed certificate can't be read, or it is valid for less time than its renewal window. Fix that first, or name another certificate with `CERTIFICATES_ONLY`.
 - The keys, the certificates and the ACME account key stay in the store, in the configuration's key folder: on the host `<configuration checkout>/secrets/runtime/certificates`, in the toolbox `/workspace/config/secrets/runtime/certificates` ([one folder, two paths](../toolbox-structure.md#two-checkouts-two-mounts)). They're never in a repository or the secrets manager, and a recreate of the toolbox keeps them.
 - The toolbox must have the configuration mounted. If it doesn't, recreate it on the host: `GRUMPYLAB_CONFIG_HOST_DIR=<configuration checkout> make bootstrap-recreate`.
@@ -92,14 +92,14 @@ Wait before you try again, and go back to staging first.
 
 ## 4. Renew while the bootstrap lasts (Tier 3)
 
-There's no timer on this path. Renewal starts at 45 days left, and a service's validation fails at 30 days left, so run it at least every 14 days:
+There's no timer on this path. Renewal starts at 20 days left, and a service's validation fails below 14, so run it at least every 5 days:
 
 ```bash
 scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production ANSIBLE_CHECK=1
 scripts/toolbox make certificates-bootstrap CERTIFICATES_ACME=production
 ```
 
-Only certificates within 45 days are requested and installed. The rest are left alone.
+Only certificates within 20 days of their end are requested and installed. The rest are left alone.
 
 ## 5. After a recreate of the toolbox, or on a new workstation
 
@@ -125,4 +125,4 @@ Once a get host issues the certificates, this path stays for when that host is l
 2. Run [step 4](#4-renew-while-the-bootstrap-lasts-tier-3). It issues and installs only what is due, from the toolbox's store.
 3. Rebuild the get host. Its store starts empty, so its first `get` requests every certificate again, which uses one of the 5 a week for each set of names.
 
-Keep running step 4 every 14 days until the get host renews on its own again.
+Keep running step 4 every 5 days until the get host renews on its own again.

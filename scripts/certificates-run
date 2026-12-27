@@ -502,7 +502,7 @@ main() {
   ! trouble_in "$LOG" || stop "The final check reports a problem."
   ok "final check: $count of $count installed and served"
   directory
-  printf '\nDONE. Nothing renews these by itself on this path: start this script again within 14 days.\n'
+  printf '\nDONE. Nothing renews these by itself on this path: start this script again within 5 days.\n'
 }
 
 # Read whole before it runs, since somebody may switch the core meanwhile. Sourced, it only defines (the tests).

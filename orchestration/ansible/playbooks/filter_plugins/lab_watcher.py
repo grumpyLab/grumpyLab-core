@@ -26,7 +26,7 @@ CHECK_FIELDS = {"tcp": {"port"}, "tls": {"port", "server_name", "days"}, "https"
                 "dns": {"query", "record", "answer"}}
 # The groups of the checks that are made here; a check in the file can't use them.
 MADE = {"host", "dns", "directory"}
-DAYS = 21
+DAYS = 14  # later than the certificates' renewal, which scripts/certificate_days.py checks
 # Where Gatus listens, on its host itself only (lab_watcher_local_port in the role's defaults).
 LOCAL_PORT = 8087
 FIREWALL_COMMENT = "lab watcher (watcher.yaml)"
