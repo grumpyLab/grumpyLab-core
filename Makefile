@@ -103,7 +103,7 @@ override CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-
 override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
 	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
 	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge \
-	playbook-runner-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
+	playbook-runner-converge podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
 	proxmox-ldap-realm site-converge vm-converge watcher-converge
 CORE_COMMIT ?=
 export CORE_COMMIT
@@ -252,7 +252,7 @@ export GRUMPYLAB_ENV_FILE
 OPERATOR_ENV_PER_NODE := PROXMOX_API_URL_% AGENT_RO_TOKEN_ID_% AGENT_RO_TOKEN_SECRET_% \
 	HOST_KEY_READER_TOKEN_SECRET_% SANDBOX_OPERATOR_TOKEN_SECRET_% \
 	TEMPLATE_BUILDER_TOKEN_SECRET_% TERRAFORM_TOKEN_SECRET_%
-OPERATOR_ENV_VARS := CLOUDFLARE_TOKEN \
+OPERATOR_ENV_VARS := CLOUDFLARE_TOKEN CERT_GET_PUT_DNS_TOKEN \
 	INTERNAL_DNS_HOST INTERNAL_DNS_PORT INTERNAL_DNS_KEY_NAME INTERNAL_DNS_KEY_SECRET INTERNAL_DNS_KEY_ALGORITHM \
 	TF_VAR_ssh_public_key \
 	OPNSENSE_API_URL OPNSENSE_API_KEY OPNSENSE_API_SECRET ARGOCD_SERVER ARGOCD_AUTH_TOKEN RD_URL RD_TOKEN \
@@ -324,6 +324,11 @@ ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY O
 # The certificates' DNS token, for every run but a preview, which requests nothing.
 certificates-bootstrap: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
 certificates-token-check: private export GRUMPYLAB_SECRETS = CERT_GET_PUT_DNS_TOKEN
+# The get host's converge writes the same token to its credentials file, and each get does so first, so a rebuilt get host has it
+# with no hand step. Not in a preview, and only where the configuration has certificates. make can't tell which hosts a limit
+# holds, so a converge of another container host needs the token stored too.
+certificates_token = $(if $(wildcard $(CONFIG_DIR)/metadata/config/private/certificates.yaml),CERT_GET_PUT_DNS_TOKEN)
+certificates-get podman-converge site-converge: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,$(certificates_token))
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.
@@ -380,7 +385,7 @@ help:
 	@echo "  make proxmox-ldap-realm PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (a directory group as admins on the node)"
 	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
 	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity with a root login)"
-	@echo "  make podman-converge [ANSIBLE_LIMIT=app01]"
+	@echo "  make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-firewall-converge FIREWALL_HOST=app01 [ANSIBLE_CHECK=1]   (Tier 3: turns one container host's firewall on, and checks it)"
@@ -646,7 +651,7 @@ ansible-validate-opnsense:
 		$(if $(OPNSENSE_LIMIT),--limit "$(OPNSENSE_LIMIT)")
 
 podman-converge: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)"
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)" $(ANSIBLE_CHECK_ARGS)
 
 podman-deploy: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(ANSIBLE_LIMIT)"

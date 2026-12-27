@@ -68,8 +68,11 @@ class ListTests(unittest.TestCase):
                 with self.subTest(playbook=name, hosts=hosts):
                     self.assertTrue(hosts in (group, "localhost") or f"else '{group}' }}}}" in hosts or f"default('{group}')" in hosts)
 
-    def test_none_of_them_reads_a_secret_from_the_environment(self):
-        """One that does would stop halfway through the run."""
+    def test_a_secret_that_one_of_them_reads_is_there_before_the_run_starts(self):
+        """Otherwise it would stop halfway. make fetches what site-converge declares first, and doesn't start without it."""
+        declared = re.search(r"^(?:[a-z -]* )?site-converge(?: [a-z -]*)?: private export GRUMPYLAB_SECRETS = .*?\$\((certificates_token)\)\)$",
+                             (ROOT / "Makefile").read_text(), re.M)
+        self.assertRegex((ROOT / "Makefile").read_text(), rf"(?m)^{declared[1]} = .*,CERT_GET_PUT_DNS_TOKEN\)$")
         def files(name):
             text = (PLAYBOOKS / name).read_text()
             yield name, text
@@ -78,7 +81,7 @@ class ListTests(unittest.TestCase):
         for name in RUNS:
             for file, text in files(name):
                 with self.subTest(playbook=name, file=file):
-                    self.assertEqual([line for line in re.findall(r".*ansible\.builtin\.env.*", text) if "TMPDIR" not in line], [])
+                    self.assertEqual([line for line in re.findall(r".*ansible\.builtin\.env.*", text) if "TMPDIR" not in line and "'CERT_GET_PUT_DNS_TOKEN'" not in line], [])
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is needed")

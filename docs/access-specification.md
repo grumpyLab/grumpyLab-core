@@ -542,6 +542,7 @@ Names only; the exact key names are in the configuration's catalog (`metadata/co
 |---|---|---|---|
 | Bitwarden machine token | `BWS_ACCESS_TOKEN` | Not in Bitwarden | Revoke at once if `.env` may be exposed |
 | Cloudflare DNS credentials | `CLOUDFLARE_TOKEN` (a scoped API token, no account email) | — | — |
+| Certificates' DNS token | `CERT_GET_PUT_DNS_TOKEN` (a scoped API token, only for the zones of the certificates) | Also in the credentials file on the get host, for root only, written by its converge ([rules](./technical-specification.md#certificates)) | Store the new one, then `make certificates-get` |
 | Internal DNS update key | Not in Secrets Manager | Only on the primary DNS server, readable by root and `named` ([rules](#the-dns-update-key)) | [Rotate the RFC2136 key](./runbooks/converge-dns-server.md#6-rotate-the-rfc2136-key) |
 | Internal DNS transfer key, if used | Not in Secrets Manager | Only on the primary DNS server and its own secondaries, readable by root and `named` ([rules](#the-dns-transfer-key)) | [Sign the zone transfers](./runbooks/converge-dns-server.md#7-sign-the-zone-transfers) |
 | DNSSEC signing keys, if zones are signed | Not in Secrets Manager | On the primary DNS server, readable by root and `named`, and one copy on the first secondary, readable by root ([rules](./technical-specification.md#dnssec-signing-keys)) | They don't expire. A new one needs every DS record and trust anchor replaced |

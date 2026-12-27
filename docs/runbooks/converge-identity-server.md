@@ -113,7 +113,7 @@ Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpy
 
 Steps 3 and 4 are the get host's path. Before a get host issues, or when it is lost, issue and install them from the toolbox instead, one server at a time: [Issue certificates from the toolbox](issue-bootstrap-certificates.md).
 
-3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once per get host, before the first request: it is converged as a Podman host, and the operator has put the provider's token in its credentials file ([the collection's runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#let-the-get-host-renew-on-its-own), step 1). The first command only shows what would be requested; the second requests it, writes live DNS records for the challenge, and sets up the renewal timer:
+3. **Get them (Tier 3), on the get host,** the one host in the inventory group `cert_get`. Once, before the first request: the provider's token is stored as `CERT_GET_PUT_DNS_TOKEN` ([steps](./manage-secrets.md)). The get host's converge (`make podman-converge`) writes it to the host's credentials file, so a rebuilt get host has it with no hand step. The first command only shows what would be requested, and needs no token; the second writes the token again, requests what is due, writes live DNS records for the challenge, and sets up the renewal timer:
 
    ```bash
    scripts/toolbox make certificates-get ANSIBLE_CHECK=1

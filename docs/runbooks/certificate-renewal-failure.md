@@ -36,13 +36,13 @@ Most `get` failures are the DNS challenge: certbot can't write the `_acme-challe
 1. **Is the token still valid?** Cloudflare answers without changing anything. Send the token in a header read from standard input, so that it never appears in the process list:
 
    ```bash
-   printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_TOKEN" |
+   printf 'Authorization: Bearer %s\n' "$CERT_GET_PUT_DNS_TOKEN" |
      curl -sS -H @- https://api.cloudflare.com/client/v4/user/tokens/verify
    ```
 
    `"status": "active"` means it is valid. `expired` or `disabled`, or an error, means it must be replaced at Cloudflare. A token owned by an account, not a user, is checked at `/client/v4/accounts/ACCOUNT_ID/tokens/verify` instead.
 2. **May it edit the zone?** The token needs *Zone: DNS: Edit* on the zone of each name in the certificate. A token limited to other zones passes step 1 and still fails the challenge. Cloudflare's dashboard shows its permissions.
-3. **Is it the token the job uses?** The `get` job reads it from its credentials file on the get host, not from `.env`. After replacing a token, update both: the value in Bitwarden (`CLOUDFLARE_TOKEN`, [secrets](../access-specification.md#classes-of-secret)) and the get host's file.
+3. **Is it the token the job uses?** The get host's timer reads its credentials file. The get host's converge and `make certificates-get` write that file from `CERT_GET_PUT_DNS_TOKEN` ([classes of secret](../access-specification.md#classes-of-secret)), not from `CLOUDFLARE_TOKEN`, which is octoDNS's. After replacing a token, store the new value as `CERT_GET_PUT_DNS_TOKEN` ([steps](./manage-secrets.md)), then run `make certificates-get`: it writes the file before it renews.
 4. **Did the record appear?** If the token is fine and the challenge still fails, the record may be written but not seen. `scripts/toolbox dig +short TXT _acme-challenge.dir-a.lab.example.net @1.1.1.1` during a run shows whether the public resolvers see it.
 
 ## 3. Renew again (Tier 3)
