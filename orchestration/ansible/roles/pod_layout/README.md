@@ -70,7 +70,7 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 
 **Cut off or ended by an error,** each of them is run again and finishes. A way back that isn't whole stops every converge of the service, and only `pod-move-back` goes on.
 
-**A proof of its own:** with `proof: {is: the first renewal is installed, new_file_in: secrets/store}` in its move, the old files stay until `pod-layout-move proven SERVICE` has noted it on the host. That refuses until the service has made a new file there.
+**A proof of its own:** with `proof: {is: the first renewal is installed, new_file_in: "secrets/store/*/archive"}` in its move, the old files stay until `pod-layout-move proven SERVICE` has noted it on the host. That refuses until the service has made a new file there; with `--check` it only says whether there is one.
 
 **It refuses** a link in the way to the old place, a link inside with a full path to it or one that leads out of the folder, a socket, and a part that belongs on network storage. Files that end in `.env` in `secrets/` become root's alone (`0600`).
 

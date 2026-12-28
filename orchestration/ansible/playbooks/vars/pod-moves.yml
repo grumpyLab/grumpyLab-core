@@ -12,8 +12,8 @@ pod_moves:
       - {from: /var/lib/cert_get_put/staging, to: secrets/store/staging}
       - {from: /var/lib/cert_get_put/custom, to: secrets/store/custom}
       - {from: /var/lib/cert_get_put/production, to: secrets/store/production}
-    # certificates-put.yml notes it. Until then the old store stays.
-    proof: {is: the first certificate that was renewed in the new place is installed on its targets, new_file_in: secrets/store}
+    # certificates-put.yml notes it. Until then the old store stays. Only a certificate counts, not what a failed request leaves.
+    proof: {is: the first certificate that was renewed in the new place is installed on its targets, new_file_in: "secrets/store/*/archive"}
 # The certificate job's entry on a sandbox guest. An installation has its own in podman/services.yaml; make config-check compares it.
 certificate_job_entry:
   name: cert-get-put

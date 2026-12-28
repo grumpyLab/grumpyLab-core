@@ -1059,7 +1059,7 @@ A converge **MUST NOT** move a service's files. When it finds them in an old pla
 2. **Move back.** It brings today's data to the old place, restores what was noted, and puts aside under other names both what lay there before (`….before-<date>`) and the new folder (`….back-<date>`), so that nothing old is started and no later converge takes the new one up. An old mail queue **MUST NOT** be started again, because it would send mail twice.
 3. **Remove the old folder.** It never runs by itself. It refuses while a unit, a container or a setting names the old place, or while the validation isn't clean, and leaves every file that it doesn't know. It also lists the folders that a move put aside or left behind, `….incoming`, `….before-<date>` and `….back-<date>`, and deletes them with the old ones.
 
-**The certificate job** is started once by hand after its move, and **MUST** find nothing due before its timer runs again. Its old store stays until the first real renewal from the new place is installed: a whole `make certificates-put` notes that on the get host, and `make pod-remove-old` refuses before.
+**The certificate job:** after its move, a preview of `make certificates-get` **MUST** find nothing due before the real one runs, which writes the units and starts the timer. Then the job is started once by hand and **MUST** say the same of every certificate. The timer alone can't request into an empty store, because it only renews what is there. The old store stays until the first real renewal from the new place is in use on every target: a `make certificates-put` for all certificates that ends without an error notes that on the get host and says so in its last line. `make pod-remove-old` refuses before.
 
 ##### What isn't there yet
 
