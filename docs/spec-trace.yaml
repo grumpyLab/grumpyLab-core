@@ -454,12 +454,14 @@ docs/technical-specification.md:
       - scripts/pod_layout_config.py
     checks:
       - tests/test_pod_layout.py
+      - tests/test_pod_folders.py
       - tests/test_container_files.py
       - tests/test_pod_layout_config.py
       - make config-check
       - make podman-validate
     unchecked: >-
-      That a service with a database says so in its entry, and that the copy in export/ is made. That a value of an
+      That a service with a database says so in its entry, and that the copy in export/ is made. That an image's README
+      names its places, and that the image works with a volume. That a value of an
       installation isn't in a quadlet of the core, beyond the names that make publication-check knows. That each cache/
       keeps its limit, and that the shares are in the storage's backup and have room. The move to another host (#466)
       is not built.

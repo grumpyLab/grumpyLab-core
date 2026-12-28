@@ -17,6 +17,10 @@ Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-lay
 ## The settings
 
 ```yaml
+podman_pod_folders:            # only where they aren't these, the default ones; the same on every Podman host
+  pods: /vol/pods
+  scratch: /vol/scratch
+  local: /local/pods           # on a disk of the host
 podman_pod_shares:
   pods: {server: nas.lab.example.net, export: /volume1/pods}         # kept; in the storage's own backup
   scratch: {server: nas.lab.example.net, export: /volume2/scratch}   # can be lost; a quota, no backup
@@ -34,6 +38,8 @@ podman_pod_services:
     own_address: {address: 192.0.2.99, reason: something-points-to-the-number}   # only with one of the reasons below
 podman_pod_numbers_gone: [70502]   # numbers of services that are gone; none is used again
 ```
+
+**Another base folder** is for a new installation. A host that has files of a service in the old one refuses it and names both; nothing moves them. The local one has to be on a disk of the host: the converge and each start look at the file system, and a link counts where it leads.
 
 Without `own_address` the service's name is a CNAME to its host, and `make config-check` compares both with the zones. The reasons for an address of its own: `something-points-to-the-number`, `a-firewall-rule-for-it-alone`, `the-same-port-as-another`.
 
