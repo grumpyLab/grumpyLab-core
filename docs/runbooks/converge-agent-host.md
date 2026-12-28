@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-28  
 **Status:** Active runbook  
 **Scope:** Converging and validating the VMs that Claude Code sessions run on (in the [example lab](../example-lab.yaml), `workbench01` and `workbench02`), signing them in, and using them
 
@@ -156,3 +156,5 @@ If one fails, start sessions with an explicit name until the hook is fixed.
 ## 7. Change the guardrails
 
 `scripts/agent-guard` and the managed settings are yours to edit. After the merge, converge both hosts ([section 2](#2-converge-tier-3)) and repeat [section 5](#5-test-the-guard-in-claude-code).
+
+To go back to an older guard, revert its change in a pull request, merge that, and converge both hosts again. The converge refuses a guard that differs from the core's main.

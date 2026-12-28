@@ -130,7 +130,7 @@ Certificate implementation currently assumes:
 
 The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection does this for every certificate: it requests and renews them with certbot in a container, and installs them on the hosts. No separate certbot service is used besides it.
 
-**Where it runs.** The configuration names one Podman host in the inventory group `cert_get`: the get host. It holds every key and the provider's token, and nothing on it reaches another host. Installing runs from the toolbox, as Ansible does for every other converge, until a scheduler on a Podman host takes it over. Before a get host issues, and as the failsafe when it is lost, the toolbox issues too ([bootstrap from the toolbox](#bootstrap-from-the-toolbox)):
+**Where it runs.** The configuration names one Podman host in the inventory group `cert_get`: the get host. It holds every key and the provider's token, in the certificate job's folder of the [pod layout](#the-pod-layout), and nothing on it reaches another host. Installing runs from the toolbox, as Ansible does for every other converge, until a scheduler on a Podman host takes it over. Before a get host issues, and as the failsafe when it is lost, the toolbox issues too ([bootstrap from the toolbox](#bootstrap-from-the-toolbox)):
 
 | Job | Where, and how | It does | When it fails |
 |---|---|---|---|
@@ -144,10 +144,11 @@ The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put
 
 **Renewal and its time.** A certificate is renewed when fewer than `renew_before_days` (20) are left. The validation of a directory server (`tls_min_days`) and the lab watcher warn when fewer than 14 are left, so a warning means that a renewal didn't happen or wasn't installed, and leaves two weeks. While the get host's timer only fetches, `certificates-put` has to run within the 6 days between. The numbers fit the certificates of 45 days that the CA gives from 2028-02-16 on. `make config-check` refuses a renewal that starts with more than 30 days left, and a warning that comes before the renewal. A renewal that fails once is not urgent: the old certificate stays in use, and the next run tries again.
 
-- **The provider's token:** the DNS challenge needs a Cloudflare token with *Zone: DNS: Edit* on the zone of each name in the certificate. It is stored as `CERT_GET_PUT_DNS_TOKEN` in Secrets Manager, a scoped token of its own, never the global API key. The get host's converge (`make podman-converge`, `make site-converge`) and each `make certificates-get` write it to the credentials file on the get host (`0600`, root), which the timer's `get` reads; nobody places it by hand, so a rebuilt get host has it from its converge. A run without the token leaves the file as it is and stops if there is none; a preview needs no token. Storing a token is the operator's.
+- **The provider's token:** the DNS challenge needs a Cloudflare token with *Zone: DNS: Edit* on the zone of each name in the certificate. It is stored as `CERT_GET_PUT_DNS_TOKEN` in Secrets Manager, a scoped token of its own, never the global API key. The get host's converge (`make podman-converge`, `make site-converge`) and each `make certificates-get` write it to the credentials file in the certificate job's `secrets/` on the get host (`0600`, root), which the timer's `get` reads; nobody places it by hand, so a rebuilt get host has it from its converge. A run without the token leaves the file as it is and stops if there is none; a preview needs no token. Storing a token is the operator's.
 - **On a Proxmox node** the certificate goes to `/etc/pve/local/pveproxy-ssl.pem` and `pveproxy-ssl.key`, beside the node's own, which **MUST NOT** be touched. Owner `root`, group `www-data` and mode `0640` are the only ones that the node's file system takes. `pveproxy` is reloaded, and the entry **MUST** have a check of port 8006: with a broken file `pveproxy` counts as active and takes connections, but never answers. A node in the list needs `api_public_ca: true` before its certificate is installed, or the tools refuse the node ([TLS to a Proxmox node](./access-specification.md#tls-to-a-proxmox-node)).
+- **Never an empty store beside a full one.** While the get host has a store in an old place and none in the new one, its converge, `certificates-get`, `certificates-put` and `certificates-put-files` **MUST** stop before they change or request anything, and name the command that [moves it](#moving-an-installation-into-the-layout). `certificates-check` only says so. `certificates-bootstrap` has a store of its own, and this **MUST NOT** stop it. On a get host without the job's folder, `certificates-get` **MUST** stop and say that `make podman-converge` comes first.
 - **A key that may have been read by someone** is replaced, not renewed.
-- **Renewing by hand** (`get` for one certificate) changes live DNS records, through the challenge, and counts against the CA's rate limits: Tier 3. So does the first `make certificates-get`, which also sets up the get host. `make certificates-put` restarts services: Tier 3. Both with `ANSIBLE_CHECK=1`, and `certificates-check`, only read.
+- **Renewing by hand** (`get` for one certificate) changes live DNS records, through the challenge, and counts against the CA's rate limits: Tier 3. So does the first `make certificates-get`. `make certificates-put` restarts services: Tier 3. Both with `ANSIBLE_CHECK=1`, and `certificates-check`, only read.
 - **Restart order.** A service reads its certificate when it starts or reloads, so a new certificate means a restart. The order keeps one copy of each service answering:
   - one server of a pair at a time, each checked to serve the new certificate before the next, which is why the certificate list keeps the two in separate entries;
   - a single server in its quiet hour;
@@ -489,7 +490,7 @@ One host, the only one in the inventory group `package_cache`, runs a cache for 
 - **A host never depends on it.** When the cache doesn't answer, or answers with an error, a host **MUST** fetch directly, without anybody's help, and a bootstrap **MUST NOT** need the cache. For apt, a small program on the host asks the cache for the first address that apt wants from a server, and answers which way to take for that run; dnf has the distribution's server as the second address. A run that is under way when the cache fails can break off on Debian and Ubuntu; the next one goes directly.
 - **The switch is per distribution.** `used_by` names those whose hosts ask the cache, and the base sets it on the hosts. A distribution that is taken out again goes back to direct fetching at the next converge, which takes away only what the role wrote.
 - **The packages stay signed.** A host checks its distribution's signature as before, so the cache can't slip in a package.
-- **It moves with the inventory.** Its files are in two folders, `config` and `cache`, whose paths are settings without a default, and nothing names its host but the inventory group and the DNS name that the hosts ask.
+- **It moves with the inventory.** Its files are in `config/` and `cache/` of the [pod layout](#the-pod-layout), and nothing names its host but the inventory group and the DNS name that the hosts ask.
 - **Who may use it** is `clients`, for the cache itself, and the same networks in `podman/services.yaml` for the host's firewall; `make config-check` compares the two.
 - **How large it gets** is `max_gb`. Beyond that the packages go that nobody has fetched for the longest time. The validation shows how often that happened, and how recently those packages had been fetched: if that is only some days, `max_gb` is too small.
 
@@ -518,6 +519,8 @@ The hosts in the inventory group `automation_hosts` run playbooks with one comma
 - **The right core.** A run **MUST** use the core at the configuration's `core.ref`, and refuses another commit and an edited checkout.
 - **Pinned host keys only.** The [rules for host keys](#ssh-host-keys-in-ansible-runs) hold here too, and no option of the command changes them.
 - **Read-only, and no secret.** The container sees the key and both checkouts read-only and gets no secret for playbooks. Each one that a job needs is a decision of its own.
+- **Where its files lie.** What the container gets follows the paths of the [pod layout](#the-pod-layout): the key in `/local/pods/playbook-runner/secrets/`, both checkouts in `/local/pods/playbook-runner/config/`. Nothing else of the layout holds here, because the command runs on several hosts: no entry, no note, and the runner's own role sets the folders' owners and modes. The deploy key, Git's `known_hosts`, the locks and the kept output belong to `run-playbook`, a program of the host, and stay outside.
+- **No new key by accident.** With a key in an old place and none in the new one, the converge **MUST NOT** make one, because every host would refuse it. It stops and names the command that [moves it](#moving-an-installation-into-the-layout).
 - **One run at a time** on each host. A converge of the host stops while a run is going on, and no run starts until the converge has ended well. A container left over from a power cut is removed by the next run, one that still runs never.
 - **The output is kept** on the host for 90 days, for root only, because a preview can show what a file holds. Without a terminal, as from a schedule, the command **MUST NOT** print it anywhere else. The command ends with Ansible's exit code.
 
@@ -960,32 +963,40 @@ A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `m
 - The host **MUST NOT** forward packets between its own networks, only for its named containers.
 - `make podman-validate` notices a container that runs but is cut off: it asks from inside the container's network, because the service itself still looks healthy.
 
-**Secrets of a service** are looked up where Ansible runs: `podman_bitwarden_secrets_enabled: true` turns that on, and `podman_bitwarden_secrets_entries` names each key and its file on the host. Only the values reach the host, never the access token ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)). The operator's steps are in the runbook [Podman VM workflow](./podman-vm-workflow.md).
+**Secrets of a service** are looked up where Ansible runs: `podman_bitwarden_secrets_enabled: true` turns that on, and `podman_bitwarden_secrets_entries` names each key, its service and the file's name in that service's [`secrets/`](#the-pod-layout). Only the values reach the host, never the access token ([role](../orchestration/ansible/roles/podman_bitwarden_secrets/README.md)). The operator's steps are in the runbook [Podman VM workflow](./podman-vm-workflow.md).
 
 #### The pod layout
 
-Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. It holds for each new container. The role [`pod_layout`](../orchestration/ansible/roles/pod_layout/README.md) (`make podman-converge`) mounts the shares, makes the folders and has each container ask before it starts, on every Podman host whose configuration names the shares. What is missing has its ticket: the check of the configuration ([#461](https://github.com/grumpyLab/grumpyLab-core/issues/461)) and the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
+Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. It holds for every container on a Podman host, whether a timer, a playbook or a person starts it; the toolbox and test containers are none. The container of the [playbook runner](#ansible-on-the-automation-hosts) follows its paths only. The role [`pod_layout`](../orchestration/ansible/roles/pod_layout/README.md) (`make podman-converge`) mounts the shares, makes the folders and has each container ask before it starts. What is missing has its ticket: the check of the configuration ([#461](https://github.com/grumpyLab/grumpyLab-core/issues/461)) and the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
 
 | Path | What |
 |---|---|
 | `/vol/pods/<service>` | Everything of a container that has to be kept, on network storage. This is the rule |
 | `/vol/scratch/<service>` | What can be fetched or made again, such as a package cache or thumbnails, on network storage without a backup |
 | `/local/pods/<service>` | Only what has to be local, on a disk of the host. This is the exception |
-| `/etc/containers` | Podman's own settings and the quadlets |
+| `/etc/containers`, `/etc/systemd/system` | Podman's own settings and the quadlets; systemd's units, timers and mounts. No secret, and no other file of a service |
+| `/etc/grumpylab/pod-layout.json`, `/usr/local/sbin/pod-layout`, `/var/lib/grumpylab-pods`, `/run/grumpylab-pods` | The layout's own settings, program and memory: the host's, because it decides before a container starts |
+| `/var/lib/containers` | Podman's images and the containers themselves. No file of a service |
 
-- A container's files **MUST NOT** lie anywhere else on the host. The host's own web server is no container; its settings and certificates stay in `/etc`.
+- A container's files **MUST NOT** lie anywhere else on the host. The host's own web server is no container; its settings and certificates stay in `/etc`. The previous files that the installation of a certificate keeps on each target, in `/var/lib/cert_get_put/installed`, belong to no container either.
+- **No volume of Podman's own,** named or unnamed: it lies in `/var/lib/containers`. A quadlet **MUST NOT** use one, and each folder that an image declares as a volume **MUST** be covered by a part or by memory.
+- **A file of the host** **MAY** be in a container, read-only, if the service's entry names it with the reason, as the host's CA certificates for a program that checks others. It gets the whole folder, so that an update reaches it. A folder with private keys **MUST NOT** be used so.
 - **A folder has only the parts that the service needs:** `config/`, `secrets/`, `data/`, `cache/`, and `export/` for finished copies of a database. **The part's name says where it is:** `cache/` is the folder in `/vol/scratch`, `secrets/` is in `/local/pods`, and the others in `/vol/pods` unless there is a reason below. `tmp/`, in `/local/pods`, is for temporary files of any service and needs no reason. A container gets the parts that it needs, **MUST NOT** get the service's whole folder, and gets `config/` and `secrets/` read-only.
+- **One exception: `secrets/store/`.** A service that makes secrets itself **MAY** write there, and only there, if its entry says so with the reason. Today that is the certificate job alone, which makes the private keys. What Ansible places, the job's token among it, stays read-only.
 - **Who owns each part:**
 
   | Part | On network storage | In `/local/pods` |
   |---|---|---|
   | `config/` | the service's account | root |
-  | `secrets/` | never there | root; only the service may read it ([modes](./access-specification.md#classes-of-secret)) |
+  | `secrets/` | never there | root; only the service may read it, and what Podman itself reads is root's alone ([modes](./access-specification.md#classes-of-secret)) |
   | `data/`, `cache/`, `export/` | the service's account | the service's account |
   | `tmp/` | never there | the service's account |
 
+- **One owner for each mode.** Only the layout's role sets the owner and mode of a service's folder and its parts. What writes into a part **MUST** leave them alone, and sets only what it makes below.
+- **Environment files,** with a secret in them or without, are in `secrets/`, root's alone (`0600`), and **MUST NOT** be mounted: Podman reads them as root, and root can't read `config/` on network storage. The values of an installation come from its configuration and **MUST NOT** be in a quadlet of the core.
 - **Modes on network storage:** the service's folder **MUST** let others pass through but not list it (`0711`), and its parts **MUST** be closed to them (`0700`). Root starts the container and has no rights there, so Podman can't reach a part in a closed folder, and the container doesn't start. For the same reason everybody **MUST** be able to read the note `holder` below, which names a host and nothing else; only the service's account **MAY** change it, and a container **MUST NOT** see it.
 - **`secrets/` MUST be in `/local/pods`,** private keys among them.
+- **A container that runs as root** has an entry that says so with the reason (`runs_as_root`), in place of an account number. That is the reason for all its parts too, which **MUST** all be local. It **MUST** run without capabilities. A service that nobody asks for by name, such as the certificate job, needs no DNS name.
 - **Any other part is in `/local/pods` only for one of two reasons,** which the service's entry in the configuration **MUST** name:
   - `cannot-run-from-nas`: the program can't reliably run from network storage. The entry names the proof, the program's own documentation or a test of ours. That it is a database, or needs file locks, is not enough. SQLite is such a case, unless a test of ours shows otherwise: its write-ahead log [does not work over a network file system](https://www.sqlite.org/wal.html), and without it that is [at your own risk](https://www.sqlite.org/useovernet.html).
   - `runs-without-nas`: the service has to run while the network storage is down.
@@ -1002,7 +1013,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 - Without the mount of its `cache/` a service **MUST NOT** start. No local folder takes its place.
 - What is written all the time and gone after an hour, such as a film that is being converted, belongs into memory or into `/local/pods/<service>/tmp`, and not here. That folder may be lost at any time, isn't moved with the service and needs no backup, and it **MUST** have a limit.
 
-**The shares.** Two for all Podman hosts, `/vol/pods` and `/vol/scratch`, because two mounts of one share have the options of the first. No host's name is in a path; they are open to the hosts' addresses only, with root squashed, and confirm a write only when it is stored. The first **MUST** be in the storage's own backup before the first data that can't be made again lies on it. The second has a quota, no snapshots and no backup. **Room:** a check **SHOULD** warn before the volume of a share is full, because a database that can't write stops, or is damaged. **The top folder** of each share has the mode of `/tmp` (`1777`), so that each service's account makes its own folder there and changes no other. That **MUST** be tried on the storage server first; where it doesn't allow it, the operator makes each service's folder once. Each host mounts each of them once, with a systemd unit, as a mount that waits for the storage (`hard`), and with file locks kept on the host. That is enough, because a service runs on one host at a time. Because root has no rights there, Ansible writes as the service's account. Each service with files there, and each that can move, **MUST** have a fixed account number, the same on every host ([allocation](./access-specification.md#account-uid-and-gid-allocation)). All Podman hosts trust each other: NFS version 3 believes the number that a host sends.
+**The shares.** Two for all Podman hosts, `/vol/pods` and `/vol/scratch`, because two mounts of one share have the options of the first. No host's name is in a path; they are open to the hosts' addresses only, with root squashed, and confirm a write only when it is stored. The first **MUST** be in the storage's own backup before the first data that can't be made again lies on it. The second has a quota, no snapshots and no backup. **Room:** a check **SHOULD** warn before the volume of a share is full, because a database that can't write stops, or is damaged. **The top folder** of each share has the mode of `/tmp` (`1777`), so that each service's account makes its own folder there and changes no other. That **MUST** be tried on the storage server first; where it doesn't allow it, the operator makes each service's folder once. Each host mounts each of them once, with a systemd unit, as a mount that waits for the storage (`hard`), and with file locks kept on the host. That is enough, because a service runs on one host at a time. Because root has no rights there, Ansible writes as the service's account. Each service with files there, and each that can move, **MUST** have a fixed account number, the same on every host ([allocation](./access-specification.md#account-uid-and-gid-allocation)); a container that runs as root has none. All Podman hosts trust each other: NFS version 3 believes the number that a host sends.
 
 **SELinux.** The option `:Z` **MUST NOT** be used under `/vol/pods` and `/vol/scratch`, because NFS version 3 carries no labels.
 
@@ -1011,6 +1022,8 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 | It finds | It does |
 |---|---|
 | a part with the reason `cannot-run-from-nas` that isn't on a local file system | refuses, always |
+| the service [never has a note](#a-service-without-a-note), and its entry names this host | starts |
+| the service never has a note, and its entry names another host | refuses |
 | the service has a `cache/`, and `/vol/scratch` isn't mounted or doesn't answer | refuses, tries again |
 | the note names this host | starts |
 | the note names another host | refuses |
@@ -1023,13 +1036,34 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 
 **A missing note.** The role writes a service's folder and its note in one step, the first time only. So a folder without a note is one that lost it, and it **MUST NOT** be written again by a converge, because another host may be running the service. Somebody looks there first; then `pod-layout take SERVICE` writes it on the host that shall run the service. The same holds for a service's folder that is gone from a host that had it: a converge **MUST NOT** make it anew, because a wrong or an empty share looks the same. The refusals say so.
 
-**Trying again.** A timer on the host does it every minute, for the mounts too, because systemd doesn't start again what failed by a mount. A container that somebody stopped **MUST** stay stopped.
+**Trying again.** A timer on the host does it every minute, for the mounts too, because systemd doesn't start again what failed by a mount. A container that somebody stopped **MUST** stay stopped, and one that a timer starts, as its entry says, **MUST** be left to its timer.
 
 **Names and addresses.** A service's name is a CNAME to its host with a lifetime of 300 seconds. It gets an address of its own only for a reason that its entry names: something points to a number, a firewall rule is for this service alone, or two services need the same port. Web pages share the host's web server on port 443, each with its own name and certificate. What a service asks for comes from its host's address, so a list or a firewall rule that names one Podman host **MUST** name all of them.
 
 **A move** is one command ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)). It leaves the old files, which are deleted only by a later command of its own.
 
-**Not there yet:** the lab watcher ([#462](https://github.com/grumpyLab/grumpyLab-core/issues/462)), the mail hub ([#463](https://github.com/grumpyLab/grumpyLab-core/issues/463)), secrets and environment files ([#464](https://github.com/grumpyLab/grumpyLab-core/issues/464)) and the certificate job ([#465](https://github.com/grumpyLab/grumpyLab-core/issues/465)). No build waits for them.
+##### A service without a note
+
+A container that runs as root never has a note, because root has no rights on the share. No service has one while the configuration names no shares. There, only services **MAY** run whose parts are all local, `export/` not counted.
+
+- **The entry's `host` alone decides** who runs it. When it changes, the old host's converge **MUST** stop the service and its timer and remove the quadlet; the files stay. The new host's converge **MUST** refuse while another Podman host still has the service, or doesn't answer.
+- **When the old host is dead,** a person confirms that the machine is off, with an option that names the service and that host. If the machine comes back, it **MUST** be converged before anything else.
+- **When the shares come,** the first converge makes the folder and the note of a service that this host held without shares. If the share already has something of that service, it refuses. A service that had its folder there before is a case of the missing note above.
+- **Until then a database has no copy in `export/`.** The validation **MUST** name each one. Whether its loss is acceptable is the operator's decision, in a decision record.
+
+##### Moving an installation into the layout
+
+A converge **MUST NOT** move a service's files. When it finds them in an old place and not in the new one, it changes nothing for that service and stops with the name of the command. Three commands, each Tier 3 with a preview:
+
+1. **Move in.** It refuses while the certificate job, a container of `make certificates-get` or a playbook of the runner runs, and **MUST NOT** stop one; other services it stops. It copies beside the new place under another name, compares every file, and **gives the folder its real name last,** so that a copy that broke off never looks like a whole one. The old folder stays, closed to all but root, with a note of its former owners, modes, account's home and quadlet. No file passes through Ansible's machine, and no output shows what a file holds.
+2. **Move back.** It brings today's data to the old place, restores what was noted, and puts aside under other names both what lay there before (`….before-<date>`) and the new folder (`….back-<date>`), so that nothing old is started and no later converge takes the new one up. An old mail queue **MUST NOT** be started again, because it would send mail twice.
+3. **Remove the old folder.** It never runs by itself. It refuses while a unit, a container or a setting names the old place, or while the validation isn't clean, and leaves every file that it doesn't know. It also lists the folders that a move put aside or left behind, `….incoming`, `….before-<date>` and `….back-<date>`, and deletes them with the old ones.
+
+**The certificate job** is started once by hand after its move, and **MUST** find nothing due before its timer runs again. Its old store stays until the first real renewal from the new place is installed.
+
+##### What isn't there yet
+
+Still in old places: the lab watcher ([#462](https://github.com/grumpyLab/grumpyLab-core/issues/462)), the mail hub ([#463](https://github.com/grumpyLab/grumpyLab-core/issues/463)), secrets and environment files ([#464](https://github.com/grumpyLab/grumpyLab-core/issues/464)), the certificate job ([#465](https://github.com/grumpyLab/grumpyLab-core/issues/465)), the package cache, whose folders are still settings ([#488](https://github.com/grumpyLab/grumpyLab-core/issues/488)), and the playbook runner ([#532](https://github.com/grumpyLab/grumpyLab-core/issues/532)). Services without a note, containers that run as root and the three commands come with #465; until then the role runs only where the configuration names the shares. Until its move a service goes on in its old place, a renewed certificate among it. But that place **MUST NOT** get a file of another service, or a kind of file that it doesn't hold already.
 
 ### Kubernetes workflow
 
