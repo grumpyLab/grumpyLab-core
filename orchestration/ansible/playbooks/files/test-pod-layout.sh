@@ -1,5 +1,5 @@
 #!/bin/bash
-# What test-pod-layout.yml looks at on the guest, in four steps. Each line "ok:" is something that was seen.
+# What test-pod-layout.yml looks at on the guest, in five steps. Each line "ok:" is something that was seen.
 set -uo pipefail
 move=/usr/local/sbin/pod-layout-move
 store=/local/pods/job/secrets/store/production
@@ -12,7 +12,67 @@ sums() { (cd "$1" && find . -type f ! -name ran -print0 | sort -z | xargs -0 sha
 lines() { wc -l < "$1"; }
 job_runs() { systemctl start job.service && [[ $(journalctl -u job.service --since "-20s" -o cat) == *"web has a certificate and a key: True not due"* ]]; }
 
+# The real move of the job, killed (as by a power cut or kill -9) at one point.
+killed_at() {
+    python3 -B - "$1" <<'PYTHON'
+import importlib.machinery, importlib.util, os, signal, sys
+loader = importlib.machinery.SourceFileLoader("move", "/usr/local/sbin/pod-layout-move")
+move = importlib.util.module_from_spec(importlib.util.spec_from_loader("move", loader))
+loader.exec_module(move)
+point, renamed = sys.argv[1], []
+die = lambda: (sys.stdout.flush(), os.kill(os.getpid(), signal.SIGKILL))
+copy, rename, set_as, save = move.copy, os.rename, move.set_as, move.Move.save
+
+def cut_copy(source, target):
+    copy(source, target)
+    if point == "copying" and os.path.isdir(target):
+        os.unlink(os.path.join(target, "list" if "timer" in target else "ran"))  # not everything has arrived
+        die()
+
+def cut_rename(source, target):
+    rename(source, target)
+    if str(source).endswith(".incoming"):
+        renamed.append(target)
+        if point == f"name-{len(renamed)}":
+            die()
+
+def cut_set_as(path, uid, gid, mode):
+    set_as(path, uid, gid, mode)
+    if point == "closing" and path == "/var/lib/old-job/timer":
+        die()
+
+def cut_save(self, **changes):
+    if point == "noting" and "files" in changes or point == "done" and changes.get("phase") == "done":
+        die()
+    save(self, **changes)
+
+move.copy, os.rename, move.set_as, move.Move.save = cut_copy, cut_rename, cut_set_as, cut_save
+sys.exit(move.main(["in", "job"]))
+PYTHON
+}
+
 case "$1" in
+cut)
+    systemctl start job.service
+    sums /var/lib/old-job/production > /run/cut.sums
+    modes() { (cd /var/lib/old-job && find production timer -printf '%p %m %u\n' | sort; stat -c '%n %a %U' /etc/old-job/credentials); }
+    modes > /run/cut.modes
+    for point in noting copying name-1 name-2 name-3 closing done; do
+        killed_at "$point" >/dev/null 2>&1; code=$?
+        [[ $code == 137 ]] || fail "$point: the move ended with $code, and not by the kill"
+        [[ $("$move" needed job; echo $?) == *3 ]] || fail "$point: the half move counts as a whole one"
+        "$move" in job >/dev/null || fail "$point: the second try"
+        sums "$store" | diff -q /run/cut.sums - >/dev/null || fail "$point: the store differs after the second try"
+        [[ $("$move" needed job; echo $?) == 0 ]] || fail "$point: it still needs a move"
+        compgen -G "/local/pods/job/*/*.incoming" >/dev/null && fail "$point: half a copy is left"
+        "$move" back job >/dev/null || fail "$point: the way back"
+        modes | diff /run/cut.modes - >&2 || fail "$point: owners or modes differ after the way back"
+        sums /var/lib/old-job/production | diff -q /run/cut.sums - >/dev/null || fail "$point: the store differs after the way back"
+        systemctl is-active -q job.timer || fail "$point: the timer is off after the way back"
+        ok "killed while $point: it counts as not moved, the second try is whole, and so is the way back"
+        sleep 1  # the way back names what it puts aside by the second
+    done
+    ;;
 before)
     expect "the old installation runs beside the new layout" systemctl is-active watch.service
     [[ $("$move" needed job; echo $?) == *3 && $("$move" needed watch; echo $?) == *3 ]] && ok "both still need their move" || fail "needed"

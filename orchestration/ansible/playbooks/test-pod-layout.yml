@@ -88,6 +88,12 @@
       ansible.builtin.include_role: {name: pod_layout}
       vars: &layout {pod_layout_shares: {}, pod_layout_services: "{{ rehearsal_services }}", pod_layout_moves: "{{ rehearsal_moves }}"}
 
+    - name: Cut the move off at seven points
+      ansible.builtin.script:
+        cmd: files/test-pod-layout.sh cut
+        executable: /bin/bash
+      register: rehearsal_cut
+
     - name: Rehearse the moves
       ansible.builtin.script:
         cmd: files/test-pod-layout.sh before
@@ -165,4 +171,4 @@
 
     - name: Show what was seen
       ansible.builtin.debug:
-        msg: "{{ (rehearsal_before.stdout_lines + rehearsal_back.stdout_lines + rehearsal_remove.stdout_lines + rehearsal_gone.stdout_lines) | select('match', 'ok:') | list }}"
+        msg: "{{ (rehearsal_cut.stdout_lines + rehearsal_before.stdout_lines + rehearsal_back.stdout_lines + rehearsal_remove.stdout_lines + rehearsal_gone.stdout_lines) | select('match', 'ok:') | list }}"

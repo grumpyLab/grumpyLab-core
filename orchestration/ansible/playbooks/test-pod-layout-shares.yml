@@ -1,0 +1,113 @@
+---
+# Sandbox rehearsal of the day when the network shares come to a Podman host that had none
+# (docs/technical-specification.md#a-service-without-a-note). The guest serves both shares to itself, with root squashed.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-pod-layout-shares.yml --group sandbox_guests'      a Debian guest
+- name: Rehearse the first converge with shares
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    rehearsal_image: docker.io/library/python:3.13-slim
+    rehearsal_shares: {pods: {server: 127.0.0.1, export: /srv/pods}, scratch: {server: 127.0.0.1, export: /srv/scratch}}
+    rehearsal_places: {job: {config: /local/pods/job/config/timer, token: /local/pods/job/secrets/credentials, store: /local/pods/job/secrets/store/production},
+                       watch: {config: /local/pods/watch/config/config.txt, data: /local/pods/watch/data, user: 70511}}
+    rehearsal_services:
+      - {name: job, host: "{{ inventory_hostname }}", runs_as_root: a rehearsal, parts: [config, secrets], started_by: timer, makes_secrets: it makes a file in its store}
+      - name: watch
+        host: "{{ inventory_hostname }}"
+        uid: 70511
+        dns_name: watch.lab.example.net
+        parts: [config, data, export]
+        local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
+        database: {part: data, copied_with: a rehearsal}
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+
+    - name: Install Podman and an NFS server
+      ansible.builtin.apt:
+        name: [podman, nfs-kernel-server]
+        update_cache: true
+
+    - name: Fetch the image before the containers are cut off from every network
+      ansible.builtin.command: "podman pull --quiet {{ rehearsal_image }}"
+      changed_when: false
+
+    - name: Set the layout up without shares
+      ansible.builtin.include_role: {name: pod_layout}
+      vars: {pod_layout_shares: {}, pod_layout_services: "{{ rehearsal_services }}"}
+
+    - name: Give both services what they need
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          install -d -m 0700 /local/pods/job/config/timer /local/pods/job/secrets/store /local/pods/job/secrets/store/production /local/pods/job/secrets/store/production/live
+          : > /local/pods/job/config/timer/list
+          echo "an invented token" > /local/pods/job/secrets/credentials
+          echo "the settings" > /local/pods/watch/config/config.txt
+          echo "a result without a share" > /local/pods/watch/data/results
+          chown 70511:70511 /local/pods/watch/data/results
+        creates: /local/pods/watch/config/config.txt
+
+    - name: Run both
+      ansible.builtin.include_tasks: tasks/test-pod-layout-units.yml
+
+    - name: Serve two shares, one with a folder of a service that somebody else ran
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          /usr/local/sbin/pod-layout status | grep -q "watch: NO COPY of its database"
+          install -d -m 0755 /etc/exports.d
+          install -d -m 1777 /srv/pods /srv/scratch
+          install -d -m 0711 -o 70511 -g 70511 /srv/pods/watch
+          echo another-host > /srv/pods/watch/holder
+          printf '%s\n' '/srv/pods 127.0.0.1(rw,sync,root_squash,no_subtree_check)' '/srv/scratch 127.0.0.1(rw,sync,root_squash,no_subtree_check)' > /etc/exports.d/rehearsal.exports
+          exportfs -ra
+        creates: /etc/exports.d/rehearsal.exports
+
+    - name: Converge with the shares while the folder of somebody else is there
+      block:
+        - name: Set the layout up with the shares
+          ansible.builtin.include_role: {name: pod_layout}
+          vars: {pod_layout_shares: "{{ rehearsal_shares }}", pod_layout_services: "{{ rehearsal_services }}"}
+
+        - name: Remember that it wasn't refused
+          ansible.builtin.set_fact: {rehearsal_refusal: ""}
+      rescue:
+        - name: Remember the refusal
+          ansible.builtin.set_fact: {rehearsal_refusal: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg) }}"}
+
+    - name: The folder is still somebody else's, and both services go on
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          [ "$(cat /srv/pods/watch/holder)" = another-host ] && [ "$(ls -A /srv/pods/watch)" = holder ]
+          systemctl is-active watch.service job.timer
+          [ "$(cat /var/lib/grumpylab-pods/watch)" = "no note" ]
+      changed_when: false
+
+    - name: Compare its words
+      ansible.builtin.assert:
+        that: "'the share has a folder of it already' in rehearsal_refusal"
+        fail_msg: "not refused as expected: {{ rehearsal_refusal }}"
+
+    - name: Move the folder away, as a person would
+      ansible.builtin.command: mv /srv/pods/watch /srv/pods/somebody-elses
+      changed_when: true
+
+    - name: Converge with the shares
+      ansible.builtin.include_role: {name: pod_layout}
+      vars: {pod_layout_shares: "{{ rehearsal_shares }}", pod_layout_services: "{{ rehearsal_services }}"}
+
+    - name: Look at what is there now
+      ansible.builtin.script:
+        cmd: files/test-pod-layout-shares.sh
+        executable: /bin/bash
+      register: rehearsal_seen
+      changed_when: false
+
+    - name: Show what was seen
+      ansible.builtin.debug:
+        msg: "{{ rehearsal_seen.stdout_lines }}"
