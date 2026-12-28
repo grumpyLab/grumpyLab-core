@@ -30,7 +30,7 @@ case "$*" in
     [[ -z "$FAKE_START_FAILS" ]] || exit 125
     : > "$FAKE_MACHINE_STOPPED" ;;
   info) [[ ! -s "$FAKE_MACHINE_STOPPED" ]] || exit 125 ;;
-  "inspect --format {{.State.Running}}"*) echo true ;;
+  "inspect --format {{.State.Status}}"*) echo running ;;
   "inspect --format"*) cat "$FAKE_MOUNTED" ;;
   "compose up"*) echo "$GRUMPYLAB_CONFIG_HOST_DIR" > "$FAKE_MOUNTED" ;;
   "compose version") [[ ! -s "$FAKE_MACHINE_STOPPED" && -z "$FAKE_NO_PROVIDER" ]] || exit 125 ;;
@@ -119,7 +119,7 @@ class BootstrapPreflightTests(unittest.TestCase):
         self.stopped.write_text("yes")
         result = self.run_make("bootstrap-recreate", "Darwin", "4096")
         self.assertEqual(result.returncode, 0, result.stderr)
-        calls = [line for line in self.log.read_text().splitlines() if not line.startswith(("machine inspect", "inspect"))]
+        calls = [line for line in self.log.read_text().splitlines() if not line.startswith(("machine inspect", "inspect", "container exists"))]
         self.assertEqual(calls, ["machine start", "info", "compose version",
                                  "compose build", "compose up -d --force-recreate"])
 
@@ -151,7 +151,8 @@ printf '%s\\n' "$*" >> "$FAKE_PODMAN_LOG"
 [[ "$*" != "inspect --format {{range"* ]] || { cat "$FAKE_MOUNTED"; exit 0; }
 case "$1 $2" in
   "compose build") echo "building"; exit "${FAKE_BUILD_EXIT:-0}" ;;
-  "inspect --format") [[ -s "$FAKE_MOUNTED" ]] || exit 125; echo "${FAKE_RUNNING:-true}" ;;  # 125: no container yet
+  "container exists") [[ -s "$FAKE_MOUNTED" ]]; exit ;;
+  "inspect --format") echo "${FAKE_STATE:-running}" ;;
 esac
 exit 0
 """
@@ -189,7 +190,7 @@ class QuickstartTests(unittest.TestCase):
         self.assertEqual(self.calls(), ["compose build"])
 
     def test_a_toolbox_that_does_not_run_fails(self):
-        result = self.quickstart(FAKE_RUNNING="false")
+        result = self.quickstart(FAKE_STATE="exited")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not running", result.stderr)
         self.assertNotIn(self.DONE, result.stdout)
@@ -199,7 +200,7 @@ class QuickstartTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.DONE, result.stdout)
         self.assertEqual(self.calls()[:3], ["compose build", self.UP,
-                                            "inspect --format {{.State.Running}} grumpylab-bootstrap-toolbox"])
+                                            "inspect --format {{.State.Status}} grumpylab-bootstrap-toolbox"])
 
 
 class RecreateTests(QuickstartTests):

@@ -121,26 +121,51 @@ env_init() {
   echo "See docs/runbooks/manage-secrets.md for Secrets Manager setup and retrieval."
 }
 
-container_runs() { [ "$(podman inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ]; }
+no_answer() { die "Podman doesn't say how the toolbox container $CONTAINER is, so this stops here. Look with: podman ps -a"; }
 
-# Stops unless the container has MOUNT. $1 is said before the way out.
-check_mount() {
-  mounted=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace/config"}}{{.Source}}{{end}}{{end}}' "$CONTAINER" 2>/dev/null) || mounted=''
-  [ "$(physical "${mounted:-/nonexistent}")" = "$MOUNT" ] ||
-    die "the toolbox has ${mounted:-nothing} at /workspace/config, not $MOUNT; $1run: scripts/toolbox-up recreate"
+# Sets STATE: none, or Podman's word, such as running, paused or exited. No answer isn't "none".
+container_state() {
+  code=0
+  podman container exists "$CONTAINER" || code=$?
+  case $code in
+    0) STATE=$(podman inspect --format '{{.State.Status}}' "$CONTAINER") && [ -n "$STATE" ] || no_answer ;;
+    1) STATE=none ;;
+    *) no_answer ;;
+  esac
 }
 
-# A plain start never replaces a toolbox that runs with another folder: podman-compose 1.6 would do it without a
-# word, and cut off whatever runs in it.
+# Sets MOUNTED, the host folder that the container has at /workspace/config; empty without one.
+find_mounted() {
+  MOUNTED=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace/config"}}{{.Source}}{{end}}{{end}}' "$CONTAINER") || no_answer
+}
+
+has_mount() { [ "$(physical "${MOUNTED:-/nonexistent}")" = "$MOUNT" ]; }
+
+not_a_worktree() {
+  case $CORE in
+    */.claude/worktrees/*) die "$CORE is a git worktree; run this from the core's main checkout, which the toolbox mounts" ;;
+  esac
+}
+
+# A plain start never touches a toolbox that runs: podman-compose 1.6 replaces it without a word when its folder or a
+# setting in compose.yaml has changed, and cuts off whatever runs in it. Returns 1 when none runs.
 leave_a_running_one() {
-  ! container_runs || check_mount "nothing was changed. To replace it, which cuts off whatever runs in it, "
+  container_state
+  case $STATE in
+    running) ;;
+    paused) die "the toolbox is paused. Nothing was changed. Go on with it: podman unpause $CONTAINER" ;;
+    *) return 1 ;;
+  esac
+  find_mounted
+  if ! has_mount; then
+    [ "$MOUNT" != "$CORE" ] || [ -z "$MOUNTED" ] ||
+      die "the toolbox runs with $MOUNTED at /workspace/config, and no configuration is set. Nothing was changed. Set GRUMPYLAB_CONFIG_DIR=$MOUNTED and run this again. For the core alone, which cuts off whatever runs in it: scripts/toolbox-up recreate"
+    die "the toolbox has ${MOUNTED:-nothing} at /workspace/config, not $MOUNT. Nothing was changed. To replace it, which cuts off whatever runs in it: scripts/toolbox-up recreate"
+  fi
 }
 
 # Build and start are two steps: podman-compose's `up --build` exits 0 when the build fails.
 start() {
-  case $CORE in
-    */.claude/worktrees/*) die "$CORE is a git worktree; run this from the core's main checkout, which the toolbox mounts" ;;
-  esac
   if [ "$MOUNT" = "$CORE" ]; then
     echo "No configuration beside the core: /workspace/config is the core, $CORE."
     echo "With one, run this again with GRUMPYLAB_CONFIG_DIR=<its checkout> and recreate."
@@ -150,16 +175,25 @@ start() {
   export GRUMPYLAB_CONFIG_HOST_DIR="$MOUNT"
   (cd "$COMPOSE_DIR" && podman compose build) || die "the image was not built; nothing was started"
   (cd "$COMPOSE_DIR" && podman compose up -d "$@") || die "the toolbox did not start; see the output above"
-  container_runs || die "the toolbox container $CONTAINER is not running; see the output above"
+  container_state
+  [ "$STATE" = running ] || die "the toolbox container $CONTAINER is not running; see the output above"
   # An older podman-compose keeps a stopped container that was made for another folder, and starts that one.
-  check_mount ""
+  find_mounted
+  has_mount || die "the toolbox has ${MOUNTED:-nothing} at /workspace/config, not $MOUNT; run: scripts/toolbox-up recreate"
 }
 
 [ $# -le 1 ] || die "one step at a time: scripts/toolbox-up [recreate|preflight|ready|env-init]"
 case ${1:-start} in
-  start) check_configuration; preflight; ready; leave_a_running_one; env_init; start
+  start) not_a_worktree; check_configuration; preflight; ready
+    if leave_a_running_one; then
+      env_init
+      echo "The toolbox runs already, with $MOUNT at /workspace/config. It keeps the image and the settings that it was made with. To take over a change, which cuts off whatever runs in it: scripts/toolbox-up recreate"
+    else
+      env_init
+      start
+    fi
     echo "Bootstrap quick start complete. Run commands with scripts/toolbox <command>." ;;
-  recreate) check_configuration; preflight; ready; env_init; start --force-recreate
+  recreate) not_a_worktree; check_configuration; preflight; ready; env_init; start --force-recreate
     echo "Toolbox rebuilt and recreated." ;;
   preflight) preflight ;;
   ready) preflight; ready ;;

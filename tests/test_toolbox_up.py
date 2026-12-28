@@ -16,13 +16,13 @@ echo "$*" >> "$LOG"
 case "$*" in
   "compose version") [ -z "${NO_PROVIDER:-}" ] ;;
   "compose build") exit "${BUILD_EXIT:-0}" ;;
-  "compose up -d --force-recreate") pwd >> "$LOG"; echo "$GRUMPYLAB_CONFIG_HOST_DIR" > "$MOUNTED" ;;
+  "compose up -d --force-recreate") pwd >> "$LOG"; : > "$LOG.up"; echo "$GRUMPYLAB_CONFIG_HOST_DIR" > "$MOUNTED" ;;
   # podman-compose 1.6 replaces a container that was made for another folder, also a running one. An older one keeps it.
   "compose up -d") pwd >> "$LOG"; : > "$LOG.up"
     [ -s "$MOUNTED" ] && [ -n "${OLD_COMPOSE:-}" ] || echo "$GRUMPYLAB_CONFIG_HOST_DIR" > "$MOUNTED" ;;
-  *State.Running*)
-    [ -s "$MOUNTED" ] || exit 125  # there is no container yet
-    if [ -n "${STOPPED:-}" ] && [ ! -e "$LOG.up" ]; then echo false; else echo "${RUNNING:-true}"; fi ;;
+  "container exists"*) [ -z "${NO_ANSWER:-}" ] || exit 125; [ -s "$MOUNTED" ] ;;
+  # What it is before compose, and after it.
+  *State.Status*) if [ -e "$LOG.up" ]; then echo "${AFTER:-running}"; else echo "${BEFORE:-running}"; fi ;;
   *Mounts*) cat "$MOUNTED" ;;
 esac
 """
@@ -56,6 +56,7 @@ class Fixture(unittest.TestCase):
 
     def up(self, *args, code=0, **env):
         env = {key: str(value) for key, value in env.items()}
+        (self.tmp / "log.up").unlink(missing_ok=True)
         run = subprocess.run([str(self.bin / "sh"), str(self.core / "scripts/toolbox-up"), *args], cwd=self.tmp, capture_output=True, text=True,
                              check=False, env={"PATH": str(self.bin), "LOG": str(self.log), "MOUNTED": str(self.mounted), **env})
         self.assertEqual(run.returncode == 0, code == 0, run.stdout + run.stderr)
@@ -133,28 +134,67 @@ class MountTests(Fixture):
                     self.log.write_text("")
                     (self.config / ".env").unlink(missing_ok=True)
                     said = self.up(code=1, GRUMPYLAB_CONFIG_DIR=self.config, **compose)
-                    self.assertIn(f"has {there} at /workspace/config, not {self.config}; nothing was changed", said)
-                    self.assertIn("run: scripts/toolbox-up recreate", said)
+                    self.assertIn(f"has {there} at /workspace/config, not {self.config}. Nothing was changed", said)
+                    self.assertIn(": scripts/toolbox-up recreate", said)
                     self.nothing_started()
                     self.assertEqual(self.mounted.read_text(), str(there))
                     self.assertFalse((self.config / ".env").exists())
                     self.up("recreate", GRUMPYLAB_CONFIG_DIR=self.config, **compose)
                     self.assertEqual(self.mounted.read_text().strip(), str(self.config))
 
-    def test_a_plain_start_of_its_own_toolbox_is_fine(self):
-        for _ in range(2):
-            self.assertIn("complete", self.up(GRUMPYLAB_CONFIG_DIR=self.config))
+    def test_a_plain_start_leaves_its_own_running_toolbox_as_it_is(self):
+        """Also after compose.yaml has changed: compose would replace the container then, so it isn't even asked."""
+        self.up(GRUMPYLAB_CONFIG_DIR=self.config)
+        self.log.write_text("")
+        with (self.core / COMPOSE / "compose.yaml").open("a") as compose:
+            compose.write("# a later version of the core\n")
+        said = self.up(GRUMPYLAB_CONFIG_DIR=self.config)
+        self.nothing_started()
+        self.assertIn(f"runs already, with {self.config} at /workspace/config. It keeps the image and the settings", said)
+        self.assertIn("scripts/toolbox-up recreate", said)
+        self.assertIn("complete", said)
+        self.up("recreate", GRUMPYLAB_CONFIG_DIR=self.config)
+        self.assertIn("compose up -d --force-recreate", self.log.read_text())
+
+    def test_a_stopped_toolbox_is_started_with_what_changed(self):
+        self.mounted.write_text(str(self.config))
+        for before in ("exited", "created", "stopped", "configured"):
+            self.log.write_text("")
+            self.assertIn("complete", self.up(GRUMPYLAB_CONFIG_DIR=self.config, BEFORE=before))
+            self.assertIn("compose build\n", self.log.read_text())
+            self.assertIn("compose up -d\n", self.log.read_text())
+
+    def test_without_a_configuration_a_running_toolbox_that_has_one_names_it_first(self):
+        self.mounted.write_text(str(self.config))
+        said = self.up(code=1)
+        self.assertRegex(said, f"no configuration is set. .*Set GRUMPYLAB_CONFIG_DIR={self.config} and run this again.*scripts/toolbox-up recreate")
+        self.nothing_started()
+        self.assertFalse((self.core / ".env").exists())
+        self.up(GRUMPYLAB_CONFIG_DIR=self.config)
+
+    def test_a_paused_toolbox_is_not_a_stopped_one(self):
+        for there in (self.config, self.core):
+            self.mounted.write_text(str(there))
+            said = self.up(code=1, GRUMPYLAB_CONFIG_DIR=self.config, BEFORE="paused")
+            self.assertIn("podman unpause grumpylab-bootstrap-toolbox", said)
+            self.nothing_started()
+
+    def test_no_answer_is_not_taken_for_no_toolbox(self):
+        for there in ("", str(self.config)):
+            self.mounted.write_text(there)
+            said = self.up(code=1, GRUMPYLAB_CONFIG_DIR=self.config, NO_ANSWER=1)
+            self.assertIn("Podman doesn't say how the toolbox container", said)
+            self.nothing_started()
 
     def test_a_stopped_toolbox_of_another_folder_is_replaced_or_named(self):
         """Nothing runs in it. The newer compose replaces it, and what the older one starts again is found out."""
         self.mounted.write_text(str(self.core))
-        self.up(GRUMPYLAB_CONFIG_DIR=self.config, STOPPED=1)
+        self.up(GRUMPYLAB_CONFIG_DIR=self.config, BEFORE="exited")
         self.assertEqual(self.mounted.read_text().strip(), str(self.config))
-        (self.tmp / "log.up").unlink()
         self.mounted.write_text(str(self.core))
-        said = self.up(code=1, GRUMPYLAB_CONFIG_DIR=self.config, STOPPED=1, OLD_COMPOSE=1)
+        said = self.up(code=1, GRUMPYLAB_CONFIG_DIR=self.config, BEFORE="exited", OLD_COMPOSE=1)
         self.assertIn(f"has {self.core} at /workspace/config, not {self.config}; run: scripts/toolbox-up recreate", said)
-        self.assertNotIn("nothing was changed", said)
+        self.assertNotIn("Nothing was changed", said)
 
     def test_it_is_not_run_from_a_worktree_of_the_core(self):
         worktree = self.core / ".claude/worktrees/x"
@@ -166,7 +206,7 @@ class MountTests(Fixture):
         self.nothing_started()
 
     def test_failures_are_failures(self):
-        for env, text in (({"BUILD_EXIT": 3}, "not built"), ({"RUNNING": "false"}, "is not running"), ({"NO_PROVIDER": 1}, "provider is unavailable")):
+        for env, text in (({"BUILD_EXIT": 3}, "not built"), ({"AFTER": "exited"}, "is not running"), ({"NO_PROVIDER": 1}, "provider is unavailable")):
             said = self.up(code=1, GRUMPYLAB_CONFIG_DIR=self.config, **env)
             self.assertIn(text, said)
             self.assertNotIn("complete", said)

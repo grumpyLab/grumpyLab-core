@@ -82,7 +82,7 @@ Whoever tries it first writes down what differed.
    scripts/toolbox-up
    ```
 
-   It needs no `make`; `make bootstrap-quickstart` does the same. The output names the folder that is mounted. Without a configuration that is the core.
+   It needs no `make`; `make bootstrap-quickstart` does the same. The output names the folder that is mounted. Without a configuration that is the core. A toolbox that runs already stays as it is, also when its settings have changed since: [recreate it](#recreate-it) for that.
 
 2. Fill in the two project IDs in the root `.env`, and nothing else by hand: no token and no secret ([Store and change secrets, step 1](./manage-secrets.md#1-set-up-bitwarden), which also says how the read token gets there). It is the only `.env` that is read.
 3. Before the first Ansible run: `scripts/toolbox make ansible-keys-prepare`, then `scripts/toolbox make ansible-keys-check`.
@@ -132,6 +132,9 @@ Once the new one works, `podman rmi grumpylab-bootstrap-toolbox:before` frees th
 | `looking up compose provider failed` | No compose provider on `PATH` | On macOS `brew install podman-compose`, on Linux step 1 above. Then open a new shell |
 | Podman reports a machine or connection error (macOS) | The Podman machine is not running | `podman machine start`, then `podman start grumpylab-bootstrap-toolbox` |
 | `the toolbox has … at /workspace/config, not …` | It was made for another configuration, or for none | [Recreate it](#recreate-it), when nothing uses it |
+| `the toolbox runs with …, and no configuration is set` | `GRUMPYLAB_CONFIG_DIR` isn't set in this shell | Set it as in [step 1](#create-the-toolbox), and run the command again |
+| `the toolbox is paused` | Somebody ran `podman pause` | The command that it names |
+| `Podman doesn't say how the toolbox container … is` | Podman gave no answer about the container | `podman ps -a`; on macOS, look at the Podman machine first |
 | `scripts/toolbox` stops because of the clock (macOS) | The machine's clock fell behind while the Mac slept, and could not be set | Run the command it prints. To look: `podman machine ssh chronyc tracking` |
 | `cannot find UID/GID for user` or `there might not be enough IDs available in the namespace` | No subordinate IDs for your user | Step 2 for Linux, then `podman system migrate` |
 | `XDG_RUNTIME_DIR` not set, or `Failed to connect to bus` | A `su` or `sudo -u` shell | Log in as the user (step 3 for Linux) |
