@@ -217,8 +217,26 @@ class NestingError(ParseError):
     pass
 
 
+# What a message adds when the rule may have met something harmless (grumpyLab-core#366). It names the
+# rule for the next step and allows nothing itself; the decision is the same with it and without.
+TEXT_HINT = ("; if this is only a text that the command writes or sends, see"
+             " docs/ai-pdlc-specification.md#a-file-edit-after-a-refusal")
+GLOB_HINT = ("; the pattern in it could match a protected file, while files given by name are checked one by one,"
+             " see docs/ai-pdlc-specification.md#one-retry-of-a-harmless-step")
+TOO_MANY_HINT = "; too many words to check, so none was: give fewer"
+
+
 def _deny(rule_id, detail):
     return Decision("deny", rule_id, detail)
+
+
+def _deny_path(word):
+    """The refusal of a word that is or could be a protected path, with the reason when it isn't the name itself."""
+    return _deny("protected-path", word + _why_protected(word))
+
+
+def _with_text_hint(detail):
+    return detail if any(hint in detail for hint in (TEXT_HINT, GLOB_HINT, TOO_MANY_HINT)) else detail + TEXT_HINT
 
 
 class _Run:
@@ -247,6 +265,8 @@ _run = _Run()
 def _ask(rule_id, detail):
     if _run.remote and rule_id not in ("live-login", "ansible-run", "code", "guarded-text"):
         return  # agent-ro may run anything on the host itself, but not go on from there
+    if _run.guessing or rule_id in ("guarded-text", "code"):
+        detail = _with_text_hint(detail)
     if not _run.quiet:
         _run.questions.append(Decision("ask", rule_id, re.sub(r"\$\{__sub\d+\}", "$(...)", detail)))
 
@@ -370,16 +390,34 @@ def _is_protected_path(value):
     return _is_protected_word(value)
 
 
-def _is_protected_word(value):
+def _why_protected(value):
+    """For the message about a refused word: nothing when its name is protected, else what made it unclear."""
+    try:
+        words = _brace_expand(value) if "{" in value else [value]
+    except _TooManyWords:
+        return TOO_MANY_HINT
+    named = any(_is_protected_name(word) for word in words) or not any(c in value for c in "*?[")
+    return "" if named else GLOB_HINT
+
+
+def _path_parts(value):
     # Case-insensitive, as file names are on macOS: .ENV is .env there.
-    folded = value.lower()
-    parts = [part for part in folded.replace("\\", "/").split("/") if part not in ("", ".")]
+    return [part for part in value.lower().replace("\\", "/").split("/") if part not in ("", ".")]
+
+
+def _is_protected_word(value):
+    # A word with a colon (a refspec, host:path) is left to the rules for its command.
+    parts = _path_parts(value)
+    if parts and any(c in value for c in "*?[") and ":" not in value and _glob_could_be_protected(parts):
+        return True  # a glob that could name a protected file: refuse it rather than guess
+    return _is_protected_name(value)
+
+
+def _is_protected_name(value):
+    parts = _path_parts(value)
     if not parts:
         return False
     name = parts[-1]
-    # A word with a colon (a refspec, host:path) is left to the rules for its command.
-    if any(c in value for c in "*?[") and ":" not in value and _glob_could_be_protected(parts):
-        return True  # a glob that could name a protected file: refuse it rather than guess
     return (
         name == ".env"
         or (name.startswith(".env.") and name != ".env.example")
@@ -1772,7 +1810,7 @@ def _check_program(program, args, depth, scanning=False):
                     text = text.split(" -- ")[0]  # the guest's own command follows
                 for word in text.split():
                     if _is_protected_path(word.strip("'\"@")):
-                        return _deny("protected-path", word)
+                        return _deny_path(word)
         if "tb" in targets:
             for arg in args:
                 if arg.startswith("CMD=") and arg[4:]:
@@ -1948,9 +1986,9 @@ def _guarded_text(text):
     words = re.split(r"[\s;&|()<>'\"`=]+", text)
     protected = next((word for word in words if _is_protected_path(word)), None)
     if protected:
-        return _deny("protected-path", protected)
+        return _deny_path(protected)
     match = GUARDED_TEXT.search(text.replace("\\\n", " "))
-    return _deny("guarded-text", match.group()) if match else None
+    return _deny("guarded-text", _with_text_hint(match.group())) if match else None
 
 
 def _inspect_embedded(text, depth):
@@ -1982,6 +2020,8 @@ def _inspect_unknown(argv, depth):
                 _run.guessing += 1
                 decision = _inspect_embedded(text, depth + 1)
                 _run.guessing -= 1
+                if decision:
+                    decision = decision._replace(detail=_with_text_hint(decision.detail))
             if decision:
                 return decision
     return None
@@ -2104,7 +2144,7 @@ def _inspect_argv(argv, depth, feeds_shell=False):
 
     for arg in argv[1:]:
         if _is_protected_path(arg):
-            return _deny("protected-path", arg)
+            return _deny_path(arg)
 
     for candidate, candidate_args in _interpreter_programs(argv):
         decision = _check_program(candidate, candidate_args, depth)
@@ -2202,8 +2242,11 @@ REDIRECTING_VARIABLES = re.compile(
 
 # The offline checks an agent may run on a branch of its own configuration
 # (grumpyLab-config-private#405, the operator's choice B; the linters and check-fast,
-# grumpyLab-core#195).
-OFFLINE_CHECK_TARGETS = {"config-check", "tf-check", "check", "check-fast", "ansible-syntax", "ansible-lint", "yaml-lint"}
+# grumpyLab-core#195; config-validate, grumpyLab-core#366).
+OFFLINE_CHECK_TARGETS = {"config-check", "config-validate", "tf-check", "check", "check-fast", "ansible-syntax",
+                         "ansible-lint", "yaml-lint"}
+# Outside the toolbox these install packages first, so they pass only through it.
+TOOLBOX_CHECK_TARGETS = {"config-validate"}
 # Tier 2 sandbox work on a branch of its own configuration (grumpyLab-core#195, the
 # operator's decision): one of these targets alone, with at most SANDBOX_ARGS, and
 # only with the worktree's path written plainly, without quotes.
@@ -2296,8 +2339,8 @@ def _offline_check(command, checkouts=()):
         [cd OWN &&] GRUMPYLAB_CONFIG_DIR=… make -C OWN tb CMD='make <targets>' [2>&1] [| tail|head -N]
 
     OWN is an own checkout or a worktree directly under one; <targets> are OFFLINE_CHECK_TARGETS,
-    or one of OWN_CONFIG_SANDBOX_TARGETS with at most a SANDBOX_ARGS=… word, when the
-    GRUMPYLAB_CONFIG_DIR value is not quoted."""
+    those of TOOLBOX_CHECK_TARGETS only through the toolbox, or one of OWN_CONFIG_SANDBOX_TARGETS
+    with at most a SANDBOX_ARGS=… word, when the GRUMPYLAB_CONFIG_DIR value is not quoted."""
     command = OFFLINE_CHECK_FILTER.sub("", command, count=1)
     moved = OFFLINE_CHECK_CD.match(command)
     if moved:
@@ -2316,12 +2359,13 @@ def _offline_check(command, checkouts=()):
     plain_value = len(given) == 1 and not any(quote in given[0] for quote in "\"'")
     words = words[1:]
     toolbox = words[0] if words else ""
+    in_toolbox = False
     if toolbox in ("scripts/toolbox", "./scripts/toolbox"):
-        words = words[1:]
+        words, in_toolbox = words[1:], True
     elif toolbox.endswith("/scripts/toolbox"):
         if not _own_tree(toolbox[: -len("/scripts/toolbox")], checkouts):
             return False
-        words = words[1:]
+        words, in_toolbox = words[1:], True
     if words[:1] != ["make"]:
         return False
     words = words[1:]
@@ -2336,7 +2380,9 @@ def _offline_check(command, checkouts=()):
                 return False
             if inner[:1] != ["make"]:
                 return False
-            words = inner[1:]
+            words, in_toolbox = inner[1:], True
+    if TOOLBOX_CHECK_TARGETS & set(words) and not in_toolbox:
+        return False
     if bool(words) and set(words) <= OFFLINE_CHECK_TARGETS:
         return True
     return (plain_value and len(words) in (1, 2) and words[0] in OWN_CONFIG_SANDBOX_TARGETS
@@ -2395,7 +2441,7 @@ def _file_decision(tool_name, args):
     for key in ("path", "file_path", "filePath", "uri", *(("glob",) if tool_name in ("Grep", "grep") else ())):
         path = args.get(key)
         if isinstance(path, str) and _is_protected_path(path):
-            return _deny("protected-path", path)
+            return _deny_path(path)
     return None
 
 

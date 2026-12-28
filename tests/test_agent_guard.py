@@ -1525,7 +1525,7 @@ class OrganizationFolderTests(unittest.TestCase):
                         f"GRUMPYLAB_CONFIG_DIR={self.folder}/linked make -C core config-check",  # a link out
                         f"GRUMPYLAB_CONFIG_DIR={self.folder.parent} make -C core config-check",  # above it
                         f"GRUMPYLAB_CONFIG_DIR={self.config}/sub make -C core config-check",     # inside one
-                        f"GRUMPYLAB_CONFIG_DIR={self.worktree} make config-validate"):          # not one of the checks
+                        f"GRUMPYLAB_CONFIG_DIR={self.worktree} make dns-validate"):             # not one of the checks
             with self.subTest(command=command):
                 self.assertTrue(self.asked(command))
 
@@ -1572,6 +1572,35 @@ class OfflineCheckShapeTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command))
 
+    def test_config_validate_passes_on_an_own_worktree_through_the_toolbox_only(self):
+        """grumpyLab-core#366: outside the toolbox it installs packages first."""
+        for command in (
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate",
+                f"cd {self.core_tree} && GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate 2>&1 | tail -8",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.core_tree}/scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core_tree} tb CMD='make config-validate'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+        theirs = self.theirs / ".claude/worktrees/branch"
+        theirs.mkdir(parents=True)
+        for command in (
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make config-validate",                      # not in the toolbox
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make config-check config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.theirs}/scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.folder}/notes scripts/toolbox make config-validate",  # another folder
+                f"GRUMPYLAB_CONFIG_DIR={theirs} scripts/toolbox make config-validate",             # another session's worktree
+                f"GRUMPYLAB_CONFIG_DIR={self.theirs} scripts/toolbox make config-validate",        # another session's checkout
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree.parent}/'branch' scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree.parent}/* scripts/toolbox make config-validate",
+                f"GRUMPYLAB_SECRETS_DIR={self.worktree} scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate dns-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate PYTHON=other",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate; id"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command))
+
     def test_anything_around_it_that_is_not_one_of_them_is_asked(self):
         check = f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-check"
         for command in (
@@ -1615,3 +1644,47 @@ class OfflineCheckShapeTests(unittest.TestCase):
                 f"cd {self.core} && GRUMPYLAB_SECRETS_DIR={self.worktree} scripts/toolbox make config-check"):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decide(command))
+
+
+class MessageTests(unittest.TestCase):
+    """What a refusal says when the rule may have met something harmless (grumpyLab-core#366). The decision stays."""
+
+    def reason(self, command):
+        decision = agent_guard.decide(command, str(ROOT))
+        self.assertIsNotNone(decision, command)
+        return decision, agent_guard._reason(decision)
+
+    def test_a_match_inside_a_text_names_the_rule_for_texts(self):
+        for command, rule in (("x 'ansible all -m ping'", "ansible-run"),
+                              ("x 'terraform apply'", "tf-mutate"),
+                              ("x \"it's; terraform apply\"", "guarded-text")):
+            with self.subTest(command=command):
+                decision, reason = self.reason(command)
+                self.assertEqual(decision.rule_id, rule)
+                self.assertEqual(reason.count("#a-file-edit-after-a-refusal"), 1)
+
+    def test_the_command_itself_gets_no_such_hint(self):
+        for command in ("terraform apply", "ansible all -m ping", "cat .env"):
+            with self.subTest(command=command):
+                self.assertNotIn("; ", self.reason(command)[0].detail)
+
+    def test_a_pattern_is_named_as_the_reason(self):
+        for command in ("ls docs/*", "ls 'docs/*'", "cat .en?", "ls {docs,scripts}/*", "x 'cat docs/*'"):
+            with self.subTest(command=command):
+                decision, reason = self.reason(command)
+                self.assertEqual((decision.permission, decision.rule_id), ("deny", "protected-path"))
+                self.assertIn("files given by name are checked one by one", reason)
+        for command in ("cat secrets/runtime/*", "cat {docs,.env}"):  # a protected name, whatever else is in it
+            with self.subTest(command=command):
+                self.assertNotIn("given by name", self.reason(command)[1])
+
+    def test_too_many_words_are_named_as_the_reason(self):
+        decision, reason = self.reason("echo {1..300}")
+        self.assertEqual((decision.permission, decision.rule_id), ("deny", "protected-path"))
+        self.assertIn("too many words to check", reason)
+        self.assertNotIn("given by name", reason)
+
+    def test_the_sections_that_the_messages_name_are_there(self):
+        text = (ROOT / "docs/ai-pdlc-specification.md").read_text()
+        for heading in ("### A file edit after a refusal", "### One retry of a harmless step"):
+            self.assertIn(f"\n{heading}\n", text)
