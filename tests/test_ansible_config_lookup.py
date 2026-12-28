@@ -93,6 +93,16 @@ class NoFixedPathTests(unittest.TestCase):
                     found.append(f"{path.relative_to(ROOT)}:{number}: a configuration path without the lookup")
         self.assertEqual(found, [])
 
+    def test_a_playbook_looks_up_a_file_and_not_its_folder(self):
+        """The lookup judges where a path leads; a name added to a folder afterwards would go past it."""
+        found = []
+        for path in yaml_files():
+            for number, line in code_lines(path):
+                for term in re.findall(r"grumpylab_path', *'([^']+)'\)", line):
+                    if any(term == p or term.startswith(f"{p}/") or p.startswith(f"{term}/") for p in CONFIG_PATHS) and not (Path(term).suffix or term.endswith("/known_hosts")):
+                        found.append(f"{path.relative_to(ROOT)}:{number}: {term}")
+        self.assertEqual(found, [])
+
     def test_every_vars_file_goes_through_the_lookup(self):
         found = []
         for path in sorted(PLAYBOOKS.rglob("*.yml")):
@@ -165,6 +175,30 @@ class LookupTests(unittest.TestCase):
                 self.lookup(term)
         with self.assertRaisesRegex(AnsibleError, "not both"):
             self.lookup("hosts/a.yaml", folder="core")
+
+    def test_a_link_leads_to_one_of_the_configurations_files_or_is_refused(self):
+        config = mark(self.tmp / "config", example=False)
+        for name in ("hosts/real.yaml", "hosts/notes.txt", "metadata/config/private/ca/one.pem", "secrets/runtime/key.yaml", "other.yaml"):
+            (config / name).parent.mkdir(parents=True, exist_ok=True)
+            (config / name).write_text("INVENTED: 1\n")
+        (self.tmp / "away.yaml").write_text("INVENTED: 1\n")
+        for name, target in (("good.yaml", "real.yaml"), ("twice.yaml", "good.yaml"), ("away.yaml", self.tmp / "away.yaml"), ("away2.yaml", "away.yaml"),
+                             ("key.yaml", "../secrets/runtime/key.yaml"), ("top.yaml", "../other.yaml"), ("ending.yaml", "notes.txt"), ("folder", self.tmp)):
+            (config / "hosts" / name).symlink_to(target)
+        (config / "metadata/config/private/linked").symlink_to("ca")
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_CONFIG_DIR": str(config)}):
+            for name in ("hosts/real.yaml", "hosts/good.yaml", "hosts/twice.yaml", "hosts/not-there.yaml", "metadata/config/private/linked/one.pem",
+                         "metadata/config/private/ca/"):
+                self.assertEqual(self.lookup(name), [str(config / name)])
+            for name in ("away.yaml", "away2.yaml", "key.yaml", "top.yaml", "ending.yaml", "folder/away.yaml"):
+                with self.subTest(name=name), self.assertRaisesRegex(AnsibleError, f"hosts/{name} is a link that doesn't lead to one of the "):
+                    self.lookup(f"hosts/{name}")
+
+    def test_a_configuration_whose_own_folder_is_a_link_is_used(self):
+        config = mark(self.tmp / "config", example=False)
+        (self.tmp / "linked").symlink_to(config)
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_CONFIG_DIR": str(self.tmp / "linked")}):
+            self.assertEqual(len(self.lookup("hosts/a.yaml", "metadata/config")), 2)
 
 
 @unittest.skipUnless(HAS_ANSIBLE, "needs Ansible (run in the toolbox)")

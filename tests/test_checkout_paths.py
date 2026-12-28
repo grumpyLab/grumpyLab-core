@@ -324,6 +324,28 @@ class ConfigLookupTests(unittest.TestCase):
         self.assertEqual(split / "scripts/agent-ssh", ROOT / "scripts/agent-ssh")
         self.assertEqual(split / "/abs/known_hosts", Path("/abs/known_hosts"))
 
+    def test_a_script_gets_no_path_that_leads_out_of_the_configuration(self):
+        config = self.tmp / "linked"
+        for name in ("hosts/real.yaml", "metadata/config/private/kept.yaml", "beside.yaml"):
+            (config / name).parent.mkdir(parents=True, exist_ok=True)
+            (config / name).write_text("a: 1\n")
+        mark(config, example=False)
+        away = self.tmp / "away.yaml"
+        away.write_text("INVENTED: 1\n")
+        (config / "hosts/good.yaml").symlink_to("real.yaml")
+        (config / "hosts/away.yaml").symlink_to(away)
+        (config / "hosts/beside.yaml").symlink_to("../beside.yaml")
+        (config / "metadata/config/private/agent-access.yaml").symlink_to(away)
+        split = tree(ROOT, config)
+        self.assertEqual(split / "hosts/good.yaml", config / "hosts/good.yaml")
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_CONFIG_DIR": str(config)}):
+            for ask in (lambda name: split / name, checkout_paths.path):
+                for name in ("hosts/away.yaml", "hosts/beside.yaml", "metadata/config/private/agent-access.yaml"):
+                    with self.subTest(name=name), self.assertRaises(SystemExit) as stopped:
+                        ask(name)
+                    self.assertIn(f"{name} is a link that doesn't lead to one of the configuration's files", str(stopped.exception.code))
+                    self.assertNotIn("INVENTED", str(stopped.exception.code))
+
     def test_a_configuration_in_a_separate_folder(self):
         """The real configuration, copied out of the checkout, is what the scripts read."""
         separate = self.tmp / "separate"

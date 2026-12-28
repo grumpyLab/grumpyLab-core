@@ -124,7 +124,7 @@ def config_file(config: Path, relative: str) -> Path:
 
 def reverse_ptrs(config: Path) -> dict[str, str]:
     """Each address the DNS servers' reverse zones answer for, with its name."""
-    settings = load(config / "metadata/config/private/dns-server.yaml")
+    settings = load(config_file(config, "metadata/config/private/dns-server.yaml"))
     reverse = settings["reverse_zones"]
     forward = next(zone for zone in settings["zones"] if zone["name"] == reverse["from"])
     records = load(config_file(config, forward["source"]))

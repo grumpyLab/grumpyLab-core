@@ -15,7 +15,8 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/virtual-machines/size-classes.yaml') }}"
   vars:
-    agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
+    agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
     agent_host_guard: /usr/local/lib/grumpylab/agent-guard
     agent_host_session_title: /usr/local/lib/grumpylab/session-title

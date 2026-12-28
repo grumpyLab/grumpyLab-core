@@ -39,9 +39,11 @@ def tree() -> checkout_paths.Tree:
 
 
 def path(relative: str) -> str:
-    """A repository path in the tree it belongs to (checkout_paths.side)."""
+    """A repository path in the tree it belongs to (checkout_paths.Tree); a link that leads out of the configuration is refused."""
     try:
         checkout_paths.side(relative)  # a repository path: not absolute, not across both sides
         return str(tree() / relative)
     except ValueError as exc:
         raise AnsibleError(str(exc)) from None
+    except checkout_paths.ConfigError as exc:
+        raise AnsibleError(str(exc.code)) from None

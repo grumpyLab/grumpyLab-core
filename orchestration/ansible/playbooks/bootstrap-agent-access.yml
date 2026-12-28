@@ -15,7 +15,8 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
   vars:
-    agent_accounts_config: "{{ lookup('grumpylab_path', 'metadata/config') }}"
+    agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
     ansible_user: "{{ agent_access_connect_user | default('root') }}"
     agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
     agent_access_rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
