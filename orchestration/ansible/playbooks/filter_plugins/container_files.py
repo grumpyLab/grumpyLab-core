@@ -51,7 +51,8 @@ HARMLESS_KEYS = set("""ContainerName Image Exec Entrypoint Network NetworkAlias 
 # Podman's own options that take the next word, before the command: podman --log-level error run ...
 GLOBAL_VALUES = set("""--cgroup-manager --config --conmon --connection -c --events-backend --hooks-dir --identity --imagestore --log-level --module --network-cmd-path
     --network-config-dir --out --root --runroot --runtime --runtime-flag --ssh --storage-driver --storage-opt --tmpdir --url --volumepath""".split())
-STARTS = {"run": None, "create": None, "container": {"run", "create"}, "pod": {"create"}, "kube": {"play"}, "play": {"kube"}, "compose": {"up", "run", "create", "start"}}
+SECRETS = ("the key Secret", "the option --secret")
+STARTS = {"run": None, "create": None, "container": {"run", "create", "clone"}, "pod": {"create"}, "kube": {"play"}, "play": {"kube"}, "compose": {"up", "run", "create", "start"}}
 
 
 class Mount(NamedTuple):
@@ -73,7 +74,7 @@ def problem(service: str, mount: Mount, needs: dict | None = None) -> str:
     needs = NEEDS.get(service, {}) if needs is None else needs
     source = mount.source
     if mount.unknown:
-        return f"{mount.unknown}: this check doesn't know what that does to files"
+        return f"{mount.unknown}: " + ("a secret is a file in secrets/, not one of Podman's own" if mount.unknown in SECRETS else "this check doesn't know what that does to files")
     if not source.startswith("/"):
         return f"{source or 'an unnamed volume'} for {mount.target} is a volume of Podman's own"
     path = PurePosixPath(source)
@@ -171,7 +172,9 @@ def command_mounts(words: list[str]) -> list[Mount]:
 
 
 def starts_container(text: str) -> bool:
-    """Whether a file's text starts a container, however the words are written: in a line, in quotes, or as a list."""
+    """Whether a file's text starts a container with podman: in a line, in quotes, as a list, or with one of Ansible's modules.
+
+    It doesn't see docker, podman-compose, or a command whose words come from variables."""
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     if re.search(r"\bcontainers\.podman\.|^\s*(?:-\s+)?podman_(?:container|containers|pod|play)\s*:", text, re.M):
         return True

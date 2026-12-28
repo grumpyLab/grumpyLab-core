@@ -195,18 +195,20 @@ Tmpfs=/tmp
         self.assertEqual([mount.source for mount in FILES.command_mounts(command)], ["/a", "/c", "/d"])
 
     def test_what_the_check_does_not_know_is_refused(self):
-        for line in ("Rootfs=/etc/x", "Secret=token", "GlobalArgs=--root=/srv", "SomethingNew=/x", "PodmanArgs=--rootfs /etc/x", "PodmanArgs=--volumes-from other",
-                     "PodmanArgs=--something-new=/x", "PodmanArgs=--privileged", "PodmanArgs=-Z", "PodmanArgs=-tZ", "PodmanArgs=--rm image", "PodmanArgs=--secret=token"):
+        for line in ("Rootfs=/etc/x", "GlobalArgs=--root=/srv", "SomethingNew=/x", "PodmanArgs=--rootfs /etc/x", "PodmanArgs=--volumes-from other",
+                     "PodmanArgs=--something-new=/x", "PodmanArgs=--privileged", "PodmanArgs=-Z", "PodmanArgs=-tZ", "PodmanArgs=--rm image"):
             with self.subTest(line=line):
                 mounts = FILES.quadlet(f"[Container]\nContainerName=demo\nVolume=/local/pods/demo/data:/d\n{line}\n")[1]
                 self.assertTrue(any("doesn't know what that does" in FILES.problem("demo", mount) for mount in mounts), mounts)
         self.assertIn("outside", FILES.problem("demo", FILES.quadlet("[Container]\nPodmanArgs=-tv /etc/x:/x\n")[1][0]))
         self.assertIn("doesn't know", FILES.problem("demo", FILES.command_mounts(["podman", "kube", "play", "x.yaml"])[0]))
+        for line in ("Secret=token", "PodmanArgs=--secret=token"):
+            self.assertIn("a secret is a file in secrets/", FILES.problem("demo", FILES.quadlet(f"[Container]\n{line}\n")[1][0]))
 
     def test_every_way_to_write_a_start_is_seen(self):
         for text in ("podman run image", "/usr/bin/podman  container create image", "argv: [podman, run, image]", "argv:\n  - podman\n  - run\n  - image",
                      "argv:\n  - podman\n  - --log-level\n  - error\n  - run\n", "podman --log-level=error run image", '["podman", "--root", "/x", "create"]',
-                     "podman kube play x.yaml", "podman play kube x.yaml", "podman pod create x", "podman compose up", "- podman_container:\n    name: x",
+                     "podman kube play x.yaml", "podman play kube x.yaml", "podman pod create x", "podman container clone x", "podman compose up", "- podman_container:\n    name: x",
                      "containers.podman.podman_pod:\n  name: x", "sudo podman \\\n  run image"):
             with self.subTest(text=text):
                 self.assertTrue(FILES.starts_container(text))

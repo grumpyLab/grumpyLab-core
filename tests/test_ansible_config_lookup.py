@@ -42,8 +42,8 @@ FIXED = [
     (re.compile(r"\.\./"), "a path that climbs out of the folder"),
     (re.compile(r"\brole_path\b"), "role_path: a role is given its paths"),
     (re.compile(r"\binventory_dir\b"), "inventory_dir"),
-    # The filter, or a shell line. In quotes in a list it is the program, run on the host for the host's own paths.
-    (re.compile(r"(?<!')\brealpath\b"), "realpath on a repository path"),
+    # Allowed is one form only: the program, run on a host for what its containers mount (validate-podman-services.yml).
+    (re.compile(r"(?<!')\brealpath\b|'realpath(?!', '--canonicalize-missing', '--'\])"), "realpath on a repository path"),
     (re.compile(r"\bplaybook_dir\b(?!\s*~\s*'/files/)"), "playbook_dir outside the playbook's own files/"),
 ]
 # A configuration path that is read, not only named in a message.
@@ -93,6 +93,13 @@ class NoFixedPathTests(unittest.TestCase):
                 if READS.search(line) and "grumpylab_path" not in line:
                     found.append(f"{path.relative_to(ROOT)}:{number}: a configuration path without the lookup")
         self.assertEqual(found, [])
+
+    def test_which_realpath_is_refused(self):
+        [pattern] = [pattern for pattern, why in FIXED if why.startswith("realpath")]
+        for line in ("x: \"{{ files | map('realpath') | list }}\"", "x: \"{{ lookup('pipe', 'realpath roles/x') }}\"", "argv: ['realpath', 'metadata/x']", "x: \"{{ path | realpath }}\"",
+                     "argv: [realpath, metadata/x]", "cmd: realpath metadata/x", "argv: ['realpath', '--canonicalize-missing', 'metadata/x']"):
+            self.assertRegex(line, pattern)
+        self.assertNotRegex("argv: \"{{ ['realpath', '--canonicalize-missing', '--'] + _sources }}\"", pattern)
 
     def test_a_playbook_looks_up_a_file_and_not_its_folder(self):
         """The lookup judges where a path leads; a name added to a folder afterwards would go past it."""
