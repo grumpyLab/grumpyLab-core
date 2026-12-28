@@ -1,0 +1,57 @@
+---
+# The units of the two rehearsal services (test-pod-layout.yml), for the places in rehearsal_places.
+- name: Write the quadlets and the timer
+  ansible.builtin.copy:
+    dest: "{{ item.dest }}"
+    content: "{{ item.content }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop_control:
+    label: "{{ item.dest }}"
+  loop:
+    - dest: /etc/containers/systemd/job.container
+      content: |
+        [Container]
+        ContainerName=job
+        Image={{ rehearsal_image }}
+        Network=none
+        ReadOnly=true
+        DropCapability=all
+        NoNewPrivileges=true
+        Volume={{ rehearsal_places.job.store }}:/store:z
+        Volume={{ rehearsal_places.job.token }}:/run/token:ro,z
+        Volume={{ rehearsal_places.job.config }}:/list:ro,z
+        Exec=python3 -c "import pathlib,time; [print(n,'has a certificate and a key:',all((pathlib.Path('/store/live')/n/f).read_text() for f in ('cert.pem','privkey.pem')),'not due') for n in pathlib.Path('/list/list').read_text().split()]; pathlib.Path('/run/token').read_text(); pathlib.Path('/store/ran').open('a').write('ran\\n'); time.sleep(6 if pathlib.Path('/store/slow').exists() else 0)"
+        [Service]
+        Type=oneshot
+    - dest: /etc/systemd/system/job.timer
+      content: |
+        [Timer]
+        OnCalendar=2099-01-01
+        [Install]
+        WantedBy=timers.target
+    - dest: /etc/containers/systemd/watch.container
+      content: |
+        [Container]
+        ContainerName=watch
+        Image={{ rehearsal_image }}
+        Network=none
+        User={{ rehearsal_places.watch.user }}:{{ rehearsal_places.watch.user }}
+        ReadOnly=true
+        DropCapability=all
+        NoNewPrivileges=true
+        Volume={{ rehearsal_places.watch.config }}:/config.txt:ro,Z
+        Volume={{ rehearsal_places.watch.data }}:/data:Z
+        Exec=python3 -c "import pathlib,time; exec('while True:\\n pathlib.Path(\\'/config.txt\\').read_text()\\n pathlib.Path(\\'/data/results\\').open(\\'a\\').write(\\'a result\\\\n\\')\\n time.sleep(1)')"
+        [Service]
+        Restart=on-failure
+        [Install]
+        WantedBy=multi-user.target
+
+- name: Start the timer and the service
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    daemon_reload: true
+    state: started
+  loop: [job.timer, watch.service]

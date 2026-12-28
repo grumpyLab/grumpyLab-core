@@ -1,0 +1,19 @@
+---
+# The role has to refuse the job, with these words, and change nothing (test-pod-layout.yml).
+- name: Try, and look at the refusal
+  block:
+    - name: Take the job
+      ansible.builtin.include_role: {name: pod_layout}
+      vars: {pod_layout_shares: {}, pod_layout_services: "{{ rehearsal_services | selectattr('name', 'equalto', 'job') | list }}"}
+
+    - name: Remember that it wasn't refused
+      ansible.builtin.set_fact: {rehearsal_refusal: ""}
+  rescue:
+    - name: Remember the refusal
+      ansible.builtin.set_fact: {rehearsal_refusal: "{{ ansible_failed_result.msg | default('') }}"}
+
+- name: Compare its words
+  ansible.builtin.assert:
+    that: rehearsal_words | reject('in', rehearsal_refusal) | length == 0
+    fail_msg: "not refused as expected: {{ rehearsal_refusal }}"
+    success_msg: "refused: {{ rehearsal_refusal | trim }}"
