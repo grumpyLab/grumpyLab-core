@@ -20,13 +20,19 @@
   check_mode: false
   failed_when: certificates_move.rc not in [0, 3]
 
-- name: Stop, or say it
-  vars:
+- name: Say what comes first, where the run only reads
+  when: not certificates_store_stop | default(true) | bool and problem | length > 0
+  vars: &found
     problem: >-
       {{ (certificates_job_folder ~ ' is missing on ' ~ inventory_hostname ~ '. make podman-converge comes first: it makes the folder, for the entry cert-get-put in podman/services.yaml')
          if not certificates_job_secrets.stat.exists else certificates_move.stdout | trim if certificates_move.rc == 3 else '' }}
+  ansible.builtin.debug:
+    msg: "{{ problem }}. Nothing was requested or changed."
+
+- name: Stop before anything is requested or changed
+  when: certificates_store_stop | default(true) | bool
+  vars: *found
   ansible.builtin.assert:
     that: problem | length == 0
     fail_msg: "{{ problem }}. Nothing was requested or changed."
     quiet: true
-  ignore_errors: "{{ not certificates_store_stop | default(true) | bool }}"

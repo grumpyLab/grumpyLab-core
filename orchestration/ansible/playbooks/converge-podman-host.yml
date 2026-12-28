@@ -13,7 +13,7 @@
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
-    - vars/pod-moves.yml
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/pod-moves.yml') }}"
   vars:
     # A sandbox guest gets the entries that name it, and the certificate job's if it is one's get host. Never the real shares.
     podman_layout_services: >-
