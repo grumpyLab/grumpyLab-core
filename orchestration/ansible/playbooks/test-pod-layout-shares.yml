@@ -58,7 +58,7 @@
       ansible.builtin.shell:
         cmd: |
           set -eu
-          /usr/local/sbin/pod-layout status | grep -q "watch: NO COPY of its database"
+          case "$(/usr/local/sbin/pod-layout status)" in *"watch: NO COPY of its database"*) ;; *) exit 1 ;; esac
           install -d -m 0755 /etc/exports.d
           install -d -m 1777 /srv/pods /srv/scratch
           install -d -m 0711 -o 70511 -g 70511 /srv/pods/watch
