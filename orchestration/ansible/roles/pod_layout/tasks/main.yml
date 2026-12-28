@@ -22,17 +22,43 @@
     mode: "0755"
   loop: [/etc/grumpylab, /local, /local/pods]
 
-- name: Install the program that decides and makes the folders
+- name: Install the programs that decide, make the folders and move an installation
   ansible.builtin.copy:
-    src: pod-layout
-    dest: /usr/local/sbin/pod-layout
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
     owner: root
     group: root
     mode: "0755"
+  loop: [pod-layout, pod-layout-move]
+
+- name: Read which services this host had
+  ansible.builtin.slurp:
+    path: /etc/grumpylab/pod-layout.json
+  register: pod_layout_before
+  failed_when: false
+
+- name: Compare with what it has now
+  ansible.builtin.set_fact:
+    pod_layout_now: "{{ pod_layout_services | pod_layout_settings(pod_layout_shares, inventory_hostname, pod_layout_moves) }}"
+    pod_layout_had: "{{ pod_layout_before.content | default('e30=') | b64decode | from_json }}"
+
+# A service without a note is kept from running twice by its entry's host alone. So it is taken only when no other host has it.
+- name: Ask the other hosts about a service that is new here
+  ansible.builtin.include_tasks: other-hosts.yml
+  loop: "{{ pod_layout_now.services | dict2items | rejectattr('value.note') | rejectattr('key', 'in', pod_layout_had.services | default({})) }}"
+  loop_control:
+    loop_var: pod_layout_new
+    label: "{{ pod_layout_new.key }}"
+
+- name: Stop what this host has no more
+  ansible.builtin.include_tasks: gone.yml
+  loop: "{{ pod_layout_had | pod_layout_gone(pod_layout_now) }}"
+  loop_control:
+    loop_var: pod_layout_unit
 
 - name: Write which services this host has
   ansible.builtin.copy:
-    content: "{{ pod_layout_services | pod_layout_settings(pod_layout_shares, inventory_hostname) | to_nice_json(sort_keys=true) }}\n"
+    content: "{{ pod_layout_now | to_nice_json(sort_keys=true) }}\n"
     dest: /etc/grumpylab/pod-layout.json
     owner: root
     group: root
@@ -61,7 +87,7 @@
     owner: root
     group: root
     mode: "0755"
-  loop: "{{ (pod_layout_services | pod_layout_settings(pod_layout_shares, inventory_hostname)).services | dict2items }}"
+  loop: "{{ pod_layout_now.services | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
 
@@ -72,7 +98,7 @@
     owner: root
     group: root
     mode: "0644"
-  loop: "{{ (pod_layout_services | pod_layout_settings(pod_layout_shares, inventory_hostname)).services | dict2items }}"
+  loop: "{{ pod_layout_now.services | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
   notify: Reload systemd for the pod layout

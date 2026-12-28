@@ -1,0 +1,25 @@
+---
+- name: Look for its quadlet on the other Podman hosts
+  ansible.builtin.stat:
+    path: "/etc/containers/systemd/{{ pod_layout_new.value.unit }}.container"
+    get_checksum: false
+  loop: "{{ groups['podman_hosts'] | default([]) | difference([inventory_hostname])
+         | reject('equalto', pod_layout_host_is_off | regex_replace('^' ~ pod_layout_new.key ~ '@', '')) }}"
+  loop_control:
+    loop_var: pod_layout_other
+  delegate_to: "{{ pod_layout_other }}"
+  ignore_unreachable: true
+  register: pod_layout_elsewhere
+
+- name: Stop while another host has it, or doesn't answer
+  vars:
+    _silent: "{{ pod_layout_elsewhere.results | selectattr('unreachable', 'defined') | selectattr('unreachable') | map(attribute='pod_layout_other') | list }}"
+    _has: "{{ pod_layout_elsewhere.results | selectattr('stat', 'defined') | selectattr('stat.exists') | map(attribute='pod_layout_other') | list }}"
+  ansible.builtin.assert:
+    that: _silent | length + _has | length == 0
+    fail_msg: >-
+      {{ pod_layout_new.key }} is new on {{ inventory_hostname }}.
+      {{ _has | join(', ') ~ ' still has it: converge that host first, which stops it there.' if _has else '' }}
+      {{ _silent | join(', ') ~ ' does not answer. Only if you have made sure that the machine is off: -e pod_layout_host_is_off='
+         ~ pod_layout_new.key ~ '@' ~ _silent[0] ~ '. If it comes back, converge it before anything else.' if _silent else '' }}
+    quiet: true

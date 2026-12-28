@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-28
 
-Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-layout) on a Podman host: the two shares, each service's folders, and the check before each start. `make podman-converge` runs it on the hosts in `podman_hosts` once `podman/services.yaml` names the shares.
+Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-layout) on a Podman host: the two shares, each service's folders, and the check before each start. `make podman-converge` runs it on the hosts in `podman_hosts` once `podman/services.yaml` has a share or a service.
 
 ## What it does
 
@@ -42,6 +42,33 @@ Without `own_address` the service's name is a CNAME to its host, and `make confi
 `twice_is_harmless: true` lets a service with local parts only start without the storage, whatever its name says.
 
 **Before the first data that can't be made again** lies on `/vol/pods`, its share is in the storage's own backup. The role can't see that: whoever adds such a service confirms it in the pull request.
+
+**A host without shares** (`podman_pod_shares` empty) has services whose parts are all local. They have no note: the entry's `host` alone decides who runs one. When `host` changes, converge the old host first; it stops the service there and takes its units away. The new host refuses while another one still has the service or doesn't answer. If the old machine is dead and you have made sure that it is off: `-e pod_layout_host_is_off=demo@app02`. When the shares come, the first converge writes the notes.
+
+**A container that runs as root** has an entry like this, with local parts only, and never a note:
+
+```yaml
+  - name: job
+    host: app01
+    runs_as_root: its image can't run otherwise   # the reason, in place of uid and dns_name
+    parts: [config, secrets]
+    started_by: timer                            # nothing else starts it
+    makes_secrets: it makes private keys         # it may write in secrets/store/, and only there
+```
+
+`host_files: {/etc/ssl/certs: it checks other certificates}` lets any service read a folder of the host.
+
+## Moving an installation in
+
+For a service that had its files elsewhere (`pod_layout_moves`), its converge changes nothing and stops until they have moved:
+
+| Command (Tier 3; first with `ANSIBLE_CHECK=1`) | What it does |
+|---|---|
+| `make pod-move-in SERVICE=demo` | copies the files beside the new place, compares every one, gives them their names last, and closes the old ones to all but root. Then converge the service: that starts it |
+| `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, home and quadlet that were noted, and starts it there |
+| `make pod-remove-old SERVICE=demo` | after a clean `make podman-validate`: deletes the old files and what a move put aside. A file that it doesn't know stays, and is named |
+
+A job that is running is never stopped: the command refuses, and leaves everything as it was. What is needed for the way back is in `/var/lib/grumpylab-pods/moved/`, for root alone.
 
 ## On the host
 

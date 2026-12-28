@@ -37,6 +37,8 @@ NO_NOTE = ("its note is missing although the storage answers. Look whether anoth
            "on the host that shall run it: sudo pod-layout take {service}")
 GONE = ("its folder is gone from /vol/pods, but this host had it there. Look whether the right share is mounted, and whether "
         "its files are somewhere else. Only if they are lost or not needed: sudo pod-layout take {service} --empty, then converge")
+OTHERS = ("this host ran it without the share, and the share has a folder of it already. Look whose files these are. If they are "
+          "nobody's any more, move /vol/pods/{service} away, then converge")
 SECONDS = 5  # for one question to the storage
 DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server before it asks the next one
 
@@ -134,12 +136,16 @@ class Host:
     def held_last(self, service):
         return (HELD / service).exists()
 
-    def remember(self, service, held):
-        """Kept on this host for the time when the storage doesn't answer."""
+    def held_without_a_note(self, service):
+        """Whether this host ran it when there was no share for its note."""
+        return self.held_last(service) and (HELD / service).read_text().strip() == "no note"
+
+    def remember(self, service, held, note=True):
+        """Kept on this host for the time when the storage doesn't answer, and for the day when the share comes."""
         try:
             if held:
                 HELD.mkdir(mode=0o755, exist_ok=True)
-                (HELD / service).touch()
+                (HELD / service).write_text("" if note else "no note\n")
             else:
                 (HELD / service).unlink(missing_ok=True)
         except OSError as exc:
@@ -156,6 +162,9 @@ def decide(host, service):
         kind = host.type_of(f"{PLACES['local']}/{service}/{part}")
         if reason == "cannot-run-from-nas" and (parts.get(part) != "local" or kind not in LOCAL_TYPES):
             return False, False, f"{part}/ can't run from network storage, and is on {kind or 'an unknown file system'}"
+    if not entry["note"]:
+        host.remember(service, True, note=False)
+        return True, False, "it has no note, and its entry names this host"
     if parts.get("cache") and not host.answers("scratch"):
         return False, True, f"{PLACES['scratch']} isn't mounted or doesn't answer, and it has a cache/ there"
     on_the_nas = [part for part, place in parts.items() if place != "local" and part != "export"]
@@ -230,6 +239,8 @@ def try_again(host, state=unit_state, start=None):
         if PLACES[place] not in mounted:  # systemd doesn't mount a share again by itself after it has failed
             start(PLACES[place].strip("/").replace("/", "-") + ".mount")
     for service, entry in sorted(host.services.items()):
+        if entry["timer"]:
+            continue  # its own timer starts it, and nothing else
         unit = f"{entry['unit']}.service"
         now = state(unit)
         if now.get("LoadState") != "loaded" or now.get("ActiveState") not in ("inactive", "failed"):
@@ -243,7 +254,7 @@ def try_again(host, state=unit_state, start=None):
 def folders_of(service, entry):
     """[(path, owner, group, mode, on the share)] in the order in which they are made."""
     uid, found = entry["uid"], []
-    places = {place for place in entry["parts"].values()} | {"pods"}  # the note is always on the share
+    places = set(entry["parts"].values()) | ({"pods"} if entry["note"] else set())  # the note is on the share
     for place in ("pods", "scratch", "local"):
         if place not in places:
             continue
@@ -303,9 +314,13 @@ def write_note(folder, name):
         os.unlink(new)
 
 
-def make_service(service, uid, name, check, held=False):
-    """A service's folder on /vol/pods with its note, both at once. So a folder without a note is one that lost it."""
+def make_service(service, uid, name, check, held=False, first=False):
+    """A service's folder on /vol/pods with its note, both at once. So a folder without a note is one that lost it.
+
+    `first`: this host ran the service when there was no share. Then nothing of it may be there yet, but the note of a run that was cut off."""
     folder = f"{PLACES['pods']}/{service}"
+    if first and os.path.lexists(folder) and (os.listdir(folder) != ["holder"] or Path(folder, "holder").read_text().strip() != name):
+        raise LookupError(OTHERS.format(service=service))
     if os.path.lexists(folder):
         done = make_folder(folder, uid, uid, 0o711, check)
         try:
@@ -337,12 +352,16 @@ def folders(host, check):
         def tell(path, done):
             if done:
                 print(f"{'would be ' if check else ''}{done}: {path}")
-        shares = {"pods"} | {place for place in entry["parts"].values() if place != "local"}
+        shares = ({"pods"} if entry["note"] else set()) | {place for place in entry["parts"].values() if place != "local"}
         missing = [PLACES[place] for place in sorted(shares) if not host.answers(place)]
         try:
-            if not missing:
-                held = host.held_last(service)
-                tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check, held)))
+            if not entry["note"]:
+                if not check:
+                    host.remember(service, True, note=False)
+            elif not missing:
+                first = host.held_without_a_note(service)
+                held = host.held_last(service) and not first
+                tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check, held, first)))
                 if not check:  # from the first moment on, not only from its first start
                     host.remember(service, host.note(service) == host.name)
             for path, owner, group, mode, shared in folders_of(service, entry):
@@ -365,6 +384,9 @@ def take(host, service, empty=False):
     entry = host.services.get(service)
     if entry is None:
         print(f"pod-layout: no entry gives {service} to this host", file=sys.stderr)
+        return 1
+    if not entry["note"]:
+        print(f"pod-layout: {service} has no note; its entry's host decides", file=sys.stderr)
         return 1
     if not host.answers("pods"):
         print(f"pod-layout: {PLACES['pods']} isn't mounted or doesn't answer", file=sys.stderr)
@@ -410,11 +432,13 @@ def export_ready(host, service):
 
 
 def status(host):
-    for place in ("pods", "scratch"):
+    for place in host.shares:
         print(f"{PLACES[place]}: {'answers' if host.answers(place) else 'NOT MOUNTED, OR NO ANSWER'}")
     for service, entry in sorted(host.services.items()):
         ok, again, why = decide(host, service)
         print(f"{service}: {unit_state(entry['unit'] + '.service').get('ActiveState', '?')}; {'may start' if ok else 'refused' + (', tries again' if again else '')}: {why}")
+        if entry["no_copy"]:
+            print(f"{service}: NO COPY of its database, because there is no share for export/")
     return 0
 
 
