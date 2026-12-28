@@ -224,11 +224,11 @@
   when: >-
     not (proxmox_access_stored_secrets | bool
          and lookup('ansible.builtin.env', item.item.secret_env) | length > 0)
-  ansible.builtin.copy:
-    dest: "{{ proxmox_access_token_dir }}/{{ proxmox_access_target_name }}-{{ item.item.name }}.json"
+  secret_file:
+    path: "{{ proxmox_access_token_dir }}/{{ proxmox_access_target_name }}-{{ item.item.name }}.json"
     content: >-
       {{ {'token_id': item.item.user ~ '!' ~ item.item.token, 'secret_env': item.item.secret_env,
-          'secret': (item.stdout | from_json).value} | to_nice_json }}
+          'secret': (item.stdout | from_json).value} | to_nice_json | b64encode }}
     mode: "0600"
   loop: "{{ proxmox_access_new_tokens.results | default([]) | rejectattr('skipped', 'defined') | selectattr('stdout', 'defined') | list }}"
   delegate_to: localhost

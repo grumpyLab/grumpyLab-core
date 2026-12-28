@@ -113,7 +113,7 @@ class SettingsPlayTests(unittest.TestCase):
         # Not an example: the lookup refuses one for a run that may reach a host.
         (self.config / "grumpylab-config.yaml").write_text("example: false\n")
         (self.folder / "ansible.cfg").write_text(
-            f"[defaults]\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\n")
+            f"[defaults]\nlibrary = {ANSIBLE / 'plugins/modules'}\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\n")
         (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {
             "cert_get": {"hosts": {"getter": {}}},
             "webs": {"hosts": {"web-1": {}, "web-2": {}}},
@@ -217,7 +217,8 @@ class DnsTokenTests(unittest.TestCase):
             environment["CERT_GET_PUT_DNS_TOKEN"] = token
         run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-v", *options, "play.yml"], cwd=self.folder,
                              capture_output=True, text=True,
-                             env={**environment, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+                             env={**environment, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default",
+                                  "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg")})  # this checkout's, also when run without make
         return run.returncode, run.stdout + run.stderr
 
     def test_the_token_is_written_for_root_only_and_never_shown(self):

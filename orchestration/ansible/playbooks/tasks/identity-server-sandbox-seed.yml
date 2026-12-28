@@ -26,9 +26,9 @@
       no_log: true
 
     - name: Write the invented directory
-      ansible.builtin.template:
-        src: identity-server-sandbox.ldif.j2
-        dest: /root/identity-server-sandbox.ldif
+      secret_file:
+        path: /root/identity-server-sandbox.ldif
+        content: "{{ lookup('ansible.builtin.template', 'identity-server-sandbox.ldif.j2') | b64encode }}"
         owner: root
         group: root
         mode: "0600"

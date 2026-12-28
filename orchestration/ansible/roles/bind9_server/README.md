@@ -43,7 +43,7 @@ In check mode on a host without BIND, the role ends after the package step and s
 - **`tasks/dnssec-restore.yml`** brings them back to a primary that has none for a zone, before the zones are declared. The private half is written last, so a run that was cut off begins again.
 - **`tasks/dnssec-check.yml`** is the validation's part: a whole key for each zone, the same ones in the copy, and no others there.
 - **All three begin with `tasks/dnssec-look.yml`,** which reads both sides and stops at a file that is empty, cut off, or another key than the kept one of its name (`filter_plugins/dnssec_keys.py`). Only names come out of it.
-- **`library/dnssec_key_file.py`** writes a key file, because Ansible's `copy` first puts what it writes into temporary files, on the controller and in the login's home on the host, and a killed run leaves them there. The module gets the key through the connection's standard input, which needs `pipelining` in `ansible.cfg`; it writes only in the key's own folder.
+- **The module [`secret_file`](../../plugins/modules/secret_file.py)** writes each key file, so that a key is in no temporary file on the way.
 - **It stops** instead of letting named make new keys beside kept ones, or while the secondary can't be asked. `bind9_server_dnssec_new_keys: true` for one run lets named make them; then every DS record or trust anchor for the zones must be replaced, and until that is done, validators refuse the zones. [What to do after it](../../../../docs/runbooks/converge-dns-server.md#after-new-signing-keys).
 
 When signing may be stopped is in the [technical specification](../../../../docs/technical-specification.md#private-dns-servers).

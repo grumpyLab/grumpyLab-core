@@ -106,7 +106,7 @@ class HandingOnTests(unittest.TestCase):
         keygen.parent.mkdir()
         keygen.write_text(KEYGEN)
         keygen.chmod(0o755)
-        (self.tmp / "ansible.cfg").write_text("[defaults]\n")  # not the repository's
+        (self.tmp / "ansible.cfg").write_text(f"[defaults]\nlibrary = {ROLE.parents[1] / 'plugins/modules'}\n")  # not the repository's
         (self.tmp / "templates").symlink_to(ROLE / "templates")  # outside a role, they are looked for by the playbook
         for host in ("one", "two"):
             (self.tmp / host).mkdir()

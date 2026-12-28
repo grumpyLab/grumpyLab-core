@@ -18,9 +18,9 @@
 
 - name: Write the transfer key from the controller (a sandbox test's throwaway key)
   when: bind9_server_transfer_key.secret | default('') | length > 0
-  ansible.builtin.template:
-    src: transfer.key.j2
-    dest: "{{ bind9_server_key_dir }}/transfer.key"
+  secret_file:
+    path: "{{ bind9_server_key_dir }}/transfer.key"
+    content: "{{ lookup('ansible.builtin.template', 'transfer.key.j2') | b64encode }}"
     owner: root
     group: "{{ bind9_server_user }}"
     mode: "0640"
@@ -101,9 +101,9 @@
 
     - name: Write it on the secondary
       when: bind9_server_transfer_key_read.content | default('') | length > 0
-      ansible.builtin.copy:
-        content: "{{ bind9_server_transfer_key_read.content | b64decode }}"
-        dest: "{{ bind9_server_key_dir }}/transfer.key"
+      secret_file:
+        path: "{{ bind9_server_key_dir }}/transfer.key"
+        content: "{{ bind9_server_transfer_key_read.content }}"
         owner: root
         group: "{{ bind9_server_user }}"
         mode: "0640"

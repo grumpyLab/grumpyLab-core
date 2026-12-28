@@ -95,9 +95,9 @@
 
     - name: Write the credentials file
       when: certificates_dns_token | length > 0
-      ansible.builtin.copy:
-        dest: "{{ cert_get_put_dns_credentials_file }}"
-        content: "{{ certificates_dns_token_field }} = {{ certificates_dns_token }}\n"
+      secret_file:
+        path: "{{ cert_get_put_dns_credentials_file }}"
+        content: "{{ (certificates_dns_token_field ~ ' = ' ~ certificates_dns_token ~ '\n') | b64encode }}"
         owner: root
         group: root
         mode: "0600"

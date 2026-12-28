@@ -720,10 +720,16 @@ docs/access-specification.md:
     unchecked: >-
       Not every part of this section has a test.
   handling:
-    files: [.gitleaks.toml, .github/workflows/secret-scan.yml, .pre-commit-config.yaml]
-    checks: [make secret-scan, tests/test_gitleaks_config.py]
+    files:
+      - .gitleaks.toml
+      - .github/workflows/secret-scan.yml
+      - .pre-commit-config.yaml
+      - orchestration/ansible/plugins/modules/secret_file.py
+      - orchestration/ansible/ansible.cfg
+    checks: [make secret-scan, tests/test_gitleaks_config.py, tests/test_secret_file.py]
     unchecked: >-
-      A plaintext secret that matches none of the scan's patterns.
+      A plaintext secret that matches none of the scan's patterns. A task that writes a secret without no_log, or with a
+      line of shell (>, tee): the test finds neither. That a task on the controller itself leaves no file.
   reissuable-secrets:
     files: []
     checks: []

@@ -143,9 +143,9 @@
   when:
     - bind9_server_update_key | length > 0
     - not (bind9_server_update_key.generate | default(false) | bool)
-  ansible.builtin.template:
-    src: update.key.j2
-    dest: "{{ bind9_server_key_dir }}/update.key"
+  secret_file:
+    path: "{{ bind9_server_key_dir }}/update.key"
+    content: "{{ lookup('ansible.builtin.template', 'update.key.j2') | b64encode }}"
     owner: root
     group: "{{ bind9_server_user }}"
     mode: "0640"

@@ -176,9 +176,9 @@
 
 # Holds the replication password, so neither the file nor its diff is shown.
 - name: Describe slapd's whole configuration
-  ansible.builtin.template:
-    src: config.ldif.j2
-    dest: "{{ openldap_server_conf_dir }}/config.ldif"
+  secret_file:
+    path: "{{ openldap_server_conf_dir }}/config.ldif"
+    content: "{{ lookup('ansible.builtin.template', 'config.ldif.j2') | b64encode }}"
     owner: root
     group: root
     mode: "0600"
