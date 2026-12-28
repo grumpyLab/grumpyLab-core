@@ -29,3 +29,19 @@
   ansible.builtin.import_playbook: grumpylab.cert_get_put.put_and_check
   vars:
     cert_get_put_hosts: cert_get_put_targets
+
+# The proof that the store works in the pod layout: a certificate that was renewed there is installed. Only after a run for the
+# whole list, which got here because every target has what is in the store. Before the first renewal there is nothing to note.
+- name: Note the first renewal from the new place
+  hosts: cert_get
+  gather_facts: false
+  tasks:
+    - name: Ask the pod layout to note it
+      when: not ansible_check_mode and cert_get_put_only | default([]) | length == 0
+      ansible.builtin.command:
+        argv: [/usr/local/sbin/pod-layout-move, proven, cert-get-put]
+      become: "{{ cert_get_put_get_become | default(true) }}"
+      register: certificates_proven
+      changed_when: certificates_proven.rc == 0
+      # "not yet", "hasn't moved" and "already" are no failure of this run.
+      failed_when: certificates_proven.rc not in [0, 1]

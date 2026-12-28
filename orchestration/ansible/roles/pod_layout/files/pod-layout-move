@@ -442,6 +442,8 @@ class Move:
             raise Refused(f"{self.service} needs no proof of its own")
         if self.phase != "done":
             raise Refused(f"{self.service} hasn't moved")
+        if self.record.get("proven"):
+            raise Refused(f"that is noted already, on {self.record['proven']}")
         known = {name for old in self.record["moved"] for name in self.record["sums"][old]}
         made = [name for old, new, _ in self.pairs if old in self.record["moved"] and below(new, LAYOUT / self.service / self.proof["new_file_in"])
                 for name, info in tree(new).items() if stat.S_ISREG(info.st_mode) and name not in known]

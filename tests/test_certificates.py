@@ -61,7 +61,7 @@ class WiringTests(unittest.TestCase):
     def test_the_files_alone_are_for_one_named_certificate(self):
         """Without its service, put's own check would fail and take the files away again (core#428)."""
         plays, whole = (yaml.safe_load((PLAYBOOKS / name).read_text()) for name in ("certificates-put-files.yml", "certificates-put.yml"))
-        self.assertEqual(plays[:-1], whole[:-1])  # the same hosts and settings
+        self.assertEqual(plays[:-1], whole[:-2])  # the same hosts and settings
         self.assertEqual(plays[-1]["ansible.builtin.import_playbook"], "grumpylab.cert_get_put.put")
         self.assertEqual(plays[-1]["vars"], {"cert_get_put_hosts": "cert_get_put_targets", "cert_get_put_files_only": True})
         # The collection knows the setting: a wrong name would touch the service after all.
@@ -81,6 +81,8 @@ class WiringTests(unittest.TestCase):
         for name, imported in expected.items():
             with self.subTest(playbook=name):
                 plays = yaml.safe_load((PLAYBOOKS / name).read_text())
+                if name == "certificates-put.yml":  # what follows only notes that a renewal is installed
+                    self.assertEqual(plays.pop()["name"], "Note the first renewal from the new place")
                 self.assertEqual(plays[-1]["ansible.builtin.import_playbook"], imported)
                 if name != "certificates-get.yml":
                     self.assertEqual(plays[-1]["vars"], {"cert_get_put_hosts": "cert_get_put_targets"})

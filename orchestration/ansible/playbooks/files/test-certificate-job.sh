@@ -67,6 +67,14 @@ back)
     run_job "$state/timer"
     [[ $("$move" needed cert-get-put; echo $?) == *3 ]] && ok "and the next converge stops again" || fail "needed" ;;
 remove)
+    said=$("$move" remove cert-get-put 2>&1) && fail "the old store was deleted before a renewal"
+    [[ $said == *"not yet: the first certificate that was renewed in the new place is installed"* ]] && ok "the old store stays until a renewal is installed" || fail "$said"
+    "$move" proven cert-get-put 2>/dev/null && fail "it noted a renewal that never was" || ok "and nothing can be noted before there is one"
+    # What a renewal leaves in the store: a second pair, and the links on it. Invented here, too.
+    cp "$store/archive/web/cert1.pem" "$store/archive/web/cert2.pem"; cp "$store/archive/web/privkey1.pem" "$store/archive/web/privkey2.pem"
+    for name in cert privkey; do ln --symbolic --relative --force "$store/archive/web/${name}2.pem" "$store/live/web/$name.pem"; done
+    sums "$store" > /root/rehearsal.sums
+    "$move" proven cert-get-put || fail "proven"
     "$move" remove cert-get-put || fail "remove"
     [[ ! -e /etc/cert_get_put && $(ls -A "$state") == installed && -s $state/installed/previous ]] && ok "only the target's previous files are left" || fail "left: $(ls -A "$state" /etc/cert_get_put 2>&1)"
     [[ $(ls -A "$new/secrets/store") == production ]] && ok "nothing that a move put aside is left" || fail "aside: $(ls -A "$new/secrets/store")"
