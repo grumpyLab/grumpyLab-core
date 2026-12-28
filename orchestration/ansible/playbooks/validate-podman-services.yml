@@ -77,6 +77,23 @@
       ansible.builtin.debug:
         msg: "{{ _files.old + (['still there: ' ~ _folders | join(', ')] if _folders else []) }}"
 
+    - name: Name each database without a copy, because there is no share for it
+      vars:
+        _bare: "{{ podman_pod_services | default([], true) | selectattr('host', 'equalto', inventory_hostname) | selectattr('database', 'defined') | map(attribute='name') | list }}"
+      when: _bare | length > 0 and 'pods' not in podman_pod_shares | default({}, true)
+      ansible.builtin.debug:
+        msg: "NO COPY of the database of {{ _bare | join(', ') }}: there is no share for export/"
+
+    - name: Look for private keys in the folders of the host that containers read
+      ansible.builtin.command:
+        argv: "{{ ['grep', '--dereference-recursive', '--files-with-matches', '--max-count=1', '--no-messages', '--regexp=PRIVATE KEY-----', '--'] + _folders }}"
+      vars:
+        _folders: "{{ podman_pod_services | default([], true) | selectattr('host', 'equalto', inventory_hostname) | selectattr('host_files', 'defined') | map(attribute='host_files') | map('list') | flatten | unique }}"
+      when: _folders | length > 0
+      register: podman_host_keys
+      changed_when: false
+      failed_when: podman_host_keys.rc == 0  # 0: it found one. It prints the file's name only
+
     - name: Stop when a container has files outside the pod layout
       vars:
         _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([])) }}"

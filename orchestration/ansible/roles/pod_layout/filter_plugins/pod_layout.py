@@ -48,6 +48,18 @@ def root_errors(entry: dict) -> list[str]:
     return errors
 
 
+# Where private keys or other secrets lie on a host. No container reads such a folder, nor one above it, nor what is in it.
+CLOSED = ("/etc/letsencrypt", "/etc/ssl/private", "/etc/pki/tls/private", "/etc/pki/CA/private", "/etc/ssh", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ldap", "/etc/sssd",
+          "/etc/pve", "/etc/bind", "/etc/named", "/etc/wireguard", "/etc/ipsec.d", "/etc/krb5.keytab", "/etc/grumpylab", "/etc/cert_get_put", "/etc/containers", "/etc/lab-watcher-tls",
+          "/root", "/home", "/var/lib", "/var/backups", "/run", "/proc", "/sys", "/dev", "/local", "/vol", "/srv")
+
+
+def closed(path: str) -> str:
+    """The folder with secrets that this path is in, or holds."""
+    path = path.rstrip("/")
+    return next((folder for folder in CLOSED if f"{path}/".startswith(f"{folder}/") or f"{folder}/".startswith(f"{path}/")), "")
+
+
 def reach_errors(entry: dict) -> list[str]:
     """What a container may do beyond its parts, each with the reason in words."""
     errors, files = [], entry.get("host_files")
@@ -58,6 +70,8 @@ def reach_errors(entry: dict) -> list[str]:
     if files is not None and (not isinstance(files, dict) or not all(
             isinstance(path, str) and re.fullmatch(r"(/[\w.-]+)+", path) and "/.." not in path and isinstance(why, str) and why.strip() for path, why in files.items())):
         errors.append("host_files names each folder of the host that the container reads, with the reason")
+    else:
+        errors += [f"host_files: {path} is, or holds, {folder}, where keys or other secrets lie" for path in files or {} if (folder := closed(path))]
     return errors
 
 

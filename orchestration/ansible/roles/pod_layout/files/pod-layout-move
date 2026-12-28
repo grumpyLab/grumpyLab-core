@@ -6,10 +6,20 @@ Written by Ansible (role pod_layout). The rules are in the core's docs/technical
   pod-layout-move needed SERVICE          0 if nothing has to be moved, 3 if its files are still in the old place; for the converges
   pod-layout-move in SERVICE [--check]      copies the files into the layout, compares them, and closes the old ones
   pod-layout-move back SERVICE [--check]    brings today's files back to the old place, with the old quadlet, and starts it
+  pod-layout-move proven SERVICE          notes that the new place has done what its proof asks, such as a certificate's renewal
   pod-layout-move remove SERVICE [--check]  deletes the old files; never by itself
 
 It reads /etc/grumpylab/pod-layout.json, and keeps what it needs for the way back in /var/lib/grumpylab-pods/moved/. It
 never prints what a file holds.
+
+The record's phase says where a service stands. It is written before the step that it names, so a run that is cut off, or that
+an error ends, is known by it:
+  copying    a move in began: the old place counts, and `in` does all of it again
+  done       the new place counts
+  returning  a way back is giving folders their names: neither place counts, and only `back` goes on
+  back       the old place counts again
+  removing   the old files are being deleted: the new place counts, and only `remove` goes on
+  removed    there is nothing old any more
 """
 
 from __future__ import annotations
@@ -22,6 +32,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -73,10 +84,17 @@ class Machine:
     def set_home(self, account, home):
         run("usermod", "--home", home, account)
 
+    def succeeded_since(self, unit, moment):
+        """Whether the last run of a job ended well, and after this moment."""
+        text = run("systemctl", "show", unit, "--timestamp=unix", "--property=Result,ExecMainExitTimestamp")
+        found = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        ended = found.get("ExecMainExitTimestamp", "").removeprefix("@")
+        return found.get("Result") == "success" and ended.isdigit() and int(ended) > moment
+
 
 def below(path, folder):
     path, folder = os.path.normpath(path), os.path.normpath(folder)
-    return path == folder or path.startswith(folder + "/")
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
 def tree(top):
@@ -96,7 +114,7 @@ def content(path, info):
     if stat.S_ISDIR(info.st_mode):
         return "folder"
     if not stat.S_ISREG(info.st_mode):
-        raise Refused(f"{path} is neither a file, a folder nor a link")
+        raise Refused(f"{path} is a socket, a pipe or a device, and can't be moved. If the service makes it anew at its start, delete it first")
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         while block := file.read(1 << 20):
@@ -141,11 +159,17 @@ def set_as(path, uid, gid, mode):
         os.chmod(path, mode)
 
 
+def contents(top):
+    return {name: content(at(top, name), info) for name, info in tree(top).items()}
+
+
 def give(top, part, uid):
     """The owners and modes of the layout: what only root changes, for the service to read; the rest is the service's."""
     for name, info in tree(top).items():
         path, mode = at(top, name), stat.S_IMODE(info.st_mode)
-        if part[0] == "config" or (part[0] == "secrets" and part[1:2] != ["store"]):
+        if part[0] == "secrets" and (part[-1] if name == "." else name).endswith(".env"):
+            set_as(path, 0, 0, 0o600)  # Podman reads it, not the service
+        elif part[0] == "config" or (part[0] == "secrets" and part[1:2] != ["store"]):
             closed = 0o750 if stat.S_ISDIR(info.st_mode) else 0o640
             set_as(path, 0, uid, closed if uid else closed & 0o700)
         else:
@@ -161,7 +185,7 @@ class Move:
         self.entry, move = found["services"][service], found["moves"][service]
         self.unit, self.timer = self.entry["unit"], self.entry["timer"]
         self.pairs = [(pair["from"], str(LAYOUT / service / pair["to"]), pair["to"].split("/")) for pair in move["files"]]
-        self.account, self.parents = move.get("account"), move.get("parents", [])
+        self.account, self.parents, self.proof = move.get("account"), move.get("parents", []), move.get("proof")
         self.path = RECORDS / f"{service}.json"
         self.record = json.loads(self.path.read_text()) if self.path.exists() else {}
 
@@ -182,14 +206,26 @@ class Move:
 
     # What has to be moved
 
+    @property
+    def phase(self):
+        return self.record.get("phase")
+
     def there(self):
         return [pair for pair in self.pairs if os.path.lexists(pair[0])]
 
     def needed(self):
-        """An old file and nothing at its new place, or a move that broke off."""
-        if self.record.get("phase") in ("copying", "back"):
-            return bool(self.there())
-        return any(empty(new) for _, new, _ in self.there()) if self.record.get("phase") != "done" else False
+        """Why its converge has to stop, or an empty text: an old file and nothing at its new place, or a move or a way back that isn't whole."""
+        command = f"make pod-move-in SERVICE={self.service}"
+        if self.phase == "returning":
+            return f"the way back of {self.service} was cut off; finish it first: make pod-move-back SERVICE={self.service}"
+        if self.phase == "copying":
+            return f"the move of {self.service} was cut off, and its files are still in the old place; do it again: {command}"
+        if self.phase == "back" or (self.phase is None and any(empty(new) for _, new, _ in self.there())):
+            return f"the files of {self.service} are still in the old place; move them first: {command}"
+        if self.phase in ("done", "removing", "removed") and (lost := [new for old, new, _ in self.pairs if old in self.record.get("moved", [])
+                                                                       and (not os.path.lexists(new) or empty(new) and len(self.record.get("sums", {}).get(old, "")) > 1)]):
+            return f"{', '.join(lost)} is empty or gone, and {self.service} had moved there. Look what became of it before anything starts"
+        return ""
 
     # Holding the service
 
@@ -207,39 +243,65 @@ class Move:
                 raise Refused(f"{self.service} is running; wait until it has ended")
             yield
             return
-        started = f"{self.unit}.timer" if self.timer else f"{self.unit}.service"
+        started, phase = f"{self.unit}.timer" if self.timer else f"{self.unit}.service", self.phase
         was = self.machine.state(started) in ("active", "activating")
         if was:
             self.machine.systemctl("stop", started)
         try:
             if self.timer and self.machine.state(f"{self.unit}.service") in ("active", "activating", "deactivating"):
                 raise Refused(f"{self.service} is running; wait until it has ended")
-            if users := self.users(folders):
-                raise Refused(f"{', '.join(users)} uses its files; wait until it has ended")
+            self.nobody_uses(folders)
             yield
         except BaseException:
-            if was:
+            # Only while its own place still counts. In between, nothing may start.
+            if was and "returning" not in (phase, self.phase):
                 self.machine.systemctl("start", started)
             raise
 
-    # The three commands
+    def nobody_uses(self, folders):
+        if users := self.users(folders):
+            raise Refused(f"{', '.join(users)} uses its files; wait until it has ended")
+
+    # The commands
+
+    def movable(self, old, part):
+        """Refuses what a copy would get wrong."""
+        if self.entry["parts"].get(part[0]) != "local":
+            raise Refused(f"{part[0]}/ of {self.service} belongs on network storage, and this command moves into {LAYOUT} only")
+        if os.path.realpath(old) != os.path.normpath(old):
+            raise Refused(f"{old} is a link, or in one, and leads to {os.path.realpath(old)}. Look what else uses that before it moves")
+        for name, info in tree(old).items():
+            if stat.S_ISLNK(info.st_mode):
+                path = at(old, name)
+                target = os.readlink(path)
+                leads = os.path.normpath(os.path.join(os.path.dirname(path), target))
+                if os.path.isabs(target) and any(below(target, place) for place, _, _ in self.pairs):
+                    raise Refused(f"{path} is a link with the full path {target} in the old place, and would lead back there. Make it relative first")
+                if not os.path.isabs(target) and not below(leads, old):
+                    raise Refused(f"{path} is a link to {leads}, outside the folder that moves, and would lead nowhere. Give it the full path first")
+            else:
+                content(at(old, name), info)
 
     def move_in(self):
-        phase = self.record.get("phase")
-        if phase == "done":
+        if self.phase in ("done", "removing", "removed"):
+            if why := self.needed():
+                raise Refused(why)
             return self.say(f"{self.service} has moved already")
+        if self.phase == "returning":
+            raise Refused(self.needed())
         there = self.there()
         if not there:
             raise Refused(f"there is nothing of {self.service} in the old place")
-        if phase != "copying" and (full := [new for _, new, _ in there if not empty(new)]):
+        if self.phase != "copying" and (full := [new for _, new, _ in there if not empty(new)]):
             raise Refused(f"{', '.join(full)} has files already, and no move made them")
-        for old, new, _ in there:
+        for old, new, part in there:
+            self.movable(old, part)
             self.say(f"copy {old} to {new}, compare, and close the old one")
         with self.held([old for old, _, _ in there]):
             if self.check:
                 return None
             files = {old: {name: [info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)] for name, info in tree(old).items()} for old, _, _ in there}
-            if phase == "copying":  # a run that was cut off: nobody has started with what it copied, and it may have closed an old folder
+            if self.phase == "copying":  # a run that was cut off: nobody has started with what it copied, and it may have closed an old folder
                 for _, new, _ in there:
                     erase(new)
                 for old, noted in self.record["files"].items():
@@ -249,26 +311,42 @@ class Move:
             self.save(phase="copying", files=files, time=time.strftime("%Y-%m-%d %H:%M:%S %z"))
             try:
                 for old, new, part in there:
-                    self.bring(old, new, lambda incoming, part=part: give(incoming, part, self.entry["uid"]))
+                    self.bring(old, new, lambda incoming, part=part: give(incoming, part, self.entry["uid"]), part)
+                os.sync()
+                # Somebody may have begun to use or to write the old files while they were copied.
+                self.nobody_uses([old for old, _, _ in there])
+                sums = {}
+                for old, new, _ in there:
+                    compare(old, new)
+                    sums[old] = contents(new)
             except BaseException:
                 for _, new, _ in there:  # nobody has started with any of them
                     erase(f"{new}.incoming")
                     erase(new)
                 raise
-            os.sync()
             if self.account:
                 self.machine.set_home(self.account, str(LAYOUT / self.service / "data"))
             for old, _, _ in there:
                 set_as(old, 0, 0, 0o700 if os.path.isdir(old) else 0o600)
-            self.save(phase="done")
+            self.save(phase="done", sums=sums, moved=[old for old, _, _ in there], moved_at=int(time.time()), proven=None)
         print(f"{self.service} has moved. Its converge starts it in the new place; the old files stay, for root alone")
         return None
 
-    def bring(self, source, target, owners):
+    def folder_for(self, target, part):
+        """The folders between the service's part and the target, closed from the first moment."""
+        path = LAYOUT / self.service
+        for number, name in enumerate(part[:-1]):
+            path = path / name
+            if not path.exists():
+                path.mkdir(mode=0o700)
+                own = part[0] in ("data",) or (part[0] == "secrets" and number > 0 and part[1] == "store")
+                set_as(path, self.entry["uid"] if own else 0, self.entry["uid"], 0o700 if own or not self.entry["uid"] else 0o750)
+
+    def bring(self, source, target, owners, part):
         """A copy beside the target, compared, that gets the target's name as the last step."""
         incoming = f"{target}.incoming"
         erase(incoming)
-        os.makedirs(os.path.dirname(target), mode=0o750, exist_ok=True)
+        self.folder_for(target, part)
         copy(source, incoming)
         owners(incoming)
         compare(source, incoming)
@@ -281,45 +359,72 @@ class Move:
         return {str(path): path.read_text() for path in (QUADLETS / f"{self.unit}.container", UNITS / f"{self.unit}.timer") if path.is_file()}
 
     def move_back(self):
-        if self.record.get("phase") != "done":
+        if self.phase in ("removing", "removed"):
+            raise Refused(f"the old files of {self.service} are deleted, or partly so; there is no way back any more")
+        if self.phase not in ("done", "returning", "back"):
             raise Refused(f"{self.service} hasn't moved, so there is no way back")
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        moved = [(old, new) for old, new, _ in self.pairs if old in self.record["files"]]
-        if gone := [new for _, new in moved if not os.path.lexists(new)]:
-            raise Refused(f"{', '.join(gone)} isn't there")
-        if gone := [old for old, _ in moved if not os.path.lexists(old)]:
-            raise Refused(f"{', '.join(gone)} was removed already")
-        for old, new in moved:
-            self.say(f"bring {new} back to {old}, and put it aside as {os.path.basename(new)}.back-{stamp}")
+        moved = [(old, new) for old, new, _ in self.pairs if old in self.record["moved"]]
+        if self.phase == "done":
+            if why := self.needed():
+                raise Refused(why)
+            if gone := [old for old, _ in moved if not os.path.lexists(old)]:
+                raise Refused(f"{', '.join(gone)} was removed already")
+        for old, new in moved if self.phase == "done" else []:
+            self.say(f"bring {new} back to {old}, and put aside what lies there")
+        if self.phase != "done":
+            self.say(f"finish the way back of {self.service}")
         with self.held([new for _, new in moved]):
             if self.check:
                 return None
-            aside = dict(self.record.get("aside", {}))
-            for old, new in moved:
-                incoming = f"{old}.incoming"
-                erase(incoming)
-                copy(new, incoming)
-                self.as_before(old, incoming)
-                compare(new, incoming)
-            for old, _ in moved:  # what lay here before is never started again, a mail queue above all
-                aside[f"{old}.before-{stamp}"] = "old"
-            for _, new in moved:
-                aside[f"{new}.back-{stamp}"] = "new"
-            self.save(aside=aside)
-            for old, new in moved:
-                os.rename(old, f"{old}.before-{stamp}")
-                os.rename(f"{old}.incoming", old)
-                os.rename(new, f"{new}.back-{stamp}")
-            if self.account and self.record.get("home"):
-                self.machine.set_home(self.account, self.record["home"])
-            for path, text in self.record["quadlet"].items():
-                Path(path).write_text(text)
-            os.sync()
-            self.save(phase="back")
+            if self.phase == "done":
+                try:
+                    for old, new in moved:
+                        incoming = f"{old}.incoming"
+                        erase(incoming)
+                        copy(new, incoming)
+                        self.as_before(old, incoming)
+                        compare(new, incoming)
+                    os.sync()
+                    self.nobody_uses([new for _, new in moved])
+                    for old, new in moved:
+                        compare(new, f"{old}.incoming")
+                except BaseException:
+                    for old, _ in moved:
+                        erase(f"{old}.incoming")
+                    raise
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                aside = dict(self.record.get("aside", {}))
+                for old, new in moved:  # what lay here before is never started again, a mail queue above all
+                    aside[f"{old}.before-{stamp}"] = self.record["sums"][old]
+                    aside[f"{new}.back-{stamp}"] = contents(new)
+                self.save(phase="returning", stamp=stamp, aside=aside)
+            if self.phase == "returning":
+                self.names_back(moved, self.record["stamp"])
+                if self.account and self.record.get("home"):
+                    self.machine.set_home(self.account, self.record["home"])
+                for path, text in self.record["quadlet"].items():
+                    write_whole(Path(path), text, 0o644)
+                os.sync()
+                self.save(phase="back")
         self.machine.systemctl("daemon-reload")
         self.machine.systemctl("start", f"{self.unit}.timer" if self.timer else f"{self.unit}.service")
         print(f"{self.service} runs in the old place again. The next converge stops until it is moved in once more")
         return None
+
+    def names_back(self, moved, stamp):
+        """Each folder's name, one after the other. Whatever was done before a cut is seen by which names are there."""
+        for old, new in moved:
+            before, incoming, back = f"{old}.before-{stamp}", f"{old}.incoming", f"{new}.back-{stamp}"
+            if os.path.lexists(incoming):
+                if os.path.lexists(old):
+                    if os.path.lexists(before):
+                        raise Refused(f"{old} and {before} are both there, and nothing of this program made that; look at them")
+                    os.rename(old, before)
+                os.rename(incoming, old)
+            elif not os.path.lexists(old):
+                raise Refused(f"{old} and {incoming} are both gone; today's files are in {new if os.path.lexists(new) and not empty(new) else back}")
+            if not os.path.lexists(back):  # an empty folder that the role made since then stays
+                os.rename(new, back)
 
     def as_before(self, old, top):
         """The owners and modes that were noted; a file that is new since then gets those of the folder it is in."""
@@ -331,39 +436,65 @@ class Move:
             uid, gid, mode = noted[folder]
             set_as(at(top, name), uid, gid, mode if folder == name else stat.S_IMODE(info.st_mode))
 
-    def remove(self):
-        if self.record.get("phase") != "done":
-            raise Refused(f"{self.service} hasn't moved, so its old files are the ones in use" if self.record.get("phase") != "removed" else "the old files are gone already")
-        old = [path for path in self.record["files"] if os.path.lexists(path)]
-        aside = [path for path in [*self.record.get("aside", {}), *(f"{path}.incoming" for pair in self.pairs for path in pair[:2])] if os.path.lexists(path)]
-        if users := sorted(name for name, mounts in self.machine.containers(running=False).items() if any(below(mount, path) for mount in mounts for path in old + aside)):
-            raise Refused(f"{', '.join(users)} still uses the old place")
+    def proven(self):
+        """For a service whose move has a proof of its own: something new, made by it in the new place, that is in use."""
+        if not self.proof:
+            raise Refused(f"{self.service} needs no proof of its own")
+        if self.phase != "done":
+            raise Refused(f"{self.service} hasn't moved")
+        known = {name for old in self.record["moved"] for name in self.record["sums"][old]}
+        made = [name for old, new, _ in self.pairs if old in self.record["moved"] and below(new, LAYOUT / self.service / self.proof["new_file_in"])
+                for name, info in tree(new).items() if stat.S_ISREG(info.st_mode) and name not in known]
+        if not made:
+            raise Refused(f"not yet: {self.proof['is']}")
+        self.save(proven=time.strftime("%Y-%m-%d %H:%M:%S %z"))
+        print(f"noted for {self.service}: {self.proof['is']}")
+
+    def names_the_old_place(self, old):
+        """The units that name one of these paths, however it is written, and the quadlets that mount a folder above it."""
         for folder in (QUADLETS, UNITS):
             for path in sorted(folder.rglob("*")) if folder.is_dir() else []:
-                if path.is_file() and any(f"{name}{end}" in path.read_text(errors="replace") for name in old for end in ("/", ":", "\n", " ")):
-                    raise Refused(f"{path} still names the old place")
+                text = path.read_text(errors="replace") if path.is_file() else ""
+                for name in old:
+                    if re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w.-])", text):
+                        return path
+                for line in text.splitlines() if ".container" in str(path) else []:
+                    if re.match(r"\s*(Volume|Mount|PodmanArgs)\s*=", line):
+                        above = [one or other for one, other in re.findall(r"""(?:source|src)=['"]?(/[^,\s'"]*)|['"=\sv](/[^\s:,'"=]*):""", line)]
+                        if any(below(name, folder) for folder in above for name in old):
+                            return path
+        return None
+
+    def remove(self):
+        if self.phase == "removed":
+            raise Refused("the old files are gone already")
+        if self.phase not in ("done", "removing"):
+            raise Refused(self.needed() or f"{self.service} hasn't moved, so its old files are the ones in use")
+        if why := self.needed():
+            raise Refused(why)
+        old = [path for path in self.record["moved"] if os.path.lexists(path)]
+        aside = [path for path in self.record.get("aside", {}) if os.path.lexists(path)]
+        halves = [f"{path}.incoming" for pair in self.pairs for path in pair[:2] if os.path.lexists(f"{path}.incoming")]
+        if users := sorted(name for name, mounts in self.machine.containers(running=False).items()
+                           if any(below(mount, path) or below(path, mount) for mount in mounts if mount.startswith("/") for path in old + aside)):
+            raise Refused(f"{', '.join(users)} still uses the old place")
+        if found := self.names_the_old_place(self.record["moved"]):
+            raise Refused(f"{found} still names the old place")
+        if self.proof and not self.record.get("proven"):
+            raise Refused(f"not yet: {self.proof['is']}")
         if not self.timer and self.machine.state(f"{self.unit}.service") != "active":
             raise Refused(f"{self.service} doesn't run, so the new place isn't proven")
+        if self.timer and not self.machine.succeeded_since(f"{self.unit}.service", self.record["moved_at"]):
+            raise Refused(f"{self.service} hasn't ended well since its move, so the new place isn't proven")
+        if not self.check:
+            self.save(phase="removing")
         left = []
         for top in old:
-            known = self.record["files"][top]
-            unknown = [name for name in tree(top) if name not in known]
-            left += [at(top, name) for name in unknown]
-            self.say(f"delete {top}" + (f", but not {len(unknown)} files that came later" if unknown else ""))
-            if self.check:
-                continue
-            if not unknown:
-                erase(top)
-                continue
-            for name in sorted(known, key=lambda name: name.count("/"), reverse=True):
-                path = at(top, name)
-                if os.path.isdir(path) and not os.path.islink(path):
-                    with contextlib.suppress(OSError):  # one of the unknown files is in it
-                        os.rmdir(path)
-                elif os.path.lexists(path):
-                    os.unlink(path)
+            left += self.delete(top, self.record["sums"][top])
         for path in aside:
-            self.say(f"delete {path}")
+            left += self.delete(path, self.record["aside"][path])
+        for path in halves:
+            self.say(f"delete {path}, half a copy")
             if not self.check:
                 erase(path)
         for path in self.parents:
@@ -371,23 +502,54 @@ class Move:
                 self.say(f"delete {path}, which is empty")
                 if not self.check:
                     os.rmdir(path)
-        for path in left:
-            print(f"left, because it isn't known: {path}")
+        for path, why in left:
+            print(f"left, because {why}: {path}")
         if not self.check and not left:
-            self.save(phase="removed", files={})
+            self.save(phase="removed", files={}, sums={}, aside={})
+
+    def delete(self, top, noted):
+        """What is there as it was noted. The rest stays, and is returned with the reason."""
+        now = tree(top)
+        left = [(at(top, name), "it isn't known" if name not in noted else "it has changed since the move") for name, info in now.items()
+                if name not in noted or content(at(top, name), info) != noted[name]]
+        self.say(f"delete {top}" + (f", but not {len(left)} files" if left else ""))
+        if self.check:
+            return left
+        stays = {path for path, _ in left}
+        for name in sorted(now, key=lambda name: (name != ".", name.count("/")), reverse=True):
+            path = at(top, name)
+            if path in stays:
+                continue
+            if os.path.isdir(path) and not os.path.islink(path):
+                if not any(below(other, path) for other in stays):
+                    os.rmdir(path)
+            else:
+                os.unlink(path)
+        return left
+
+
+def write_whole(path, text, mode):
+    new = path.with_name(f".{path.name}.new")
+    with open(new, "w") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    os.chmod(new, mode)
+    os.rename(new, path)
 
 
 def main(argv=None, machine=None):
     parser = argparse.ArgumentParser(prog="pod-layout-move", description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("needed", "in", "back", "remove"))
+    parser.add_argument("command", choices=("needed", "in", "back", "proven", "remove"))
     parser.add_argument("service")
     parser.add_argument("--check", action="store_true", help="only says what it would do")
     args = parser.parse_args(argv)
+    os.umask(0o077)  # nothing that is copied is open to others, not for a moment; the modes come after
+    move = None
     try:
         if args.command == "needed":
-            move = Move(args.service, machine=machine)
-            if move.needed():
-                print(f"the files of {args.service} are still in the old place; move them first: make pod-move-in SERVICE={args.service}")
+            if why := Move(args.service, machine=machine).needed():
+                print(why)
                 return NEEDED
             return 0
         with open(LOCK, "w") as lock:
@@ -396,12 +558,14 @@ def main(argv=None, machine=None):
             except BlockingIOError:
                 raise Refused("another move is going on") from None
             move = Move(args.service, args.check, machine)
-            {"in": move.move_in, "back": move.move_back, "remove": move.remove}[args.command]()
+            {"in": move.move_in, "back": move.move_back, "proven": move.proven, "remove": move.remove}[args.command]()
         return 0
     except Refused as exc:
         print(f"pod-layout-move: {exc}", file=sys.stderr)
     except OSError as exc:
         print(f"pod-layout-move: {type(exc).__name__}: {exc.strerror}: {exc.filename}", file=sys.stderr)
+        if move and (why := move.needed()):
+            print(f"pod-layout-move: {why}", file=sys.stderr)
     return 1
 
 

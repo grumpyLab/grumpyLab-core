@@ -42,6 +42,13 @@
     pod_layout_now: "{{ pod_layout_services | pod_layout_settings(pod_layout_shares, inventory_hostname, pod_layout_moves) }}"
     pod_layout_had: "{{ pod_layout_before.content | default('e30=') | b64decode | from_json }}"
 
+# First what goes, then the question for what comes: two hosts that swap services would wait for each other otherwise.
+- name: Stop what this host has no more
+  ansible.builtin.include_tasks: gone.yml
+  loop: "{{ pod_layout_had | pod_layout_gone(pod_layout_now) }}"
+  loop_control:
+    loop_var: pod_layout_unit
+
 # A service without a note is kept from running twice by its entry's host alone. So it is taken only when no other host has it.
 - name: Ask the other hosts about a service that is new here
   ansible.builtin.include_tasks: other-hosts.yml
@@ -49,12 +56,6 @@
   loop_control:
     loop_var: pod_layout_new
     label: "{{ pod_layout_new.key }}"
-
-- name: Stop what this host has no more
-  ansible.builtin.include_tasks: gone.yml
-  loop: "{{ pod_layout_had | pod_layout_gone(pod_layout_now) }}"
-  loop_control:
-    loop_var: pod_layout_unit
 
 - name: Write which services this host has
   ansible.builtin.copy:

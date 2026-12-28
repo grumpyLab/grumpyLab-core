@@ -26,11 +26,12 @@ def load():
 
 
 PM = load()
+UMASK = os.umask
 
 
 class Machine:
     def __init__(self, **states):
-        self.states, self.mounts, self.done, self.homes = states, {}, [], {"demo": "/var/lib/demo"}
+        self.states, self.mounts, self.done, self.homes, self.ended_well = states, {}, [], {"demo": "/var/lib/demo"}, True
 
     def state(self, unit):
         return self.states.get(unit, "inactive")
@@ -49,6 +50,9 @@ class Machine:
     def set_home(self, account, home):
         self.homes[account] = home
 
+    def succeeded_since(self, unit, moment):
+        return self.ended_well
+
 
 class MoveCase(unittest.TestCase):
     entry = {"name": "", "unit": "demo", "uid": os.getuid(), "note": False, "timer": False, "parts": {"config": "local", "secrets": "local", "data": "local"}}
@@ -61,6 +65,10 @@ class MoveCase(unittest.TestCase):
         self.owners = {}
         chown = lambda path, uid, gid, follow_symlinks=True: self.owners.__setitem__(os.path.relpath(path, self.root), (uid, gid))  # noqa: E731
         self.enterContext(mock.patch.object(PM.os, "chown", chown))
+        self.enterContext(mock.patch.object(PM.os, "umask", lambda mask: None))  # its own test asks for it
+        self.make()
+
+    def make(self):
         for folder in ("quadlets", "units", "local/demo/data", "local/demo/config", "old/etc", "old/var/sub"):
             (self.root / folder).mkdir(parents=True)
         (self.root / "old/etc/demo.yaml").write_text("the settings\n")
@@ -83,6 +91,7 @@ class MoveCase(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = PM.main([*arguments], self.machine)
+        self.said = out.getvalue()
         self.assertNotIn("invented key", out.getvalue())
         return code, out.getvalue()
 
@@ -138,32 +147,77 @@ class MoveInTests(MoveCase):
         self.assertEqual(self.run_it("in", "demo")[0], 0)
         self.assertEqual(len(self.files("local/demo/data")), 3)
 
-    def test_a_run_that_was_cut_off_still_needs_the_move(self):
-        """Killed after the first file has its name: no converge takes that for the whole, and the next run does all of it."""
-        class Killed(BaseException):
-            pass
+    def test_what_a_copy_would_get_wrong(self):
+        import socket
+        for make, undo, why in (
+                (lambda: (self.root / "old/var/x").symlink_to(self.root / "old/var/sub"), lambda: (self.root / "old/var/x").unlink(), "a link with the full path"),
+                (lambda: (self.root / "old/var/x").symlink_to("../etc/demo.yaml"), lambda: (self.root / "old/var/x").unlink(), "outside the folder that moves"),
+                (lambda: ((self.root / "old/var").rename(self.root / "big"), (self.root / "old/var").symlink_to(self.root / "big")),
+                 lambda: ((self.root / "old/var").unlink(), (self.root / "big").rename(self.root / "old/var")), "is a link, or in one"),
+                (lambda: self.settings(parts={"config": "pods", "data": "local"}), self.settings, "belongs on network storage")):
+            with self.subTest(why=why):
+                make()
+                before = self.everything()
+                for check in ([], ["--check"]):
+                    code, said = self.run_it("in", "demo", *check)
+                    self.assertEqual(code, 1)
+                    self.assertIn(why, said)
+                self.assertEqual((self.everything(), self.machine.done), (before, []))
+                undo()
+        with socket.socket(socket.AF_UNIX) as unix:
+            here = os.getcwd()
+            os.chdir(self.root / "old/var")  # the path of a socket is short
+            try:
+                unix.bind("s")
+            finally:
+                os.chdir(here)
+        self.assertIn("is a socket, a pipe or a device", self.run_it("in", "demo")[1])
+        (self.root / "old/var/s").unlink()
+        (self.root / "old/var/x").symlink_to("/etc/hostname")  # leads where it led
+        self.assertEqual(self.run_it("in", "demo")[0], 0)
 
-        for after in (1, 2):
-            with self.subTest(after=after):
-                self.setUp()
-                real, count = PM.os.rename, []
+    def test_somebody_writes_while_it_copies(self):
+        """After the comparison of the copy, and before the old folder is closed."""
+        rename = os.rename
 
-                def rename(source, target, real=real, count=count, after=after):
-                    real(source, target)
-                    if str(source).endswith(".incoming"):
-                        count.append(target)
-                        if len(count) == after:
-                            raise Killed
-                # A process that is killed doesn't clean up either.
-                with mock.patch.object(PM.os, "rename", rename), mock.patch.object(PM, "erase", lambda path: None), self.assertRaises(Killed):
-                    self.run_it("in", "demo")
-                self.assertTrue(self.files("local"))
+        def late(source, target):
+            rename(source, target)
+            if str(source).endswith("data.incoming"):
+                self.after()
+        for after, why in ((lambda: (self.root / "old/var/late").write_text("a late result\n"), "is not the same as"),
+                           (lambda: self.machine.mounts.update(late=[str(self.root / "old/var")]), "late uses its files")):
+            with self.subTest(why=why):
+                self.after = after
+                with mock.patch.object(PM.os, "rename", late):
+                    code, said = self.run_it("in", "demo")
+                self.assertEqual(code, 1)
+                self.assertIn(why, said)
+                self.assertEqual((self.files("local"), self.mode("old/var")), ({}, 0o755))
                 self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
-                (self.root / "old/var").chmod(0o700)  # as if it had come to closing the first folder
-                self.assertEqual(self.run_it("in", "demo")[0], 0)
-                self.assertEqual(self.files("local/demo/data")["results.db"], "old results\n")
-                record = json.loads((self.root / "records/demo.json").read_text())
-                self.assertEqual(record["files"][str(self.root / "old/var")]["."][2], 0o755)
+
+    def test_nothing_is_open_for_a_moment(self):
+        """Seen after each step: no file that is copied is open to others while its content arrives."""
+        self.settings(uid=0)
+        self.moves["files"] = [{"from": str(self.root / "old/var"), "to": "secrets/store/production"}, {"from": str(self.root / "old/etc/demo.yaml"), "to": "secrets/demo.env"}]
+        self.settings(uid=0)
+        (self.root / "old/var").chmod(0o700)
+        opened, real, masks = [], open, []
+
+        def spy(path, *arguments, **options):
+            file = real(path, *arguments, **options)
+            if "incoming" in str(path) and arguments[:1] == ("wb",):
+                opened.append(stat.S_IMODE(os.fstat(file.fileno()).st_mode))
+            return file
+        mask = UMASK(0o022)
+        try:
+            with mock.patch.object(PM.os, "umask", lambda wanted: masks.append(wanted) or UMASK(wanted)), mock.patch("builtins.open", spy):
+                self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        finally:
+            UMASK(mask)
+        self.assertEqual(masks, [0o077])
+        self.assertEqual(set(opened) - {0o600}, set())
+        self.assertEqual((self.mode("local/demo/secrets/store"), self.mode("local/demo/secrets/demo.env")), (0o700, 0o600))
+        self.assertEqual(self.owners["local/demo/secrets/demo.env.incoming"], (0, 0))
 
     def test_what_is_there_already_is_never_overwritten(self):
         (self.root / "local/demo/data/other").write_text("somebody's\n")
@@ -245,7 +299,7 @@ class MoveBackTests(MoveCase):
         self.assertEqual([path.name.split("-")[0] for path in sorted((self.root / "old").glob("var.*"))], ["var.before"])
         self.assertFalse((self.root / "local/demo/data").exists())
         self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
-        self.assertIn("hasn't moved", self.run_it("back", "demo")[1])
+        self.assertEqual(self.run_it("back", "demo")[0], 0)  # once more only starts it
         # And in once more, with what it has now.
         self.assertEqual(self.run_it("in", "demo")[0], 0)
         self.assertEqual(self.files("local/demo/data")["results.db"], "old and new results\n")
@@ -291,10 +345,47 @@ class RemoveTests(MoveBackTests):
         self.assertIn(f"left, because it isn't known: {self.root}/old/var/sub/later", said)
         self.assertEqual(self.files("old"), {"var/sub/later": "whose?\n"})
 
+    def test_a_file_that_changed_after_the_move_stays(self):
+        (self.root / "old/var/results.db").write_text("somebody went on here\n")
+        code, said = self.run_it("remove", "demo")
+        self.assertEqual(code, 0)
+        self.assertIn(f"left, because it has changed since the move: {self.root}/old/var/results.db", said)
+        self.assertEqual(self.files("old"), {"var/results.db": "somebody went on here\n"})
+        self.assertIn("no way back any more", self.run_it("back", "demo")[1])
+        (self.root / "old/var/results.db").unlink()
+        self.assertEqual(self.run_it("remove", "demo")[0], 0)
+        self.assertIn("gone already", self.run_it("remove", "demo")[1])
+
+    def test_a_job_needs_a_good_run_and_its_own_proof(self):
+        self.settings(timer=True)
+        self.machine.ended_well = False
+        before = self.everything()
+        self.assertIn("hasn't ended well since its move", self.run_it("remove", "demo")[1])
+        self.machine.ended_well = True
+        self.moves["proof"] = {"is": "a renewal from the new place is installed", "new_file_in": "data"}
+        self.settings(timer=True)
+        self.assertIn("not yet: a renewal from the new place is installed", self.run_it("remove", "demo")[1])
+        (self.root / "local/demo/data/sub/new.pem").unlink()
+        self.assertIn("not yet: a renewal", self.run_it("proven", "demo")[1])  # nothing new was made there
+        (self.root / "local/demo/data/sub/new.pem").write_text("a new one\n")
+        (self.root / "local/demo/data/sub/new.pem").chmod(0o600)
+        self.assertEqual({name: value for name, value in self.everything().items() if name.startswith("old/")}, {name: value for name, value in before.items() if name.startswith("old/")})
+        self.assertEqual(self.run_it("proven", "demo")[0], 0)
+        self.assertEqual(self.run_it("remove", "demo")[0], 0)
+        self.assertEqual(self.files("old"), {})
+
     def test_what_refuses(self):
         cases = ((lambda: self.machine.mounts.update(other=[str(self.root / "old/var")]), "other still uses the old place"),
                  (lambda: self.machine.mounts.clear() or (self.root / "units/x.service").write_text(f"ExecStart=/bin/x {self.root}/old/var/sub\n"), "x.service still names the old place"),
-                 (lambda: (self.root / "units/x.service").unlink() or self.machine.states.update({"demo.service": "failed"}), "doesn't run, so the new place isn't proven"))
+                 *((lambda line=line: (self.root / "units/x.service").unlink(missing_ok=True) or (self.root / "quadlets/other.container").write_text("[Container]\n" + line.format(old=self.root / "old")),
+                    "other.container still names the old place")
+                   for line in ("Mount=type=bind,source={old}/var,target=/x", 'Volume="{old}/var":/x', "Volume={old}:/x", "Mount=type=bind,src={old},dst=/x", "PodmanArgs=-v {old}:/x",
+                                "EnvironmentFile={old}/etc/demo.yaml", "# in a comment, at the end: {old}/var")),
+                 (lambda: (self.root / "quadlets/other.container").write_text(f"[Container]\nVolume={self.root}/older:/x\nVolume=/x:{self.root}/old\n") and self.machine.mounts.update(above=[str(self.root)]),
+                  "above still uses the old place"),
+                 (lambda: self.machine.mounts.clear() or self.machine.states.update({"demo.service": "failed"}), "doesn't run, so the new place isn't proven"),
+                 (lambda: self.machine.states.update({"demo.service": "active"}) or PM.shutil.rmtree(self.root / "local/demo/data"), "is empty or gone, and demo had moved there"),
+                 (lambda: (self.root / "local/demo/data").mkdir(), "is empty or gone, and demo had moved there"))
         before = self.files("old")
         for change, why in cases:
             with self.subTest(why=why):
@@ -303,6 +394,128 @@ class RemoveTests(MoveBackTests):
                 self.assertEqual(code, 1)
                 self.assertIn(why, said)
                 self.assertEqual(self.files("old"), before)
+
+
+class CutTests(MoveCase):
+    """Every step of each command, cut as by a kill in a process of its own, or ended by an error."""
+
+    STEPS = [(PM.os, "rename"), (PM.os, "rmdir"), (PM.os, "unlink"), (PM.os, "sync"), (PM.os, "chmod"), (PM, "copy"), (PM, "erase"), (PM, "write_whole"), (PM.Move, "save")]
+    TODAY = {"results.db": "old and new results\n", "sub/key.pem": "an invented key\n", "sub/new.pem": "a new one\n", "link": "sub/key.pem"}
+
+    def moved_and_used(self):
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        (self.root / "quadlets/demo.container").write_text("Volume=/local/pods/demo/data:/data\n")
+        (self.root / "local/demo/data/results.db").write_text("old and new results\n")
+        (self.root / "local/demo/data/sub/new.pem").write_text("a new one\n")
+        self.machine.states["demo.service"] = "active"
+
+    def back_and_in_again(self):
+        self.moved_and_used()
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        (self.root / "quadlets/demo.container").write_text("Volume=/local/pods/demo/data:/data\n")
+        self.machine.states["demo.service"] = "active"
+
+    def cut(self, command, step, after, kill):
+        """Runs a command up to this step; whether there was one. `after`: the step itself is still done."""
+        count = [0]
+
+        def wrap(real):
+            def stop():
+                if kill:
+                    os._exit(9)
+                raise OSError(5, "an invented error", "somewhere")
+
+            def wrapped(*arguments, **options):
+                count[0] += 1
+                mine = count[0] == step
+                if mine and not after:
+                    stop()
+                done = real(*arguments, **options)
+                if mine:
+                    stop()
+                return done
+            return wrapped
+        patches = [mock.patch.object(owner, name, wrap(getattr(owner, name))) for owner, name in self.STEPS]
+        if not kill:
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                self.run_it(command, "demo")
+            return count[0] >= step
+        child = os.fork()
+        if child == 0:
+            try:
+                for patch in patches:
+                    patch.start()
+                with open(os.devnull, "w") as nowhere, contextlib.redirect_stdout(nowhere), contextlib.redirect_stderr(nowhere):
+                    PM.main([command, "demo"], self.machine)
+            finally:
+                os._exit(0)
+        return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 9
+
+    def every_cut(self, command, prepare, look):
+        for kill in (True, False):
+            for after in (False, True):
+                step = 0
+                while True:
+                    step += 1
+                    PM.erase(self.root)
+                    self.root.mkdir()
+                    self.make()
+                    prepare()
+                    if not self.cut(command, step, after, kill):
+                        break
+                    with self.subTest(command=command, step=step, after=after, kill=kill):
+                        look()
+                self.assertGreater(step, 12, "that was not every step")
+
+    def new_is_whole(self, wanted):
+        return self.files("local/demo/data") == wanted and "demo.yaml" in self.files("local/demo/config")
+
+    def test_the_move_in(self):
+        first = {"results.db": "old results\n", "sub/key.pem": "an invented key\n", "link": "sub/key.pem"}
+
+        def look():
+            stops = self.run_it("needed", "demo")[0] == PM.NEEDED
+            self.assertTrue(stops or self.new_is_whole(first), "a converge would start with less than everything")
+            self.assertEqual(self.files("old/var"), first)
+            self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+            self.assertTrue(self.new_is_whole(first))
+            self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+            self.assertEqual((self.files("old/var"), self.mode("old/var"), self.mode("old/etc/demo.yaml")), (first, 0o755, 0o644))
+        self.every_cut("in", lambda: None, look)
+
+    def test_the_way_back(self):
+        def look():
+            before = self.everything()
+            stops = self.run_it("needed", "demo")[0] == PM.NEEDED
+            self.assertTrue(stops or self.new_is_whole(self.TODAY), "a converge would start with less than everything")
+            if json.loads((self.root / "records/demo.json").read_text())["phase"] == "returning":
+                for command in ("in", "remove"):
+                    self.assertEqual(self.run_it(command, "demo")[0], 1)
+                    self.assertIn("finish it first: make pod-move-back", self.said)
+                self.assertEqual(self.everything(), before)
+                (self.root / "local/demo/data").mkdir(exist_ok=True)  # as the role makes it at the next converge
+            self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+            self.assertEqual(self.files("old/var"), self.TODAY)
+            self.assertEqual((self.mode("old/var"), self.mode("old/var/results.db"), self.mode("old/etc/demo.yaml")), (0o755, 0o640, 0o644))
+            self.assertIn("/old/var:/data", (self.root / "quadlets/demo.container").read_text())
+            self.assertEqual(self.mode("quadlets/demo.container"), 0o644)
+            self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
+            self.assertEqual([name for name in self.everything() if name.endswith(".incoming")], [])
+        self.every_cut("back", self.moved_and_used, look)
+
+    def test_the_removal(self):
+        def look():
+            self.assertTrue(self.new_is_whole(self.TODAY))
+            self.assertEqual(self.run_it("needed", "demo")[0], 0)
+            code, said = self.run_it("remove", "demo")
+            self.assertTrue(code == 0 or "gone already" in said, said)
+            self.assertEqual(self.files("old"), {})
+            self.assertEqual([name for name in self.everything() if ".back-" in name or ".before-" in name], [])
+            self.assertTrue(self.new_is_whole(self.TODAY))
+        self.every_cut("remove", self.back_and_in_again, look)
 
 
 if __name__ == "__main__":

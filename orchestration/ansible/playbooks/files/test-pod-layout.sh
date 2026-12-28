@@ -12,14 +12,14 @@ sums() { (cd "$1" && find . -type f ! -name ran -print0 | sort -z | xargs -0 sha
 lines() { wc -l < "$1"; }
 job_runs() { systemctl start job.service && [[ $(journalctl -u job.service --since "-20s" -o cat) == *"web has a certificate and a key: True not due"* ]]; }
 
-# The real move of the job, killed (as by a power cut or kill -9) at one point.
+# The real move of the job or its way back, killed (as by kill -9) at one point: killed_at in|back POINT.
 killed_at() {
-    python3 -B - "$1" <<'PYTHON'
+    python3 -B - "$1" "$2" <<'PYTHON'
 import importlib.machinery, importlib.util, os, signal, sys
 loader = importlib.machinery.SourceFileLoader("move", "/usr/local/sbin/pod-layout-move")
 move = importlib.util.module_from_spec(importlib.util.spec_from_loader("move", loader))
 loader.exec_module(move)
-point, renamed = sys.argv[1], []
+command, point, renamed, named = sys.argv[1], sys.argv[2], [], []
 die = lambda: (sys.stdout.flush(), os.kill(os.getpid(), signal.SIGKILL))
 copy, rename, set_as, save = move.copy, os.rename, move.set_as, move.Move.save
 
@@ -31,7 +31,11 @@ def cut_copy(source, target):
 
 def cut_rename(source, target):
     rename(source, target)
-    if str(source).endswith(".incoming"):
+    if command == "back" and "moved" not in str(source):  # a folder's name, not the record's
+        named.append(target)
+        if point == f"name-{len(named)}":
+            die()
+    elif command == "in" and str(source).endswith(".incoming"):
         renamed.append(target)
         if point == f"name-{len(renamed)}":
             die()
@@ -47,7 +51,7 @@ def cut_save(self, **changes):
     save(self, **changes)
 
 move.copy, os.rename, move.set_as, move.Move.save = cut_copy, cut_rename, cut_set_as, cut_save
-sys.exit(move.main(["in", "job"]))
+sys.exit(move.main([command, "job"]))
 PYTHON
 }
 
@@ -58,7 +62,7 @@ cut)
     modes() { (cd /var/lib/old-job && find production timer -printf '%p %m %u\n' | sort; stat -c '%n %a %U' /etc/old-job/credentials); }
     modes > /run/cut.modes
     for point in noting copying name-1 name-2 name-3 closing done; do
-        killed_at "$point" >/dev/null 2>&1; code=$?
+        killed_at in "$point" >/dev/null 2>&1; code=$?
         [[ $code == 137 ]] || fail "$point: the move ended with $code, and not by the kill"
         [[ $("$move" needed job; echo $?) == *3 ]] || fail "$point: the half move counts as a whole one"
         "$move" in job >/dev/null || fail "$point: the second try"
@@ -71,6 +75,20 @@ cut)
         systemctl is-active -q job.timer || fail "$point: the timer is off after the way back"
         ok "killed while $point: it counts as not moved, the second try is whole, and so is the way back"
         sleep 1  # the way back names what it puts aside by the second
+    done
+    for point in name-1 name-2 name-3 name-4 name-5 name-6 name-7 name-8 name-9; do
+        "$move" in job >/dev/null || fail "$point: the move before the way back"
+        killed_at back "$point" >/dev/null 2>&1; code=$?
+        [[ $code == 137 ]] || fail "$point of the way back: it ended with $code, and not by the kill"
+        [[ $("$move" needed job; echo $?) == *"pod-move-back SERVICE=job"*3 ]] || fail "$point of the way back: a converge wouldn't stop"
+        "$move" remove job >/dev/null 2>&1 && fail "$point of the way back: the removal wasn't refused"
+        "$move" in job >/dev/null 2>&1 && fail "$point of the way back: a move in wasn't refused"
+        "$move" back job >/dev/null || fail "$point of the way back: it can't be finished"
+        sums /var/lib/old-job/production | diff -q /run/cut.sums - >/dev/null || fail "$point of the way back: the store differs"
+        modes | diff /run/cut.modes - >&2 || fail "$point of the way back: owners or modes differ"
+        systemctl is-active -q job.timer || fail "$point of the way back: the timer is off"
+        ok "the way back killed at $point: only the way back goes on, and then it is whole"
+        sleep 1
     done
     ;;
 before)
@@ -105,6 +123,7 @@ before)
     [[ $("$move" needed job; echo $?) == 0 && $("$move" needed watch; echo $?) == 0 ]] && ok "nothing needs a move any more" || fail "needed after"
     ;;
 back)
+    refuse "the job's old files stay until it has run well in the new place" "hasn't ended well since its move" "$move" remove job
     expect "the job runs in the new place and finds nothing due" job_runs
     [[ -s $store/ran ]] && ok "it can write in its store" || fail "the store is read-only"
     refuse "it can't write its token" "" podman run --rm --network none -v /local/pods/job/secrets/credentials:/t:ro docker.io/library/python:3.13-slim sh -c 'echo x > /t'

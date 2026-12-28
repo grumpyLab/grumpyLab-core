@@ -88,7 +88,7 @@
       ansible.builtin.include_role: {name: pod_layout}
       vars: &layout {pod_layout_shares: {}, pod_layout_services: "{{ rehearsal_services }}", pod_layout_moves: "{{ rehearsal_moves }}"}
 
-    - name: Cut the move off at seven points
+    - name: Cut the move and the way back off at every name they give
       ansible.builtin.script:
         cmd: files/test-pod-layout.sh cut
         executable: /bin/bash
