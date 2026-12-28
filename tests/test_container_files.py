@@ -16,6 +16,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import publication_check  # noqa: E402
 ANSIBLE = ROOT / "orchestration/ansible"
 
 
@@ -107,7 +108,7 @@ class CoreTests(unittest.TestCase):
         cls.mounts = core_mounts()
 
     def test_every_container_of_the_core_is_known_here(self):
-        self.assertEqual(set(self.mounts), {"whoami", "lab-watcher", "mail-hub", "package-cache", "cert-get-put", "playbook-runner"})
+        self.assertEqual(set(self.mounts), {"whoami", *publication_check.CORE_CONTAINERS})  # none of them is an installation's name
         self.assertEqual({len(mounts) > 0 for service, mounts in self.mounts.items() if service != "whoami"}, {True})
         starts = {name for name in tracked() if not name.startswith(TOOLBOX) and not TESTS_OWN.fullmatch(name) and not name.endswith(".md")
                   and (ROOT / name).is_file() and not (ROOT / name).is_symlink() and FILES.starts_container((ROOT / name).read_text(errors="replace"))}

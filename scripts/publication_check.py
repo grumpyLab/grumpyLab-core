@@ -92,6 +92,8 @@ COMMON_WORDS = frozenset("""
 GENERIC_ACCOUNTS = frozenset({
     "agent-ro", "agent-rw", "sandbox-operator", "template-builder", "host-key-reader",
 })
+# The core's own containers. An installation's entry in podman/services.yaml has these names, and they say nothing about it.
+CORE_CONTAINERS = frozenset({"cert-get-put", "lab-watcher", "mail-hub", "package-cache", "playbook-runner"})
 MIN_WORD = 4
 PROJECT = "grumpylab"  # the project's name, public with the core, and its prefix for names
 # Networks and addresses that say nothing about a lab.
@@ -175,7 +177,7 @@ class LabValues:
 
     def add_word(self, value: str, kind: str) -> None:
         value = value.strip().strip(".").lower()
-        if (len(value) < MIN_WORD or value in COMMON_WORDS or value in GENERIC_ACCOUNTS
+        if (len(value) < MIN_WORD or value in COMMON_WORDS | CORE_CONTAINERS or value in GENERIC_ACCOUNTS
                 or value.startswith(PROJECT) or value.isdigit()
                 or not re.fullmatch(r"[a-z0-9][a-z0-9._@=,-]*", value)):
             return

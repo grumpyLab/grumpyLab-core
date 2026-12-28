@@ -287,6 +287,11 @@ class ScanTests(LabTests):
         self.assertFalse(pc.node_pins.known_root(block.replace("MII", "MIJ", 1)))
         self.assertFalse(pc.node_pins.known_root(block + "\n" + made["a node's own CA"]))
 
+    def test_the_cores_own_containers_are_no_lab_value_and_another_service_is(self):
+        self.configure("metadata/config/private/podman/services.yaml",
+                       "podman_pod_services: [{name: cert-get-put, host: podman77}, {name: family-photos, host: podman77}]\n")
+        self.assertEqual(self.plant("cert-get-put and family-photos on podman77\n"), {("host", "family-photos"), ("host", "podman77")})
+
     def test_podman_is_a_programs_name_and_its_default_networks(self):
         # The firewall's settings name that network (podman/services.yaml).
         self.configure("metadata/config/private/podman/services.yaml",
