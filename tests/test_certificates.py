@@ -3,6 +3,7 @@
 The wiring only: the collection's own tests cover what it does. Nothing here
 reaches a certificate authority or a DNS provider."""
 
+import base64
 import grp
 import json
 import os
@@ -434,17 +435,20 @@ class DnsTokenTests(unittest.TestCase):
         return run.returncode, run.stdout + run.stderr
 
     def test_a_diff_never_shows_the_token(self):
-        # First that this test would see it: the same tasks without the two lines that keep it out.
-        text = self.TASKS.read_text()
-        self.assertEqual((text.count("      no_log: true\n"), text.count("      diff: false\n")), (1, 1))
+        # First that this test would see it: the same tasks, written with Ansible's own module and without no_log and diff: false.
+        text, content = self.TASKS.read_text(), "content: \"{{ (certificates_dns_token_field ~ ' = ' ~ certificates_dns_token ~ '\\n') | b64encode }}\"\n"
+        for part in ("      secret_file:\n        path: ", content, "      no_log: true\n", "      diff: false\n"):
+            self.assertEqual(text.count(part), 1, part)
         open_tasks = self.folder / "open.yml"
-        open_tasks.write_text(text.replace("      no_log: true\n", "").replace("      diff: false\n", ""))
+        open_tasks.write_text(text.replace("      secret_file:\n        path: ", "      ansible.builtin.copy:\n        dest: ")
+                              .replace(content, content.replace(" | b64encode", "")).replace("      no_log: true\n", "").replace("      diff: false\n", ""))
         self.assertIn(self.TOKEN, self.run_play("--diff", token=self.TOKEN, tasks=open_tasks)[1])
         self.file.unlink()
         for options in (("--diff", "--check"), ("--diff", "-vvvv"), ("--diff",)):  # a preview, the first write, and nothing to do
             code, shown = self.run_play(*options, token=self.TOKEN)
             self.assertEqual(code, 0, shown)
             self.assertNotIn(self.TOKEN, shown)
+            self.assertNotIn(base64.b64encode(f"dns_cloudflare_api_token = {self.TOKEN}\n".encode()).decode(), shown)
         self.assertIn(self.TOKEN, self.file.read_text())
 
     def test_the_token_is_written_for_root_only_and_never_shown(self):
