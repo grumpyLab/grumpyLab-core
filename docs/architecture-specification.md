@@ -111,7 +111,7 @@ Outside the rule, each with its handling:
 | Data: the directory's entries, people's password hashes, zone contents, application data | Not part of the build. After a rebuild it is copied from the other server of a pair (the directory, DNS secondaries), or restored from a backup ([backup jobs](./technical-specification.md#backup-jobs)) by the documented steps |
 | Physical devices: the Proxmox nodes and the firewalls | Not disposable. Their `root` passwords are kept by the operator outside the repository ([classes of secret](./access-specification.md#classes-of-secret)) |
 | The secrets manager's own machine token (`BWS_ACCESS_TOKEN`) | In the operator's `.env`; it is how every other secret is read |
-| One-time steps at an outside service (creating a GitHub App, a provider token, a Proxmox token) | The operator makes it and stores it in the secrets manager or `.env`; from there the build uses it with no further hand step |
+| One-time steps at an outside service (creating a GitHub App, a provider token, a Proxmox token) | The operator makes it. Where the [access specification](./access-specification.md#reissuable-secrets) lets it be stored, it is in the secrets manager or `.env`, and the build uses it from there with no further hand step |
 | An agent host's own credentials (its GitHub App key, its secrets-manager token), which are [recreated, not stored](./access-specification.md#reissuable-secrets) | After a rebuild, the operator issues new ones and installs them with their targets (`make agent-github-key`, `make agent-secrets-token`) |
 
 ### Architecture boundaries
