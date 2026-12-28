@@ -115,21 +115,21 @@ def main():
     except (binascii.Error, ValueError):
         module.fail_json(msg=f"{path}: the content must be given in base64 (b64encode)")
     try:
-        mode = permissions(module.params["mode"], module.params["readable_by_others"])
-        there = current(path)
+        # Before anything that can stop the run: what is left may hold a secret, whatever becomes of the file.
         left = os.path.lexists(beside(path))
         if left:
+            if not module.check_mode:
+                os.unlink(beside(path))
             # A warning is shown in spite of no_log, and it has no content.
             module.warn(f"{beside(path)}: left by a run that was killed, and may hold the secret; "
-                        f"{'a run removes it' if module.check_mode else 'it is removed'}")
+                        f"{'a run removes it' if module.check_mode else 'it was removed'}")
+        mode = permissions(module.params["mode"], module.params["readable_by_others"])
+        there = current(path)
         user = number(owner, lambda name: pwd.getpwnam(name).pw_uid) if owner else there[1] if there else os.geteuid()
         members = number(group, lambda name: grp.getgrnam(name).gr_gid) if group else there[2] if there else os.getegid()
         wanted = (content, user, members, mode)
-        if not module.check_mode:
-            if left:
-                os.unlink(beside(path))
-            if there != wanted:
-                write(path, *wanted)
+        if there != wanted and not module.check_mode:
+            write(path, *wanted)
     except Refused as refused:
         module.fail_json(msg=f"{path}: {refused}")
     except KeyError:

@@ -37,6 +37,10 @@ STAYS = {
     ("roles/podman_bitwarden_secrets/tasks/main.yml", "Deliver Podman secrets to host files"):
         "follows once the changes to the Podman roles that are under way are merged",
 }
+# What other accounts may read, and why it is no secret. {(file, task): reason}, for each task that names the parameter, whatever its value.
+READABLE = {
+    ("roles/bind9_server/tasks/dnssec-restore.yml", "Bring the kept keys back"): "a signing key's public half, never the private one",
+}
 # The modules that put what they write into a temporary file, on the controller, on the host, or both.
 WRITERS = {"copy", "template", "lineinfile", "blockinfile", "replace", "assemble", "ini_file", "yaml_file", "htpasswd", "xml",
            "get_url", "unarchive", "script", "synchronize"}
@@ -161,7 +165,24 @@ class ModuleTests(unittest.TestCase):
             self.only_the_file()
             self.assertFalse(self.call()["changed"])
         said = [call.args[0] for call in warn.call_args_list]
-        self.assertEqual(said, [f"{left}: left by a run that was killed, and may hold the secret; {what}" for what in ("a run removes it", "it is removed")])
+        self.assertEqual(said, [f"{left}: left by a run that was killed, and may hold the secret; {what}" for what in ("a run removes it", "it was removed")])
+
+    def test_what_a_killed_run_left_goes_also_when_the_run_stops(self):
+        """And it is said only after it has happened."""
+        self.call(OLD)
+        left = self.folder / ".key.part"
+        for arguments in ({"owner": "nobody-has-this-name"}, {"mode": "0644"}):
+            left.write_text(SECRET)
+            with self.subTest(arguments=arguments), \
+                    mock.patch.object(self.module.AnsibleModule, "warn", side_effect=lambda text: self.assertFalse(left.exists())) as warn:
+                self.call(fails=True, **arguments)
+                self.assertEqual(warn.call_count, 1)
+            self.assertEqual(self.path.read_text(), OLD)
+            self.only_the_file()
+        left.mkdir()  # can't be removed so: the run stops, and doesn't say that it was
+        with mock.patch.object(self.module.AnsibleModule, "warn") as warn:
+            self.assertIn(str(left), self.call(fails=True)["msg"])
+        warn.assert_not_called()
 
     def test_only_a_plain_file_is_replaced(self):
         """A pipe is refused at once: opening it would wait for somebody who writes."""
@@ -277,6 +298,19 @@ class TaskTests(unittest.TestCase):
                 self.assertTrue(hidden, "needs no_log: true")
                 content = task["secret_file"]["content"]
                 self.assertRegex(content, r"b64encode\s*\}\}\s*$|\.content \}\}$")  # .content: from slurp, which encodes
+
+    def test_what_others_may_read_is_on_the_list(self):
+        named = {(name, task["name"]) for name, module, task, _ in every_task() if module == "secret_file" and "readable_by_others" in task["secret_file"]}
+        self.assertEqual(named, set(READABLE), "gives other accounts a file: only for one that is no secret, with the reason in READABLE")
+
+    @unittest.skipUnless(patch_module_args, "needs Ansible")
+    def test_only_a_signing_keys_public_half_is_readable(self):
+        [task] = [task for name, module, task, _ in every_task() if module == "secret_file" and (name, task["name"]) in READABLE]
+        for file, readable, mode in (("Kexample.org.+013+00001.private", False, "0600"), ("Kexample.org.+013+00001.key", True, "0644"),
+                                     ("Kexample.org.+013+00001.state", True, "0644"), ("Kprivate.example.org.+013+00001.private", False, "0600")):
+            with self.subTest(file=file):
+                got = [templar_render({"item": {"item": f"/keys/{file}"}}, task["secret_file"][name]) for name in ("readable_by_others", "mode")]
+                self.assertEqual(got, [readable, mode])
 
     def test_the_walk_sees_a_task_in_a_hidden_block(self):
         play = [{"hosts": "all", "tasks": [{"no_log": True, "block": [{"name": "a", "ansible.builtin.copy": {}}]}, {"name": "b", "copy": {}},
