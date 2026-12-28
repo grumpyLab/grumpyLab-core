@@ -10,6 +10,7 @@ pod_layout_mount_options: vers=3,hard,nolock,noatime
 #     account: demo            # whose home moves with data/
 #     parents: [/etc/demo]     # deleted with the old files once they are empty
 #     files: [{from: /etc/demo/demo.yaml, to: config/demo.yaml}, {from: /var/lib/demo, to: data}]
+#     proof: {is: what has to have happened, new_file_in: data}  # optional; the old files stay until it is noted
 pod_layout_moves: {}
 # A service that another host ran, when that host is dead and a person has made sure that it is off: demo@app02
 pod_layout_host_is_off: ""

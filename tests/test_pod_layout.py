@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 ROLE = ROOT / "orchestration/ansible/roles/pod_layout"
 
@@ -456,7 +458,20 @@ class EntryTests(unittest.TestCase):
                              ({"host_files": {"/etc/../root": "x"}}, "host_files names"), ({"host_files": {"/etc/ssl/certs": ""}}, "host_files names"), ({"host_files": ["/etc"]}, "host_files names")):
             with self.subTest(change=change):
                 self.assertIn(text, "; ".join(FILTERS.pod_layout_errors([{**job, **change}], SHARES)))
-        self.assertEqual(FILTERS.pod_layout_errors([{**job, "host_files": {"/etc/ssl/certs": "it checks a certificate"}}], {}), [])
+        for folder in ("/etc/ssl/certs", "/usr/share/zoneinfo", "/etc/pki/ca-trust/extracted"):
+            self.assertEqual(FILTERS.pod_layout_errors([{**job, "host_files": {folder: "it needs it"}}], {}), [])
+
+    def test_no_folder_with_keys_is_a_file_of_the_host(self):
+        for folder in ("/etc/letsencrypt", "/etc/letsencrypt/live", "/etc/ssl/private", "/etc/ssl", "/etc", "/local/pods/other/secrets", "/vol/pods/other/data", "/var/lib/cert_get_put/production", "/root/.ssh", "/etc/ssh"):
+            with self.subTest(folder=folder):
+                service = entry(parts=["config"], local={"config": {"reason": "runs-without-nas"}}, host_files={folder: "it needs it"})
+                self.assertIn("where keys or other secrets lie", "; ".join(FILTERS.pod_layout_errors([service], SHARES)))
+
+    def test_a_host_stops_what_goes_before_it_asks_about_what_comes(self):
+        """Two hosts that swap services run each task together: otherwise each would find the other's service still there."""
+        names = [task["name"] for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
+        order = [names.index(name) for name in ("Stop what this host has no more", "Ask the other hosts about a service that is new here", "Write which services this host has")]
+        self.assertEqual(order, sorted(order))
 
     def test_what_a_host_has_no_more(self):
         before = FILTERS.pod_layout_settings([entry(unit="demo-app"), entry(name="other", uid=70502)], SHARES, "app01")

@@ -56,7 +56,7 @@ Without `own_address` the service's name is a CNAME to its host, and `make confi
     makes_secrets: it makes private keys         # it may write in secrets/store/, and only there
 ```
 
-`host_files: {/etc/ssl/certs: it checks other certificates}` lets any service read a folder of the host.
+`host_files: {/etc/ssl/certs: it checks other certificates}` lets any service read a folder of the host. A folder where keys or other secrets lie is refused, and so is one above it; `make podman-validate` also looks for private keys in it.
 
 ## Moving an installation in
 
@@ -64,9 +64,15 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 
 | Command (Tier 3; first with `ANSIBLE_CHECK=1`) | What it does |
 |---|---|
-| `make pod-move-in SERVICE=demo` | copies the files beside the new place, compares every one, gives them their names last, and closes the old ones to all but root. Then converge the service: that starts it |
+| `make pod-move-in SERVICE=demo` | copies the files beside the new place, compares every one, gives them their names last, looks once more that nobody used or wrote the old ones, and closes those to all but root. Then converge the service: that starts it |
 | `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, home and quadlet that were noted, and starts it there |
-| `make pod-remove-old SERVICE=demo` | after a clean `make podman-validate`: deletes the old files and what a move put aside. A file that it doesn't know stays, and is named |
+| `make pod-remove-old SERVICE=demo` | after a clean `make podman-validate`: deletes the old files and what a move put aside. It refuses while anything names or mounts the old place or a folder above it, and until the new place is proven: a service runs there, a job has ended well since the move. A file that it doesn't know, or that has changed since the move, stays and is named |
+
+**Cut off or ended by an error,** each of them is run again and finishes. A way back that isn't whole stops every converge of the service, and only `pod-move-back` goes on.
+
+**A proof of its own:** with `proof: {is: the first renewal is installed, new_file_in: secrets/store}` in its move, the old files stay until `pod-layout-move proven SERVICE` has noted it on the host. That refuses until the service has made a new file there.
+
+**It refuses** a link in the way to the old place, a link inside with a full path to it or one that leads out of the folder, a socket, and a part that belongs on network storage. Files that end in `.env` in `secrets/` become root's alone (`0600`).
 
 A job that is running is never stopped: the command refuses, and leaves everything as it was. What is needed for the way back is in `/var/lib/grumpylab-pods/moved/`, for root alone.
 

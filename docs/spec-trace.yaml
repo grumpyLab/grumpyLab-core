@@ -473,7 +473,8 @@ docs/technical-specification.md:
     files: [orchestration/ansible/roles/pod_layout, orchestration/ansible/playbooks/move-pod-files.yml]
     checks: [tests/test_pod_layout_move.py]
     unchecked: >-
-      That each service's converge stops before its move: that comes with the service's own ticket (#462, #463, #465).
+      That each service's converge stops before its move, and that a certificate's renewal is noted once it is installed:
+      both come with the service's own ticket (#462, #463, #465).
       That the certificate job finds nothing due before its timer runs again.
   what-isnt-there-yet:
     files: [orchestration/ansible/playbooks/filter_plugins/container_files.py]
