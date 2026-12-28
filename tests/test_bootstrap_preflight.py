@@ -151,7 +151,7 @@ printf '%s\\n' "$*" >> "$FAKE_PODMAN_LOG"
 [[ "$*" != "inspect --format {{range"* ]] || { cat "$FAKE_MOUNTED"; exit 0; }
 case "$1 $2" in
   "compose build") echo "building"; exit "${FAKE_BUILD_EXIT:-0}" ;;
-  "inspect --format") echo "${FAKE_RUNNING:-true}" ;;
+  "inspect --format") [[ -s "$FAKE_MOUNTED" ]] || exit 125; echo "${FAKE_RUNNING:-true}" ;;  # 125: no container yet
 esac
 exit 0
 """
@@ -177,8 +177,10 @@ class QuickstartTests(unittest.TestCase):
             capture_output=True, text=True, check=False)
 
     def calls(self):
-        return [line for line in self.log.read_text().splitlines()
-                if line.startswith(("compose", "inspect")) and line != "compose version"]
+        """From the build on. Before it, a plain start asks whether a toolbox runs already (tests/test_toolbox_up.py)."""
+        lines = [line for line in self.log.read_text().splitlines()
+                 if line.startswith(("compose", "inspect")) and line != "compose version"]
+        return lines[lines.index("compose build"):]
 
     def test_a_failed_build_fails_and_starts_nothing(self):
         result = self.quickstart(FAKE_BUILD_EXIT="3")

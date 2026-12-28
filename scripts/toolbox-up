@@ -121,6 +121,21 @@ env_init() {
   echo "See docs/runbooks/manage-secrets.md for Secrets Manager setup and retrieval."
 }
 
+container_runs() { [ "$(podman inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ]; }
+
+# Stops unless the container has MOUNT. $1 is said before the way out.
+check_mount() {
+  mounted=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace/config"}}{{.Source}}{{end}}{{end}}' "$CONTAINER" 2>/dev/null) || mounted=''
+  [ "$(physical "${mounted:-/nonexistent}")" = "$MOUNT" ] ||
+    die "the toolbox has ${mounted:-nothing} at /workspace/config, not $MOUNT; $1run: scripts/toolbox-up recreate"
+}
+
+# A plain start never replaces a toolbox that runs with another folder: podman-compose 1.6 would do it without a
+# word, and cut off whatever runs in it.
+leave_a_running_one() {
+  ! container_runs || check_mount "nothing was changed. To replace it, which cuts off whatever runs in it, "
+}
+
 # Build and start are two steps: podman-compose's `up --build` exits 0 when the build fails.
 start() {
   case $CORE in
@@ -135,17 +150,14 @@ start() {
   export GRUMPYLAB_CONFIG_HOST_DIR="$MOUNT"
   (cd "$COMPOSE_DIR" && podman compose build) || die "the image was not built; nothing was started"
   (cd "$COMPOSE_DIR" && podman compose up -d "$@") || die "the toolbox did not start; see the output above"
-  [ "$(podman inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] ||
-    die "the toolbox container $CONTAINER is not running; see the output above"
-  # Compose may have kept a container that was made for another folder.
-  mounted=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/workspace/config"}}{{.Source}}{{end}}{{end}}' "$CONTAINER" 2>/dev/null) || mounted=''
-  [ "$(physical "${mounted:-/nonexistent}")" = "$MOUNT" ] ||
-    die "the toolbox has ${mounted:-nothing} at /workspace/config, not $MOUNT; run: scripts/toolbox-up recreate"
+  container_runs || die "the toolbox container $CONTAINER is not running; see the output above"
+  # An older podman-compose keeps a stopped container that was made for another folder, and starts that one.
+  check_mount ""
 }
 
 [ $# -le 1 ] || die "one step at a time: scripts/toolbox-up [recreate|preflight|ready|env-init]"
 case ${1:-start} in
-  start) check_configuration; preflight; ready; env_init; start
+  start) check_configuration; preflight; ready; leave_a_running_one; env_init; start
     echo "Bootstrap quick start complete. Run commands with scripts/toolbox <command>." ;;
   recreate) check_configuration; preflight; ready; env_init; start --force-recreate
     echo "Toolbox rebuilt and recreated." ;;

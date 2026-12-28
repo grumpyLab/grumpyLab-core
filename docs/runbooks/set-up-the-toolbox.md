@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator, and people who set up a grumpyLab working folder  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-28  
 **Status:** Active runbook  
 **Scope:** Preparing a macOS, Linux or Windows machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
 
@@ -75,13 +75,14 @@ Whoever tries it first writes down what differed.
 
 ## Create the toolbox
 
-1. Build and start it. This checks the machine, creates `.env` from the example if there is none, and starts the container:
+1. Build and start it. This checks the machine, creates `.env` from the example if there is none, starts the container, and checks that the right configuration is mounted:
 
    ```bash
-   GRUMPYLAB_CONFIG_HOST_DIR=<configuration> make bootstrap-quickstart
+   export GRUMPYLAB_CONFIG_DIR=<configuration>
+   scripts/toolbox-up
    ```
 
-   Without the variable, the core is mounted in place of a configuration.
+   It needs no `make`; `make bootstrap-quickstart` does the same. The output names the folder that is mounted. Without a configuration that is the core.
 
 2. Fill in the two project IDs in the root `.env`, and nothing else by hand: no token and no secret ([Store and change secrets, step 1](./manage-secrets.md#1-set-up-bitwarden), which also says how the read token gets there). It is the only `.env` that is read.
 3. Before the first Ansible run: `scripts/toolbox make ansible-keys-prepare`, then `scripts/toolbox make ansible-keys-check`.
@@ -101,17 +102,20 @@ It fetches `main` of both from GitHub and brings the checkouts forward. A checko
 
 ## Recreate it
 
-After the `Containerfile`, `requirements.txt` or `compose.yaml` changed. The running container keeps its old image and settings until then, and `scripts/toolbox` warns. Recreate it when nothing uses it: whatever runs in it is cut off. The first line keeps the old image for the way back:
+After the `Containerfile`, `requirements.txt` or `compose.yaml` changed, or for another configuration. The running container keeps its old image and settings until then, and `scripts/toolbox` warns. Recreate it when nothing uses it: whatever runs in it is cut off. The first line keeps the old image for the way back:
 
 ```bash
 podman tag grumpylab-bootstrap-toolbox:latest grumpylab-bootstrap-toolbox:before
-GRUMPYLAB_CONFIG_HOST_DIR=<configuration> make bootstrap-recreate
+export GRUMPYLAB_CONFIG_DIR=<configuration>
+scripts/toolbox-up recreate
 scripts/toolbox make check
 ```
 
+`make bootstrap-recreate` does the same as the third line.
+
 If the build fails, the old toolbox keeps running.
 
-**The way back,** when the new image builds but doesn't work. The home volume stays. `scripts/toolbox` doesn't warn about the older image then:
+**The way back,** when the new image builds but doesn't work. The home volume stays. `scripts/toolbox` doesn't warn about the older image then. This one calls compose itself, because `scripts/toolbox-up` would build the new image again, so it takes compose's own variable:
 
 ```bash
 podman tag grumpylab-bootstrap-toolbox:before grumpylab-bootstrap-toolbox:latest
@@ -127,6 +131,7 @@ Once the new one works, `podman rmi grumpylab-bootstrap-toolbox:before` frees th
 |---|---|---|
 | `looking up compose provider failed` | No compose provider on `PATH` | On macOS `brew install podman-compose`, on Linux step 1 above. Then open a new shell |
 | Podman reports a machine or connection error (macOS) | The Podman machine is not running | `podman machine start`, then `podman start grumpylab-bootstrap-toolbox` |
+| `the toolbox has … at /workspace/config, not …` | It was made for another configuration, or for none | [Recreate it](#recreate-it), when nothing uses it |
 | `scripts/toolbox` stops because of the clock (macOS) | The machine's clock fell behind while the Mac slept, and could not be set | Run the command it prints. To look: `podman machine ssh chronyc tracking` |
 | `cannot find UID/GID for user` or `there might not be enough IDs available in the namespace` | No subordinate IDs for your user | Step 2 for Linux, then `podman system migrate` |
 | `XDG_RUNTIME_DIR` not set, or `Failed to connect to bus` | A `su` or `sudo -u` shell | Log in as the user (step 3 for Linux) |

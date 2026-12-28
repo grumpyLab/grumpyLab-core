@@ -40,7 +40,7 @@ TEMPLATES = {  # what each quadlet of a role needs to be rendered; its folders a
 STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook",       # core_mounts asks the program itself
           "orchestration/ansible/playbooks/validate-podman-firewall.yml"}      # started_in reads it: a look from inside a container's network
 TESTS_OWN = re.compile(r"orchestration/ansible/playbooks/(?:files/)?test-[\w-]+\.(?:yml|sh)")  # rehearsals on sandbox guests start throwaway containers
-TOOLBOX = "services/containers/bootstrap/"  # a tool, on no Podman host
+TOOLBOX = ("services/containers/bootstrap/", "scripts/toolbox-up")  # a tool, on no Podman host, and what starts it
 QUADLETS = re.compile(r"\.(?:container|volume|kube|pod|build|image)(?:\.j2)?$")
 
 

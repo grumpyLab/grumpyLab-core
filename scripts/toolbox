@@ -225,7 +225,7 @@ if [[ $# -gt 0 && -f "$CHECKOUT/scripts/whole_tree.py" ]] && is_check "$@"; then
   }
   # In the background, because bash hears a signal only while it waits, not while a program runs in front.
   # 9>&-: only this script holds the lock, not podman's helper, which outlives it.
-  exec 8<&0
+  { exec 8<&0; } 2>/dev/null || exec 8</dev/null  # the caller may have closed the input
   podman "${exec_args[@]}" "$CONTAINER" python3 scripts/whole_tree.py "$lease" "$@" <&8 8<&- 9>&- &
   podman=$!
   trap 'stopped 130' INT
