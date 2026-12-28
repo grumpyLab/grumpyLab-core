@@ -61,6 +61,16 @@ class RootTests(unittest.TestCase):
         self.assertEqual(args[1], f"-chdir={root}")
         self.assertEqual(env["TF_VAR_core_dir"], os.path.relpath(ROOT.resolve(), root.resolve()))
 
+    def test_terraform_trusts_only_the_pinned_ca(self):
+        config = mock.MagicMock()
+        config.sandbox = {"outer": {"target": "node01", "network": {"address": "192.0.2.70/24"}}, "inner": {"guest": {"public_key_env": "KEY"}}}
+        config.target.return_value.ca_file = __file__  # any file that is there
+        with mock.patch.object(TF, "Config", return_value=config), mock.patch.object(TF, "token_secret", return_value="s"):
+            result, _, env, stderr = self.run_offline("plan", {"KEY": "ssh-ed25519 AAAA x"})
+        self.assertEqual(result, 0, stderr)
+        # Go reads the system's folder beside the file unless another one is named; this one is no folder.
+        self.assertEqual((env["SSL_CERT_FILE"], env["SSL_CERT_DIR"]), (__file__, "/dev/null"))
+
     def test_an_example_configuration_is_refused(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             config = Path(temp_dir).resolve()

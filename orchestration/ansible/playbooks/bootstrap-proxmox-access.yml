@@ -21,7 +21,8 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/hypervisors/proxmox-standalone-nodes.yaml') }}"
   vars:
-    node_api_ca_file: "{{ (hypervisors | selectattr('name', 'equalto', inventory_hostname) | first | default({})).api_ca_file | default('') }}"
+    node_entry: "{{ hypervisors | selectattr('name', 'equalto', inventory_hostname) | first | default({}) }}"
+    node_api_ca_file: "{{ node_entry.api_ca_file | default('') }}"
     agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"
     agent_access_rw_user: "{{ (agent_access_accounts | selectattr('role', 'equalto', 'rw') | first).user }}"
     agent_access_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
@@ -67,6 +68,8 @@
       ansible.builtin.import_tasks: tasks/pin-node-ca.yml
       vars:
         node_ca_pin: "{{ lookup('grumpylab_path', node_api_ca_file) }}"
+        node_ca_public: "{{ node_entry.api_public_ca | default(false) }}"
+        node_ca_roots: "{{ lookup('grumpylab_path', 'metadata/certificates/public-ca-roots.pem') }}"
   roles:
     - role: proxmox_access
       vars:

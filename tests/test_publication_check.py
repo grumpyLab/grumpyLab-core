@@ -263,9 +263,29 @@ class ScanTests(LabTests):
 
     def test_slapd_and_nginx_are_services_names(self):
         # A certificate's entry names the service to restart (certificates.yaml).
-        for name in ("slapd", "nginx"):
+        for name in ("slapd", "nginx", "pveproxy"):
             self.configure("hosts/infra/more.yaml", f"vms: [{{name: {name}}}]\n")
             self.assertEqual(self.plant(f"systemctl restart {name}\n"), set())
+
+    def test_only_the_four_known_public_roots_pass(self):
+        roots = pc.node_pins.ROOTS.read_text()
+        made = {}
+        for name in ("a node's own CA", "an unknown public root"):  # both are certificates that aren't on the list
+            made[name] = subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                                         "-keyout", "/dev/null", "-days", "30", "-subj", f"/O=Invented/CN={name}"],
+                                        check=True, capture_output=True, text=True).stdout
+        self.configure("metadata/config/private/proxmox/ca/kestrel01.pem", "".join(made.values()) + roots)
+        self.write("docs/roots.md", roots)
+        self.assertEqual(self.findings("docs/roots.md"), [])
+        for name, certificate in made.items():
+            with self.subTest(name):
+                self.write("docs/guide.md", certificate)
+                self.assertEqual({finding.kind for finding in self.findings("docs/guide.md")}, {"key"})
+        # One letter more or less, and it isn't the known root any more.
+        block = pc.node_pins.BLOCK.search(roots)[0]
+        self.assertTrue(pc.node_pins.known_root(block))
+        self.assertFalse(pc.node_pins.known_root(block.replace("MII", "MIJ", 1)))
+        self.assertFalse(pc.node_pins.known_root(block + "\n" + made["a node's own CA"]))
 
     def test_podman_is_a_programs_name_and_its_default_networks(self):
         # The firewall's settings name that network (podman/services.yaml).

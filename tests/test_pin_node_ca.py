@@ -9,12 +9,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import node_pins  # noqa: E402
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 TASKS = PLAYBOOKS / "tasks/pin-node-ca.yml"
 
@@ -61,8 +64,9 @@ class PinTests(unittest.TestCase):
                 "-days", 30, "-out", leaf)
         return ca.read_text()
 
-    def play(self, *options, ok=True, env=None):
-        play = [{"hosts": "node01", "gather_facts": False, "tasks": [{"import_tasks": str(TASKS)}]}]
+    def play(self, *options, ok=True, env=None, public=None):
+        play = [{"hosts": "node01", "gather_facts": False, "tasks": [{"import_tasks": str(TASKS)}],
+                 "vars": {} if public is None else {"node_ca_public": True, "node_ca_roots": str(public)}}]
         (self.tmp / "play.yml").write_text(json.dumps(play))
         (self.tmp / "inventory.json").write_text(json.dumps({"all": {"hosts": {"node01": {
             "ansible_connection": "local", "node_ca_dir": str(self.node), "node_ca_pin": str(self.pin)}}}}))
@@ -104,6 +108,27 @@ class PinTests(unittest.TestCase):
         self.assertIn("and more certificates in the same file", self.play())
         self.assertEqual(self.pin.read_text(), other)
         self.assertIn("changed=0", self.play())
+
+    def test_the_public_roots_stand_beside_the_nodes_own_ca_and_nothing_else(self):
+        roots = ROOT / "metadata/certificates/public-ca-roots.pem"
+        first = (self.node / "pve-root-ca.pem").read_text()
+        # The API has the public CA's certificate already: the node's own CA is pinned all the same, for the day after a rebuild.
+        (self.node / "local/pveproxy-ssl.pem").write_text("the public CA's\n")
+        self.play(public=roots)
+        own, *public = node_pins.fingerprints(self.pin.read_text())
+        self.assertEqual([own], node_pins.fingerprints(first))
+        self.assertEqual(public, node_pins.fingerprints(roots.read_text()))
+        self.assertIn("changed=0", self.play(public=roots))
+
+        foreign = self.install("A foreign CA")
+        (self.node / "pve-root-ca.pem").write_text(foreign)  # as after a rebuild: a new CA of the node's own
+        self.pin.write_text(self.pin.read_text() + foreign + first)
+        self.assertIn("and more certificates in the same file", self.play(public=roots))
+        self.assertEqual(node_pins.fingerprints(self.pin.read_text()), node_pins.fingerprints(foreign) + public)
+
+        (self.node / "local/pveproxy-ssl.pem").unlink()
+        self.play()  # the setting is gone: the roots go too
+        self.assertEqual(node_pins.fingerprints(self.pin.read_text()), node_pins.fingerprints(foreign))
 
     def test_a_ca_of_the_nodes_own_store_does_not_vouch_for_the_api(self):
         good, leaf = (self.node / "pve-root-ca.pem").read_text(), self.node / "local/pve-ssl.pem"

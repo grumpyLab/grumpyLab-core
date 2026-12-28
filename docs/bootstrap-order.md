@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, agents  
-**Last updated:** 2026-12-26  
+**Last updated:** 2026-12-28  
 **Status:** Accepted  
 **Scope:** The platform's dependency layers, the order of the build with the level of each step, and the order of a recovery  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -83,7 +83,7 @@ Steps 1 and 2 can run in parallel. Step 4 can run at any time after step 3, in p
 | Step | Layer | Do | Needs | Tier | Check | Level |
 |---|---|---|---|---|---|---|
 | 5 | L1 | Configure the storage appliance's NFS exports and FS-segment reachability | 3 | Operator | `configure-synology.yml` validation passes (Tier 1) | Tactical |
-| 6 | L2 | Install Proxmox VE on each node, create bridges, mount shared storage; log in to each once with its root password (`make node-first-login`), which creates the agent accounts, applies the access model, and pins the SSH host key and the API CA; commit the pins ([runbook](./runbooks/converge-proxmox-node.md), [specification](./access-specification.md#proxmox-api-identities)) | 3, 5 | Operator; 3 for the access model | A second run changes nothing but the end of `agent-rw`'s sudo; the API answers with the pinned CA | Tactical |
+| 6 | L2 | Install Proxmox VE on each node, create bridges, mount shared storage; log in to each once with its root password (`make node-first-login`), which creates the agent accounts, applies the access model, and pins the SSH host key and the API CA; commit the pins. If `api_url` names the nodes, their addresses stand in [the hosts file](./access-specification.md#nodes-without-dns) until the DNS servers answer ([runbook](./runbooks/converge-proxmox-node.md), [specification](./access-specification.md#proxmox-api-identities)) | 3, 5 | Operator; 3 for the access model | A second run changes nothing but the end of `agent-rw`'s sudo; the API answers with the pinned CA | Tactical |
 | 7 | L2 | Proxmox identities for templates, the sandbox, Terraform and host-key reads, created by step 6's access model; store each token in the secrets manager | 1, 6 | 3 | Each token is refused outside its scope | Mature |
 | 8 | L3 | Bring up the OPNsense HA pair and the segment gateways; until then, use temporary direct management access. A segment without a gateway yet gets no new VMs: place them on the primary segment | 6 | Operator | The shared gateway (`192.0.2.1`) answers; segments route; egress works | Tactical |
 | 9 | L4 | Build, test, and promote cloud templates (`make template-refresh`, [workflow](./vm-template-workflow.md)) | 7, 8 | 2 | Every image `current` and tested | Mature |
@@ -175,7 +175,7 @@ The lowest failed layer **MUST** be recovered first, and then every layer that d
 | One VM | Rebuild: Terraform replace, then converge; restore data from backup if it holds any | Its dependants |
 | One hypervisor | Reinstall ([steps 6 and 7](#path-1-build-from-scratch) for that node); rebuild or restore its VMs elsewhere with VMIDs free on the target node | L3 and up for moved VMs |
 | Firewall pair | Fail over to the surviving node; rebuild the failed one from its configuration backup; use direct management access if both are down | L3 and up |
-| DNS or LDAP | Rebuild the VM from its template and converge; recovery tooling **MUST** reach hosts by IP while DNS is down, the jump host included | L5 and up |
+| DNS or LDAP | Rebuild the VM from its template and converge; recovery tooling **MUST** reach hosts while DNS is down, the jump host included: by IP, or by a name that has a line in the hosts file, as [the nodes' API](./access-specification.md#nodes-without-dns) | L5 and up |
 | Storage appliance | Restore exports and data; hypervisors and NFS clients remount | L1 and up |
 | Whole site | [The build](#path-1-build-from-scratch) from step 3, restoring data at each layer; steps 1 and 2 are services outside the site | Everything |
 | Agent sandbox | `make sandbox-reset`, or rebuild ([`agent-sandbox.md`](./agent-sandbox.md)); never blocks recovery | Nothing else |

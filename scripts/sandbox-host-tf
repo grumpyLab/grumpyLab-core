@@ -12,6 +12,7 @@ terraform in iac/terraform/environments/agent-sandbox of the configuration tree
   TF_VAR_proxmox_api_token_secret  from the identity's secret_env
   TF_VAR_bootstrap_ssh_public_key  from AGENT_RW_SSH_PUBLIC_KEY
   SSL_CERT_FILE                    the node's pinned API CA (plan/apply)
+  SSL_CERT_DIR                     no folder, so that only that file counts
 
 --rebuild (plan and apply) replaces the VM and its firewall resources. Proxmox VE
 deletes a VM's firewall configuration with the VM, and Terraform would not put it
@@ -89,6 +90,7 @@ def main(argv: list[str]) -> int:
                 raise ConfigError("agent-sandbox.yaml outer.network.address is not set")
             env["TF_VAR_proxmox_api_token_secret"] = token_secret(identity)
             env["SSL_CERT_FILE"] = target.ca_file
+            env["SSL_CERT_DIR"] = os.devnull  # without it Terraform reads the system's folder of CAs as well
             key = env.get(config.sandbox["inner"]["guest"]["public_key_env"], "").strip()
             if not key:
                 raise ConfigError("AGENT_RW_SSH_PUBLIC_KEY is not set")

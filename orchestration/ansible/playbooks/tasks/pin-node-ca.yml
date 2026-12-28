@@ -6,23 +6,34 @@
 # never from the API it vouches for. The new pin is a change in the configuration's
 # checkout: it counts once it is reviewed and merged.
 #
-# Needs: node_ca_pin (absolute path on the controller). Tests set node_ca_dir.
+# The node's own CA stays pinned also when the API has a certificate of the public CA (node_ca_public): after a
+# rebuild the node has only its own again. The public roots then stand beside it, all of them and no other
+# (scripts/node_pins.py, docs/access-specification.md#tls-to-a-proxmox-node).
+#
+# Needs: node_ca_pin (absolute path on the controller), and for a node with api_public_ca: true also
+# node_ca_public and node_ca_roots (the file with the public roots). Tests set node_ca_dir.
 - name: Look for a certificate that the operator gave the API
   ansible.builtin.stat:
     path: "{{ node_ca_dir | default('/etc/pve') }}/local/pveproxy-ssl.pem"
   register: node_ca_own_certificate
 
 - name: Leave the pin alone when the API doesn't use the node's own CA
-  when: node_ca_own_certificate.stat.exists
+  when: node_ca_own_certificate.stat.exists and not node_ca_public | default(false)
   ansible.builtin.debug:
     msg: >-
       {{ inventory_hostname }}'s API has a certificate of its own (pveproxy-ssl.pem), which the node's CA
       didn't sign. {{ node_ca_pin }} was not changed: check that it holds the CA of that certificate.
 
 - name: Pin the node's CA
-  when: not node_ca_own_certificate.stat.exists
+  when: not node_ca_own_certificate.stat.exists or node_ca_public | default(false)
+  vars:
+    node_ca_block: '-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----'
+    node_ca_wanted: >-
+      {{ [node_ca_read.content | b64decode | trim]
+         + ((lookup('ansible.builtin.file', node_ca_roots) | regex_findall(node_ca_block)) if node_ca_public | default(false) else []) }}
+    node_ca_there: "{{ lookup('ansible.builtin.file', node_ca_pin) if node_ca_pinned.stat.exists else '' }}"
   block:
-    - name: Check that the node's CA signed the API's certificate
+    - name: Check that the node's CA signed the node's own certificate
       ansible.builtin.command:
         argv:
           - openssl
@@ -94,24 +105,24 @@
     - name: Write the pin
       ansible.builtin.copy:
         dest: "{{ node_ca_pin }}"
-        content: "{{ node_ca_read.content | b64decode | trim }}\n"
+        content: "{{ node_ca_wanted | join('\n') }}\n"
         mode: "0644"
       delegate_to: localhost
       become: false
-      # The fingerprints differ, not the text: a pin written by hand may have other line ends.
-      # Every certificate in the file is trusted, so a second one is never left there.
+      # The certificates are compared, not the text: a pin written by hand may have other line ends.
+      # Every certificate in the file is trusted, so one that isn't wanted is never left there.
       when: >-
-        node_ca_fingerprints.results[0].stdout != node_ca_fingerprints.results[1].stdout
-        or node_ca_fingerprints.results[0].item | regex_findall('BEGIN [A-Z ]*CERTIFICATE') | length != 1
+        node_ca_there | regex_findall('-----BEGIN [^-]+-----[^-]*') | map('regex_replace', '\s', '') | list
+        != node_ca_wanted | map('regex_search', '-----BEGIN [^-]+-----[^-]*') | map('regex_replace', '\s', '') | list
       register: node_ca_written
 
     - name: Say what changed and what is left to do
       when: node_ca_written is changed
       ansible.builtin.debug:
         msg:
-          - "{{ inventory_hostname }}: the node's CA is not the pinned one."
+          - "{{ inventory_hostname }}: the pin isn't what it has to be."
           - "Pinned: {{ node_ca_fingerprints.results[0].stdout | default('nothing', true) }}{{ ' and more certificates in the same file' if node_ca_fingerprints.results[0].item | regex_findall('BEGIN [A-Z ]*CERTIFICATE') | length > 1 else '' }}"
-          - "Node:   {{ node_ca_fingerprints.results[1].stdout }}"
+          - "Node:   {{ node_ca_fingerprints.results[1].stdout }}{{ ' and the public roots' if node_ca_public | default(false) else '' }}"
           - >-
             {{ 'A run without check mode would write' if ansible_check_mode else 'Wrote' }} {{ node_ca_pin }}.
             Expected after a rebuild or on the first run; otherwise find out why before you go on.

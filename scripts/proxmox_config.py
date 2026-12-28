@@ -844,15 +844,14 @@ def api_for(target: Target, environ: dict | None = None, **kwargs):
     if not target.ca_file or not Path(target.ca_file).exists():
         raise ConfigError(f"target {target.name}: pinned CA file missing: {target.ca_file}")
     require_live()
-    url, verify_hostname = target.api_url, True
+    url, tls_name = target.api_url, None
     if target.api_via:
-        # The API port admits only the jump host: forward a local port
-        # through it. TLS still verifies against the node's own pinned CA;
-        # only the host name check is off, since the URL is 127.0.0.1.
+        # The API port admits only the jump host: forward a local port through it. The
+        # certificate must still hold the host of api_url, not the tunnel's 127.0.0.1.
         url = ApiTunnel.for_target(target).url(target.api_url)
-        verify_hostname = False
+        tls_name = parse.urlparse(target.api_url).hostname
     return PveApi(url, target.identity.token_id, token_secret(target.identity, environ),
-                  ca_file=target.ca_file, verify_hostname=verify_hostname, **kwargs)
+                  ca_file=target.ca_file, tls_name=tls_name, **kwargs)
 
 
 def _ignore_interrupt() -> None:

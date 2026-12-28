@@ -361,6 +361,8 @@ class PrivateTfTests(unittest.TestCase):
         bundle.assert_called_once_with([configuration.path(private_tf.CA_DIR) / f"{n}.pem" for n in enabled])
         _, args, run_env = execvpe.call_args.args
         self.assertEqual(run_env["SSL_CERT_FILE"], "/test/bundle.pem")
+        # Go reads the system's folder beside the file unless another one is named; this one is no folder.
+        self.assertEqual(run_env["SSL_CERT_DIR"], "/dev/null")
         self.assertEqual(run_env["TF_VAR_proxmox_api_token_secret"], "fake-secret-0001")
         self.assertEqual(json.loads(run_env["TF_VAR_node_token_secrets"]),
                          {n: self.secrets[secret_env(n)] for n in self.others})

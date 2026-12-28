@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-27  
+**Last updated:** 2026-12-28  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -184,6 +184,26 @@ The configuration's `metadata/config/private/proxmox-access.yaml` is the single 
 - API clients **MUST** verify TLS against the pinned node CA in the configuration's `metadata/config/private/proxmox/ca/`, never disable verification. `make proxmox-access-bootstrap` writes a node's pin on its first run, and again after a rebuild, when the node has made a new CA. It reads the CA over SSH with the host key checked, never from the API itself, and shows both fingerprints. The new pin **MUST** reach the configuration through a pull request (unchecked). It leaves the pin alone on a node whose API has a certificate of its own. The sandbox host's pin follows [its rebuild](./agent-sandbox.md)
 - people **MAY** get a login of their own on a node from the directory, through one directory group that has one role there ([directory logins](./technical-specification.md#directory-logins-on-proxmox)). Which group and which role is the operator's decision, per node, and `root@pam` stays the way in that needs no directory
 - the datacenter firewall is enabled only with permissive host policies and the node firewall off, so that only VM-level rules (the sandbox host's) take effect
+
+### TLS to a Proxmox node
+
+The token goes to whoever answers under a node's name, so the tools and Terraform check first who that is.
+
+- **Two checks, always both:** the certificate **MUST** chain to the node's pinned CA file (`api_ca_file`), and it **MUST** hold the host of `api_url`, a name or an address. Through a tunnel it is still the node's own host that counts, not the tunnel's end. There **MUST NOT** be a switch that turns one of them off.
+- **The pin holds exactly the node's own CA.** `make proxmox-access-bootstrap` writes it, again after a rebuild. For a node with `api_public_ca: true` it also holds the public CA's roots, all that are in [`public-ca-roots.pem`](../metadata/certificates/public-ca-roots.pem) and no other. The node's own CA stays in it, because a rebuilt node has only its own certificate again. `make config-check` refuses any other content.
+- **With the public roots, `api_url` MUST name the host.** A public CA signs for anybody, so only the name tells the node from a stranger, and a public certificate holds no private address.
+- **Terraform** gets the pins of its nodes as the only CAs: `SSL_CERT_FILE` names them, and `SSL_CERT_DIR` keeps out the system's own, which it would read as well.
+- **What `api_public_ca` costs.** With the node's own CA alone, posing as the node takes the node's key. With the public roots, it is enough to get a public certificate for its name and to redirect the traffic: somebody who controls the zone at the DNS provider, or the token for the certificates, and a path in the network could collect API tokens. So it is the operator's decision, in a decision record.
+- <a id="nodes-without-dns"></a>**Without DNS** a name leads nowhere, and the DNS servers may be VMs on these nodes. Then one line per node does, first in the hosts file of the workstation, because it outlives a toolbox that is recreated:
+  ```bash
+  echo "192.0.2.11 node01.lab.example.net" | sudo tee -a /etc/hosts
+  scripts/toolbox getent hosts node01.lab.example.net     # must print the address
+  ```
+  On macOS the toolbox asks the workstation for names, so the line counts at once. On Linux Podman copies the file when it makes the toolbox. If the second command prints nothing, put the line into the toolbox too; it is gone when the toolbox is recreated, but then the copy has it:
+  ```bash
+  scripts/toolbox sh -c 'echo "192.0.2.11 node01.lab.example.net" >> /etc/hosts'
+  ```
+  Take the lines away again once the DNS servers answer: an old one would hide a changed address.
 
 ### GitHub Apps
 

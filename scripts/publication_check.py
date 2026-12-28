@@ -54,6 +54,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checkout_paths  # noqa: E402
 import dns_server_config  # noqa: E402  (the service names the core derives)
+import node_pins  # noqa: E402  (the public CA's roots, which the core itself holds)
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCEPTED = Path("metadata/publication/accepted.tsv")  # in the configuration
@@ -84,7 +85,7 @@ COMMON_WORDS = frozenset("""
     production foundation storage backup backups monitor monitoring
     root admin administrator agent debian ubuntu rocky fedora nobody daemon sudo adm
     users user operator automation ansible terraform cloud-user platform
-    whoami openssh postgresql ingress argocd hostmaster apt-cache slapd nginx podman
+    whoami openssh postgresql ingress argocd hostmaster apt-cache slapd nginx pveproxy podman
 """.split())
 # The core's own account model: role names that the
 # specifications document, not facts of one lab.
@@ -209,12 +210,14 @@ class LabValues:
             self.addresses.add(address)
 
     def add_key(self, body: str, kind: str) -> None:
+        lines = [line for line in body.split() if len(line) >= 32]
         body = re.sub(r"\s+", "", body).rstrip("=")
-        if len(body) < 48:
+        if len(body) < 48 or not lines:
             return
         label = f"{kind} sha256:{hashlib.sha256(body.encode()).hexdigest()[:12]}"
-        # A part from the end: the start of a key is the same for every key of its type.
-        self.keys[body[-32:]] = label
+        # A part from the end: the start of a key is the same for every key of its type. It must stand in one line,
+        # because files are searched line by line and a certificate's last line is often short.
+        self.keys[lines[-1].rstrip("=")[-32:]] = label
 
     def add_identity(self, value: str) -> None:
         """A name, address or login of the operator: always searched, whatever it looks like."""
@@ -359,7 +362,8 @@ def collect_text(text: str, values: LabValues, domains: set[str]) -> None:
     for match in SSH_KEY.finditer(text):
         values.add_key(match.group(1), "key")
     for match in PEM.finditer(text):
-        if "PRIVATE" not in match.group(1):
+        # The public CA's four roots, known by their fingerprints, are everybody's. Any other certificate is an installation's.
+        if "PRIVATE" not in match.group(1) and not node_pins.known_root(match.group(0)):
             values.add_key(match.group(2), "certificate")
     for match in DN_PART.finditer(text):
         values.add_word(match.group(2), "account")

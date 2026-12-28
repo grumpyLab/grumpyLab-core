@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-27  
+**Last updated:** 2026-12-28  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -145,6 +145,7 @@ The [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put
 **Renewal and its time.** A certificate is renewed when fewer than `renew_before_days` (20) are left. The validation of a directory server (`tls_min_days`) and the lab watcher warn when fewer than 14 are left, so a warning means that a renewal didn't happen or wasn't installed, and leaves two weeks. While the get host's timer only fetches, `certificates-put` has to run within the 6 days between. The numbers fit the certificates of 45 days that the CA gives from 2028-02-16 on. `make config-check` refuses a renewal that starts with more than 30 days left, and a warning that comes before the renewal. A renewal that fails once is not urgent: the old certificate stays in use, and the next run tries again.
 
 - **The provider's token:** the DNS challenge needs a Cloudflare token with *Zone: DNS: Edit* on the zone of each name in the certificate. It is stored as `CERT_GET_PUT_DNS_TOKEN` in Secrets Manager, a scoped token of its own, never the global API key. The get host's converge (`make podman-converge`, `make site-converge`) and each `make certificates-get` write it to the credentials file on the get host (`0600`, root), which the timer's `get` reads; nobody places it by hand, so a rebuilt get host has it from its converge. A run without the token leaves the file as it is and stops if there is none; a preview needs no token. Storing a token is the operator's.
+- **On a Proxmox node** the certificate goes to `/etc/pve/local/pveproxy-ssl.pem` and `pveproxy-ssl.key`, beside the node's own, which **MUST NOT** be touched. Owner `root`, group `www-data` and mode `0640` are the only ones that the node's file system takes. `pveproxy` is reloaded, and the entry **MUST** have a check of port 8006: with a broken file `pveproxy` counts as active and takes connections, but never answers. A node in the list needs `api_public_ca: true` before its certificate is installed, or the tools refuse the node ([TLS to a Proxmox node](./access-specification.md#tls-to-a-proxmox-node)).
 - **A key that may have been read by someone** is replaced, not renewed.
 - **Renewing by hand** (`get` for one certificate) changes live DNS records, through the challenge, and counts against the CA's rate limits: Tier 3. So does the first `make certificates-get`, which also sets up the get host. `make certificates-put` restarts services: Tier 3. Both with `ANSIBLE_CHECK=1`, and `certificates-check`, only read.
 - **Restart order.** A service reads its certificate when it starts or reloads, so a new certificate means a restart. The order keeps one copy of each service answering:
