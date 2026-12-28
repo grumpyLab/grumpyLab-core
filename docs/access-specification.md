@@ -435,6 +435,7 @@ How to grant, renew and revoke it is in the runbook [Grant agents sudo for a lim
 
 - Non-secret configuration, topology, and defaults stay in Git.
 - Plaintext secrets **MUST NOT** be committed.
+- <a id="a-file-with-a-secret"></a>**A file with a secret is written in its own place at once.** Ansible's `copy` and `template` put what they write into a temporary file first, on the controller and on the host, and a run that is killed can leave it there. A task that writes a secret **MUST** use the module [`secret_file`](../orchestration/ansible/plugins/modules/secret_file.py), with `no_log`: it writes beside the target, with the final owner and mode before the first byte. An exception **MUST** have its reason in `tests/test_secret_file.py`.
 - **Bitwarden Secrets Manager** is the source for unattended automation.
 - A local **Vault** (HashiCorp Vault or OpenBao) is planned as a later phase, for per-machine identities and short-lived access.
 - `sops` + `age` or **Ansible Vault** **MAY** still be used for temporary encrypted bootstrap material when a vault-backed workflow is not yet available.

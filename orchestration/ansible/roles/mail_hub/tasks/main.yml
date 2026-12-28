@@ -142,9 +142,9 @@
   notify: Restart the mail hub
 
 - name: Write the login for the provider, readable for the hub alone
-  ansible.builtin.copy:
-    dest: "/etc/mail-hub/login/{{ item.name }}"
-    content: "{{ item.value }}\n"
+  secret_file:
+    path: "/etc/mail-hub/login/{{ item.name }}"
+    content: "{{ (item.value ~ '\n') | b64encode }}"
     owner: "{{ mail_hub_uid }}"
     group: "{{ mail_hub_gid }}"
     mode: "0400"

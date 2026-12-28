@@ -119,7 +119,7 @@ class RoleTests(unittest.TestCase):
 
     def test_only_the_hub_reads_the_login(self):
         writing = next(task for task in tasks() if task["name"].startswith("Write the login"))
-        self.assertEqual((writing["ansible.builtin.copy"]["mode"], writing["no_log"], writing["diff"]), ("0400", True, False))
+        self.assertEqual((writing["secret_file"]["mode"], writing["no_log"], writing["diff"]), ("0400", True, False))
         for task in tasks():
             if re.search(r"mail_hub_provider_(user|password)", str(task)):
                 self.assertIs(task.get("no_log"), True, task["name"])

@@ -53,7 +53,7 @@
 # A key's private half comes last, and with it the key counts as there. So a run that was cut off here begins again.
 - name: Bring the kept keys back
   when: not ansible_check_mode
-  dnssec_key_file:
+  secret_file:
     path: "{{ bind9_server_dnssec_key_dir }}/{{ item.item | basename }}"
     content: "{{ item.content }}"
     owner: "{{ bind9_server_user }}"

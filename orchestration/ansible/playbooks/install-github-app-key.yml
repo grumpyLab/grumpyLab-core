@@ -63,9 +63,9 @@
       when: github_key_action == 'install'
       block:
         - name: Copy the key as a candidate, root only
-          ansible.builtin.copy:
-            src: "{{ github_key_file }}"
-            dest: "{{ _dir }}/key.pem.new"
+          secret_file:
+            path: "{{ _dir }}/key.pem.new"
+            content: "{{ lookup('ansible.builtin.file', github_key_file, rstrip=False) | b64encode }}"
             owner: root
             group: root
             mode: "0400"

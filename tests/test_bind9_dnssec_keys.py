@@ -202,7 +202,7 @@ class HandingOnTests(unittest.TestCase):
         self.own, self.copy = self.tmp / "one", self.tmp / "two/copy"
         self.own.mkdir()
         self.copy.parent.mkdir()
-        (self.tmp / "ansible.cfg").write_text(f"[defaults]\nfilter_plugins = {ROLE / 'filter_plugins'}\nlibrary = {ROLE / 'library'}\n"
+        (self.tmp / "ansible.cfg").write_text(f"[defaults]\nfilter_plugins = {ROLE / 'filter_plugins'}\nlibrary = {ROLE.parents[1] / 'plugins/modules'}\n"
                                               "[connection]\npipelining = True\n")
 
     def run_play(self, check=False, named=(), two=None, only_check=False, zones=ZONES[:1], **settings):

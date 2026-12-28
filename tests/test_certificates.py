@@ -113,7 +113,7 @@ class SettingsPlayTests(unittest.TestCase):
         # Not an example: the lookup refuses one for a run that may reach a host.
         (self.config / "grumpylab-config.yaml").write_text("example: false\n")
         (self.folder / "ansible.cfg").write_text(
-            f"[defaults]\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\n")
+            f"[defaults]\nlibrary = {ANSIBLE / 'plugins/modules'}\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\n")
         (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {
             "cert_get": {"hosts": {"getter": {}}},
             "webs": {"hosts": {"web-1": {}, "web-2": {}}},

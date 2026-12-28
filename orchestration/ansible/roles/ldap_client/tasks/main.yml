@@ -57,9 +57,9 @@
 # it: Debian's sssd.service adds g+r under /etc/sssd at every start, so 0600
 # would be changed back on each run.
 - name: Write the sssd configuration
-  ansible.builtin.template:
-    src: sssd.conf.j2
-    dest: /etc/sssd/sssd.conf
+  secret_file:
+    path: /etc/sssd/sssd.conf
+    content: "{{ lookup('ansible.builtin.template', 'sssd.conf.j2') | b64encode }}"
     owner: root
     group: root
     mode: "0640"

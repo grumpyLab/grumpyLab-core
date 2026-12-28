@@ -687,9 +687,9 @@ class RoleTests(unittest.TestCase):
     def test_the_key_playbook_never_logs_the_key(self):
         playbook = self.load(ROOT / "orchestration/ansible/playbooks/install-github-app-key.yml")[0]
         install = next(task for task in playbook["tasks"] if task["name"] == "Install the key")
-        copy = install["block"][0]
-        self.assertEqual(copy["ansible.builtin.copy"]["mode"], "0400")
-        self.assertIs(copy["no_log"], True)
+        write = install["block"][0]
+        self.assertEqual(write["secret_file"]["mode"], "0400")
+        self.assertIs(write["no_log"], True)
         self.assertEqual(install["block"][1]["ansible.builtin.command"]["argv"][2], "--test")
 
 
