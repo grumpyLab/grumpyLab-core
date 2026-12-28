@@ -167,6 +167,77 @@ done
 host_paths="${mount_source:+$MOUNT_DEST=$mount_source}${config_source:+:$CONFIG_DEST=$config_source}"
 [[ -n "$host_paths" ]] && exec_args+=(-e "GRUMPYLAB_HOST_PATHS=${host_paths#:}")
 
+# A check that is stopped ends with all that it has started (docs/technical-specification.md#stopping-a-check). podman
+# alone would end only out here. So this script stays, and shows through a file that the container sees too that it is
+# there; when it is gone, however it went, scripts/whole_tree.py in there ends the check and removes the file. On Linux
+# it holds a lock on the file, which falls with it. The container on macOS doesn't see that lock, and there is no flock:
+# there, and wherever flock is missing, a small writer puts a new number into the file every 2 seconds.
+# Only checks, which change nothing outside the checkout: another command goes on when the terminal is lost, as before.
+is_check() {
+  local word goals=0
+  [[ "$1" == python3 && "${2:-}" == tests/run.py ]] && return 0
+  [[ "$1" == make ]] || return 1
+  shift
+  for word in "$@"; do
+    case "$word" in
+      check | check-fast | test | test-changed | config-check | publication-check) goals=1 ;;
+      -s | -k | --no-print-directory | [A-Z]*=*) ;;
+      *) return 1 ;;
+    esac
+  done
+  ((goals))
+}
+
+if [[ $# -gt 0 && -f "$CHECKOUT/scripts/whole_tree.py" ]] && is_check "$@"; then
+  lease=- writer=''
+  if mkdir -p "$CHECKOUT/.sandbox" 2>/dev/null; then
+    lease=".sandbox/check-$$.lease"
+    if [[ "$(uname -s)" != Darwin ]] && command -v flock >/dev/null 2>&1; then
+      exec 9>"$CHECKOUT/$lease"
+      flock -n 9 || lease=-
+    elif echo 1 2>/dev/null >"$CHECKOUT/$lease"; then
+      # It ends with this script, also after a hard kill: it then has another parent. Without ps, kill -0 has to do.
+      # shellcheck disable=SC2016  # the inner shell's own values
+      sh -c '
+        number=1
+        while kill -0 "$1" && [ "$(ps -o ppid= -p "$$" || echo "$1")" -eq "$1" ]; do
+          number=$((number + 1))
+          echo "$number" >"$2"
+          sleep 2
+        done' writer "$$" "$CHECKOUT/$lease" </dev/null >/dev/null 2>&1 &
+      writer=$!
+    else
+      lease=-
+    fi
+  fi
+  end_writer() {
+    [[ -n "$writer" ]] || return 0
+    kill "$writer" 2>/dev/null || true
+    wait "$writer" 2>/dev/null || true
+  }
+  # Stopped by a signal, it says so, and doesn't let the check wait until the number has stood still.
+  stopped() {
+    trap '' INT TERM HUP
+    end_writer
+    [[ -z "$writer" ]] || echo gone >"$CHECKOUT/$lease"
+    kill "$podman" 2>/dev/null || true
+    exit "$1"
+  }
+  # In the background, because bash hears a signal only while it waits, not while a program runs in front.
+  # 9>&-: only this script holds the lock, not podman's helper, which outlives it.
+  exec 8<&0
+  podman "${exec_args[@]}" "$CONTAINER" python3 scripts/whole_tree.py "$lease" "$@" <&8 8<&- 9>&- &
+  podman=$!
+  trap 'stopped 130' INT
+  trap 'stopped 143' TERM
+  trap 'stopped 129' HUP
+  code=0
+  wait "$podman" || code=$?
+  end_writer
+  [[ -z "$writer" ]] || rm -f "${CHECKOUT:?}/${lease:?}"
+  exit "$code"
+fi
+
 if [[ $# -eq 0 ]]; then
   exec podman "${exec_args[@]}" "$CONTAINER" bash -l
 fi

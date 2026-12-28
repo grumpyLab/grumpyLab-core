@@ -86,8 +86,8 @@ exit 0
 
 
 def podman_calls(log):
-    """The calls other than inspect, without the mounts' host paths, which have a test of their own."""
-    return [re.sub(r"-e GRUMPYLAB_HOST_PATHS=\S+ ", "", line) for line in log.read_text().splitlines()
+    """The calls other than inspect, without the mounts' host paths and the way a check is started, which have tests of their own."""
+    return [re.sub(r"-e GRUMPYLAB_HOST_PATHS=\S+ |python3 scripts/whole_tree.py \S+ ", "", line) for line in log.read_text().splitlines()
             if not line.startswith(("inspect ", "image inspect "))]
 
 

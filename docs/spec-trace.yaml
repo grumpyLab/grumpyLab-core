@@ -471,8 +471,8 @@ docs/technical-specification.md:
     unchecked: >-
       That nothing new is put in an old place. The check of the configuration and of the quadlets comes with #461.
   operator-toolbox-prerequisites:
-    files: [scripts/toolbox, services/containers/bootstrap/podman-compose, Makefile]
-    checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py]
+    files: [scripts/toolbox, scripts/whole_tree.py, services/containers/bootstrap/podman-compose, Makefile]
+    checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py, tests/test_whole_tree.py]
     unchecked: >-
       That every bootstrap command runs in the toolbox and needs nothing outside it, and that checkouts on
       Windows lie in WSL's own file system.

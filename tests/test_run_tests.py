@@ -91,6 +91,8 @@ class ProcessTests(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tests"
         folder.mkdir()
         shutil.copy2(ROOT / "tests/run.py", folder)
+        (folder.parent / "scripts").mkdir()
+        shutil.copy2(ROOT / "scripts/whole_tree.py", folder.parent / "scripts")  # which the runner needs
         self.notes = folder / "notes"
         for number, text in enumerate(modules):
             body = f"NOTES = {str(self.notes)!r}\nTESTS = {str(ROOT / 'tests')!r}\n{text}"
