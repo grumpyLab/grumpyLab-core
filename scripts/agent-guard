@@ -219,11 +219,12 @@ class NestingError(ParseError):
 
 # What a message adds when the rule may have met something harmless (grumpyLab-core#366). It names the
 # rule for the next step and allows nothing itself; the decision is the same with it and without.
-TEXT_HINT = ("; if this is only a text that the command writes or sends, see"
+TEXT_HINT = ("; if this is only a text that the command writes to a file in your own worktree, see"
              " docs/ai-pdlc-specification.md#a-file-edit-after-a-refusal")
 GLOB_HINT = ("; the pattern in it could match a protected file, while files given by name are checked one by one,"
              " see docs/ai-pdlc-specification.md#one-retry-of-a-harmless-step")
-TOO_MANY_HINT = "; too many words to check, so none was: give fewer"
+TOO_MANY_HINT = ("; too many words to check, so none was: give fewer,"
+                 " see docs/ai-pdlc-specification.md#one-retry-of-a-harmless-step")
 
 
 def _deny(rule_id, detail):
@@ -2237,7 +2238,8 @@ def _question_pipe(producer, reader):
 # These point the tools at another configuration tree, key folder or secret set,
 # and with it at other host keys and inventory (repository-split.md, risk table).
 REDIRECTING_VARIABLES = re.compile(
-    r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)=(\"[^\"]*\"|'[^']*'|\S*)")
+    r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)="
+    r"(\"[^\"]*\"[^\s;&|()<>]*|'[^']*'[^\s;&|()<>]*|\S*)")
 
 
 # The offline checks an agent may run on a branch of its own configuration
@@ -2303,8 +2305,10 @@ def _make_argument_hint(command):
         return ""
     if "make" not in words:
         return ""
-    after = words[words.index("make") + 1:]
-    if not any(word.startswith("GRUMPYLAB_CONFIG_DIR=") for word in after):
+    after = list(itertools.takewhile(lambda word: not re.search(r"[|;&<>]", word), words[words.index("make") + 1:]))
+    targets = _make_targets(after)
+    if (not targets or not set(targets) <= OFFLINE_CHECK_TARGETS | OWN_CONFIG_SANDBOX_TARGETS
+            or not any(word.startswith("GRUMPYLAB_CONFIG_DIR=") for word in after)):
         return ""
     return ("; to check your own config worktree, put the variable first: "
             "GRUMPYLAB_CONFIG_DIR=<own worktree> scripts/toolbox make <target>")
@@ -2406,7 +2410,8 @@ def _redirection(command):
     checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
     for name, raw in REDIRECTING_VARIABLES.findall(command or ""):
         value = raw.strip("\"'")
-        if os.path.realpath(value) in checkouts:
+        whole = re.fullmatch(r"\"[^\"']*\"|'[^\"']*'|[^\"']*[\"']?", raw)  # quotes only around all of it
+        if whole and os.path.realpath(value) in checkouts:
             continue
         if name == "GRUMPYLAB_CONFIG_DIR" and _plain_own_worktree(raw, checkouts) and _offline_check(command, checkouts):
             continue

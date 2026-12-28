@@ -1436,6 +1436,46 @@ class TwoRepositoryTests(unittest.TestCase):
             decision = agent_guard.decide(f"GRUMPYLAB_CONFIG_DIR={self.folder}/other make check", str(self.checkout))
             self.assertNotIn("put the variable first", decision.detail)
 
+    def test_the_variable_first_hint_comes_only_where_that_form_can_pass(self):
+        """grumpyLab-core#366."""
+        tree = self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for targets, hinted in (("config-check", True), ("config-validate", True), ("sandbox-list", True),
+                                    ("dns-validate", False), ("config-check dns-validate", False)):
+                with self.subTest(targets=targets):
+                    decision = agent_guard.decide(f"scripts/toolbox make {targets} GRUMPYLAB_CONFIG_DIR={tree} 2>&1 | tail -5",
+                                                  str(self.checkout))
+                    self.assertEqual("put the variable first" in decision.detail, hinted)
+
+    def test_the_whole_value_is_read(self):
+        """grumpyLab-core#366: what stands behind a closing quote belongs to the value."""
+        own, tree = self.checkout, self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        (self.folder / "theirs/inside").mkdir(parents=True)
+        (own / "link").symlink_to(self.folder / "theirs/inside")
+        asked = [f"GRUMPYLAB_CONFIG_DIR={quote}{path}{quote}/../../theirs scripts/toolbox make {target}"
+                 for quote in "\"'" for path in (own, tree)
+                 for target in ("config-check", "config-validate", "dns-validate", "sandbox-list")]
+        asked += [f"{before}{quote}GRUMPYLAB_CONFIG_DIR={own}{quote}/../../theirs{after}"
+                  for quote in "\"'" for before, after in (("env ", " make secrets-check"), ("export ", "; make secrets-check"),
+                                                           ("declare -x ", "; make secrets-check"), ("make secrets-check ", ""))]
+        asked += [f"{before}GRUMPYLAB_CONFIG_DIR={quote}{own}/link{quote}/..{after} make secrets-check"
+                  for quote in "\"'" for before, after in (("", ""), ("export ", ";"))]
+        asked += [f'GRUMPYLAB_CONFIG_DIR="{own}"/ make secrets-check']
+        passes = [f"GRUMPYLAB_CONFIG_DIR={own} make secrets-check",
+                  f"GRUMPYLAB_CONFIG_DIR={tree} make config-check"]
+        for quote in "\"'":
+            passes += [f"GRUMPYLAB_CONFIG_DIR={quote}{own}{quote} make secrets-check",
+                       f"GRUMPYLAB_CONFIG_DIR={quote}{tree}{quote} make config-check",
+                       f"export GRUMPYLAB_CONFIG_DIR={quote}{own}{quote}; make secrets-check",
+                       f"env {quote}GRUMPYLAB_CONFIG_DIR={own}{quote} make secrets-check"]
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(own)}):
+            for commands, passing in ((asked, False), (passes, True)):
+                for command in commands:
+                    with self.subTest(command=command):
+                        self.assertEqual(agent_guard.decide(command, str(own)) is None, passing)
+
     def test_linters_and_sandbox_work_on_an_own_worktree_are_not_asked(self):
         """grumpyLab-core#195: check-fast and the linters, and the operator's decision for
         Tier 2 sandbox targets: one alone, at most SANDBOX_ARGS, the path unquoted."""
@@ -1662,6 +1702,7 @@ class MessageTests(unittest.TestCase):
                 decision, reason = self.reason(command)
                 self.assertEqual(decision.rule_id, rule)
                 self.assertEqual(reason.count("#a-file-edit-after-a-refusal"), 1)
+                self.assertIn("only a text that the command writes to a file in your own worktree", reason)
 
     def test_the_command_itself_gets_no_such_hint(self):
         for command in ("terraform apply", "ansible all -m ping", "cat .env"):
@@ -1682,6 +1723,7 @@ class MessageTests(unittest.TestCase):
         decision, reason = self.reason("echo {1..300}")
         self.assertEqual((decision.permission, decision.rule_id), ("deny", "protected-path"))
         self.assertIn("too many words to check", reason)
+        self.assertIn("#one-retry-of-a-harmless-step", reason)
         self.assertNotIn("given by name", reason)
 
     def test_the_sections_that_the_messages_name_are_there(self):
