@@ -1,0 +1,32 @@
+---
+# On the get host, before anything is requested, installed or written (docs/technical-specification.md#certificates): the
+# certificate job has its folder in the pod layout, and its store isn't still in the place from before. With an empty store
+# beside a full one, certbot would request every certificate again. certificates-settings.yml includes this.
+# certificates_store_stop: false only says it (certificates-check).
+- name: Look for the certificate job's folder
+  ansible.builtin.stat:
+    path: "{{ certificates_job_folder }}/secrets"
+    get_checksum: false
+  become: "{{ cert_get_put_get_become | default(true) }}"
+  register: certificates_job_secrets
+
+- name: Ask whether its files are still in the old place
+  when: certificates_job_secrets.stat.exists
+  ansible.builtin.command:
+    argv: ["{{ certificates_move_program }}", needed, cert-get-put]
+  become: "{{ cert_get_put_get_become | default(true) }}"
+  register: certificates_move
+  changed_when: false
+  check_mode: false
+  failed_when: certificates_move.rc not in [0, 3]
+
+- name: Stop, or say it
+  vars:
+    problem: >-
+      {{ (certificates_job_folder ~ ' is missing on ' ~ inventory_hostname ~ '. make podman-converge comes first: it makes the folder, for the entry cert-get-put in podman/services.yaml')
+         if not certificates_job_secrets.stat.exists else certificates_move.stdout | trim if certificates_move.rc == 3 else '' }}
+  ansible.builtin.assert:
+    that: problem | length == 0
+    fail_msg: "{{ problem }}. Nothing was requested or changed."
+    quiet: true
+  ignore_errors: "{{ not certificates_store_stop | default(true) | bool }}"

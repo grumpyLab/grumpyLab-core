@@ -20,6 +20,7 @@
 - name: Load the certificate settings on the targets and the get host
   hosts: cert_get_put_targets:cert_get
   gather_facts: false
+  any_errors_fatal: true  # when the get host stops (certificates-store.yml), no target may go on
   tasks:
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/certificates-settings.yml

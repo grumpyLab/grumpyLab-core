@@ -84,15 +84,7 @@
           {{ 'is there and stays as it is' if certificates_dns_file.stat.exists else 'is missing' }}; make podman-converge
           and make certificates-get write it from CERT_GET_PUT_DNS_TOKEN.
 
-    - name: Create the credentials folder
-      ansible.builtin.file:
-        path: "{{ cert_get_put_dns_credentials_file | dirname }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0700"
-      become: "{{ cert_get_put_get_become | default(true) }}"
-
+    # The folder is the pod layout's, with its owner and mode (role pod_layout), so nothing here makes or changes it.
     - name: Write the credentials file
       when: certificates_dns_token | length > 0
       secret_file:

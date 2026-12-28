@@ -118,21 +118,34 @@ class SettingsPlayTests(unittest.TestCase):
             "cert_get": {"hosts": {"getter": {}}},
             "webs": {"hosts": {"web-1": {}, "web-2": {}}},
             "others": {"hosts": {"dir-a": {}, "unrelated": {}}}}}}))
+        # The get host's folder in the pod layout, and what the layout's program answers there.
+        self.job = self.folder / "job"
+        (self.job / "secrets").mkdir(parents=True)
+        self.answers(0)
+
+    def answers(self, code, text=""):
+        program = self.folder / "pod-layout-move"
+        program.write_text(f"#!/bin/sh\n[ \"$*\" = 'needed cert-get-put' ] || exit 9\necho '{text}'\nexit {code}\n")
+        program.chmod(0o755)
 
     def write_settings(self, settings):
         (self.config / "metadata/config/private/certificates.yaml").write_text(yaml.safe_dump(settings))
 
-    def run_play(self, *options, sandbox=False, targets=False):
-        tasks = [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-settings.yml")}]
+    def run_play(self, *options, sandbox=False, targets=False, host="getter", **extra):
+        extra = {"cert_get_put_get_become": False, "certificates_job_folder": str(self.job), "certificates_move_program": str(self.folder / "pod-layout-move"), **extra}
+        options = (*options, "-e", json.dumps(extra))
+        tasks =[{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-settings.yml")}]
         if targets:
             tasks.append({"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-targets.yml")})
         tasks.append({"ansible.builtin.debug": {"msg": "RESULT {{ {'list': cert_get_put_certificates | map(attribute='name'),"
                                                        " 'hosts': cert_get_put_certificates | map(attribute='targets', default=[])"
                                                        " | flatten | map(attribute='hosts') | flatten | unique | sort,"
                                                        " 'schedule': cert_get_put_timer_schedule | default(''),"
+                                                       " 'paths': [cert_get_put_state_dir | default(''), cert_get_put_timer_dir | default(''),"
+                                                       " cert_get_put_dns_credentials_file | default('')],"
                                                        " 'targets': groups['cert_get_put_targets'] | default([]) | sort}"
                                                        " | to_json }}"}})
-        play = [{"hosts": "getter", "connection": "local", "gather_facts": False,
+        play = [{"hosts": host, "connection": "local", "gather_facts": False,
                  "vars": {"sandbox_guest": sandbox}, "tasks": tasks}]
         (self.folder / "play.yml").write_text(json.dumps(play))
         run = subprocess.run(["ansible-playbook", "-i", "inventory.yml", *options, "play.yml"], cwd=self.folder,
@@ -192,6 +205,61 @@ class SettingsPlayTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("dir-z, which the inventory does not have", shown)
 
+    def test_the_pod_layout_says_where_the_jobs_files_lie(self):
+        ours = [f"{self.job}/secrets/store", f"{self.job}/config/timer", f"{self.job}/secrets/credentials"]
+        # Not a setting, and the same on a target, where put asks for the store's path.
+        for more, host, paths in (({"cert_get_put_dns_plugin": "dns-cloudflare", "cert_get_put_state_dir": "/elsewhere", "cert_get_put_timer_dir": "/elsewhere"}, "getter", ours),
+                                  ({"cert_get_put_dns_plugin": "dns-cloudflare"}, "web-1", ours),
+                                  ({"cert_get_put_dns_plugin": "dns-route53", "cert_get_put_dns_credentials_file": "/its/own"}, "getter", [*ours[:2], "/its/own"])):
+            with self.subTest(more=more, host=host):
+                self.write_settings({"cert_get_put_certificates": self.LIST, **more})
+                code, shown, result = self.run_play(host=host)
+                self.assertEqual(code, 0, shown)
+                self.assertEqual(result["paths"], paths)
+
+    def test_a_store_in_the_old_place_stops_every_run_on_the_get_host(self):
+        self.write_settings({"cert_get_put_certificates": self.LIST})
+        self.answers(3, "the files of cert-get-put are still in the old place; move them first: make pod-move-in SERVICE=cert-get-put")
+        for options in ((), ("--check",)):
+            code, shown, result = self.run_play(*options)
+            self.assertNotEqual(code, 0)
+            self.assertIn("make pod-move-in SERVICE=cert-get-put. Nothing was requested or changed.", " ".join(shown.split()))
+            self.assertIsNone(result)
+        self.assertEqual(self.run_play(host="web-1")[0], 0)  # any_errors_fatal in the playbooks stops the targets
+        code, shown, result = self.run_play(certificates_store_stop=False)  # certificates-check
+        self.assertEqual(code, 0, shown)
+        self.assertIn("make pod-move-in SERVICE=cert-get-put", shown)
+        self.answers(1, "something else is wrong")
+        self.assertNotEqual(self.run_play(certificates_store_stop=False)[0], 0)
+
+    def test_a_get_host_without_the_jobs_folder_needs_its_converge_first(self):
+        self.write_settings({"cert_get_put_certificates": self.LIST})
+        shutil.rmtree(self.job)
+        code, shown, _ = self.run_play()
+        self.assertNotEqual(code, 0)
+        self.assertIn("make podman-converge comes first", " ".join(shown.split()))
+
+    def test_the_toolboxs_bootstrap_is_never_stopped(self):
+        """With its own extra variables, on the get host as well: it is the failsafe, and its store is another one."""
+        self.write_settings({"cert_get_put_certificates": self.LIST})
+        self.answers(3, "the files are still in the old place")
+        given = yaml.safe_load((PLAYBOOKS / "vars/certificates-bootstrap.yml").read_text())
+        for missing in (False, True):
+            if missing:
+                shutil.rmtree(self.job)
+            code, shown, result = self.run_play(**{**given, "certificates_acme": "production", "certificates_store": "/the/toolboxs/store"})
+            self.assertEqual(code, 0, shown)
+            self.assertEqual(result["paths"], ["/the/toolboxs/store", "", ""])
+
+    def test_which_playbooks_stop(self):
+        loads = lambda play: any("certificates-settings.yml" in str(task) for task in play.get("tasks", []))  # noqa: E731
+        for name in ("certificates-get.yml", "certificates-put.yml", "certificates-put-files.yml"):
+            [play] = [play for play in yaml.safe_load((PLAYBOOKS / name).read_text()) if loads(play) and "cert_get" in play["hosts"].split(":")]
+            self.assertIs(play["any_errors_fatal"], True, name)
+            self.assertNotIn("certificates_store_stop", play.get("vars", {}), name)
+        [check] = [play for play in yaml.safe_load((PLAYBOOKS / "certificates-check.yml").read_text()) if loads(play) and play["hosts"] != "localhost"]
+        self.assertIs(check["vars"]["certificates_store_stop"], False)
+
 
 class DnsTokenTests(unittest.TestCase):
     """tasks/certificates-dns-token.yml in a local play: the get host's token from
@@ -204,15 +272,18 @@ class DnsTokenTests(unittest.TestCase):
             self.skipTest("needs ansible-playbook")
         self.folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.folder)
-        self.file = self.folder / "etc/cert_get_put/credentials"
+        self.file = self.folder / "secrets/credentials"
+        self.file.parent.mkdir(mode=0o750)  # the pod layout's
 
-    def run_play(self, *options, token=None, sandbox=False, plugin="dns-cloudflare"):
+    TASKS = PLAYBOOKS / "tasks/certificates-dns-token.yml"
+
+    def run_play(self, *options, token=None, sandbox=False, plugin="dns-cloudflare", tasks=TASKS):
         variables = {"sandbox_guest": sandbox, "cert_get_put_get_become": False,
                      "cert_get_put_dns_plugin": plugin, "cert_get_put_dns_credentials_file": str(self.file)}
         play = [{"hosts": "localhost", "connection": "local", "gather_facts": False, "vars": variables,
-                 "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-dns-token.yml")}]}]
+                 "tasks": [{"ansible.builtin.include_tasks": str(tasks)}]}]
         (self.folder / "play.yml").write_text(json.dumps(play))
-        environment = {key: value for key, value in os.environ.items() if key != "CERT_GET_PUT_DNS_TOKEN"}
+        environment ={key: value for key, value in os.environ.items() if key != "CERT_GET_PUT_DNS_TOKEN"}
         if token is not None:
             environment["CERT_GET_PUT_DNS_TOKEN"] = token
         run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-v", *options, "play.yml"], cwd=self.folder,
@@ -221,12 +292,26 @@ class DnsTokenTests(unittest.TestCase):
                                   "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg")})  # this checkout's, also when run without make
         return run.returncode, run.stdout + run.stderr
 
+    def test_a_diff_never_shows_the_token(self):
+        # First that this test would see it: the same tasks without the two lines that keep it out.
+        text = self.TASKS.read_text()
+        self.assertEqual((text.count("      no_log: true\n"), text.count("      diff: false\n")), (1, 1))
+        open_tasks = self.folder / "open.yml"
+        open_tasks.write_text(text.replace("      no_log: true\n", "").replace("      diff: false\n", ""))
+        self.assertIn(self.TOKEN, self.run_play("--diff", token=self.TOKEN, tasks=open_tasks)[1])
+        self.file.unlink()
+        for options in (("--diff", "--check"), ("--diff", "-vvvv"), ("--diff",)):  # a preview, the first write, and nothing to do
+            code, shown = self.run_play(*options, token=self.TOKEN)
+            self.assertEqual(code, 0, shown)
+            self.assertNotIn(self.TOKEN, shown)
+        self.assertIn(self.TOKEN, self.file.read_text())
+
     def test_the_token_is_written_for_root_only_and_never_shown(self):
         code, shown = self.run_play(token=self.TOKEN)
         self.assertEqual(code, 0, shown)
         self.assertEqual(self.file.read_text(), f"dns_cloudflare_api_token = {self.TOKEN}\n")
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.file.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.file.parent.stat().st_mode & 0o777, 0o750)  # as the pod layout made it
         if os.geteuid() == 0:
             self.assertEqual((self.file.stat().st_uid, self.file.stat().st_gid), (0, 0))
         self.assertNotIn(self.TOKEN, shown)

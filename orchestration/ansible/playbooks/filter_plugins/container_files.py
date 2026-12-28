@@ -23,8 +23,6 @@ NEEDS = {
 # Where files of the core's containers still lie, and the ticket that moves them. This list only gets shorter: a test
 # fails for a line that nothing uses any more. "/" stands for any path, where a setting chooses it.
 OLD_PLACES = (
-    ("cert-get-put", "/var/lib/cert_get_put", "#465"),
-    ("cert-get-put", "/etc/cert_get_put", "#465"),
     ("lab-watcher", "/etc/lab-watcher", "#462"),
     ("lab-watcher", "/var/lib/lab-watcher", "#462"),
     ("mail-hub", "/etc/mail-hub", "#463"),
@@ -34,6 +32,11 @@ OLD_PLACES = (
     ("playbook-runner", "/var/lib/playbook-runner", "#532"),
 )
 
+# Whose own ticket is done, but whose files may still be there on a host where nobody has moved them (make pod-move-in).
+MOVED = (
+    ("cert-get-put", "/etc/cert_get_put"),
+    *(("cert-get-put", f"/var/lib/cert_get_put/{name}") for name in ("timer", "staging", "custom", "production")),
+)
 # What podman's options and a quadlet's keys do to files. One that isn't here is refused, because nobody has looked at it.
 HARMLESS_VALUES = set("""name network net user workdir entrypoint env hostname label cap-add cap-drop security-opt pull log-driver log-opt memory
     memory-swap cpus cpu-shares pids-limit tmpfs shm-size stop-timeout stop-signal restart publish add-host dns dns-search dns-option group-add annotation
@@ -246,6 +249,8 @@ def container_files(lines: list[str], services: list | None = None, resolved: li
                 why = f"{source} is a link, and {further}"
             if why and (ticket := old_place(service, source)):
                 old.append(f"{service}: {source} moves with {ticket}")
+            elif why and any(name == service and inside(source, folder) for name, folder in MOVED):
+                old.append(f"{service}: {source} is to be moved: make pod-move-in SERVICE={service}")
             elif why:
                 wrong.append(f"{service}: {why}")
     return {"wrong": sorted(set(wrong)), "old": sorted(set(old))}
@@ -253,7 +258,7 @@ def container_files(lines: list[str], services: list | None = None, resolved: li
 
 def old_folders(_=None) -> list[str]:
     """The folders of OLD_PLACES that have a name of their own."""
-    return sorted({folder for _, folder, _ in OLD_PLACES if folder != "/"})
+    return sorted({folder for _, folder, _ in OLD_PLACES if folder != "/"} | {folder for _, folder in MOVED})
 
 
 class FilterModule:

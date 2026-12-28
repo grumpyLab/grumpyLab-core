@@ -1,8 +1,8 @@
 ---
 # The configuration's certificate settings and list, for the cert_get_put
 # collection (docs/technical-specification.md#certificates). Every host of the
-# play gets them, so the collection's own playbooks see the same values. Reads a
-# file on the controller only: nothing connects to the host.
+# play gets them, so the collection's own playbooks see the same values. Only the get host is asked something
+# (certificates-store.yml); nothing else connects to a host.
 - name: Load the certificate settings and list
   ansible.builtin.include_vars:
     file: "{{ lookup('grumpylab_path', 'metadata/config/private/certificates.yaml') }}"
@@ -14,6 +14,29 @@
       - cert_get_put_certificates is sequence and cert_get_put_certificates is not string
     fail_msg: metadata/config/private/certificates.yaml must set cert_get_put_certificates, a list.
     quiet: true
+
+# Where the job's files lie on the get host: the pod layout says it, not a setting
+# (docs/technical-specification.md#the-pod-layout). The toolbox's bootstrap has a store of its own and runs certbot
+# itself: its extra variables win over these, and none of this is for it, on no host.
+- name: Take the paths of the pod layout
+  when: cert_get_put_runner | default('podman') == 'podman'
+  ansible.builtin.set_fact:
+    cert_get_put_state_dir: "{{ certificates_job_folder }}/secrets/store"
+    cert_get_put_timer_dir: "{{ certificates_job_folder }}/config/timer"
+    # Written by certificates-dns-token.yml, for the plugins that it knows. Another plugin's file is a setting, in the same folder.
+    cert_get_put_dns_credentials_file: >-
+      {{ certificates_job_folder ~ '/secrets/credentials' if cert_get_put_dns_plugin | default('') == 'dns-cloudflare' or certificates_dns_token_field | default('') | length > 0
+         else cert_get_put_dns_credentials_file | default('') }}
+  vars: &job
+    certificates_job_folder: /local/pods/cert-get-put
+    certificates_move_program: /usr/local/sbin/pod-layout-move
+
+- name: Look at the store on the get host
+  when:
+    - cert_get_put_runner | default('podman') == 'podman'
+    - inventory_hostname in groups.get('cert_get', [])
+  ansible.builtin.include_tasks: certificates-store.yml
+  vars: *job
 
 # A sandbox guest gets the get host's set-up only: a timer that does not fire, a
 # credentials file with a fake token (certificates-dns-token.yml), and, unless in check mode
