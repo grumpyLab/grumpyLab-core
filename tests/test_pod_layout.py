@@ -29,6 +29,7 @@ def load(name, path):
 
 PL = load("pod_layout_program", ROLE / "files/pod-layout")
 FILTERS = load("pod_layout_filters", ROLE / "filter_plugins/pod_layout.py")
+PL.PLACES.update(FILTERS.FOLDERS)  # as the settings on a host name them
 SHARES = {"pods": {"server": "nas", "export": "/a"}, "scratch": {"server": "nas", "export": "/b"}}
 LOCAL = {"local": {"data": {"reason": "runs-without-nas"}, "config": {"reason": "runs-without-nas"}}}
 
@@ -40,14 +41,17 @@ def entry(**fields):
 class Machine:
     """A host as the program sees it: what is mounted and answers, the note, the name, and what it held last."""
 
-    def __init__(self, *entries, pods=True, scratch=True, note="app01", points_here=True, held=False, types=None, shares=SHARES):
+    def __init__(self, *entries, pods=True, scratch=True, note="app01", points_here=True, held=False, types=None, shares=SHARES, links=None):
         found = FILTERS.pod_layout_settings(list(entries), shares, "app01")
         self.name, self.services, self.shares = found["host"], found["services"], found["shares"]
         self.up, self.text, self.here, self.held, self.types = {"pods": pods, "scratch": scratch}, note, points_here, held, types or {}
-        self.remembered = []
+        self.remembered, self.links = [], links or {}
 
     def type_of(self, path):
         return self.types.get(path, "ext4")
+
+    def leads_to(self, path):
+        return self.links.get(path, path)
 
     def answers(self, place):
         return self.up[place]

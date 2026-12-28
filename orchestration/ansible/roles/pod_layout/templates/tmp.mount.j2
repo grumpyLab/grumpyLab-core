@@ -3,8 +3,8 @@
 Description=Temporary files of {{ item.name }}
 
 [Mount]
-What=/local/pods/{{ item.name }}/.tmp.img
-Where=/local/pods/{{ item.name }}/tmp
+What={{ pod_layout_at.local }}/{{ item.name }}/.tmp.img
+Where={{ pod_layout_at.local }}/{{ item.name }}/tmp
 Type=ext4
 Options=loop,nosuid,nodev,noatime
 

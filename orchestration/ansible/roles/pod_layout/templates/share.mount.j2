@@ -1,12 +1,12 @@
 # Written by Ansible (role pod_layout).
 [Unit]
-Description=The containers' files on network storage, /vol/{{ item }}
+Description=The containers' files on network storage, {{ pod_layout_at[item] }}
 After=network-online.target
 Wants=network-online.target
 
 [Mount]
 What={{ pod_layout_shares[item].server }}:{{ pod_layout_shares[item].export }}
-Where=/vol/{{ item }}
+Where={{ pod_layout_at[item] }}
 Type=nfs
 Options={{ pod_layout_mount_options }}
 TimeoutSec={{ pod_layout_mount_seconds }}

@@ -1,5 +1,7 @@
 ---
-# The two shares, by their folder under /vol: {pods: {server: ..., export: ...}, scratch: {...}}
+# The base folders, where they aren't the default ones (filter_plugins/pod_layout.py): {pods: /srv/pods}. The same on every Podman host.
+pod_layout_folders: {}
+# The two shares, by their base folder: {pods: {server: ..., export: ...}, scratch: {...}}
 pod_layout_shares: {}
 # The services' entries, of all hosts; the role takes those that name this one.
 pod_layout_services: []

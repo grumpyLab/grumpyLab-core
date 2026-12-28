@@ -12,6 +12,49 @@ KEYS = {"name", "host", "uid", "dns_name", "unit", "parts", "local", "cache_max_
 # Why a service may have an address of its own: something points to a number, a firewall rule is for it alone, or two need the same port.
 ADDRESS_REASONS = ("something-points-to-the-number", "a-firewall-rule-for-it-alone", "the-same-port-as-another")
 NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+# The three base folders where an installation sets none (podman_pod_folders). Role, programs, checks and validation get them from
+# here, and no other file writes them out (tests/test_pod_folders.py).
+FOLDERS = {"pods": "/vol/pods", "scratch": "/vol/scratch", "local": "/local/pods"}
+# The system's own: no base folder is there. Below /var is what the system and its services keep, Podman's own storage among it.
+SYSTEMS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/efi", "/dev", "/proc", "/sys", "/run", "/tmp", "/var", "/root", "/home")
+
+
+def pod_folders(given: dict | None) -> dict:
+    """The three base folders of this installation."""
+    return {**FOLDERS, **(given or {})}
+
+
+def within(path: str, folder: str) -> bool:
+    return f"{path}/".startswith(f"{folder}/")
+
+
+def folder_errors(given: object) -> list[str]:
+    """What makes podman_pod_folders wrong. One setting for all Podman hosts, because a service moves between them."""
+    if given is not None and (not isinstance(given, dict) or set(given) - set(FOLDERS)):
+        return [f"podman_pod_folders names {', '.join(FOLDERS)}, each with its folder on every Podman host"]
+    found, errors = pod_folders(given), []
+    for place, path in found.items():
+        if not isinstance(path, str) or not re.fullmatch(r"(/[A-Za-z0-9_][\w.-]*){2,}", path, re.ASCII):
+            errors.append(f"podman_pod_folders: {place} is a full path of two folders or more, of letters, digits, points, hyphens and underscores")
+        elif system := next((folder for folder in SYSTEMS if within(path, folder)), None):
+            errors.append(f"podman_pod_folders: {place} is {path}, and {system} is the system's own")
+    if not errors:
+        errors = [f"podman_pod_folders: {one} is in {other}" for one in found for other in found if one != other and within(found[one], found[other])]
+    return errors
+
+
+def changed_folders(before: dict, now: dict, left: list | None = None) -> list[str]:
+    """Why this host can't take the base folders that the configuration names now: it has files in the ones that it remembers.
+
+    A host from before the setting had the default ones. `left` is what still lies in the local one."""
+    if not before.get("host"):
+        return []
+    had = pod_folders(before.get("folders"))
+    keeps = sorted(before.get("services") or {}) or [path.rsplit("/", 1)[-1] for path in left or []]
+    return [f"this host has {old} for {place}, and podman_pod_folders names {now['folders'][place]} now. Nothing moves the files of {', '.join(keeps)}, "
+            f"which would start without them. Set it back to {old}"
+            for place, old in had.items() if old != now["folders"][place]
+            and (before.get("services") and (place == "local" or place in before.get("shares", [])) or left and place == "local")]
 
 
 def place_of(part: str, entry: dict) -> str:
@@ -51,16 +94,16 @@ def root_errors(entry: dict) -> list[str]:
 # Where private keys or other secrets lie on a host. No container reads such a folder, nor one above it, nor what is in it.
 CLOSED = ("/etc/letsencrypt", "/etc/ssl/private", "/etc/pki/tls/private", "/etc/pki/CA/private", "/etc/ssh", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ldap", "/etc/sssd",
           "/etc/pve", "/etc/bind", "/etc/named", "/etc/wireguard", "/etc/ipsec.d", "/etc/krb5.keytab", "/etc/grumpylab", "/etc/cert_get_put", "/etc/containers", "/etc/lab-watcher-tls",
-          "/root", "/home", "/var/lib", "/var/backups", "/run", "/proc", "/sys", "/dev", "/local", "/vol", "/srv")
+          "/root", "/home", "/var/lib", "/var/backups", "/run", "/proc", "/sys", "/dev", "/local", "/vol", "/srv")  # and the base folders
 
 
-def closed(path: str) -> str:
+def closed(path: str, folders: dict) -> str:
     """The folder with secrets that this path is in, or holds."""
     path = path.rstrip("/")
-    return next((folder for folder in CLOSED if f"{path}/".startswith(f"{folder}/") or f"{folder}/".startswith(f"{path}/")), "")
+    return next((folder for folder in (*CLOSED, *folders.values()) if f"{path}/".startswith(f"{folder}/") or f"{folder}/".startswith(f"{path}/")), "")
 
 
-def reach_errors(entry: dict) -> list[str]:
+def reach_errors(entry: dict, folders: dict) -> list[str]:
     """What a container may do beyond its parts, each with the reason in words."""
     errors, files = [], entry.get("host_files")
     if "started_by" in entry and entry["started_by"] != "timer":
@@ -71,13 +114,16 @@ def reach_errors(entry: dict) -> list[str]:
             isinstance(path, str) and re.fullmatch(r"(/[\w.-]+)+", path) and "/.." not in path and isinstance(why, str) and why.strip() for path, why in files.items())):
         errors.append("host_files names each folder of the host that the container reads, with the reason")
     else:
-        errors += [f"host_files: {path} is, or holds, {folder}, where keys or other secrets lie" for path in files or {} if (folder := closed(path))]
+        errors += [f"host_files: {path} is, or holds, {folder}, where keys or other secrets lie" for path in files or {} if (folder := closed(path, folders))]
     return errors
 
 
-def pod_layout_errors(services: list, shares: dict) -> list[str]:
+def pod_layout_errors(services: list, shares: dict, given: dict | None = None) -> list[str]:
     """What would make the role write something wrong. The whole check of a configuration is make config-check's."""
-    errors, names, numbers = [], set(), set()
+    errors, names, numbers = folder_errors(given), set(), set()
+    if errors:
+        return errors
+    folders = pod_folders(given)
     for entry in services:
         name = str(entry.get("name"))
         where = f"service {name}"
@@ -98,7 +144,7 @@ def pod_layout_errors(services: list, shares: dict) -> list[str]:
         if not isinstance(parts, list) or not parts or set(parts) - set(PARTS) or len(set(parts)) != len(parts):
             errors.append(f"{where}: parts is a list of {', '.join(PARTS)}")
             continue
-        errors += [f"{where}: {error}" for error in (*(root_errors(entry) if root else []), *reach_errors(entry))]
+        errors += [f"{where}: {error}" for error in (*(root_errors(entry) if root else []), *reach_errors(entry, folders))]
         for part, why in ({} if root else local).items():
             if part not in parts or part in ("cache", "secrets", "tmp", "export") or not isinstance(why, dict) or why.get("reason") not in REASONS:
                 errors.append(f"{where}: local names a part and its reason, {' or '.join(REASONS)}; cache, secrets, tmp and export have their place")
@@ -112,9 +158,9 @@ def pod_layout_errors(services: list, shares: dict) -> list[str]:
         if "cache" in parts and "scratch" not in shares:
             errors.append(f"{where}: it has a cache/, and there is no share for it")
         if "pods" not in shares and (far := [part for part in parts if part != "export" and place_of(part, entry) == "pods"]):
-            errors.append(f"{where}: {', '.join(far)} belongs on /vol/pods, and there is no share for it")
+            errors.append(f"{where}: {', '.join(far)} belongs on {folders['pods']}, and there is no share for it")
     if "scratch" in shares and "pods" not in shares:
-        errors.append("the share for /vol/pods is missing")
+        errors.append(f"the share for {folders['pods']} is missing")
     if set(shares) - {"pods", "scratch"} or any(set(share) != {"server", "export"} for share in shares.values()):
         errors.append("the shares are pods and scratch, each with server and export")
     return errors
@@ -125,10 +171,10 @@ def has_a_note(entry: dict, shares: dict) -> bool:
     return "pods" in shares and "runs_as_root" not in entry
 
 
-def pod_layout_settings(services: list, shares: dict, host: str, moves: dict | None = None) -> dict:
+def pod_layout_settings(services: list, shares: dict, host: str, moves: dict | None = None, given: dict | None = None) -> dict:
     """The file that the programs on the host read: its own services only."""
     here = {entry["name"] for entry in services if entry["host"] == host}
-    return {"host": host, "shares": sorted(shares), "moves": {name: move for name, move in (moves or {}).items() if name in here}, "services": {entry["name"]: {
+    return {"host": host, "folders": pod_folders(given), "shares": sorted(shares), "moves": {name: move for name, move in (moves or {}).items() if name in here}, "services": {entry["name"]: {
         "name": entry.get("dns_name", ""), "unit": entry.get("unit", entry["name"]), "uid": entry.get("uid", 0),
         "note": has_a_note(entry, shares), "timer": entry.get("started_by") == "timer",
         # Without the share there is no export/, and so no copy of its database: `status` says it.
@@ -151,4 +197,5 @@ def mount_unit(path: str) -> str:
 
 class FilterModule:
     def filters(self):
-        return {"pod_layout_errors": pod_layout_errors, "pod_layout_settings": pod_layout_settings, "pod_layout_mount_unit": mount_unit, "pod_layout_gone": gone}
+        return {"pod_layout_errors": pod_layout_errors, "pod_layout_settings": pod_layout_settings, "pod_layout_mount_unit": mount_unit, "pod_layout_gone": gone,
+                "pod_layout_changed_folders": changed_folders}

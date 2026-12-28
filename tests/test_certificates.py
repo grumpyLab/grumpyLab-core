@@ -115,11 +115,12 @@ class SettingsPlayTests(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.folder)
         self.config = self.folder / "config"
-        (self.config / "metadata/config/private").mkdir(parents=True)
+        (self.config / "metadata/config/private/podman").mkdir(parents=True)
+        (self.config / "metadata/config/private/podman/services.yaml").write_text("podman_pod_folders: {}\n")
         # Not an example: the lookup refuses one for a run that may reach a host.
         (self.config / "grumpylab-config.yaml").write_text("example: false\n")
         (self.folder / "ansible.cfg").write_text(
-            f"[defaults]\nlibrary = {ANSIBLE / 'plugins/modules'}\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\n")
+            f"[defaults]\nfilter_plugins = {PLAYBOOKS / 'filter_plugins'}\nlibrary = {ANSIBLE / 'plugins/modules'}\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\n")
         (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {
             "cert_get": {"hosts": {"getter": {}}},
             "webs": {"hosts": {"web-1": {}, "web-2": {}}},
@@ -294,7 +295,8 @@ exit 9
         self.folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.folder)
         self.store = self.folder / "job/secrets/store/production"
-        (self.folder / "config/metadata/config/private").mkdir(parents=True)
+        (self.folder / "config/metadata/config/private/podman").mkdir(parents=True)
+        (self.folder / "config/metadata/config/private/podman/services.yaml").write_text("podman_pod_folders: {}\n")
         (self.folder / "config/grumpylab-config.yaml").write_text("example: false\n")
         for name, text in (("pod-layout-move", self.PROGRAM.replace("{folder}", str(self.folder))),
                            # Nobody becomes root here: what sudo would run, runs as it is.

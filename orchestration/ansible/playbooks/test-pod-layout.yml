@@ -10,6 +10,9 @@
   become: true
   gather_facts: true
   vars:
+    # Other base folders: -e '{"rehearsal_folders": {"local": "/srv/lab-pods/local"}}'
+    pod_layout_folders: "{{ rehearsal_folders | default({}) }}"
+    rehearsal_at: "{{ rehearsal_folders | default({}) | pod_folders }}"
     rehearsal_image: docker.io/library/python:3.13-slim
     rehearsal_services:
       - {name: job, host: "{{ inventory_hostname }}", runs_as_root: a rehearsal, parts: [config, secrets], started_by: timer, makes_secrets: it makes a file in its store}
@@ -34,8 +37,12 @@
     # The quadlets, before and after: what each service's own role would write.
     rehearsal_old: {job: {config: /var/lib/old-job/timer, token: /etc/old-job/credentials, store: /var/lib/old-job/production},
                     watch: {config: /etc/old-watch/config.txt, data: /var/lib/old-watch, user: "{{ rehearsal_account.uid | default(0) }}"}}
-    rehearsal_new: {job: {config: /local/pods/job/config/timer, token: /local/pods/job/secrets/credentials, store: /local/pods/job/secrets/store/production},
-                    watch: {config: /local/pods/watch/config/config.txt, data: /local/pods/watch/data, user: 70511}}
+    rehearsal_new:
+      job:
+        config: "{{ rehearsal_at.local }}/job/config/timer"
+        token: "{{ rehearsal_at.local }}/job/secrets/credentials"
+        store: "{{ rehearsal_at.local }}/job/secrets/store/production"
+      watch: {config: "{{ rehearsal_at.local }}/watch/config/config.txt", data: "{{ rehearsal_at.local }}/watch/data", user: 70511}
   tasks:
     - name: Refuse anything but a sandbox guest
       ansible.builtin.assert:
@@ -87,6 +94,17 @@
     - name: Set the layout up beside them
       ansible.builtin.include_role: {name: pod_layout}
       vars: &layout {pod_layout_shares: {}, pod_layout_services: "{{ rehearsal_services }}", pod_layout_moves: "{{ rehearsal_moves }}"}
+
+    - name: Try with other base folders, now that this host has services
+      ansible.builtin.include_tasks: tasks/test-pod-layout-refused.yml
+      vars:
+        pod_layout_folders: {local: /srv/another/pods}
+        rehearsal_words: ["this host has {{ rehearsal_at.local }} for local", "names /srv/another/pods now", "the files of job, watch", "Set it back to {{ rehearsal_at.local }}"]
+
+    - name: Nothing was made there
+      ansible.builtin.stat: {path: /srv/another}
+      register: rehearsal_another
+      failed_when: rehearsal_another.stat.exists
 
     - name: Cut the move and the way back off at every name they give
       ansible.builtin.script:

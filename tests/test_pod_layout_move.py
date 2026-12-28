@@ -59,7 +59,7 @@ class MoveCase(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name, path in (("SETTINGS", "pod-layout.json"), ("RECORDS", "records"), ("LOCK", "lock"), ("LAYOUT", "local"), ("QUADLETS", "quadlets"), ("UNITS", "units")):
+        for name, path in (("SETTINGS", "pod-layout.json"), ("RECORDS", "records"), ("LOCK", "lock"), ("QUADLETS", "quadlets"), ("UNITS", "units")):
             self.enterContext(mock.patch.object(PM, name, self.root / path))
         # Not root in every checkout's CI: the owners are noted, the modes are real.
         self.owners = {}
@@ -84,7 +84,7 @@ class MoveCase(unittest.TestCase):
         self.settings()
 
     def settings(self, **entry):
-        (self.root / "pod-layout.json").write_text(json.dumps({"host": "app01", "shares": [], "services": {"demo": {**self.entry, **entry}}, "moves": {"demo": self.moves}}))
+        (self.root / "pod-layout.json").write_text(json.dumps({"host": "app01", "folders": {"local": str(self.root / "local")}, "shares": [], "services": {"demo": {**self.entry, **entry}}, "moves": {"demo": self.moves}}))
 
     def run_it(self, *arguments):
         """(exit code, what it said)"""
