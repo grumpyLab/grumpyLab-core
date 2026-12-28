@@ -30,8 +30,12 @@ CATALOG = tree() / "metadata/config/shared/secrets-manager-catalog.yaml"
 valid = present
 
 
-def retrieve(catalog: dict[str, str], token: str, projects: dict[str, UUID]) -> dict[str, str]:
-    """The value of every key in catalog (key -> project), from whichever configured project holds it."""
+class LoginFailed(RuntimeError):
+    """Secrets Manager didn't take the token, or didn't answer. The message has no detail of the SDK's."""
+
+
+def logged_in(token: str):
+    """A client that has logged in with the token."""
     if not valid(token):
         raise ValueError("BWS_ACCESS_TOKEN must be supplied in the environment or .env")
 
@@ -49,6 +53,19 @@ def retrieve(catalog: dict[str, str], token: str, projects: dict[str, UUID]) -> 
             )
         )
         require_success(client.auth().login_access_token(token))
+    except Exception:
+        # SDK exceptions can contain secret-bearing request details.
+        raise LoginFailed(
+            "Secrets Manager login failed with BWS_ACCESS_TOKEN: the token has expired or was revoked, or the network "
+            "is down. A new token: docs/runbooks/get-back-into-the-secrets-manager.md"
+        ) from None
+    return client
+
+
+def retrieve(catalog: dict[str, str], token: str, projects: dict[str, UUID]) -> dict[str, str]:
+    """The value of every key in catalog (key -> project), from whichever configured project holds it."""
+    client = logged_in(token)
+    try:
         _, found = find_secrets(client, projects)
         values = {
             key: require_success(client.secrets().get(str(found[key][0][1].id))).value
@@ -89,23 +106,8 @@ def holders(keys: list[str], token: str, projects: dict[str, UUID]) -> dict[str,
 
     Used by scripts/secrets_check.py, which only asks whether a key exists.
     """
-    if not valid(token):
-        raise ValueError("BWS_ACCESS_TOKEN must be supplied in the environment or .env")
-
-    from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
-
+    client = logged_in(token)
     try:
-        client = BitwardenClient(
-            client_settings_from_dict(
-                {
-                    "apiUrl": "https://api.bitwarden.com",
-                    "deviceType": DeviceType.SDK,
-                    "identityUrl": "https://identity.bitwarden.com",
-                    "userAgent": "grumpyLab",
-                }
-            )
-        )
-        require_success(client.auth().login_access_token(token))
         _, found = find_secrets(client, projects)
     except ProjectUnreadable:
         raise
@@ -120,16 +122,8 @@ def everywhere(keys: list[str], token: str, projects: dict[str, UUID]) -> dict[s
 
     For scripts/env_set.py ansible-key, which must not overlook a key that exists.
     """
-    if not valid(token):
-        raise ValueError("BWS_ACCESS_TOKEN must be supplied in the environment or .env")
-
-    from bitwarden_sdk import BitwardenClient, DeviceType, client_settings_from_dict
-
+    client = logged_in(token)
     try:
-        client = BitwardenClient(client_settings_from_dict({
-            "apiUrl": "https://api.bitwarden.com", "deviceType": DeviceType.SDK,
-            "identityUrl": "https://identity.bitwarden.com", "userAgent": "grumpyLab"}))
-        require_success(client.auth().login_access_token(token))
         return every_copy(client, projects, keys)
     except ProjectUnreadable:
         raise
@@ -151,7 +145,7 @@ def resolve(env_file: Path, catalog: dict[str, str]) -> dict[str, str]:
 def retrieve_with_settings(file_values: dict[str, str], catalog: dict[str, str]) -> dict[str, str]:
     try:
         return retrieve(catalog, setting("BWS_ACCESS_TOKEN", file_values), project_ids(file_values))
-    except ValueError:
+    except (ValueError, LoginFailed):
         raise
     except Exception:
         raise RuntimeError("Secrets Manager retrieval failed") from None

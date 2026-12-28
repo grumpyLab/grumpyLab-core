@@ -447,6 +447,7 @@ class FakeSecretsManager:
     def __init__(self, projects):
         self.projects_, self.items, self.logins = projects, [], []
         self.only_for_write = []  # projects that the read token can't see
+        self.revoked = []  # tokens that are refused at the login
 
     def add(self, key, value, project):
         self.items.append(SimpleNamespace(id=uuid4(), key=key, value=value, note="", project_ids=[project]))
@@ -461,7 +462,7 @@ class FakeSecretsManager:
 
     def login_access_token(self, token):
         self.logins.append(token)
-        return SimpleNamespace(success=True, data=None)
+        return SimpleNamespace(success=token not in self.revoked, data=None)
 
     def get(self, identifier):
         if identifier in map(str, self.projects_):
@@ -556,6 +557,37 @@ class TwoProjectTests(EnvSetFixture):
         self.assertEqual(read_env(self.env)["BWS_ACCESS_TOKEN"], "prompted-bws-token")
         self.assertEqual(len(self.backups()), 1)
         self.assertEqual(self.typed, [])
+
+    def check(self):
+        """(exit code, what it says) of the unattended look at every key, with what .env holds."""
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            code = self.runner("secrets-manager-env.py", ["--env-file", str(self.env), "--catalog", str(self.catalog), "--check"], {})
+        return code, said.getvalue()
+
+    def test_from_a_revoked_token_to_a_new_one(self):
+        """Rotation and recovery: the old token is refused by name, a refused new one changes nothing, and a good one works at once."""
+        self.bws.add(self.KEY, SECRET, self.AGENTS)
+        self.bws.add(self.PLAIN, OTHER, self.MAIN)
+        settings = self.env.read_text()
+        self.env.write_text(settings + "BWS_ACCESS_TOKEN=old-read\n")
+        self.assertEqual(self.check()[0], 0)
+        self.bws.revoked = ["old-read", "prompted-bws-token"]
+        for stored in ("BWS_ACCESS_TOKEN=old-read\n", ""):  # the last one: a new workstation, with the projects' IDs alone
+            with self.subTest(stored=stored):
+                self.bws.revoked = ["old-read", "prompted-bws-token"]
+                self.env.write_text(settings + stored)
+                code, said = self.check()
+                self.assertEqual(code, 1)
+                self.assertIn("BWS_ACCESS_TOKEN", said)
+                self.assertEqual("expired or was revoked" in said, bool(stored))
+                self.assertNotIn("old-read", said)
+                self.assertEqual(self.run_env_set("read-token"), 1)
+                self.assertEqual(self.env.read_text(), settings + stored)
+                self.bws.revoked = ["old-read"]
+                self.assertEqual(self.run_env_set("read-token"), 0)
+                self.assertEqual(self.check()[0], 0)
+                self.assertEqual(self.bws.logins[-1], "prompted-bws-token")
 
     def test_fill_finds_keys_in_either_project(self):
         settings = self.env.read_text()

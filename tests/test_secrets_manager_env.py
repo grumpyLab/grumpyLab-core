@@ -137,6 +137,44 @@ class SecretsManagerEnvTests(unittest.TestCase):
                 module.retrieve({"ONE": "main"}, "synthetic-token", {"main": self.project})
         self.assertNotIn("sensitive-example", str(error.exception))
 
+    def test_a_failed_login_names_the_token_and_the_way_back(self):
+        """Every use says so in the same words: an unattended run has nobody who could try it by hand."""
+        for answer in ({"side_effect": OSError("sensitive-example")},
+                       {"return_value": SimpleNamespace(success=False, error_message="sensitive-example")}):
+            client = FakeClient([self.project], [])
+            client.login_access_token = mock.Mock(**answer)
+            sdk = SimpleNamespace(BitwardenClient=lambda _settings, client=client: client, DeviceType=SimpleNamespace(SDK="SDK"),
+                                  client_settings_from_dict=lambda values: values)
+            for use in (lambda: module.retrieve({"ONE": "main"}, "synthetic-token", {"main": self.project}),
+                        lambda: module.holders(["ONE"], "synthetic-token", {"main": self.project}),
+                        lambda: module.everywhere(["ONE"], "synthetic-token", {"main": self.project}),
+                        lambda: module.retrieve_with_settings({"BWS_ACCESS_TOKEN": "synthetic-token", "BWS_PROJECT_ID": str(self.project)}, {"ONE": "main"})):
+                with mock.patch.dict(module.sys.modules, {"bitwarden_sdk": sdk}), mock.patch.dict(os.environ, {}, clear=True), \
+                        self.assertRaises(module.LoginFailed) as error:
+                    use()
+                said = str(error.exception)
+                self.assertIn("BWS_ACCESS_TOKEN: the token has expired or was revoked, or the network is down", said)
+                for hidden in ("sensitive-example", "synthetic-token"):
+                    self.assertNotIn(hidden, said)
+                way_back = path.parents[1] / said.rpartition(" ")[2]
+                self.assertTrue(way_back.is_file(), way_back)
+
+    def test_a_failed_logins_message_is_the_same_for_every_token_and_answer(self):
+        """So it can hold no part of either, however the service or the SDK words its answer. Nor does a printed trace show the cause."""
+        said = set()
+        for token in ("0.11111111-aaaa.first:key==", "0.22222222-bbbb.second:other=="):
+            for answer in ({"side_effect": RuntimeError(f"400 invalid_client {token}")}, {"side_effect": OSError("timed out")},
+                           {"return_value": SimpleNamespace(success=False, error_message=f"refused {token[:12]}")}):
+                client = FakeClient([self.project], [])
+                client.login_access_token = mock.Mock(**answer)
+                sdk = SimpleNamespace(BitwardenClient=lambda _settings, client=client: client, DeviceType=SimpleNamespace(SDK="SDK"),
+                                      client_settings_from_dict=lambda values: values)
+                with mock.patch.dict(module.sys.modules, {"bitwarden_sdk": sdk}), self.assertRaises(module.LoginFailed) as error:
+                    module.logged_in(token)
+                said.add(str(error.exception))
+                self.assertTrue(error.exception.__suppress_context__)
+        self.assertEqual(len(said), 1, said)
+
     def test_write_env_does_not_replace_direct_values_and_is_private(self):
         with tempfile.TemporaryDirectory() as directory:
             env = Path(directory) / "env"

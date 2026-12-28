@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-25  
+**Last updated:** 2026-12-28  
 **Status:** Draft: written from the tools and from Bitwarden's help pages, not tried yet  
 **Scope:** What to do when a token of Bitwarden Secrets Manager is lost or was revoked, or when only the offline copy is left; also as a trial
 
@@ -137,6 +137,7 @@ Without the master password there is no way back into it. [Bitwarden's page](htt
 
 | Part | What you see | What to do |
 |---|---|---|
+| 1 | `Secrets Manager login failed with BWS_ACCESS_TOKEN` | Look first whether the network and Bitwarden are up. If they are, the token has expired or was revoked: part 1 |
 | 1 | `The new token could not fetch every catalog key: .env unchanged` | The new token belongs to an account that can't read both projects. Look at the machine account's projects, then create the token there |
 | 1 | A command still uses the old token | `BWS_ACCESS_TOKEN` is set in that shell: `unset BWS_ACCESS_TOKEN` |
 | 1, 2 | A revoked token still works for a while | A program that had logged in with it may go on for up to an hour ([Bitwarden](https://bitwarden.com/help/access-tokens/)) |
