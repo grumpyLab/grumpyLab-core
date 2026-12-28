@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-28  
 **Status:** Active runbook (the playbook is tested on a nested Proxmox VE guest in the agent sandbox)  
 **Scope:** The first login on a freshly installed standalone Proxmox VE hypervisor, and converging and validating its base with [`converge-proxmox-node.yml`](../../orchestration/ansible/playbooks/converge-proxmox-node.yml). Patching the node is a separate runbook: [Test Proxmox VE updates](test-proxmox-patches.md).
 
@@ -115,4 +115,9 @@ The members of one directory group can log in to the node's web interface as adm
 
 - **Record the result per node,** and any metadata the validation proved wrong (bridges, addresses, version), in the node's ticket.
 - **After a node was reinstalled,** it has a new SSH host key and a new API CA. The first login pins both. If only the CA is new, `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01` pins the CA again, with `ANSIBLE_CHECK=1` first: it shows the old and the new fingerprint and changes nothing. A run without it writes the new pin before it shows them. Commit the file under `metadata/config/private/proxmox/ca/` in a pull request. Until it is merged, tools in other checkouts refuse the node's API.
+- **If the web interface has a wrong or broken certificate** of the public CA, or doesn't answer although `systemctl is-active pveproxy` says `active`: as root on the node, take the two files away and reload. The node then serves its own certificate again, which the tools accept all the time. SSH and the VMs go on meanwhile.
+  ```bash
+  rm /etc/pve/local/pveproxy-ssl.pem /etc/pve/local/pveproxy-ssl.key && systemctl reload-or-restart pveproxy
+  ```
+  The next `make certificates-put` for this node installs the right one again. Never touch `pve-ssl.pem`, `pve-ssl.key` or `pve-root-ca.pem`.
 - **If a run fails half-way,** run it again. A failure in the validation changes nothing on the node. Correct the metadata or the node, then validate again.

@@ -605,6 +605,23 @@ docs/access-specification.md:
     unchecked: >-
       One user per automated job, holding the host-key-reader token like Tier 2, and that a new CA pin goes
       through a pull request.
+  tls-to-a-proxmox-node:
+    files:
+      - scripts/pve_api.py
+      - scripts/node_pins.py
+      - scripts/private-tf
+      - scripts/sandbox-host-tf
+      - orchestration/ansible/playbooks/tasks/pin-node-ca.yml
+      - metadata/certificates/public-ca-roots.pem
+    checks:
+      - tests/test_node_pins.py
+      - tests/test_pin_node_ca.py
+      - tests/test_private_tf.py
+      - tests/test_sandbox_host_tf.py
+      - make config-check
+    unchecked: >-
+      That api_public_ca has a decision record, and that Terraform itself uses no other CA: the tests only see
+      what its environment says.
   github-apps:
     files: [orchestration/ansible/roles/agent_host/tasks/credentials.yml, scripts/coordinator_github.py]
     checks: [tests/test_agent_host_github.py]

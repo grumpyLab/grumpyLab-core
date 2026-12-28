@@ -6,6 +6,7 @@ never includes the token secret in errors, logs, or repr().
 
 from __future__ import annotations
 
+import http.client
 import json
 import ssl
 import time
@@ -44,16 +45,31 @@ def encode_params(params: dict | None) -> dict[str, str]:
     return encoded
 
 
-def _tls_transport(ca_file: str | None, verify_hostname: bool, timeout: float) -> Transport:
+def _tls_transport(ca_file: str | None, tls_name: str | None, timeout: float) -> Transport:
+    """The certificate must chain to `ca_file` and hold the URL's host, or `tls_name` where the URL leads through a tunnel.
+
+    There is no way to turn the name check off: a pin may hold a public CA, which signs for anybody.
+    """
     if not ca_file:
         raise ValueError("a pinned CA file is required for Proxmox API TLS verification")
     context = ssl.create_default_context(cafile=ca_file)
-    context.check_hostname = verify_hostname
+
+    class Connection(http.client.HTTPSConnection):
+        def connect(self):
+            http.client.HTTPConnection.connect(self)
+            self.sock = context.wrap_socket(self.sock, server_hostname=tls_name or self.host)
+
+    class Handler(request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Connection, req)
+
+    # No proxy: the token goes to the node itself or into the tunnel.
+    opener = request.build_opener(request.ProxyHandler({}), Handler)
 
     def send(method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, bytes]:
         req = request.Request(url, data=body, method=method, headers=headers)
         try:
-            with request.urlopen(req, context=context, timeout=timeout) as response:
+            with opener.open(req, timeout=timeout) as response:
                 return response.status, response.read()
         except error.HTTPError as exc:
             return exc.code, exc.read() or exc.reason.encode()
@@ -71,7 +87,7 @@ class PveApi:
         token_secret: str,
         *,
         ca_file: str | None = None,
-        verify_hostname: bool = True,
+        tls_name: str | None = None,
         timeout: float = 60,
         transport: Transport | None = None,
         sleep: Callable[[float], None] = time.sleep,
@@ -86,7 +102,7 @@ class PveApi:
         self.base_url = base_url.rstrip("/")
         self.token_id = token_id
         self._auth = f"PVEAPIToken={token_id}={token_secret}"
-        self._send = transport or _tls_transport(ca_file, verify_hostname, timeout)
+        self._send = transport or _tls_transport(ca_file, tls_name, timeout)
         self._sleep = sleep
         self._clock = clock
 

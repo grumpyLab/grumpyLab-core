@@ -20,6 +20,7 @@ tree (scripts/checkout_paths.py; an example configuration is refused) with:
   SSL_CERT_FILE                    a temporary bundle of the pinned API CAs of
                                    provider_node and the vm_nodes (plan/apply),
                                    removed once terraform exits
+  SSL_CERT_DIR                     no folder, so that only the bundle counts
 Secret values travel only in the environment, never in arguments or output.
 It refuses to run while a terraform.tfvars exists in the root: Terraform loads
 that file automatically and its values beat TF_VAR_* from the environment.
@@ -55,7 +56,7 @@ TF_REL = "iac/terraform/environments/private"
 # The root in the live configuration tree; main() sets it before terraform runs.
 TF_DIR: Path | None = None
 SETTINGS = "metadata/config/private/terraform-private.yaml"
-# Only the repository's pinned CA files may enter the bundle; never the system store.
+# Only the repository's pinned CA files may enter the bundle. SSL_CERT_DIR keeps the system's store out.
 CA_DIR = "metadata/config/private/proxmox/ca"
 OFFLINE = {"init", "validate", "fmt"}
 # Exactly this text, at the terminal. It names no node, so it is the same everywhere.
@@ -350,6 +351,7 @@ def main(argv: list[str], *, tty_path: str = "/dev/tty") -> int:
         if command not in OFFLINE:
             _, additions, ca_files = credentials(Config(), env)
             additions["SSL_CERT_FILE"] = ca_bundle(ca_files)
+            additions["SSL_CERT_DIR"] = os.devnull  # without it Terraform reads the system's folder of CAs as well
             env.update(additions)
     except ConfigError as exc:
         print(f"private-tf: {exc}", file=sys.stderr)

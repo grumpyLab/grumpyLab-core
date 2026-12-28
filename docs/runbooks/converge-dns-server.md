@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-27  
+**Last updated:** 2026-12-28  
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, signing the zone transfers, and rolling back
 
@@ -193,6 +193,8 @@ Only after that may a DS record or trust anchor be published.
 After `rndc dnssec -checkds published`, named writes the key's `.private` file again, with the date. The validation then says `SIGNING KEY WITHOUT A COPY` until the next converge.
 
 ### Rebuild the primary (Tier 3)
+
+**If no DNS server answers at that moment** and `api_url` names the nodes, Terraform and the tools can't find them. First one line per node goes into the workstation's hosts file ([the commands](../access-specification.md#nodes-without-dns)).
 
 Its keys come back from the first secondary, so **keep that secondary running** until the primary's converge has ended.
 

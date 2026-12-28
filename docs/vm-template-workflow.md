@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-28  
 **Status:** Active runbook  
 **Scope:** From a cloud image to a running VM: the templates, the VM through Terraform, its converge, its DNS record and its backup job
 
@@ -10,7 +10,7 @@ How templates are built, tested, copied and named, and which command is in which
 
 ## One-time setup per target (Tier 3)
 
-1. Name the node's CA file as `api_ca_file` in the configuration's `hosts/hypervisors/proxmox-standalone-nodes.yaml`: `metadata/config/private/proxmox/ca/<node>.pem`. The next step writes it.
+1. Name the node's CA file as `api_ca_file` in the configuration's `hosts/hypervisors/proxmox-standalone-nodes.yaml`: `metadata/config/private/proxmox/ca/<node>.pem`. The next step writes it. For a node whose web interface gets a certificate of the public CA, see [TLS to a Proxmox node](./access-specification.md#tls-to-a-proxmox-node).
 2. Preview the access model, then apply it:
 
    ```bash
