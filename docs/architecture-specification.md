@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-27  
+**Last updated:** 2026-12-28  
 **Status:** Accepted baseline  
 **Scope:** Architectural goals, intended outcomes, principles, and design biases  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -188,6 +188,8 @@ This bias exists because such services benefit from:
 ### Non-foundational bias
 
 Non-foundational private services **SHOULD** run on Podman or Kubernetes when containerization improves lifecycle management, packaging, or portability.
+
+The files of a container on a Podman host **MUST** lie only in the [pod layout](./technical-specification.md#the-pod-layout), so that the host holds nothing that belongs to one service alone.
 
 Examples include observability tools, routine utilities, and application-adjacent services that are useful but not required to bring the base platform back online.
 

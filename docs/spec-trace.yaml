@@ -97,6 +97,11 @@ docs/architecture-specification.md:
     checks: [tests/test_checkout_paths.py, make config-validate]
     unchecked: >-
       A service that is missing from the service catalog.
+  non-foundational-bias:
+    files: [orchestration/ansible/roles/pod_layout]
+    checks: [tests/test_pod_layout.py]
+    unchecked: >-
+      That a container has no file outside the layout (#461), and which services run on Podman or Kubernetes.
   redundancy:
     files: []
     checks: []
@@ -175,7 +180,8 @@ docs/technical-specification.md:
     checks: [tests/test_certificates.py, tests/test_certificate_days.py]
     unchecked: >-
       That a replaced provider token is updated both in Secrets Manager and in the get host's file. That a fetched
-      certificate is installed within the days between its renewal and the first warning.
+      certificate is installed within the days between its renewal and the first warning. That nothing is requested
+      into an empty store beside a full one: the stop comes with the certificate job's move (#465).
   bootstrap-from-the-toolbox:
     files:
       - orchestration/ansible/playbooks/certificates-bootstrap.yml
@@ -256,7 +262,8 @@ docs/technical-specification.md:
     files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
     checks: [tests/test_playbook_runner.py, tests/test_automation_host_key.py]
     unchecked: >-
-      That a host has built the image whose list of versions it shows.
+      That a host has built the image whose list of versions it shows. The files' new places, and that no key is made
+      beside an old one, come with #532.
   lab-watcher:
     files:
       - orchestration/ansible/playbooks/filter_plugins/lab_watcher.py
@@ -445,8 +452,24 @@ docs/technical-specification.md:
     unchecked: >-
       That a configuration keeps to it (#461): the role refuses wrong entries, but not a container that has none, a
       quadlet that mounts another folder, or a database without a copy. That each cache/ keeps its limit, that the
-      shares are in the storage's backup and have room, and that a name is a CNAME. The move (#466) is not built, and
-      the services that exist have not moved (#462 to #465).
+      shares are in the storage's backup and have room, and that a name is a CNAME. That no container uses a volume of
+      Podman's own, and that a file of the host in a container has its entry (#461). The move to another host (#466)
+      is not built.
+  a-service-without-a-note:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it: it is not built yet (#465). Until then the role refuses such services.
+  moving-an-installation-into-the-layout:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it: the three commands are not built yet (#465).
+  what-isnt-there-yet:
+    files: []
+    checks: []
+    unchecked: >-
+      That nothing new is put in an old place. The check of the configuration and of the quadlets comes with #461.
   operator-toolbox-prerequisites:
     files: [scripts/toolbox, services/containers/bootstrap/podman-compose, Makefile]
     checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py]
