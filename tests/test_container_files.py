@@ -35,10 +35,11 @@ TEMPLATES = {  # what each quadlet of a role needs to be rendered; its folders a
     "mail_hub": {"mail_hub_uid": 987, "mail_hub_gid": 986},
     "package_cache": {"package_cache_config_folder": "/local/pods/package-cache/config", "package_cache_cache_folder": "/local/pods/package-cache/cache"},
 }
-STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook"}
+STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook",       # core_mounts asks the program itself
+          "orchestration/ansible/playbooks/validate-podman-firewall.yml"}      # started_in reads it: a look from inside a container's network
 TESTS_OWN = re.compile(r"orchestration/ansible/playbooks/test-[\w-]+\.yml")  # rehearsals on sandbox guests start throwaway containers
 TOOLBOX = "services/containers/bootstrap/"  # a tool, on no Podman host
-STARTING = re.compile(r"podman[\s'\",]+(?:container[\s'\",]+)?(?:run|create)\b")
+QUADLETS = re.compile(r"\.(?:container|volume|kube|pod|build|image)(?:\.j2)?$")
 
 
 def tracked() -> list[str]:
@@ -63,6 +64,19 @@ def certificate_job() -> str:
     if not found:
         raise AssertionError(done.stdout + done.stderr)
     return base64.b64decode(found[1]).decode()
+
+
+def started_in(name: str) -> list[list[str]]:
+    """Each command in a playbook that starts a container, written as a list."""
+    found = []
+
+    def walk(part):
+        if isinstance(part, list) and part and all(isinstance(word, str) for word in part) and FILES.starts_container(json.dumps(part)):
+            found.append(part)
+        for inner in part.values() if isinstance(part, dict) else part if isinstance(part, list) else []:
+            walk(inner)
+    walk(yaml.safe_load((ROOT / name).read_text()))
+    return found
 
 
 def core_mounts() -> dict[str, list]:
@@ -94,9 +108,13 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(set(self.mounts), {"whoami", "lab-watcher", "mail-hub", "package-cache", "cert-get-put", "playbook-runner"})
         self.assertEqual({len(mounts) > 0 for service, mounts in self.mounts.items() if service != "whoami"}, {True})
         starts = {name for name in tracked() if not name.startswith(TOOLBOX) and not TESTS_OWN.fullmatch(name) and not name.endswith(".md")
-                  and (ROOT / name).is_file() and not (ROOT / name).is_symlink() and STARTING.search((ROOT / name).read_text(errors="replace"))}
+                  and (ROOT / name).is_file() and not (ROOT / name).is_symlink() and FILES.starts_container((ROOT / name).read_text(errors="replace"))}
         # The guard only speaks of the command.
         self.assertEqual(starts - {"scripts/agent-guard"}, STARTS)
+
+    def test_the_look_from_inside_a_network_mounts_nothing(self):
+        [command] = started_in("orchestration/ansible/playbooks/validate-podman-firewall.yml")
+        self.assertEqual(FILES.command_mounts(command), [])
 
     def test_each_mount_is_in_the_layout_or_has_its_ticket(self):
         wrong = [f"{service}: {why}" for service, mounts in self.mounts.items() for mount in mounts
@@ -108,8 +126,9 @@ class CoreTests(unittest.TestCase):
                 for name, folder, _ in FILES.OLD_PLACES if name == service and FILES.inside(mount.source, folder)}
         self.assertEqual([(service, folder) for service, folder, _ in FILES.OLD_PLACES if (service, folder) not in used], [], "nothing uses these any more")
 
-    def test_no_file_defines_a_volume_of_podmans_own(self):
-        self.assertEqual([name for name in tracked() if re.search(r"\.volume(\.j2)?$", name)], [])
+    def test_the_only_quadlets_are_containers(self):
+        """A volume of Podman's own has no place, and nobody has looked at what a pod, a kube file or a build does to files."""
+        self.assertEqual([name for name in tracked() if (kind := QUADLETS.search(name)) and not kind[0].startswith(".container")], [])
 
 
 class JudgmentTests(unittest.TestCase):
@@ -172,7 +191,29 @@ Tmpfs=/tmp
                           ("/e/demo.env", True), ("/f", False), ("/h", True), ("/j", False), ("/l", True)])
         self.assertEqual(mounts[0].options, ("ro", "Z"))
         self.assertEqual(mounts[5].options, ("Z",))
-        self.assertEqual([mount.source for mount in FILES.command_mounts(["podman", "run", "-v/a:/b", "--env-file", "/c", "image"])], ["/a", "/c"])
+        command = ["podman", "--log-level", "error", "run", "--name", "-v", "-v/a:/b", "--env-file", "/c", "-tv", "/d:/e", "-dit", "image", "-v", "/not/this:/x"]
+        self.assertEqual([mount.source for mount in FILES.command_mounts(command)], ["/a", "/c", "/d"])
+
+    def test_what_the_check_does_not_know_is_refused(self):
+        for line in ("Rootfs=/etc/x", "Secret=token", "GlobalArgs=--root=/srv", "SomethingNew=/x", "PodmanArgs=--rootfs /etc/x", "PodmanArgs=--volumes-from other",
+                     "PodmanArgs=--something-new=/x", "PodmanArgs=--privileged", "PodmanArgs=-Z", "PodmanArgs=-tZ", "PodmanArgs=--rm image", "PodmanArgs=--secret=token"):
+            with self.subTest(line=line):
+                mounts = FILES.quadlet(f"[Container]\nContainerName=demo\nVolume=/local/pods/demo/data:/d\n{line}\n")[1]
+                self.assertTrue(any("doesn't know what that does" in FILES.problem("demo", mount) for mount in mounts), mounts)
+        self.assertIn("outside", FILES.problem("demo", FILES.quadlet("[Container]\nPodmanArgs=-tv /etc/x:/x\n")[1][0]))
+        self.assertIn("doesn't know", FILES.problem("demo", FILES.command_mounts(["podman", "kube", "play", "x.yaml"])[0]))
+
+    def test_every_way_to_write_a_start_is_seen(self):
+        for text in ("podman run image", "/usr/bin/podman  container create image", "argv: [podman, run, image]", "argv:\n  - podman\n  - run\n  - image",
+                     "argv:\n  - podman\n  - --log-level\n  - error\n  - run\n", "podman --log-level=error run image", '["podman", "--root", "/x", "create"]',
+                     "podman kube play x.yaml", "podman play kube x.yaml", "podman pod create x", "podman compose up", "- podman_container:\n    name: x",
+                     "containers.podman.podman_pod:\n  name: x", "sudo podman \\\n  run image"):
+            with self.subTest(text=text):
+                self.assertTrue(FILES.starts_container(text))
+        for text in ("podman ps --all", "podman container inspect x", "# podman run image", "podman exec x run", "name: podman\nrun_once: true", "podman_container_networks: []",
+                     "podman compose version", "podman network create x", "podman pull image"):
+            with self.subTest(text=text):
+                self.assertFalse(FILES.starts_container(text))
 
     def test_the_containers_of_a_host(self):
         def container(name, *mounts):
@@ -184,6 +225,14 @@ Tmpfs=/tmp
         self.assertEqual(found["old"], ["cert-get-put: /etc/cert_get_put/credentials moves with #465", "cert-get-put: /var/lib/cert_get_put/production moves with #465"])
         self.assertEqual(found["wrong"], ["by-hand: /etc/by-hand is outside this service's folders", "by-hand: an unnamed volume for /x is a volume of Podman's own"])
         self.assertEqual(FILES.container_files([], None), {"wrong": [], "old": []})
+        # A path counts where it leads, too.
+        lines = [container("demo", ("bind", "/local/pods/demo/data", True), ("bind", "/local/pods/demo/config", False))]
+        self.assertEqual(FILES.container_sources(lines), ["/local/pods/demo/config", "/local/pods/demo/data"])
+        self.assertEqual(FILES.container_files(lines, None, ["/local/pods/demo/config", "/local/pods/demo/data"])["wrong"], [])
+        self.assertEqual(FILES.container_files(lines, None, ["/local/pods/demo/config", "/etc"])["wrong"],
+                         ["demo: /local/pods/demo/data is a link, and /etc is outside this service's folders"])
+        with self.assertRaises(ValueError):
+            FILES.container_files(lines, None, ["/local/pods/demo/config"])
         # A place from before is known for its own service only.
         self.assertEqual(len(FILES.container_files([container("other", ("bind", "/etc/lab-watcher", False))])["wrong"]), 1)
 

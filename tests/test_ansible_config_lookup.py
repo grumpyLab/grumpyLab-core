@@ -42,7 +42,8 @@ FIXED = [
     (re.compile(r"\.\./"), "a path that climbs out of the folder"),
     (re.compile(r"\brole_path\b"), "role_path: a role is given its paths"),
     (re.compile(r"\binventory_dir\b"), "inventory_dir"),
-    (re.compile(r"\brealpath\b"), "realpath on a repository path"),
+    # The filter, or a shell line. In quotes in a list it is the program, run on the host for the host's own paths.
+    (re.compile(r"(?<!')\brealpath\b"), "realpath on a repository path"),
     (re.compile(r"\bplaybook_dir\b(?!\s*~\s*'/files/)"), "playbook_dir outside the playbook's own files/"),
 ]
 # A configuration path that is read, not only named in a message.

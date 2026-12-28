@@ -38,7 +38,7 @@
       loop_control:
         label: "{{ item.name }}"
 
-    # Of every container, also of one that somebody started by hand or that is stopped. The names and the mounts only:
+    # Of every container of root's Podman, also of one that somebody started by hand or that is stopped. The names and the mounts only:
     # the rest of what Podman tells may hold a container's secrets.
     - name: List the containers
       ansible.builtin.command:
@@ -53,6 +53,15 @@
       register: podman_container_mounts
       changed_when: false
 
+    - name: Follow the links in what they mount
+      vars:
+        _sources: "{{ podman_container_mounts.stdout_lines | default([]) | container_sources }}"
+      when: _sources | length > 0
+      ansible.builtin.command:
+        argv: "{{ ['realpath', '--canonicalize-missing', '--'] + _sources }}"
+      register: podman_container_links
+      changed_when: false
+
     - name: Look for the folders from before the pod layout
       ansible.builtin.stat:
         path: "{{ item }}"
@@ -62,7 +71,7 @@
 
     - name: Say what still lies in a place from before the pod layout
       vars:
-        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true)) }}"
+        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([])) }}"
         _folders: "{{ podman_old_folders.results | selectattr('stat.exists') | map(attribute='item') | list }}"
       when: _files.old | length + _folders | length > 0
       ansible.builtin.debug:
@@ -70,7 +79,7 @@
 
     - name: Stop when a container has files outside the pod layout
       vars:
-        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true)) }}"
+        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([])) }}"
       ansible.builtin.assert:
         that: _files.wrong | length == 0
         fail_msg: "Outside the pod layout (docs/technical-specification.md#the-pod-layout): {{ _files.wrong | join('; ') }}"

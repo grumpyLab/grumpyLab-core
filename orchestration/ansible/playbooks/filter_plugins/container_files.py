@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import PurePosixPath
+import re
 import shlex
 from typing import NamedTuple
 
@@ -33,6 +34,25 @@ OLD_PLACES = (
     ("playbook-runner", "/var/lib/playbook-runner", "#532"),
 )
 
+# What podman's options and a quadlet's keys do to files. One that isn't here is refused, because nobody has looked at it.
+HARMLESS_VALUES = set("""name network net user workdir entrypoint env hostname label cap-add cap-drop security-opt pull log-driver log-opt memory
+    memory-swap cpus cpu-shares pids-limit tmpfs shm-size stop-timeout stop-signal restart publish add-host dns dns-search dns-option group-add annotation
+    ulimit sysctl health-cmd health-interval health-retries health-start-period health-timeout health-on-failure arch platform timeout tz umask expose ip ip6
+    mac-address cgroups sdnotify userns uidmap gidmap device""".split())
+HARMLESS_FLAGS = set("rm init read-only read-only-tmpfs tty interactive detach replace quiet no-healthcheck no-hosts no-hostname publish-all tls-verify".split())
+SHORT = {"e": "env", "h": "hostname", "l": "label", "m": "memory", "p": "publish", "u": "user", "w": "workdir", "v": "volume",
+         "d": "detach", "i": "interactive", "t": "tty", "q": "quiet", "P": "publish-all"}
+HARMLESS_KEYS = set("""ContainerName Image Exec Entrypoint Network NetworkAlias User Group WorkingDir Environment EnvironmentHost HostName Label Annotation AddCapability
+    DropCapability NoNewPrivileges ReadOnly ReadOnlyTmpfs PublishPort ExposeHostPort AddHost DNS DNSOption DNSSearch IP IP6 LogDriver LogOpt Memory PidsLimit Pull Notify
+    RunInit StopSignal StopTimeout Timezone Tmpfs ShmSize Ulimit Sysctl UserNS UIDMap GIDMap SubUIDMap SubGIDMap GroupAdd AutoUpdate CgroupsMode StartWithPod
+    SecurityLabelDisable SecurityLabelType SecurityLabelLevel SecurityLabelFileType SecurityLabelNested AddDevice ServiceName
+    HealthCmd HealthInterval HealthRetries HealthStartPeriod HealthTimeout HealthOnFailure
+    HealthStartupCmd HealthStartupInterval HealthStartupRetries HealthStartupSuccess HealthStartupTimeout""".split())
+# Podman's own options that take the next word, before the command: podman --log-level error run ...
+GLOBAL_VALUES = set("""--cgroup-manager --config --conmon --connection -c --events-backend --hooks-dir --identity --imagestore --log-level --module --network-cmd-path
+    --network-config-dir --out --root --runroot --runtime --runtime-flag --ssh --storage-driver --storage-opt --tmpdir --url --volumepath""".split())
+STARTS = {"run": None, "create": None, "container": {"run", "create"}, "pod": {"create"}, "kube": {"play"}, "play": {"kube"}, "compose": {"up", "run", "create", "start"}}
+
 
 class Mount(NamedTuple):
     source: str               # on the host; not a path for a volume of Podman's own
@@ -40,6 +60,7 @@ class Mount(NamedTuple):
     read_only: bool
     options: tuple = ()
     environment: bool = False  # a file that Podman reads, not a mount
+    unknown: str = ""          # not a mount but something that this check can't judge
 
 
 def inside(path: str, folder: str) -> bool:
@@ -51,6 +72,8 @@ def problem(service: str, mount: Mount, needs: dict | None = None) -> str:
     """Why this place isn't one for a file of this service's container; empty when it is."""
     needs = NEEDS.get(service, {}) if needs is None else needs
     source = mount.source
+    if mount.unknown:
+        return f"{mount.unknown}: this check doesn't know what that does to files"
     if not source.startswith("/"):
         return f"{source or 'an unnamed volume'} for {mount.target} is a volume of Podman's own"
     path = PurePosixPath(source)
@@ -101,20 +124,67 @@ def _mount(text: str) -> Mount | None:
                  ("Z",) if fields.get("relabel") == "private" else ())
 
 
-def command_mounts(words: list[str]) -> list[Mount]:
-    """What the arguments that start a container mount, and the environment files they name."""
+def option_mounts(words: list[str]) -> tuple[list[Mount], int]:
+    """What podman's options mount, and the environment files they name, up to the first word that is no option; and where that is."""
     found, index = [], 0
-    while index < len(words):
-        option, equals, value = words[index].partition("=")
-        if option in ("-v", "--volume", "--mount", "--env-file"):
-            if not equals:
-                index += 1
-                value = words[index] if index < len(words) else ""
-            found.append(Mount(value, "", True, environment=True) if option == "--env-file" else _mount(value) if option == "--mount" else _volume(value))
-        elif option.startswith("-v") and not option.startswith("--"):
-            found.append(_volume(words[index][2:]))
+
+    def take(name: str, value: str | None) -> None:
+        """One option by its long name; None where the value is the next word."""
+        nonlocal index
+        if name in HARMLESS_FLAGS:
+            return
+        if value is None:
+            index += 1
+            value = words[index] if index < len(words) else ""
+        if name == "volume":
+            found.append(_volume(value))
+        elif name == "mount":
+            found.append(_mount(value))
+        elif name == "env-file":
+            found.append(Mount(value, "", True, environment=True))
+        elif name not in HARMLESS_VALUES:
+            found.append(Mount("", "", False, unknown=f"the option {name if name.startswith('-') else '--' + name}"))
+
+    while index < len(words) and words[index].startswith("-") and words[index] not in ("-", "--"):
+        word = words[index]
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            known = name in HARMLESS_FLAGS | HARMLESS_VALUES | {"volume", "mount", "env-file"}
+            take(name, value if equals or not known else None)
+        else:  # -v /a:/b, -v/a:/b and -tv /a:/b
+            for position, letter in enumerate(word[1:], 2):
+                name = SHORT.get(letter)
+                if name in HARMLESS_FLAGS:
+                    continue
+                take(name or f"-{letter}", word[position:].removeprefix("=") or None if name else "")
+                break
         index += 1
-    return [mount for mount in found if mount]
+    return [mount for mount in found if mount], index
+
+
+def command_mounts(words: list[str]) -> list[Mount]:
+    """The same for a whole command that starts a container; what comes after the image is the container's."""
+    start = next((index for index, word in enumerate(words) if word in ("run", "create")), None)
+    if start is None:
+        return [Mount("", "", False, unknown=f"the command {' '.join(words[:4])}")]
+    return option_mounts(words[start + 1:])[0]
+
+
+def starts_container(text: str) -> bool:
+    """Whether a file's text starts a container, however the words are written: in a line, in quotes, or as a list."""
+    text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    if re.search(r"\bcontainers\.podman\.|^\s*(?:-\s+)?podman_(?:container|containers|pod|play)\s*:", text, re.M):
+        return True
+    words = [word for word in re.findall(r"[^\s'\",\[\](){}`]+", text) if word not in ("-", "\\")]
+    for index, word in enumerate(words):
+        if PurePosixPath(word).name != "podman":
+            continue
+        rest = words[index + 1:index + 24]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2 if rest[0] in GLOBAL_VALUES else 1:]
+        if rest and rest[0] in STARTS and (STARTS[rest[0]] is None or set(rest[1:2]) & STARTS[rest[0]]):
+            return True
+    return False
 
 
 def quadlet(text: str) -> tuple[str, list[Mount]]:
@@ -130,21 +200,35 @@ def quadlet(text: str) -> tuple[str, list[Mount]]:
         key, value = key.strip(), value.strip()
         if key == "ContainerName":
             name = value
-        elif key == "Volume":
+        if key == "Volume":
             found.append(_volume(value))
         elif key == "Mount":
             found.append(_mount(value))
         elif key == "EnvironmentFile":
             found.append(Mount(value.removeprefix("-"), "", True, environment=True))
-        elif key in ("PodmanArgs", "GlobalArgs"):
-            found += command_mounts(shlex.split(value))
+        elif key == "PodmanArgs":
+            words = shlex.split(value)
+            mounts, end = option_mounts(words)
+            found += mounts + ([Mount("", "", False, unknown=f"{words[end]} in PodmanArgs")] if end < len(words) else [])
+        elif key not in HARMLESS_KEYS:
+            found.append(Mount("", "", False, unknown=f"the key {key}"))
     return name, [mount for mount in found if mount]
 
 
-def container_files(lines: list[str], services: list | None = None) -> dict:
+def container_sources(lines: list[str]) -> list[str]:
+    """Every path of the host that a container mounts, for the host to follow its links."""
+    return sorted({mount["Source"] for line in lines for mount in json.loads(line).get("Mounts") or [] if mount.get("Type") == "bind"})
+
+
+def container_files(lines: list[str], services: list | None = None, resolved: list | None = None) -> dict:
     """What `podman inspect` says of each container, one JSON object with Name and Mounts in a line, judged.
 
-    `wrong` is outside the layout; `old` is in a place from before it, whose ticket is named."""
+    `resolved` is where container_sources really lead, in the same order. A path has to be right as it is written and where it
+    leads. `wrong` is outside the layout; `old` is in a place from before it, whose ticket is named."""
+    sources = container_sources(lines)
+    if resolved is not None and len(resolved) != len(sources):
+        raise ValueError("the host didn't follow every path")
+    leads = dict(zip(sources, resolved or sources))
     entries = {entry.get("name"): entry for entry in services or [] if isinstance(entry, dict)}
     wrong, old = [], []
     for line in lines:
@@ -155,6 +239,8 @@ def container_files(lines: list[str], services: list | None = None) -> dict:
             source = found.get("Source", "") if found.get("Type") == "bind" else ""
             mount = Mount(source, found.get("Destination", ""), not found.get("RW", True))
             why = problem(service, mount, needs)
+            if not why and (end := leads.get(source, source)) != source and (further := problem(service, mount._replace(source=end), needs)):
+                why = f"{source} is a link, and {further}"
             if why and (ticket := old_place(service, source)):
                 old.append(f"{service}: {source} moves with {ticket}")
             elif why:
@@ -169,4 +255,4 @@ def old_folders(_=None) -> list[str]:
 
 class FilterModule:
     def filters(self):
-        return {"container_files": container_files, "container_old_folders": old_folders}
+        return {"container_files": container_files, "container_sources": container_sources, "container_old_folders": old_folders}
