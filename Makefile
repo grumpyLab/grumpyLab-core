@@ -666,17 +666,16 @@ podman-validate: ansible-keys-prepare
 .PHONY: pod-move-in pod-move-back pod-remove-old
 SERVICE ?=
 pod_service_given = @[[ "$(SERVICE)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make $@ SERVICE=<a name in podman_pod_services> [ANSIBLE_CHECK=1]" >&2; exit 1; }
-pod_move = $(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE)
 pod-move-in: ansible-keys-prepare
 	$(pod_service_given)
-	$(pod_move) -e pod_move=in $(ANSIBLE_CHECK_ARGS)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE) -e pod_move=in $(ANSIBLE_CHECK_ARGS)
 pod-move-back: ansible-keys-prepare
 	$(pod_service_given)
-	$(pod_move) -e pod_move=back $(ANSIBLE_CHECK_ARGS)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE) -e pod_move=back $(ANSIBLE_CHECK_ARGS)
 pod-remove-old: ansible-keys-prepare
 	$(pod_service_given)
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-services.yml
-	$(pod_move) -e pod_move=remove $(ANSIBLE_CHECK_ARGS)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE) -e pod_move=remove $(ANSIBLE_CHECK_ARGS)
 
 # One container host's firewall, then its check with a login of its own; without that check the firewall goes off again.
 .PHONY: podman-firewall-converge ansible-validate-podman-firewall
