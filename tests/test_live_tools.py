@@ -27,6 +27,7 @@ PUBLIC = "asks public servers of others, without a login; no system of an instal
 # Tools that never get to the refusal, and why that is right.
 WITHOUT = {
     "address_plan.py": READS_FILES,
+    "pod_layout_config.py": READS_FILES,
     "agent-access-sudo-grant.sh": ON_THE_HOST,
     "agent-guard": "judges a command as text and starts none of them",
     "agent-jump": "is started by ssh alone, with the settings of agent-ssh or ssh_env, which refuse",

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Check offline what a configuration says about its containers' files (docs/technical-specification.md#the-pod-layout).
+
+The entries in metadata/config/private/podman/services.yaml, against the rules that the role pod_layout has, the inventory and
+the zones; and every setting that names the place of a container's file itself. `validate(root)` returns the errors, and
+notes on what still lies in a place from before the layout. `make config-check` runs this.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import ipaddress
+from pathlib import Path
+import sys
+
+import yaml
+
+from checkout_paths import tree, yaml_problem
+import dns_server_config
+from operators_config import inventory
+
+CORE = Path(__file__).resolve().parents[1]
+SERVICES = "metadata/config/private/podman/services.yaml"
+DEFAULTS = "metadata/config/shared/defaults/podman.yaml"
+CERTIFICATES = "metadata/config/private/certificates.yaml"
+PACKAGE_CACHE = "metadata/config/private/package-cache.yaml"
+DNS = "metadata/config/private/dns-server.yaml"
+MOUNTS = "metadata/config/shared/defaults/legacy-baseline.yaml"
+# Settings that say where a container's files lie, and the ticket after which the layout alone says it. A line goes with its
+# ticket, and then the setting is refused: move it to SETTLED.
+OLD_SETTINGS = (
+    (DEFAULTS, ("podman_runtime_env_dir",), "#464"),
+    (DEFAULTS, ("podman_runtime_secret_dir",), "#464"),
+    (DEFAULTS, ("podman_bitwarden_secrets_dir",), "#464"),
+    (SERVICES, ("podman_bitwarden_secrets_dir",), "#464"),
+    (CERTIFICATES, ("cert_get_put_state_dir",), "#465"),
+    (CERTIFICATES, ("cert_get_put_dns_credentials_file",), "#465"),
+    (CERTIFICATES, ("cert_get_put_dns_environment_file",), "#465"),
+    (PACKAGE_CACHE, ("package_cache", "folders"), "#488"),
+)
+SETTLED = ((CERTIFICATES, ("cert_get_put_timer_dir",)),)
+
+
+def _module(path: str, name: str):
+    spec = importlib.util.spec_from_file_location(name, CORE / path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+rules = _module("orchestration/ansible/roles/pod_layout/filter_plugins/pod_layout.py", "pod_layout_rules")
+
+
+def _load(root, name: str) -> dict:
+    path = root / name
+    data = yaml.safe_load(path.read_text()) if path.is_file() else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _setting(data: dict, keys: tuple) -> object:
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data
+
+
+def zones(root) -> dict[str, dict]:
+    """The records of each zone that the configuration has; what is wrong with a zone is another check's."""
+    return dns_server_config._zone_errors(root, _load(root, DNS).get("zones") or [{}])[1]
+
+
+def name_errors(entry: dict, records: dict[str, dict]) -> list[str]:
+    """Whether the service's name leads to the host that its entry names, or to the address of its own."""
+    name = str(entry.get("dns_name", ""))
+    zone = max((zone for zone in records if name.endswith(f".{zone}")), key=len, default=None)
+    found = dns_server_config._entries(records[zone].get(name.removesuffix(f".{zone}"))) if zone else []
+    if not found:
+        return [f"{name} isn't in a zone of this configuration"]
+    own = entry.get("own_address")
+    if own:
+        try:
+            ipaddress.ip_address(own["address"])
+        except (ValueError, KeyError, TypeError):
+            return ["own_address: the address isn't one"]
+        wanted, right = f"an A record with {own['address']}", {("A", own["address"])}
+    else:
+        wanted, right = f"a CNAME to {entry['host']}", {("CNAME", f"{entry['host']}.{zone}.")}
+    given = {(record.get("type"), value) for record in found for value in (record.get("values") or [record.get("value")])}
+    return [] if given == right else [f"{name} has to be {wanted}, its host"]
+
+
+def validate(root) -> tuple[list[str], list[str]]:
+    errors, notes = [], []
+    settings = _load(root, SERVICES)
+    services, shares = settings.get("podman_pod_services") or [], settings.get("podman_pod_shares") or {}
+    if not isinstance(services, list) or not all(isinstance(entry, dict) for entry in services) or not isinstance(shares, dict):
+        return ["podman_pod_services is a list of entries, and podman_pod_shares names the shares"], []
+    errors += rules.pod_layout_errors(services, shares)
+    if not errors and services:
+        hosts, records = inventory(root).get("podman_hosts", set()), zones(root)
+        gone = settings.get("podman_pod_numbers_gone") or []
+        for entry in services:
+            where = f"service {entry['name']}"
+            if entry["host"] not in hosts:
+                errors.append(f"{where}: {entry['host']} isn't in the inventory group podman_hosts")
+            if entry.get("uid") in gone:
+                errors.append(f"{where}: {entry['uid']} belonged to a service that is gone (podman_pod_numbers_gone)")
+            errors += [f"{where}: {error}" for error in name_errors(entry, records)]
+    for mount in _load(root, MOUNTS).get("autofs_client_mounts") or []:
+        for path in [str(value) for value in (mount.values() if isinstance(mount, dict) else [mount])]:
+            if path == "/local" or path.startswith("/local/"):
+                errors.append(f"{path} is a network drive on or in /local, where only a disk of the host may be")
+    for name, keys, ticket in OLD_SETTINGS:
+        if (value := _setting(_load(root, name), keys)) not in (None, ""):
+            notes.append(f"{'.'.join(keys)} in {Path(name).name} names a place itself; it goes with {ticket}")
+    for name, keys in SETTLED:
+        if _setting(_load(root, name), keys) not in (None, ""):
+            errors.append(f"{'.'.join(keys)} in {Path(name).name}: the layout says where this lies, not a setting")
+    return errors, notes
+
+
+def main() -> int:
+    try:
+        errors, notes = validate(tree())
+    except yaml.YAMLError as error:
+        errors, notes = [f"a file that it reads is {yaml_problem(error)}"], []
+    for note in notes:
+        print(f"pod-layout: {note}")
+    for error in errors:
+        print(f"pod-layout: {error}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
