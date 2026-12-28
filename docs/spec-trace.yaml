@@ -99,9 +99,9 @@ docs/architecture-specification.md:
       A service that is missing from the service catalog.
   non-foundational-bias:
     files: [orchestration/ansible/roles/pod_layout]
-    checks: [tests/test_pod_layout.py]
+    checks: [tests/test_pod_layout.py, tests/test_container_files.py, make podman-validate]
     unchecked: >-
-      That a container has no file outside the layout (#461), and which services run on Podman or Kubernetes.
+      Which services run on Podman or Kubernetes.
   redundancy:
     files: []
     checks: []
@@ -447,13 +447,21 @@ docs/technical-specification.md:
     unchecked: >-
       That an image is pinned by its digest. The test only requires that its version can be read.
   the-pod-layout:
-    files: [orchestration/ansible/roles/pod_layout, orchestration/ansible/playbooks/converge-podman-host.yml]
-    checks: [tests/test_pod_layout.py]
+    files:
+      - orchestration/ansible/roles/pod_layout
+      - orchestration/ansible/playbooks/converge-podman-host.yml
+      - orchestration/ansible/playbooks/filter_plugins/container_files.py
+      - scripts/pod_layout_config.py
+    checks:
+      - tests/test_pod_layout.py
+      - tests/test_container_files.py
+      - tests/test_pod_layout_config.py
+      - make config-check
+      - make podman-validate
     unchecked: >-
-      That a configuration keeps to it (#461): the role refuses wrong entries, but not a container that has none, a
-      quadlet that mounts another folder, or a database without a copy. That each cache/ keeps its limit, that the
-      shares are in the storage's backup and have room, and that a name is a CNAME. That no container uses a volume of
-      Podman's own, and that a file of the host in a container has its entry (#461). The move to another host (#466)
+      That a service with a database says so in its entry, and that the copy in export/ is made. That a value of an
+      installation isn't in a quadlet of the core, beyond the names that make publication-check knows. That each cache/
+      keeps its limit, and that the shares are in the storage's backup and have room. The move to another host (#466)
       is not built.
   a-service-without-a-note:
     files: []
@@ -466,10 +474,10 @@ docs/technical-specification.md:
     unchecked: >-
       All of it: the three commands are not built yet (#465).
   what-isnt-there-yet:
-    files: []
-    checks: []
+    files: [orchestration/ansible/playbooks/filter_plugins/container_files.py]
+    checks: [tests/test_container_files.py]
     unchecked: >-
-      That nothing new is put in an old place. The check of the configuration and of the quadlets comes with #461.
+      That an old place gets no new file of the same service: the checks know the folders, not each file.
   operator-toolbox-prerequisites:
     files: [scripts/toolbox, scripts/whole_tree.py, services/containers/bootstrap/podman-compose, Makefile]
     checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py, tests/test_whole_tree.py]

@@ -38,6 +38,44 @@
       loop_control:
         label: "{{ item.name }}"
 
+    # Of every container, also of one that somebody started by hand or that is stopped. The names and the mounts only:
+    # the rest of what Podman tells may hold a container's secrets.
+    - name: List the containers
+      ansible.builtin.command:
+        cmd: podman ps --all --quiet --no-trunc
+      register: podman_all_containers
+      changed_when: false
+
+    - name: Read what each container mounts
+      when: podman_all_containers.stdout_lines | length > 0
+      ansible.builtin.command:
+        argv: "{{ ['podman', 'container', 'inspect', '--format', '{\"Name\": {{json .Name}}, \"Mounts\": {{json .Mounts}}}'] + podman_all_containers.stdout_lines }}"
+      register: podman_container_mounts
+      changed_when: false
+
+    - name: Look for the folders from before the pod layout
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      loop: "{{ [] | container_old_folders }}"
+      register: podman_old_folders
+
+    - name: Say what still lies in a place from before the pod layout
+      vars:
+        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true)) }}"
+        _folders: "{{ podman_old_folders.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+      when: _files.old | length + _folders | length > 0
+      ansible.builtin.debug:
+        msg: "{{ _files.old + (['still there: ' ~ _folders | join(', ')] if _folders else []) }}"
+
+    - name: Stop when a container has files outside the pod layout
+      vars:
+        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true)) }}"
+      ansible.builtin.assert:
+        that: _files.wrong | length == 0
+        fail_msg: "Outside the pod layout (docs/technical-specification.md#the-pod-layout): {{ _files.wrong | join('; ') }}"
+        quiet: true
+
     - name: Check that the firewall lets each container through, and nothing else
       ansible.builtin.include_role:
         name: ufw_firewall

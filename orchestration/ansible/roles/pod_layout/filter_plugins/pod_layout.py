@@ -7,7 +7,9 @@ import re
 PARTS = ("config", "secrets", "data", "cache", "export", "tmp")
 REASONS = ("cannot-run-from-nas", "runs-without-nas")
 NUMBERS = range(70500, 71000)
-KEYS = {"name", "host", "uid", "dns_name", "unit", "parts", "local", "cache_max_gb", "tmp_max_gb", "twice_is_harmless"}
+KEYS = {"name", "host", "uid", "dns_name", "unit", "parts", "local", "cache_max_gb", "tmp_max_gb", "twice_is_harmless", "database", "own_address"}
+# Why a service may have an address of its own: something points to a number, a firewall rule is for it alone, or two need the same port.
+ADDRESS_REASONS = ("something-points-to-the-number", "a-firewall-rule-for-it-alone", "the-same-port-as-another")
 NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
 
 
@@ -16,6 +18,23 @@ def place_of(part: str, entry: dict) -> str:
     if part == "cache":
         return "scratch"
     return "local" if part in ("secrets", "tmp") or part in (entry.get("local") or {}) else "pods"
+
+
+def database_errors(database: object, parts: list) -> list[str]:
+    """A database that has to be kept has a copy in export/, made by its own tool, wherever it lies."""
+    if database is None:
+        return []
+    if not isinstance(database, dict) or set(database) != {"part", "copied_with"} or database["part"] not in parts or not database["copied_with"]:
+        return ["database names the part it is in, and copied_with, its own tool that makes the copy"]
+    return [] if "export" in parts else ["it has a database, and no export/ for its copy"]
+
+
+def address_errors(own: object) -> list[str]:
+    if own is None:
+        return []
+    if not isinstance(own, dict) or set(own) != {"address", "reason"} or own["reason"] not in ADDRESS_REASONS:
+        return [f"own_address is an address and its reason: {', '.join(ADDRESS_REASONS)}"]
+    return []
 
 
 def pod_layout_errors(services: list, shares: dict) -> list[str]:
@@ -48,6 +67,7 @@ def pod_layout_errors(services: list, shares: dict) -> list[str]:
             limit = entry.get(f"{part}_max_gb")
             if (part in parts) != (isinstance(limit, int) and not isinstance(limit, bool) and limit > 0):
                 errors.append(f"{where}: {part}_max_gb is its limit in whole GB, there exactly when it has a {part}/")
+        errors += [f"{where}: {error}" for error in (*database_errors(entry.get("database"), parts), *address_errors(entry.get("own_address")))]
         if "cache" in parts and "scratch" not in shares:
             errors.append(f"{where}: it has a cache/, and there is no share for it")
     if services and "pods" not in shares:
