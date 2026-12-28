@@ -1,10 +1,11 @@
 ---
-# Everything comes from the configuration's metadata/config folder, which the
-# playbook passes (lookup('grumpylab_path', 'metadata/config')); a missing
-# setting cannot leave a host without the accounts.
-agent_accounts_config: ""
-agent_accounts_shared: "{{ lookup('ansible.builtin.file', agent_accounts_config ~ '/shared/defaults/agent-access.yaml') | from_yaml }}"
-agent_accounts_private: "{{ lookup('ansible.builtin.file', agent_accounts_config ~ '/private/agent-access.yaml') | from_yaml }}"
+# Everything comes from two of the configuration's files, whose paths the playbook
+# passes. It looks up each file, not their folder, so that the lookup judges the file
+# itself. A missing setting cannot leave a host without the accounts.
+agent_accounts_shared_file: ""   # metadata/config/shared/defaults/agent-access.yaml
+agent_accounts_private_file: ""  # metadata/config/private/agent-access.yaml
+agent_accounts_shared: "{{ lookup('ansible.builtin.file', agent_accounts_shared_file) | from_yaml }}"
+agent_accounts_private: "{{ lookup('ansible.builtin.file', agent_accounts_private_file) | from_yaml }}"
 
 agent_accounts_public_keys: "{{ agent_accounts_private.agent_access_public_keys }}"
 agent_accounts_key_sources: "{{ agent_accounts_private.agent_access_key_sources }}"

@@ -50,7 +50,8 @@ class JumpHostAccountsTests(unittest.TestCase):
             play = [{
                 "hosts": "all", "gather_facts": False, "connection": "local",
                 "vars": {**yaml.safe_load((ROLES / "agent_accounts/defaults/main.yml").read_text()),
-                         "agent_accounts_config": str(folder / "config"),
+                         "agent_accounts_shared_file": str(folder / "config/shared/defaults/agent-access.yaml"),
+                         "agent_accounts_private_file": str(folder / "config/private/agent-access.yaml"),
                          "base_agent_access": base["vars"]["base_agent_access"],
                          "exempt": base["vars"]["common_baseline_ssh_penalty_exempt"]},
                 "tasks": [

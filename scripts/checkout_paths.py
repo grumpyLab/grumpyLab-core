@@ -171,6 +171,12 @@ def named_file(root: Path | Tree, value: object, suffixes: tuple[str, ...] = ())
     return found
 
 
+def leads_away(config: Path, path: Path) -> bool:
+    """Whether a path in the configuration leads to anything but one of its own files with the same ending, links followed."""
+    target = link_target(config, path)
+    return target is None or not of_the_configuration(target) or target.suffix != path.suffix
+
+
 def outside_links(config: Path) -> list[str]:
     """Links in the configuration's folders that a check must not follow.
 
@@ -179,10 +185,7 @@ def outside_links(config: Path) -> list[str]:
     reads them.
     """
     def leads_out(path: Path) -> bool:
-        if not path.is_symlink():
-            return False
-        target = link_target(config, path)
-        return target is None or not of_the_configuration(target) or target.suffix != path.suffix
+        return path.is_symlink() and leads_away(config, path)
 
     found: set[Path] = set()
     for prefix in CONFIG_PATHS:
@@ -265,7 +268,9 @@ def config_dir(environ: Mapping[str, str] | None = None) -> Path:
 
 
 class Tree:
-    """A core and its configuration: `tree / "metadata/..."` picks the side."""
+    """A core and its configuration: `tree / "metadata/..."` picks the side.
+
+    A path on the configuration's side that leads anywhere but to one of its own files stops the program (leads_away)."""
 
     def __init__(self, core: Path, config: Path):
         self.core, self.config = Path(core), Path(config)
@@ -273,7 +278,11 @@ class Tree:
     def __truediv__(self, relative: str | os.PathLike) -> Path:
         if Path(relative).is_absolute():
             return Path(relative)
-        return (self.config if side(relative) == "config" else self.core) / relative
+        if side(relative) == "core":
+            return self.core / relative
+        if leads_away(self.config, found := self.config / relative):
+            raise ConfigError(f"{relative} is a link that doesn't lead to one of the configuration's files")
+        return found
 
     def __repr__(self) -> str:
         return f"Tree(core={self.core}, config={self.config})"

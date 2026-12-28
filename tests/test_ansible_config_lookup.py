@@ -93,6 +93,16 @@ class NoFixedPathTests(unittest.TestCase):
                     found.append(f"{path.relative_to(ROOT)}:{number}: a configuration path without the lookup")
         self.assertEqual(found, [])
 
+    def test_a_playbook_looks_up_a_file_and_not_its_folder(self):
+        """The lookup judges where a path leads; a name added to a folder afterwards would go past it."""
+        found = []
+        for path in yaml_files():
+            for number, line in code_lines(path):
+                for term in re.findall(r"grumpylab_path', *'([^']+)'\)", line):
+                    if any(term == p or term.startswith(f"{p}/") or p.startswith(f"{term}/") for p in CONFIG_PATHS) and not (Path(term).suffix or term.endswith("/known_hosts")):
+                        found.append(f"{path.relative_to(ROOT)}:{number}: {term}")
+        self.assertEqual(found, [])
+
     def test_every_vars_file_goes_through_the_lookup(self):
         found = []
         for path in sorted(PLAYBOOKS.rglob("*.yml")):
