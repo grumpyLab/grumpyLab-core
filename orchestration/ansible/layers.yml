@@ -95,6 +95,7 @@ outside:
     set-proxmox-backup-jobs.yml: Day-2 operations
     set-proxmox-ldap-realm.yml: Day-2 operations
     agent-rw-sudo.yml: Day-2 operations
+    move-pod-files.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
     test-ansible-login-keys.yml: Rehearsal in the sandbox
@@ -108,6 +109,8 @@ outside:
     test-cloud-template.yml: Rehearsal in the sandbox
     test-container-firewall.yml: Rehearsal in the sandbox
     test-mail-provider.yml: Rehearsal in the sandbox
+    test-pod-layout.yml: Rehearsal in the sandbox
+    test-pod-layout-shares.yml: Rehearsal in the sandbox
     test-service-messages.yml: Rehearsal in the sandbox
 
 # Playbooks that apply base roles themselves, or do not import the base.

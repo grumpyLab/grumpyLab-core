@@ -464,15 +464,18 @@ docs/technical-specification.md:
       keeps its limit, and that the shares are in the storage's backup and have room. The move to another host (#466)
       is not built.
   a-service-without-a-note:
-    files: []
-    checks: []
+    files: [orchestration/ansible/roles/pod_layout]
+    checks: [tests/test_pod_layout.py]
     unchecked: >-
-      All of it: it is not built yet (#465). Until then the role refuses such services.
+      That a dead machine is off, and that it is converged first when it comes back. That the operator accepted each
+      database without a copy; `pod-layout status` names it.
   moving-an-installation-into-the-layout:
-    files: []
-    checks: []
+    files: [orchestration/ansible/roles/pod_layout, orchestration/ansible/playbooks/move-pod-files.yml]
+    checks: [tests/test_pod_layout_move.py]
     unchecked: >-
-      All of it: the three commands are not built yet (#465).
+      That each service's converge stops before its move, and that a certificate's renewal is noted once it is installed:
+      both come with the service's own ticket (#462, #463, #465).
+      That the certificate job finds nothing due before its timer runs again.
   what-isnt-there-yet:
     files: [orchestration/ansible/playbooks/filter_plugins/container_files.py]
     checks: [tests/test_container_files.py]

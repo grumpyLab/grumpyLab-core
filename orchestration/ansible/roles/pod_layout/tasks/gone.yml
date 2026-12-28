@@ -1,0 +1,29 @@
+---
+# The service has another host now, or none. Its files stay.
+- name: Look for its units
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "/etc/systemd/system/{{ pod_layout_unit }}.timer"
+    - "/etc/containers/systemd/{{ pod_layout_unit }}.container"
+  register: pod_layout_gone_units
+
+- name: Stop it, its timer first
+  ansible.builtin.systemd_service:
+    name: "{{ pod_layout_unit }}.{{ 'timer' if item.item is search('[.]timer$') else 'service' }}"
+    state: stopped
+  loop: "{{ pod_layout_gone_units.results | selectattr('stat.exists') }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Take its units away
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/{{ pod_layout_unit }}.timer"
+    - "/etc/systemd/system/timers.target.wants/{{ pod_layout_unit }}.timer"
+    - "/etc/containers/systemd/{{ pod_layout_unit }}.container"
+    - "/etc/systemd/system/{{ pod_layout_unit }}.service.d"
+  notify: Reload systemd for the pod layout

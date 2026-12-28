@@ -1,0 +1,174 @@
+---
+# Sandbox rehearsal of the pod layout on a host without shares (docs/technical-specification.md#the-pod-layout): two services with
+# their files in old places move in, back, in again, and the old files are deleted.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-pod-layout.yml --group sandbox_guests'
+# `job` is like the certificates' one: a container as root that a timer starts, with a store of keys that it writes itself.
+# `watch` is like the lab watcher: an account of its own, and data that grows. The certificate and the key are invented here,
+# and neither container has a network.
+- name: Rehearse the pod layout on a sandbox guest
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    rehearsal_image: docker.io/library/python:3.13-slim
+    rehearsal_services:
+      - {name: job, host: "{{ inventory_hostname }}", runs_as_root: a rehearsal, parts: [config, secrets], started_by: timer, makes_secrets: it makes a file in its store}
+      - name: watch
+        host: "{{ inventory_hostname }}"
+        uid: 70511
+        dns_name: watch.lab.example.net
+        parts: [config, data, export]
+        local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
+        database: {part: data, copied_with: a rehearsal}
+    rehearsal_moves:
+      job:
+        parents: [/etc/old-job]
+        files:
+          - {from: /var/lib/old-job/timer, to: config/timer}
+          - {from: /etc/old-job/credentials, to: secrets/credentials}
+          - {from: /var/lib/old-job/production, to: secrets/store/production}
+      watch:
+        account: watch
+        parents: [/etc/old-watch]
+        files: [{from: /etc/old-watch/config.txt, to: config/config.txt}, {from: /var/lib/old-watch, to: data}]
+    # The quadlets, before and after: what each service's own role would write.
+    rehearsal_old: {job: {config: /var/lib/old-job/timer, token: /etc/old-job/credentials, store: /var/lib/old-job/production},
+                    watch: {config: /etc/old-watch/config.txt, data: /var/lib/old-watch, user: "{{ rehearsal_account.uid | default(0) }}"}}
+    rehearsal_new: {job: {config: /local/pods/job/config/timer, token: /local/pods/job/secrets/credentials, store: /local/pods/job/secrets/store/production},
+                    watch: {config: /local/pods/watch/config/config.txt, data: /local/pods/watch/data, user: 70511}}
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+
+    - name: Install Podman
+      ansible.builtin.package:
+        name: [podman, openssl]
+        state: present
+
+    - name: Fetch the image before the containers are cut off from every network
+      ansible.builtin.command: "podman pull --quiet {{ rehearsal_image }}"
+      changed_when: false
+
+    - name: Make the old account, whose number the distribution chooses
+      ansible.builtin.user:
+        name: watch
+        system: true
+        home: /var/lib/old-watch
+        create_home: false
+        shell: /usr/sbin/nologin
+      register: rehearsal_account
+
+    - name: Make the old installation, with an invented certificate
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          install -d -m 0700 /etc/old-job /var/lib/old-job /var/lib/old-job/timer /var/lib/old-job/production
+          install -d -m 0755 /etc/old-watch
+          install -d -m 0750 -o watch -g watch /var/lib/old-watch
+          cd /var/lib/old-job/production
+          install -d -m 0700 archive archive/web live live/web
+          openssl req -x509 -newkey rsa:2048 -nodes -days 60 -subj /CN=web.lab.example.net -keyout archive/web/privkey1.pem -out archive/web/cert1.pem 2>/dev/null
+          chmod 0600 archive/web/privkey1.pem
+          ln --symbolic --relative archive/web/privkey1.pem live/web/privkey.pem
+          ln --symbolic --relative archive/web/cert1.pem live/web/cert.pem
+          (umask 077; echo "an invented token" > /etc/old-job/credentials; echo "web" > /var/lib/old-job/timer/list)
+          echo "the settings" > /etc/old-watch/config.txt
+          echo "a result from before" > /var/lib/old-watch/results
+          chown watch:watch /var/lib/old-watch/results
+          touch /var/lib/old-job/installed-elsewhere
+        creates: /var/lib/old-job/production
+
+    - name: Run both in the old place
+      ansible.builtin.include_tasks: tasks/test-pod-layout-units.yml
+      vars: {rehearsal_places: "{{ rehearsal_old }}"}
+
+    - name: Set the layout up beside them
+      ansible.builtin.include_role: {name: pod_layout}
+      vars: &layout {pod_layout_shares: {}, pod_layout_services: "{{ rehearsal_services }}", pod_layout_moves: "{{ rehearsal_moves }}"}
+
+    - name: Cut the move and the way back off at every name they give
+      ansible.builtin.script:
+        cmd: files/test-pod-layout.sh cut
+        executable: /bin/bash
+      register: rehearsal_cut
+
+    - name: Rehearse the moves
+      ansible.builtin.script:
+        cmd: files/test-pod-layout.sh before
+        executable: /bin/bash
+      register: rehearsal_before
+
+    - name: Give both their units for the new place, as their converges would
+      ansible.builtin.include_tasks: tasks/test-pod-layout-units.yml
+      vars: {rehearsal_places: "{{ rehearsal_new }}"}
+
+    - name: Look at the new place, and go back
+      ansible.builtin.script:
+        cmd: files/test-pod-layout.sh back
+        executable: /bin/bash
+      register: rehearsal_back
+
+    - name: Give both their units for the new place once more
+      ansible.builtin.include_tasks: tasks/test-pod-layout-units.yml
+      vars: {rehearsal_places: "{{ rehearsal_new }}"}
+
+    - name: Delete the old files
+      ansible.builtin.script:
+        cmd: files/test-pod-layout.sh remove
+        executable: /bin/bash
+      register: rehearsal_remove
+
+    - name: Give both services to another host
+      ansible.builtin.include_role: {name: pod_layout}
+      vars:
+        pod_layout_shares: {}
+        pod_layout_services: "{{ rehearsal_services | map('combine', {'host': 'another'}) | list }}"
+
+    - name: Both are stopped here, and their files stay
+      ansible.builtin.script:
+        cmd: files/test-pod-layout.sh gone
+        executable: /bin/bash
+      register: rehearsal_gone
+
+    # Two more Podman hosts: one is this guest under a second name, the other an address where nobody answers.
+    - name: Name two other hosts
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        groups: [podman_hosts]
+        ansible_host: "{{ item.address }}"
+        ansible_user: "{{ ansible_user | default(omit) }}"
+        ansible_ssh_private_key_file: "{{ ansible_ssh_private_key_file | default(omit) }}"
+        ansible_ssh_common_args: "{{ ansible_ssh_common_args | default('') }}"
+        ansible_become: true
+        ansible_ssh_timeout: 5
+      loop:
+        - {name: rehearsal-holder, address: "{{ ansible_host | default(inventory_hostname) }}"}
+        - {name: rehearsal-silent, address: 192.0.2.1}
+      changed_when: false
+
+    - name: Let the second name still have the job
+      ansible.builtin.file: {path: /etc/containers/systemd/job.container, state: touch, mode: "0644"}
+
+    - name: Try to take the job while another host has it, and one is silent
+      ansible.builtin.include_tasks: tasks/test-pod-layout-refused.yml
+      vars: {rehearsal_words: ["rehearsal-holder still has it: converge that host first", "rehearsal-silent does not answer", "pod_layout_host_is_off=job@rehearsal-silent"]}
+
+    - name: Take it away there
+      ansible.builtin.file: {path: /etc/containers/systemd/job.container, state: absent}
+
+    - name: Try while one is silent
+      ansible.builtin.include_tasks: tasks/test-pod-layout-refused.yml
+      vars: {rehearsal_words: ["rehearsal-silent does not answer"]}
+
+    - name: Take it once a person says that the silent one is off
+      ansible.builtin.include_role: {name: pod_layout}
+      vars:
+        pod_layout_shares: {}
+        pod_layout_services: "{{ rehearsal_services | selectattr('name', 'equalto', 'job') | list }}"
+        pod_layout_host_is_off: job@rehearsal-silent
+
+    - name: Show what was seen
+      ansible.builtin.debug:
+        msg: "{{ (rehearsal_cut.stdout_lines + rehearsal_before.stdout_lines + rehearsal_back.stdout_lines + rehearsal_remove.stdout_lines + rehearsal_gone.stdout_lines) | select('match', 'ok:') | list }}"

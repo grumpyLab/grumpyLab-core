@@ -103,7 +103,7 @@ override CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-
 override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
 	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
 	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge \
-	playbook-runner-converge podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
+	playbook-runner-converge pod-move-back pod-move-in pod-remove-old podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
 	proxmox-ldap-realm site-converge vm-converge watcher-converge
 CORE_COMMIT ?=
 export CORE_COMMIT
@@ -389,6 +389,7 @@ help:
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
+	@echo "  make pod-move-in|pod-move-back|pod-remove-old SERVICE=<name> [ANSIBLE_CHECK=1]   (a service's files into the pod layout, back, or the old ones deleted)"
 	@echo "  make podman-firewall-converge FIREWALL_HOST=app01 [ANSIBLE_CHECK=1]   (Tier 3: turns one container host's firewall on, and checks it)"
 	@echo "  make ansible-validate-podman-firewall FIREWALL_HOST=app01   (that check alone; without it a new firewall goes off again)"
 	@echo "  make podman-logs PODMAN_SERVICE=whoami [ANSIBLE_LIMIT=app01]"
@@ -659,6 +660,23 @@ podman-deploy: ansible-keys-prepare
 
 podman-validate: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
+
+# One service's files into the pod layout, back, or the old ones deleted, on the host that its entry names
+# (docs/technical-specification.md#moving-an-installation-into-the-layout). The last one only after a clean validation.
+.PHONY: pod-move-in pod-move-back pod-remove-old
+SERVICE ?=
+pod_service_given = @[[ "$(SERVICE)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make $@ SERVICE=<a name in podman_pod_services> [ANSIBLE_CHECK=1]" >&2; exit 1; }
+pod_move = $(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE)
+pod-move-in: ansible-keys-prepare
+	$(pod_service_given)
+	$(pod_move) -e pod_move=in $(ANSIBLE_CHECK_ARGS)
+pod-move-back: ansible-keys-prepare
+	$(pod_service_given)
+	$(pod_move) -e pod_move=back $(ANSIBLE_CHECK_ARGS)
+pod-remove-old: ansible-keys-prepare
+	$(pod_service_given)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-services.yml
+	$(pod_move) -e pod_move=remove $(ANSIBLE_CHECK_ARGS)
 
 # One container host's firewall, then its check with a login of its own; without that check the firewall goes off again.
 .PHONY: podman-firewall-converge ansible-validate-podman-firewall

@@ -13,13 +13,20 @@
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  pre_tasks:
+    # A host that had services has to stop those that went to another one, also when it has none any more.
+    - name: Look whether this host has the pod layout already
+      ansible.builtin.stat:
+        path: /etc/grumpylab/pod-layout.json
+        get_checksum: false
+      register: podman_layout_there
   roles:
     - podman_runtime
-    # The containers' files (docs/technical-specification.md#the-pod-layout), once the configuration names the shares.
+    # The containers' files (docs/technical-specification.md#the-pod-layout), once the configuration has an entry or a share.
     - role: pod_layout
-      when: podman_pod_shares | default({}) | length > 0
+      when: podman_pod_shares | default({}) | length + podman_pod_services | default([]) | length > 0 or podman_layout_there.stat.exists
       vars:
-        pod_layout_shares: "{{ podman_pod_shares }}"
+        pod_layout_shares: "{{ podman_pod_shares | default({}) }}"
         pod_layout_services: "{{ podman_pod_services | default([]) }}"
 
 # The get host's DNS token, from the secrets manager, so that a rebuilt get host

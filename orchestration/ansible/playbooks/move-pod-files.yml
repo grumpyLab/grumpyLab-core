@@ -1,0 +1,36 @@
+---
+# Moves one service's files into the pod layout, back, or deletes the old ones, on the host that its entry names
+# (docs/technical-specification.md#moving-an-installation-into-the-layout). The converge has put the program there.
+#   make pod-move-in SERVICE=lab-watcher [ANSIBLE_CHECK=1]
+#   make pod-move-back SERVICE=lab-watcher [ANSIBLE_CHECK=1]
+#   make pod-remove-old SERVICE=lab-watcher [ANSIBLE_CHECK=1]
+- name: Move a service's files
+  hosts: podman_hosts
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  tasks:
+    - name: Require a service with an entry, and one of the three moves
+      ansible.builtin.assert:
+        that:
+          - pod_move in ['in', 'back', 'remove']
+          - podman_pod_services | default([]) | selectattr('name', 'equalto', pod_service) | length == 1
+        fail_msg: "SERVICE is a name in podman_pod_services (podman/services.yaml)"
+        quiet: true
+      run_once: true
+
+    - name: Go on with the service's host only
+      when: podman_pod_services | selectattr('name', 'equalto', pod_service) | selectattr('host', 'equalto', inventory_hostname) | length == 0
+      ansible.builtin.meta: end_host
+
+    - name: Move
+      ansible.builtin.command:
+        argv: "{{ ['/usr/local/sbin/pod-layout-move', pod_move, pod_service] + (['--check'] if ansible_check_mode else []) }}"
+      check_mode: false  # the program has its own preview
+      register: pod_moved
+      changed_when: not ansible_check_mode and 'has moved already' not in pod_moved.stdout
+
+    - name: Show what it did
+      ansible.builtin.debug:
+        msg: "{{ pod_moved.stdout_lines }}"
