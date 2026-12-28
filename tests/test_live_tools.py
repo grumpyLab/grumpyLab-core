@@ -73,6 +73,7 @@ WITHOUT = {
     "settings_files.py": READS_FILES,
     "toolbox": "starts a command in the toolbox, which refuses for itself",
     "validate-config.py": READS_FILES,
+    "whole_tree.py": "starts a check for the toolbox, and the check refuses for itself",
 }
 # The files that call the refusal themselves. Some have a second way to it, so losing the first would show nowhere else.
 CALLS_IT = {

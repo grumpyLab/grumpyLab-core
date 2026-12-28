@@ -448,8 +448,8 @@ docs/technical-specification.md:
       shares are in the storage's backup and have room, and that a name is a CNAME. The move (#466) is not built, and
       the services that exist have not moved (#462 to #465).
   operator-toolbox-prerequisites:
-    files: [scripts/toolbox, services/containers/bootstrap/podman-compose, Makefile]
-    checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py]
+    files: [scripts/toolbox, scripts/whole_tree.py, services/containers/bootstrap/podman-compose, Makefile]
+    checks: [tests/test_bootstrap_preflight.py, tests/test_toolbox_only.py, tests/test_whole_tree.py]
     unchecked: >-
       That every bootstrap command runs in the toolbox and needs nothing outside it, and that checkouts on
       Windows lie in WSL's own file system.

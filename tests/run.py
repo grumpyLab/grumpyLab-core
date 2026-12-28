@@ -27,12 +27,17 @@ import io
 import multiprocessing
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 from typing import MutableMapping
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import whole_tree  # noqa: E402
+sys.path.pop(0)  # a test module finds its own way to scripts/
+
 TESTS = ROOT / "tests"
 # A module that takes more than about 20 seconds says so with this line, so that
 # `make check-fast` can leave it out; `make check` always runs it.
@@ -192,5 +197,23 @@ def main() -> int:
     return 0
 
 
+def whole_run() -> int:
+    """main(), and in the end nothing of it goes on: neither a worker nor what a test has started."""
+    for pid, words in whole_tree.leftovers():
+        print(f"tests/run.py: left over from an earlier check, and slows this one: process {pid}: {words}", file=sys.stderr)
+    tree = whole_tree.Tree()
+
+    def stopped(number, _frame) -> None:
+        tree.end()
+        os._exit(128 + number)  # not an exception: leaving the pool would wait for the workers first
+
+    for number in (*whole_tree.STOPS, signal.SIGINT):
+        signal.signal(number, stopped)
+    try:
+        return main()
+    finally:
+        tree.end()
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(whole_run())

@@ -167,6 +167,38 @@ done
 host_paths="${mount_source:+$MOUNT_DEST=$mount_source}${config_source:+:$CONFIG_DEST=$config_source}"
 [[ -n "$host_paths" ]] && exec_args+=(-e "GRUMPYLAB_HOST_PATHS=${host_paths#:}")
 
+# A check that is stopped ends with all that it has started (docs/technical-specification.md#stopping-a-check). podman
+# alone would end only out here. So this script stays, with a lock on a file that the container sees too: the lock falls
+# when this script is gone, however it went, and scripts/whole_tree.py in there then ends the check and removes the file.
+# Only checks, which change nothing outside the checkout: another command goes on when the terminal is lost, as before.
+is_check() {
+  local word goals=0
+  [[ "$1" == python3 && "${2:-}" == tests/run.py ]] && return 0
+  [[ "$1" == make ]] || return 1
+  shift
+  for word in "$@"; do
+    case "$word" in
+      check | check-fast | test | test-changed | config-check | publication-check) goals=1 ;;
+      -s | -k | --no-print-directory | [A-Z]*=*) ;;
+      *) return 1 ;;
+    esac
+  done
+  ((goals))
+}
+
+if [[ $# -gt 0 && -f "$CHECKOUT/scripts/whole_tree.py" ]] && is_check "$@"; then
+  lease=-
+  if command -v flock >/dev/null 2>&1 && mkdir -p "$CHECKOUT/.sandbox" 2>/dev/null; then
+    lease=".sandbox/check-$$.lease"
+    exec 9>"$CHECKOUT/$lease"
+    flock -n 9 || lease=-
+  fi
+  code=0
+  # 9>&-: only this script holds the lock, not podman's helper, which outlives it.
+  podman "${exec_args[@]}" "$CONTAINER" python3 scripts/whole_tree.py "$lease" "$@" 9>&- || code=$?
+  exit "$code"
+fi
+
 if [[ $# -eq 0 ]]; then
   exec podman "${exec_args[@]}" "$CONTAINER" bash -l
 fi
