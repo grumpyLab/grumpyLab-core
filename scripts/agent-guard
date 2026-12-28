@@ -217,8 +217,27 @@ class NestingError(ParseError):
     pass
 
 
+# What a message adds when the rule may have met something harmless (grumpyLab-core#366). It names the
+# rule for the next step and allows nothing itself; the decision is the same with it and without.
+TEXT_HINT = ("; if this is only a text that the command writes to a file in your own worktree, see"
+             " docs/ai-pdlc-specification.md#a-file-edit-after-a-refusal")
+GLOB_HINT = ("; the pattern in it could match a protected file, while files given by name are checked one by one,"
+             " see docs/ai-pdlc-specification.md#one-retry-of-a-harmless-step")
+TOO_MANY_HINT = ("; too many words to check, so none was: give fewer,"
+                 " see docs/ai-pdlc-specification.md#one-retry-of-a-harmless-step")
+
+
 def _deny(rule_id, detail):
     return Decision("deny", rule_id, detail)
+
+
+def _deny_path(word):
+    """The refusal of a word that is or could be a protected path, with the reason when it isn't the name itself."""
+    return _deny("protected-path", word + _why_protected(word))
+
+
+def _with_text_hint(detail):
+    return detail if any(hint in detail for hint in (TEXT_HINT, GLOB_HINT, TOO_MANY_HINT)) else detail + TEXT_HINT
 
 
 class _Run:
@@ -247,6 +266,8 @@ _run = _Run()
 def _ask(rule_id, detail):
     if _run.remote and rule_id not in ("live-login", "ansible-run", "code", "guarded-text"):
         return  # agent-ro may run anything on the host itself, but not go on from there
+    if _run.guessing or rule_id in ("guarded-text", "code"):
+        detail = _with_text_hint(detail)
     if not _run.quiet:
         _run.questions.append(Decision("ask", rule_id, re.sub(r"\$\{__sub\d+\}", "$(...)", detail)))
 
@@ -370,16 +391,34 @@ def _is_protected_path(value):
     return _is_protected_word(value)
 
 
-def _is_protected_word(value):
+def _why_protected(value):
+    """For the message about a refused word: nothing when its name is protected, else what made it unclear."""
+    try:
+        words = _brace_expand(value) if "{" in value else [value]
+    except _TooManyWords:
+        return TOO_MANY_HINT
+    named = any(_is_protected_name(word) for word in words) or not any(c in value for c in "*?[")
+    return "" if named else GLOB_HINT
+
+
+def _path_parts(value):
     # Case-insensitive, as file names are on macOS: .ENV is .env there.
-    folded = value.lower()
-    parts = [part for part in folded.replace("\\", "/").split("/") if part not in ("", ".")]
+    return [part for part in value.lower().replace("\\", "/").split("/") if part not in ("", ".")]
+
+
+def _is_protected_word(value):
+    # A word with a colon (a refspec, host:path) is left to the rules for its command.
+    parts = _path_parts(value)
+    if parts and any(c in value for c in "*?[") and ":" not in value and _glob_could_be_protected(parts):
+        return True  # a glob that could name a protected file: refuse it rather than guess
+    return _is_protected_name(value)
+
+
+def _is_protected_name(value):
+    parts = _path_parts(value)
     if not parts:
         return False
     name = parts[-1]
-    # A word with a colon (a refspec, host:path) is left to the rules for its command.
-    if any(c in value for c in "*?[") and ":" not in value and _glob_could_be_protected(parts):
-        return True  # a glob that could name a protected file: refuse it rather than guess
     return (
         name == ".env"
         or (name.startswith(".env.") and name != ".env.example")
@@ -1618,7 +1657,8 @@ def _question_tier2_make(options, targets, values):
               (name in MAKE_TIER2_VALUES and re.fullmatch(MAKE_TIER2_VALUES[name], values[name])) and not
               (name == "PYTHON" and re.fullmatch(r"python3?|(\S*/)?\.venv/bin/python3?", values[name]))]
     if extra:
-        _ask("make-tier2-extra", f"make {targets[0]} together with {extra[0]}")
+        hint = _make_argument_hint(_run.text) if extra[0] == "GRUMPYLAB_CONFIG_DIR" else ""
+        _ask("make-tier2-extra", f"make {targets[0]} together with {extra[0]}{hint}")
     elif _redirected() and not _own_config_sandbox(_run.text):
         _ask("make-tier2-extra", f"make {targets[0]} with {_redirected().group(1)} set")
     for name, value in values.items():
@@ -1771,7 +1811,7 @@ def _check_program(program, args, depth, scanning=False):
                     text = text.split(" -- ")[0]  # the guest's own command follows
                 for word in text.split():
                     if _is_protected_path(word.strip("'\"@")):
-                        return _deny("protected-path", word)
+                        return _deny_path(word)
         if "tb" in targets:
             for arg in args:
                 if arg.startswith("CMD=") and arg[4:]:
@@ -1947,9 +1987,9 @@ def _guarded_text(text):
     words = re.split(r"[\s;&|()<>'\"`=]+", text)
     protected = next((word for word in words if _is_protected_path(word)), None)
     if protected:
-        return _deny("protected-path", protected)
+        return _deny_path(protected)
     match = GUARDED_TEXT.search(text.replace("\\\n", " "))
-    return _deny("guarded-text", match.group()) if match else None
+    return _deny("guarded-text", _with_text_hint(match.group())) if match else None
 
 
 def _inspect_embedded(text, depth):
@@ -1981,6 +2021,8 @@ def _inspect_unknown(argv, depth):
                 _run.guessing += 1
                 decision = _inspect_embedded(text, depth + 1)
                 _run.guessing -= 1
+                if decision:
+                    decision = decision._replace(detail=_with_text_hint(decision.detail))
             if decision:
                 return decision
     return None
@@ -2103,7 +2145,7 @@ def _inspect_argv(argv, depth, feeds_shell=False):
 
     for arg in argv[1:]:
         if _is_protected_path(arg):
-            return _deny("protected-path", arg)
+            return _deny_path(arg)
 
     for candidate, candidate_args in _interpreter_programs(argv):
         decision = _check_program(candidate, candidate_args, depth)
@@ -2196,13 +2238,17 @@ def _question_pipe(producer, reader):
 # These point the tools at another configuration tree, key folder or secret set,
 # and with it at other host keys and inventory (repository-split.md, risk table).
 REDIRECTING_VARIABLES = re.compile(
-    r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)=(\"[^\"]*\"|'[^']*'|\S*)")
+    r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)="
+    r"(\"[^\"]*\"[^\s;&|()<>]*|'[^']*'[^\s;&|()<>]*|\S*)")
 
 
 # The offline checks an agent may run on a branch of its own configuration
 # (grumpyLab-config-private#405, the operator's choice B; the linters and check-fast,
-# grumpyLab-core#195).
-OFFLINE_CHECK_TARGETS = {"config-check", "tf-check", "check", "check-fast", "ansible-syntax", "ansible-lint", "yaml-lint"}
+# grumpyLab-core#195; config-validate, grumpyLab-core#366).
+OFFLINE_CHECK_TARGETS = {"config-check", "config-validate", "tf-check", "check", "check-fast", "ansible-syntax",
+                         "ansible-lint", "yaml-lint"}
+# Outside the toolbox these install packages first, so they pass only through it.
+TOOLBOX_CHECK_TARGETS = {"config-validate"}
 # Tier 2 sandbox work on a branch of its own configuration (grumpyLab-core#195, the
 # operator's decision): one of these targets alone, with at most SANDBOX_ARGS, and
 # only with the worktree's path written plainly, without quotes.
@@ -2235,6 +2281,39 @@ def _own_worktree(value, checkouts):
     return any(parent == os.path.join(checkout, ".claude", "worktrees") for checkout in checkouts)
 
 
+def _plain_own_worktree(raw, checkouts):
+    """True when the value as written names an own worktree plainly (grumpyLab-core#278).
+
+    The value may be wrapped in one pair of quotes, and nothing else: a quote inside
+    it, a glob, a variable or any other character the shell would change makes it
+    not plain. It must also be a folder that exists."""
+    value = raw
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        value = raw[1:-1]
+    return (OFFLINE_CHECK_PLAIN_PATH.fullmatch(value) is not None and os.path.isdir(value)
+            and _own_worktree(value, checkouts))
+
+
+def _make_argument_hint(command):
+    """The variable-first form, when GRUMPYLAB_CONFIG_DIR is given as a make argument.
+
+    Only the environment variable reaches the toolbox, so `make <target> GRUMPYLAB_CONFIG_DIR=…`
+    would not work there anyway (grumpyLab-core#278)."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ""
+    if "make" not in words:
+        return ""
+    after = list(itertools.takewhile(lambda word: not re.search(r"[|;&<>]", word), words[words.index("make") + 1:]))
+    targets = _make_targets(after)
+    if (not targets or not set(targets) <= OFFLINE_CHECK_TARGETS | OWN_CONFIG_SANDBOX_TARGETS
+            or not any(word.startswith("GRUMPYLAB_CONFIG_DIR=") for word in after)):
+        return ""
+    return ("; to check your own config worktree, put the variable first: "
+            "GRUMPYLAB_CONFIG_DIR=<own worktree> scripts/toolbox make <target>")
+
+
 def _own_tree(path, checkouts):
     """True for an own checkout or a worktree directly under one, read from the command's directory.
 
@@ -2264,8 +2343,8 @@ def _offline_check(command, checkouts=()):
         [cd OWN &&] GRUMPYLAB_CONFIG_DIR=… make -C OWN tb CMD='make <targets>' [2>&1] [| tail|head -N]
 
     OWN is an own checkout or a worktree directly under one; <targets> are OFFLINE_CHECK_TARGETS,
-    or one of OWN_CONFIG_SANDBOX_TARGETS with at most a SANDBOX_ARGS=… word, when the
-    GRUMPYLAB_CONFIG_DIR value is not quoted."""
+    those of TOOLBOX_CHECK_TARGETS only through the toolbox, or one of OWN_CONFIG_SANDBOX_TARGETS
+    with at most a SANDBOX_ARGS=… word, when the GRUMPYLAB_CONFIG_DIR value is not quoted."""
     command = OFFLINE_CHECK_FILTER.sub("", command, count=1)
     moved = OFFLINE_CHECK_CD.match(command)
     if moved:
@@ -2280,15 +2359,17 @@ def _offline_check(command, checkouts=()):
         return False
     if not words or not words[0].startswith("GRUMPYLAB_CONFIG_DIR="):
         return False
-    plain_value = re.search(r"(?<![\w$])GRUMPYLAB_CONFIG_DIR=(?![\"'])", command) is not None
+    given = [value for name, value in REDIRECTING_VARIABLES.findall(command) if name == "GRUMPYLAB_CONFIG_DIR"]
+    plain_value = len(given) == 1 and not any(quote in given[0] for quote in "\"'")
     words = words[1:]
     toolbox = words[0] if words else ""
+    in_toolbox = False
     if toolbox in ("scripts/toolbox", "./scripts/toolbox"):
-        words = words[1:]
+        words, in_toolbox = words[1:], True
     elif toolbox.endswith("/scripts/toolbox"):
         if not _own_tree(toolbox[: -len("/scripts/toolbox")], checkouts):
             return False
-        words = words[1:]
+        words, in_toolbox = words[1:], True
     if words[:1] != ["make"]:
         return False
     words = words[1:]
@@ -2303,7 +2384,9 @@ def _offline_check(command, checkouts=()):
                 return False
             if inner[:1] != ["make"]:
                 return False
-            words = inner[1:]
+            words, in_toolbox = inner[1:], True
+    if TOOLBOX_CHECK_TARGETS & set(words) and not in_toolbox:
+        return False
     if bool(words) and set(words) <= OFFLINE_CHECK_TARGETS:
         return True
     return (plain_value and len(words) in (1, 2) and words[0] in OWN_CONFIG_SANDBOX_TARGETS
@@ -2318,18 +2401,19 @@ def _own_config_sandbox(command):
     if {match.group(1) for match in REDIRECTING_ENVIRONMENT.finditer(command)} != {"GRUMPYLAB_CONFIG_DIR"}:
         return False
     values = [value for name, value in REDIRECTING_VARIABLES.findall(command)]
-    return (len(values) == 1 and _own_worktree(values[0], checkouts)
+    return (len(values) == 1 and _plain_own_worktree(values[0], checkouts)
             and _offline_check(command, checkouts))
 
 
 def _redirection(command):
     """A variable set to point the tools elsewhere than the session's own checkouts, or None."""
     checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
-    for name, value in REDIRECTING_VARIABLES.findall(command or ""):
-        value = value.strip("\"'")
-        if os.path.realpath(value) in checkouts:
+    for name, raw in REDIRECTING_VARIABLES.findall(command or ""):
+        value = raw.strip("\"'")
+        whole = re.fullmatch(r"\"[^\"']*\"|'[^\"']*'|[^\"']*[\"']?", raw)  # quotes only around all of it
+        if whole and os.path.realpath(value) in checkouts:
             continue
-        if name == "GRUMPYLAB_CONFIG_DIR" and _own_worktree(value, checkouts) and _offline_check(command, checkouts):
+        if name == "GRUMPYLAB_CONFIG_DIR" and _plain_own_worktree(raw, checkouts) and _offline_check(command, checkouts):
             continue
         return f"{name}={value}"
     return None
@@ -2342,7 +2426,8 @@ def decide(command, cwd=None):
         decision = _inspect_text(command)
         redirected = _redirection(command)
         if redirected:  # asked last: a more specific question comes first
-            _ask("config-redirect", f"{redirected} points the tools at another configuration, host keys or secrets")
+            _ask("config-redirect", f"{redirected} points the tools at another configuration, host keys or secrets"
+                                    f"{_make_argument_hint(command)}")
         return decision or next(iter(_run.questions), None)
     except Exception:
         return _deny("parse", "could not parse the command; simplify it or run it yourself")
@@ -2361,7 +2446,7 @@ def _file_decision(tool_name, args):
     for key in ("path", "file_path", "filePath", "uri", *(("glob",) if tool_name in ("Grep", "grep") else ())):
         path = args.get(key)
         if isinstance(path, str) and _is_protected_path(path):
-            return _deny("protected-path", path)
+            return _deny_path(path)
     return None
 
 

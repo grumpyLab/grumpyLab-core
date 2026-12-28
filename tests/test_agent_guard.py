@@ -1398,6 +1398,84 @@ class TwoRepositoryTests(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertIsNotNone(agent_guard.decide(command, str(self.checkout)))
 
+    def test_an_own_worktree_value_must_be_plain(self):
+        """grumpyLab-core#278: a quote inside the value, or a glob in it, is asked, even when
+        the folder it would name is an own worktree."""
+        worktrees = self.checkout / ".claude/worktrees"
+        (worktrees / "branch").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for command in (f"GRUMPYLAB_CONFIG_DIR={worktrees}/'branch' make config-check",
+                            f'GRUMPYLAB_CONFIG_DIR={worktrees}/"branch" scripts/toolbox make check',
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/* make config-check",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/bra?ch scripts/toolbox make check-fast",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/[b]ranch make yaml-lint",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/'branch' scripts/toolbox make sandbox-list",
+                            f"GRUMPYLAB_CONFIG_DIR={worktrees}/* scripts/toolbox make sandbox-list"):
+                with self.subTest(command=command):
+                    # Asked: by config-redirect, or by a more specific rule that comes first.
+                    self.assertIsNotNone(agent_guard.decide(command, str(self.checkout)))
+            # The plain path, and the whole value in one pair of quotes, still pass.
+            for command in (f"GRUMPYLAB_CONFIG_DIR={worktrees}/branch make config-check",
+                            f"GRUMPYLAB_CONFIG_DIR='{worktrees}/branch' make config-check"):
+                with self.subTest(command=command):
+                    self.assertIsNone(agent_guard.decide(command, str(self.checkout)))
+
+    def test_a_make_argument_refusal_names_the_variable_first_form(self):
+        """grumpyLab-core#278: only the environment variable reaches the toolbox."""
+        tree = self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for target in ("config-check", "yaml-lint", "sandbox-list"):
+                with self.subTest(target=target):
+                    decision = agent_guard.decide(f"scripts/toolbox make {target} GRUMPYLAB_CONFIG_DIR={tree}",
+                                                  str(self.checkout))
+                    # config-redirect, or for a Tier 2 target the more specific make-tier2-extra first.
+                    self.assertIn(decision.rule_id, ("config-redirect", "make-tier2-extra"))
+                    self.assertIn("GRUMPYLAB_CONFIG_DIR=<own worktree> scripts/toolbox make <target>", decision.detail)
+            # The variable-first form is not given the hint.
+            decision = agent_guard.decide(f"GRUMPYLAB_CONFIG_DIR={self.folder}/other make check", str(self.checkout))
+            self.assertNotIn("put the variable first", decision.detail)
+
+    def test_the_variable_first_hint_comes_only_where_that_form_can_pass(self):
+        """grumpyLab-core#366."""
+        tree = self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.checkout)}):
+            for targets, hinted in (("config-check", True), ("config-validate", True), ("sandbox-list", True),
+                                    ("dns-validate", False), ("config-check dns-validate", False)):
+                with self.subTest(targets=targets):
+                    decision = agent_guard.decide(f"scripts/toolbox make {targets} GRUMPYLAB_CONFIG_DIR={tree} 2>&1 | tail -5",
+                                                  str(self.checkout))
+                    self.assertEqual("put the variable first" in decision.detail, hinted)
+
+    def test_the_whole_value_is_read(self):
+        """grumpyLab-core#366: what stands behind a closing quote belongs to the value."""
+        own, tree = self.checkout, self.checkout / ".claude/worktrees/branch"
+        tree.mkdir(parents=True)
+        (self.folder / "theirs/inside").mkdir(parents=True)
+        (own / "link").symlink_to(self.folder / "theirs/inside")
+        asked = [f"GRUMPYLAB_CONFIG_DIR={quote}{path}{quote}/../../theirs scripts/toolbox make {target}"
+                 for quote in "\"'" for path in (own, tree)
+                 for target in ("config-check", "config-validate", "dns-validate", "sandbox-list")]
+        asked += [f"{before}{quote}GRUMPYLAB_CONFIG_DIR={own}{quote}/../../theirs{after}"
+                  for quote in "\"'" for before, after in (("env ", " make secrets-check"), ("export ", "; make secrets-check"),
+                                                           ("declare -x ", "; make secrets-check"), ("make secrets-check ", ""))]
+        asked += [f"{before}GRUMPYLAB_CONFIG_DIR={quote}{own}/link{quote}/..{after} make secrets-check"
+                  for quote in "\"'" for before, after in (("", ""), ("export ", ";"))]
+        asked += [f'GRUMPYLAB_CONFIG_DIR="{own}"/ make secrets-check']
+        passes = [f"GRUMPYLAB_CONFIG_DIR={own} make secrets-check",
+                  f"GRUMPYLAB_CONFIG_DIR={tree} make config-check"]
+        for quote in "\"'":
+            passes += [f"GRUMPYLAB_CONFIG_DIR={quote}{own}{quote} make secrets-check",
+                       f"GRUMPYLAB_CONFIG_DIR={quote}{tree}{quote} make config-check",
+                       f"export GRUMPYLAB_CONFIG_DIR={quote}{own}{quote}; make secrets-check",
+                       f"env {quote}GRUMPYLAB_CONFIG_DIR={own}{quote} make secrets-check"]
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(own)}):
+            for commands, passing in ((asked, False), (passes, True)):
+                for command in commands:
+                    with self.subTest(command=command):
+                        self.assertEqual(agent_guard.decide(command, str(own)) is None, passing)
+
     def test_linters_and_sandbox_work_on_an_own_worktree_are_not_asked(self):
         """grumpyLab-core#195: check-fast and the linters, and the operator's decision for
         Tier 2 sandbox targets: one alone, at most SANDBOX_ARGS, the path unquoted."""
@@ -1487,7 +1565,7 @@ class OrganizationFolderTests(unittest.TestCase):
                         f"GRUMPYLAB_CONFIG_DIR={self.folder}/linked make -C core config-check",  # a link out
                         f"GRUMPYLAB_CONFIG_DIR={self.folder.parent} make -C core config-check",  # above it
                         f"GRUMPYLAB_CONFIG_DIR={self.config}/sub make -C core config-check",     # inside one
-                        f"GRUMPYLAB_CONFIG_DIR={self.worktree} make config-validate"):          # not one of the checks
+                        f"GRUMPYLAB_CONFIG_DIR={self.worktree} make dns-validate"):             # not one of the checks
             with self.subTest(command=command):
                 self.assertTrue(self.asked(command))
 
@@ -1534,6 +1612,35 @@ class OfflineCheckShapeTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command))
 
+    def test_config_validate_passes_on_an_own_worktree_through_the_toolbox_only(self):
+        """grumpyLab-core#366: outside the toolbox it installs packages first."""
+        for command in (
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate",
+                f"cd {self.core_tree} && GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate 2>&1 | tail -8",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate config-check",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.core_tree}/scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core_tree} tb CMD='make config-validate'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+        theirs = self.theirs / ".claude/worktrees/branch"
+        theirs.mkdir(parents=True)
+        for command in (
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make config-validate",                      # not in the toolbox
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make config-check config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} make -C {self.core} config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} {self.theirs}/scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.folder}/notes scripts/toolbox make config-validate",  # another folder
+                f"GRUMPYLAB_CONFIG_DIR={theirs} scripts/toolbox make config-validate",             # another session's worktree
+                f"GRUMPYLAB_CONFIG_DIR={self.theirs} scripts/toolbox make config-validate",        # another session's checkout
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree.parent}/'branch' scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree.parent}/* scripts/toolbox make config-validate",
+                f"GRUMPYLAB_SECRETS_DIR={self.worktree} scripts/toolbox make config-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate dns-validate",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate PYTHON=other",
+                f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-validate; id"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command))
+
     def test_anything_around_it_that_is_not_one_of_them_is_asked(self):
         check = f"GRUMPYLAB_CONFIG_DIR={self.worktree} scripts/toolbox make config-check"
         for command in (
@@ -1577,3 +1684,49 @@ class OfflineCheckShapeTests(unittest.TestCase):
                 f"cd {self.core} && GRUMPYLAB_SECRETS_DIR={self.worktree} scripts/toolbox make config-check"):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decide(command))
+
+
+class MessageTests(unittest.TestCase):
+    """What a refusal says when the rule may have met something harmless (grumpyLab-core#366). The decision stays."""
+
+    def reason(self, command):
+        decision = agent_guard.decide(command, str(ROOT))
+        self.assertIsNotNone(decision, command)
+        return decision, agent_guard._reason(decision)
+
+    def test_a_match_inside_a_text_names_the_rule_for_texts(self):
+        for command, rule in (("x 'ansible all -m ping'", "ansible-run"),
+                              ("x 'terraform apply'", "tf-mutate"),
+                              ("x \"it's; terraform apply\"", "guarded-text")):
+            with self.subTest(command=command):
+                decision, reason = self.reason(command)
+                self.assertEqual(decision.rule_id, rule)
+                self.assertEqual(reason.count("#a-file-edit-after-a-refusal"), 1)
+                self.assertIn("only a text that the command writes to a file in your own worktree", reason)
+
+    def test_the_command_itself_gets_no_such_hint(self):
+        for command in ("terraform apply", "ansible all -m ping", "cat .env"):
+            with self.subTest(command=command):
+                self.assertNotIn("; ", self.reason(command)[0].detail)
+
+    def test_a_pattern_is_named_as_the_reason(self):
+        for command in ("ls docs/*", "ls 'docs/*'", "cat .en?", "ls {docs,scripts}/*", "x 'cat docs/*'"):
+            with self.subTest(command=command):
+                decision, reason = self.reason(command)
+                self.assertEqual((decision.permission, decision.rule_id), ("deny", "protected-path"))
+                self.assertIn("files given by name are checked one by one", reason)
+        for command in ("cat secrets/runtime/*", "cat {docs,.env}"):  # a protected name, whatever else is in it
+            with self.subTest(command=command):
+                self.assertNotIn("given by name", self.reason(command)[1])
+
+    def test_too_many_words_are_named_as_the_reason(self):
+        decision, reason = self.reason("echo {1..300}")
+        self.assertEqual((decision.permission, decision.rule_id), ("deny", "protected-path"))
+        self.assertIn("too many words to check", reason)
+        self.assertIn("#one-retry-of-a-harmless-step", reason)
+        self.assertNotIn("given by name", reason)
+
+    def test_the_sections_that_the_messages_name_are_there(self):
+        text = (ROOT / "docs/ai-pdlc-specification.md").read_text()
+        for heading in ("### A file edit after a refusal", "### One retry of a harmless step"):
+            self.assertIn(f"\n{heading}\n", text)
