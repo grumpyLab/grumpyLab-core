@@ -88,6 +88,9 @@ class ConfigCheckTests(unittest.TestCase):
         (self.tmp / "bad.tsv").write_text("hosts/x.yaml\tmaybe\n")
         with self.assertRaisesRegex(ValueError, "required or optional"):
             config_check.read_layout(self.tmp / "bad.tsv")
+        (self.tmp / "bad.tsv").write_text("hosts/x.yaml\toptional\tsetings\n")
+        with self.assertRaisesRegex(ValueError, "settings or nothing"):
+            config_check.read_layout(self.tmp / "bad.tsv")
 
     def test_the_layout_is_sorted_and_this_checkout_matches_it(self):
         lines = [line for line in config_check.LAYOUT.read_text().splitlines() if line and not line.startswith("#")]

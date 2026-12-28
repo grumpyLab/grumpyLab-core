@@ -48,8 +48,9 @@ def read_layout(path: Path = LAYOUT) -> list[tuple[str, bool, re.Pattern]]:
         if not line.strip() or line.startswith("#"):
             continue
         name, _, kind = line.partition("\t")
-        if kind not in ("required", "optional"):
-            raise ValueError(f"{path.name}:{number}: say required or optional after a tab")
+        kind, _, mark = kind.partition("\t")
+        if kind not in ("required", "optional") or mark not in ("", "settings"):
+            raise ValueError(f"{path.name}:{number}: say required or optional after a tab, and after another one settings or nothing")
         entries.append((name, kind == "required", pattern(name)))
     return entries
 
