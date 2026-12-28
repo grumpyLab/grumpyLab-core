@@ -1052,7 +1052,8 @@ Bootstrap ordering has one home: the dependency layers (L0 toolbox through L9 da
 <a id="stopping-a-check"></a>
 **A check that is stopped ends with all that it has started.** Podman itself ends only the outer side of a command in the toolbox. So `scripts/toolbox` starts the checks through [`scripts/whole_tree.py`](../scripts/whole_tree.py): `make check`, `check-fast`, `test`, `test-changed`, `config-check`, `publication-check`, and `tests/run.py` itself.
 
-- **It ends them** at Ctrl-C, at a request to end, and when the outer command is gone, however it went. It learns the last one from a lock that the outer command holds on a file in `.sandbox/`. On macOS the container doesn't see that lock, so there a closed terminal doesn't end a check; Ctrl-C does.
+- **It ends them** at Ctrl-C (`SIGINT`), at a request to end (`SIGTERM`), when the terminal closes (`SIGHUP`), and when the outer command is gone in any other way, also after `SIGKILL`.
+- **How it learns that the outer command is gone:** on Linux from a lock that the outer command holds on a file in `.sandbox/`. The container on macOS doesn't see that lock. There, and where the host has no `flock`, the outer command writes a new number into the file every 2 seconds, and the check ends when it has seen the same number 30 times, one look a second. It counts looks and not the time, so a computer that sleeps loses no check on waking. An outer command that is paused for longer than that (Ctrl-Z) counts as gone there.
 - **Only checks.** A command that changes something outside the checkout **MUST NOT** be started this way: a change on a live system must not be cut off in the middle because a terminal is lost. Such a command goes on, as before.
 - **`tests/run.py`** ends its workers and what the tests have started also without the toolbox, and names what an earlier check has left behind. It ends nothing of an earlier one by itself.
 

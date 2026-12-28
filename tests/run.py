@@ -212,7 +212,7 @@ def whole_run() -> int:
     try:
         return main()
     finally:
-        tree.end()
+        tree.end(whole_tree.SHORT_PATIENCE)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run a command, and end everything it has started when it ends or is stopped (docs/technical-specification.md#stopping-a-check).
 
-  whole_tree.py LEASE COMMAND [ARGUMENTS...]      LEASE is a file that the caller holds a lock on, or "-"
+  whole_tree.py LEASE COMMAND [ARGUMENTS...]      LEASE is a file by which the caller shows that it is there, or "-"
 
 scripts/toolbox starts checks this way. Without it, `podman exec` ends outside only, and `make check` with all its tests
-goes on in the container. Three things end the command here: a signal, its own end, and the caller's lock on LEASE that
-falls when the caller is gone, however it went.
+goes on in the container. Three things end the command here: a signal, its own end, and that the caller is gone, however
+it went. The caller shows that it is there by a lock on LEASE, or, where the container doesn't see the host's locks
+(macOS) or the host has no flock, by a number in it that goes on changing.
 
 tests/run.py uses `Tree` for its own workers, for a run that no toolbox started.
 
@@ -28,6 +29,11 @@ import sys
 import time
 
 PATIENCE = 5  # seconds between asking a program to end and ending it
+# The same when the command has ended by itself. What is left then is mostly multiprocessing's resource tracker, which
+# ignores the request: waiting for it would make every check longer.
+SHORT_PATIENCE = 0.2
+STILL = 30  # looks, one a second, at a number that doesn't change, until its writer counts as gone
+GONE = "gone"  # what a caller that is stopped, and can still say so, writes instead of the number
 STOPS = (signal.SIGTERM, signal.SIGHUP)
 MARK = "GRUMPYLAB_CHECK_RUN"  # in the environment of everything a check starts: the number and start time of its first process
 
@@ -109,7 +115,7 @@ class Tree:
                         os.kill(pid, signal.SIGKILL if late else signal.SIGTERM)
                     except ProcessLookupError:
                         pass
-            if late and time.monotonic() > limit + patience:
+            if late and time.monotonic() > limit + PATIENCE:
                 break  # a process that even this doesn't end hangs in the kernel
             self.reap()
             time.sleep(0.05)
@@ -136,6 +142,58 @@ def held(lease) -> bool:
     return False
 
 
+class Lock:
+    """The caller holds a lock on the file."""
+
+    def __init__(self, path: str) -> None:
+        self.file = open(path)
+
+    def gone(self) -> bool:
+        return not held(self.file)
+
+
+class Number:
+    """The caller writes a new number into the file every 2 seconds.
+
+    It is gone after STILL looks at the same number. Looks are counted, not the time, neither the clock's nor the file's:
+    when the machine sleeps, nobody looks and nobody writes, and on waking the writer has all the looks that are left.
+    Until the number has changed once, it says nothing: the container may not see the change at all.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = Path(path)
+        self.last, self.same, self.seen = self.read(), 0, False
+
+    def read(self) -> str:
+        try:
+            return self.path.read_text().strip()
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    def gone(self) -> bool:
+        now = self.read()
+        if now == GONE:
+            return True
+        if now and now != self.last:  # empty: just being written
+            self.last, self.same, self.seen = now, 0, True
+        else:
+            self.same += 1
+        return self.seen and self.same >= STILL
+
+
+def caller(path: str) -> Lock | Number | None:
+    """How the caller shows that it is there; None when it doesn't."""
+    if path == "-" or not os.path.exists(path):
+        return None
+    lock = Lock(path)
+    if not lock.gone():
+        return lock
+    lock.file.close()
+    number = Number(path)
+    # A lock that nobody holds at the beginning, on a file without a number, says nothing.
+    return number if number.last.isdigit() or number.last == GONE else None
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -145,19 +203,14 @@ def main(argv: list[str]) -> int:
     # Ctrl-C at a terminal reaches the command as well, which may then end by itself.
     for number in (*STOPS, signal.SIGINT):
         signal.signal(number, lambda got, _: stops.append(got))
-    lease = None
-    if path != "-" and os.path.exists(path):
-        lease = open(path)
-        # A lock that nobody holds at the beginning says nothing: on macOS the container doesn't see the host's locks.
-        if not held(lease):
-            lease = None
+    lease = caller(path)
     process = subprocess.Popen(command)
     code = None
     while code is None and not stops:
         try:
             code = process.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            if lease and not held(lease):
+            if lease and lease.gone():
                 stops.append(signal.SIGHUP)
     if code is None and stops[0] == signal.SIGINT:
         try:
@@ -166,7 +219,7 @@ def main(argv: list[str]) -> int:
             pass
     if code is None:
         process.terminate()
-    ended = tree.end()
+    ended = tree.end(PATIENCE if stops else SHORT_PATIENCE)
     if path != "-":
         Path(path).unlink(missing_ok=True)
     if stops:
