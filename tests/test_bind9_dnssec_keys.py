@@ -260,6 +260,17 @@ class HandingOnTests(unittest.TestCase):
         again = self.run_play(named=OTHER, zones=ZONES)
         self.assertIn("changed=0", again.stdout, again.stdout)
 
+    def test_what_a_killed_run_left_beside_a_kept_key_goes_and_is_named(self):
+        """In spite of no_log, and without the key: run_play looks for that in all that is said."""
+        self.run_play(named=(ONE,))
+        kept = self.files(self.copy)
+        left = self.copy / f".{ONE.name}.private.part"
+        left.write_text(ONE.files[f"{ONE.name}.private"])
+        done = self.run_play(named=OTHER[:1])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.files(self.copy), kept)
+        self.assertIn(f"{left}: left by a run that was killed", " ".join((done.stdout + done.stderr).split()))
+
     def test_a_rebuilt_primary_signs_with_the_keys_that_it_had(self):
         self.run_play(named=(ONE,))
         before = self.files(self.own)

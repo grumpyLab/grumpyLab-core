@@ -59,6 +59,7 @@
     owner: "{{ bind9_server_user }}"
     group: "{{ bind9_server_user }}"
     mode: "{{ '0600' if item.item is match('.*[.]private$') else '0644' }}"
+    readable_by_others: "{{ item.item is not match('.*[.]private$') }}"  # the public half, as named writes it
   loop: "{{ bind9_server_dnssec_theirs.results | default([]) | selectattr('item', 'in', bind9_server_dnssec_seen.back) | list }}"
   no_log: true
   notify: Reload named

@@ -217,7 +217,8 @@ class DnsTokenTests(unittest.TestCase):
             environment["CERT_GET_PUT_DNS_TOKEN"] = token
         run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-v", *options, "play.yml"], cwd=self.folder,
                              capture_output=True, text=True,
-                             env={**environment, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+                             env={**environment, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default",
+                                  "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg")})  # this checkout's, also when run without make
         return run.returncode, run.stdout + run.stderr
 
     def test_the_token_is_written_for_root_only_and_never_shown(self):

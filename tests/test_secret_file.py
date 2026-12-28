@@ -12,6 +12,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import socket
 import stat
 import tempfile
 import unittest
@@ -36,7 +38,9 @@ STAYS = {
         "follows once the changes to the Podman roles that are under way are merged",
 }
 # The modules that put what they write into a temporary file, on the controller, on the host, or both.
-WRITERS = {"copy", "template", "lineinfile", "blockinfile", "replace", "assemble", "ini_file", "htpasswd", "xml"}
+WRITERS = {"copy", "template", "lineinfile", "blockinfile", "replace", "assemble", "ini_file", "yaml_file", "htpasswd", "xml",
+           "get_url", "unarchive", "script", "synchronize"}
+WRITERS_WITH_DEST = {"uri"}  # only when they save the answer
 
 
 def as_the_controller(out):
@@ -128,6 +132,51 @@ class ModuleTests(unittest.TestCase):
             self.assertEqual((self.path.read_text(), self.mode()), (OLD, 0o640))
             self.only_the_file()
 
+    def test_the_mode_is_four_digits_and_gives_others_nothing(self):
+        """416, 384 and 420 are what YAML makes of 0640, 0600 and 0644 without quotes."""
+        for mode in (416, 384, 420, "416", "640", "7777", "1640", "-1", "0o640", "0698", "u=rw", "06400", "", " 0640", "0640\n"):
+            with self.subTest(mode=mode):
+                self.assertIn("four digits in quotes", self.call(fails=True, mode=mode)["msg"])
+        for mode, others in (("0644", False), ("0641", False), ("0642", True), ("0646", True), ("0645", True), ("0777", True)):
+            with self.subTest(mode=mode, others=others):
+                self.assertIn("rights to every account", self.call(fails=True, mode=mode, readable_by_others=others)["msg"])
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.call(mode="0644", readable_by_others=True)
+        self.assertEqual(self.mode(), 0o644)
+
+    def test_a_wider_file_is_narrowed(self):
+        self.path.write_text(SECRET)
+        self.path.chmod(0o666)
+        self.assertTrue(self.call(mode="0600")["changed"])
+        self.assertEqual(self.mode(), 0o600)
+
+    def test_what_a_killed_run_left_goes_also_when_the_file_is_right(self):
+        self.call()
+        left = self.folder / ".key.part"
+        left.write_text(OLD)
+        with mock.patch.object(self.module.AnsibleModule, "warn") as warn:  # a warning is shown in spite of no_log
+            self.assertTrue(self.call(_ansible_check_mode=True)["changed"])
+            self.assertTrue(left.exists())
+            self.assertTrue(self.call()["changed"])
+            self.only_the_file()
+            self.assertFalse(self.call()["changed"])
+        said = [call.args[0] for call in warn.call_args_list]
+        self.assertEqual(said, [f"{left}: left by a run that was killed, and may hold the secret; {what}" for what in ("a run removes it", "it is removed")])
+
+    def test_only_a_plain_file_is_replaced(self):
+        """A pipe is refused at once: opening it would wait for somebody who writes."""
+        def bind():
+            with socket.socket(socket.AF_UNIX) as one:
+                one.bind(str(self.path))
+        for make, remove in ((lambda: os.mkfifo(self.path), self.path.unlink), (self.path.mkdir, self.path.rmdir), (bind, self.path.unlink)):
+            make()
+            before = self.path.lstat()
+            for check in (True, False):
+                self.assertIn("isn't a plain file", self.call(fails=True, _ansible_check_mode=check)["msg"])
+            self.assertEqual(self.path.lstat().st_ino, before.st_ino)
+            self.only_the_file()
+            remove()
+
     def test_what_a_killed_run_left_is_replaced(self):
         """Also when it is a link that leads elsewhere."""
         elsewhere = Path(self.enterContext(tempfile.TemporaryDirectory())) / "other"
@@ -145,9 +194,17 @@ class ModuleTests(unittest.TestCase):
         other = self.folder / "other"
         other.write_text("other")
         self.path.symlink_to(other)
-        self.call(fails=True)
+        self.assertIn("it is a link", self.call(fails=True)["msg"])
         self.assertTrue(self.path.is_symlink())
         self.assertEqual(other.read_text(), "other")
+
+    def test_a_folder_that_is_a_link_is_followed(self):
+        """As copy does."""
+        way = Path(self.enterContext(tempfile.TemporaryDirectory())) / "way"
+        way.symlink_to(self.folder)
+        self.call(path=str(way / "key"))
+        self.assertEqual(self.path.read_text(), SECRET)
+        self.only_the_file()
 
     def test_a_missing_folder_or_account_stops_it_but_not_a_preview(self):
         for arguments in ({"path": str(self.folder / "none/key")}, {"owner": "nobody-has-this-name"}, {"group": "nobody-has-this-name"}):
@@ -184,8 +241,18 @@ def tasks(node, hidden=False):
         here = node["no_log"] is not False if "no_log" in node else hidden
         for key in ("tasks", "pre_tasks", "post_tasks", "handlers", "block", "rescue", "always"):
             yield from tasks(node.get(key), here)
-        for key in node:
+        for key, value in node.items():
+            if key in ("action", "local_action"):  # the older ways to name the module: in a line, or as "module"
+                key = value["module"] if isinstance(value, dict) else str(value).split(" ")[0]
             yield key.split(".")[-1], node, here
+
+
+def writes(module, task):
+    """Whether the task makes a file by way of a temporary one."""
+    if module in WRITERS_WITH_DEST:
+        arguments = [value for value in task.values() if isinstance(value, (dict, str))]
+        return any("dest" in value if isinstance(value, dict) else re.search(r"\bdest=", value) for value in arguments)
+    return module in WRITERS
 
 
 def every_task():
@@ -197,7 +264,7 @@ def every_task():
 
 class TaskTests(unittest.TestCase):
     def test_no_hidden_task_writes_through_a_temporary_file(self):
-        found = {(name, task.get("name")) for name, module, task, hidden in every_task() if hidden and module in WRITERS}
+        found = {(name, task.get("name")) for name, module, task, hidden in every_task() if hidden and writes(module, task)}
         self.assertEqual(found - set(STAYS), set(), "writes a secret through a temporary file: use secret_file, or give the reason in STAYS")
         self.assertEqual(set(STAYS) - found, set(), "is no longer there: take it out of STAYS")
 
@@ -206,6 +273,7 @@ class TaskTests(unittest.TestCase):
         self.assertGreater(len(used), 10)
         for name, task, hidden in used:
             with self.subTest(file=name, task=task["name"]):
+                self.assertIsInstance(task["secret_file"]["mode"], str, "the mode needs quotes")
                 self.assertTrue(hidden, "needs no_log: true")
                 content = task["secret_file"]["content"]
                 self.assertRegex(content, r"b64encode\s*\}\}\s*$|\.content \}\}$")  # .content: from slurp, which encodes
@@ -213,7 +281,18 @@ class TaskTests(unittest.TestCase):
     def test_the_walk_sees_a_task_in_a_hidden_block(self):
         play = [{"hosts": "all", "tasks": [{"no_log": True, "block": [{"name": "a", "ansible.builtin.copy": {}}]}, {"name": "b", "copy": {}},
                                            {"name": "c", "template": {}, "no_log": "{{ hide }}"}]}]
-        self.assertEqual([(task["name"], hidden) for module, task, hidden in tasks(play) if module in WRITERS], [("a", True), ("b", False), ("c", True)])
+        self.assertEqual([(task["name"], hidden) for module, task, hidden in tasks(play) if writes(module, task)], [("a", True), ("b", False), ("c", True)])
+
+    def test_each_way_to_write_a_task_is_seen(self):
+        for task, seen in (({"action": "copy content=x dest=/a"}, True), ({"action": {"module": "ansible.builtin.template", "dest": "/a"}}, True),
+                           ({"local_action": "ansible.builtin.copy content=x dest=/a"}, True), ({"local_action": {"module": "copy"}}, True),
+                           ({"copy": "content=x dest=/a"}, True), ({"ansible.builtin.uri": {"url": "u", "dest": "/a"}}, True), ({"uri": "url=u dest=/a"}, True),
+                           ({"uri": {"url": "u"}, "args": {"dest": "/a"}}, True), ({"action": {"module": "uri", "url": "u", "dest": "/a"}}, True),
+                           ({"uri": {"url": "u"}}, False), ({"ansible.builtin.get_url": {"url": "u"}}, True), ({"unarchive": {}}, True),
+                           ({"script": "a.sh"}, True), ({"ansible.posix.synchronize": {}}, True), ({"community.general.yaml_file": {}}, True),
+                           ({"action": "command true"}, False), ({"secret_file": {}}, False)):
+            with self.subTest(task=task):
+                self.assertEqual(any(hidden and writes(module, node) for module, node, hidden in tasks([{"no_log": True, **task}])), seen)
 
     def test_the_arguments_go_through_standard_input_on_a_host_and_on_the_controller(self):
         """ssh reads both sections, the local connection only the first."""

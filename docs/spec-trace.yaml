@@ -728,8 +728,8 @@ docs/access-specification.md:
       - orchestration/ansible/ansible.cfg
     checks: [make secret-scan, tests/test_gitleaks_config.py, tests/test_secret_file.py]
     unchecked: >-
-      A plaintext secret that matches none of the scan's patterns. A task that writes a secret without no_log: the test
-      finds only hidden ones. That a task on the controller itself leaves no file.
+      A plaintext secret that matches none of the scan's patterns. A task that writes a secret without no_log, or with a
+      line of shell (>, tee): the test finds neither. That a task on the controller itself leaves no file.
   reissuable-secrets:
     files: []
     checks: []
