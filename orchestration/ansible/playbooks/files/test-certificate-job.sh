@@ -18,7 +18,7 @@ JSON
     install -d /etc/containers/systemd/cert-get-put.container.d
     printf '[Container]\nNetwork=none\n' > /etc/containers/systemd/cert-get-put.container.d/none.conf
     systemctl daemon-reload
-    systemctl cat cert-get-put.service | grep -Eq -- '--network[ =]none' || fail "the container would have a network"
+    [[ $(systemctl cat cert-get-put.service) =~ --network[\ =]none ]] || fail "the container would have a network"
     systemctl start cert-get-put.service || fail "the job: $(journalctl -u cert-get-put.service -n 5 -o cat)"
     [[ $(journalctl -u cert-get-put.service --since "-60s" -o cat) == *"web: not due"* ]] && ok "the job says of its certificate: not due" || fail "the job said something else"
 }
@@ -71,8 +71,11 @@ remove)
     [[ $said == *"not yet: the first certificate that was renewed in the new place is installed"* ]] && ok "the old store stays until a renewal is installed" || fail "$said"
     "$move" proven cert-get-put 2>/dev/null && fail "it noted a renewal that never was" || ok "and nothing can be noted before there is one"
     # What a renewal leaves in the store: a second pair, and the links on it. Invented here, too.
-    cp "$store/archive/web/cert1.pem" "$store/archive/web/cert2.pem"; cp "$store/archive/web/privkey1.pem" "$store/archive/web/privkey2.pem"
-    for name in cert privkey; do ln --symbolic --relative --force "$store/archive/web/${name}2.pem" "$store/live/web/$name.pem"; done
+    next=2; while [[ -e $store/archive/web/cert$next.pem ]]; do next=$((next + 1)); done
+    for name in cert privkey; do
+        cp "$store/archive/web/${name}1.pem" "$store/archive/web/$name$next.pem"
+        ln --symbolic --relative --force "$store/archive/web/$name$next.pem" "$store/live/web/$name.pem"
+    done
     sums "$store" > /root/rehearsal.sums
     "$move" proven cert-get-put || fail "proven"
     "$move" remove cert-get-put || fail "remove"
