@@ -24,3 +24,31 @@
     {{ certificates_target_names | map('extract', groups) | select('defined') | flatten
        + certificates_target_names | select('in', groups['all']) | list }}
   changed_when: false
+
+# Whoever is asked for by name (CERTIFICATES_ONLY), or all. try-certificate-targets.yml tries these before a request.
+- name: Put those of the certificates that are asked for in cert_get_put_asked
+  ansible.builtin.add_host:
+    name: "{{ item }}"
+    groups: cert_get_put_asked
+  loop: "{{ _names | map('extract', groups) | select('defined') | flatten + _names | select('in', groups['all']) | list }}"
+  changed_when: false
+  vars:
+    _only: "{{ cert_get_put_only | default(certificates_only | default([])) }}"
+    _names: >-
+      {{ cert_get_put_certificates | selectattr('targets', 'defined')
+         | selectattr('name', 'in', _only or (cert_get_put_certificates | map(attribute='name') | list))
+         | map(attribute='targets') | flatten(levels=1) | map(attribute='hosts') | flatten | unique }}
+
+# Ansible's login isn't on a node, by the rules, so the inventory's login can't get in there
+# (docs/access-specification.md#first-login-on-a-node). The nodes' own playbooks connect in this way too.
+- name: Load the agents' accounts for a Proxmox node among the targets
+  when: groups['cert_get_put_targets'] | default([]) | intersect(groups['proxmox'] | default([])) | length > 0
+  ansible.builtin.include_vars:
+    file: "{{ item }}"
+  loop:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+
+- name: Reach the nodes as the agents' read-write account
+  when: groups['cert_get_put_targets'] | default([]) | intersect(groups['proxmox'] | default([])) | length > 0
+  ansible.builtin.include_tasks: proxmox-agent-rw-connection.yml

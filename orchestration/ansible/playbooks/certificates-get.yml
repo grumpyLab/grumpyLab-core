@@ -7,10 +7,26 @@
 #   make certificates-get [CERTIFICATES_ONLY=<name>]
 #       a request writes live DNS records and counts against the CA's limits (Tier 3);
 #       it writes the DNS token, CERT_GET_PUT_DNS_TOKEN, to the credentials file first
+# Both try the login and sudo on the targets first (try-certificate-targets.yml).
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME certificates-get.yml'   (Tier 2)
 #
 # On a sandbox guest it sets up the get host and requests nothing: see
 # tasks/certificates-settings.yml. Run converge-podman-host.yml there first.
+# A sandbox guest requests nothing, and its inventory holds none of the targets.
+- name: Name the hosts that receive certificates
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+    - name: Name the targets
+      when: groups['cert_get'] | default([]) | map('extract', hostvars) | selectattr('sandbox_guest', 'defined') | selectattr('sandbox_guest') | list | length == 0
+      ansible.builtin.import_tasks: tasks/certificates-targets.yml
+
+- name: Try the targets before a request
+  ansible.builtin.import_playbook: try-certificate-targets.yml
+
 - name: Load the certificate settings on the get host
   hosts: cert_get
   gather_facts: false
@@ -18,6 +34,10 @@
   tasks:
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+    - name: Leave out first certificates for targets that can't be reached
+      ansible.builtin.include_tasks: tasks/certificates-waiting.yml
+      when: hostvars['localhost'].certificates_waiting | default([]) | length > 0
 
     # The same task as the get host's converge (converge-podman-host.yml), run
     # again here so the token is current at every get. The timer reads the same

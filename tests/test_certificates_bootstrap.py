@@ -486,6 +486,47 @@ for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey",
         self.refused("dir-a-ldap on dir-a: PROBLEM: the installed certificate could not be read: cannot read")
         self.refused("Nothing was requested.")
 
+    def test_with_a_target_away_a_renewal_goes_on_and_a_first_certificate_waits(self):
+        """One certificate for two hosts, of which dir-b can't be reached (core#559)."""
+        settings = self.config / "metadata/config/private/certificates.yaml"
+        listed = yaml.safe_load(settings.read_text())
+        pair = {"name": "pair", "names": ["pair.lab.example.net"], "renew_before_days": 45, "targets": [{
+            "hosts": ["directory"], "files": [{"content": "fullchain", "path": str(self.installed / "pair.pem")}]}]}
+        listed["cert_get_put_certificates"].append(pair)
+        settings.write_text(yaml.safe_dump(listed))
+        inventory = yaml.safe_load((self.folder / "inventory.yml").read_text())
+        inventory["all"]["children"]["directory"]["hosts"]["dir-b"] = {"ansible_connection": "ssh", "ansible_host": "127.0.0.1", "ansible_port": 1}
+        (self.folder / "inventory.yml").write_text(yaml.safe_dump(inventory))
+        self.install("dir-a-ldap", 60)
+        self.install("web", 20)  # its only target answers
+        left_out = "Not requested, because a target can't be reached and no other one has the certificate yet: pair."
+
+        def preview(**options):
+            code, shown = self.run_play("--check", **options)
+            return code, shown.replace("\\u0027", "'").replace("''", "'")
+
+        for days in (20, -3):  # due, and expired: the list's own all the same
+            with self.subTest(days=days):
+                self.install("pair", days)
+                _, shown = preview()
+                self.assertIn("WARNING: No login with root rights on dir-b", shown)
+                self.assertIn("Due: pair, web", shown)
+                self.assertNotIn("Not requested", shown.split("Name what is due and left out")[1])
+        for what in ("a temporary certificate", "none"):
+            with self.subTest(what=what):
+                (self.installed / "pair.pem").unlink()
+                if what != "none":
+                    self.placeholder("pair", None)
+                _, shown = preview()
+                self.assertIn(left_out, shown)
+                self.assertRegex(shown, r"Due: web\W")
+                self.assertNotIn("Due: pair", shown)
+                self.placeholder("pair", None)
+        code, shown = preview(only="pair")  # by name it stops
+        self.assertNotEqual(code, 0)
+        self.assertIn("Nothing was requested.", shown)
+        self.assertNotIn("Due:", shown)
+
     def test_nothing_due_requests_and_installs_nothing_even_with_an_empty_store(self):
         for name in ("dir-a-ldap", "dir-b-ldap", "web"):
             self.install(name, 60)

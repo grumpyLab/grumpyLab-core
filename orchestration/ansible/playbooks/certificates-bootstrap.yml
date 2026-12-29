@@ -109,6 +109,10 @@
     - name: Name the targets
       ansible.builtin.import_tasks: tasks/certificates-targets.yml
 
+- name: Try the targets before a request
+  ansible.builtin.import_playbook: try-certificate-targets.yml
+  when: certificates_acme == 'production'  # staging installs nothing
+
 - name: Read what each target serves
   hosts: cert_get_put_targets
   gather_facts: false
@@ -169,8 +173,11 @@
             certificates_readings: >-
               {{ certificates_readings | default([]) + [{'name': item.0.certificate.name, 'id': item.0.id,
                    'reasons': [] if unread else decision.reasons or replaceable,
-                   'problem': unread or ('' if replaceable else decision.problem)}] }}
+                   'problem': unread or ('' if replaceable else decision.problem),
+                   'own': pem | length > 0 and not other}] }}
           vars:
+            # The list's own certificate has its names and key type, whatever its age: a window long past leaves only those reasons.
+            other: "{{ (item.0.certificate | combine({'renew_before_days': -100000}) | grumpylab.cert_get_put.cert_decide(pem, false)).reasons }}"
             served: "{{ item.2.certificates | default([]) }}"
             unread: >-
               {{ '' if served or item.1.certificates is defined
@@ -197,6 +204,9 @@
             certificates_problems_here: >-
               {{ certificates_readings | default([]) | selectattr('problem') | map(attribute='id')
                  | map('regex_replace', '$', ' on ' ~ inventory_hostname) | list }}
+            certificates_own_here: >-
+              {{ certificates_readings | default([]) | selectattr('own') | map(attribute='name') | unique | list
+                 if certificates_reached | default(false) else [] }}
 
 - name: Choose what to request
   hosts: localhost
@@ -216,12 +226,26 @@
           {{ groups['cert_get_put_targets'] | default([]) | map('extract', hostvars)
              | map(attribute='certificates_problems_here', default=[]) | flatten }}
 
+    # A certificate that a target can't take now (certificates_waiting, from try-certificate-targets.yml) is a renewal when
+    # another of its targets can be reached and has the list's own already. That goes on. Any other one would be a first
+    # certificate, or installed nowhere by this run.
     - name: Collect what the targets serve as due
       ansible.builtin.set_fact:
-        certificates_due: >-
-          {{ groups['cert_get_put_targets'] | default([]) | map('extract', hostvars)
-             | map(attribute='certificates_due_here', default=[]) | flatten | unique | sort }}
+        certificates_due: "{{ due | difference(first) | sort }}"
+        certificates_left_out: "{{ due | intersect(first) | sort }}"
       when: certificates_acme == 'production'
+      vars:
+        targets: "{{ groups['cert_get_put_targets'] | default([]) | map('extract', hostvars) | list }}"
+        due: "{{ targets | map(attribute='certificates_due_here', default=[]) | flatten | unique }}"
+        own: "{{ targets | map(attribute='certificates_own_here', default=[]) | flatten | unique }}"
+        first: "{{ certificates_waiting | default([]) | difference(own) }}"
+
+    - name: Name what is due and left out
+      when: certificates_left_out | default([]) | length > 0
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Not requested, because a target can't be reached and no other one has the certificate yet:
+          {{ certificates_left_out | join(', ') }}. Run this again when the target answers.
 
     - name: Report what is due
       ansible.builtin.debug:

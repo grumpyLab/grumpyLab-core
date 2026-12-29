@@ -1,0 +1,26 @@
+---
+# On the get host, in a run for the whole list: a certificate whose target can't be reached (certificates_waiting on
+# localhost, from try-certificate-targets.yml) and that isn't in the store yet leaves this run's list. One that is in
+# the store stays, so that it is renewed when it is due.
+- name: Look for them in the store
+  ansible.builtin.stat:
+    path: "{{ cert_get_put_state_dir }}/{{ cert_get_put_environment }}/live/{{ item }}/cert.pem"
+    get_checksum: false
+  become: "{{ cert_get_put_get_become | default(true) }}"
+  loop: "{{ hostvars['localhost'].certificates_waiting }}"
+  register: certificates_in_store
+  check_mode: false  # read-only
+
+- name: Take the first ones out of this run
+  ansible.builtin.set_fact:
+    cert_get_put_certificates: "{{ cert_get_put_certificates | rejectattr('name', 'in', certificates_skipped) | list }}"
+    certificates_left_out: "{{ certificates_skipped }}"
+  vars:
+    certificates_skipped: "{{ certificates_in_store.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+
+- name: Name them
+  when: certificates_left_out | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: Not requested, because it would be the first certificate for a target that can't be reached:
+      {{ certificates_left_out | join(', ') }}. Run this again when the target answers.
