@@ -33,10 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANSIBLE = ROOT / "orchestration/ansible"
 SECRET, OLD = "the-new-secret-value\n", "the-old-secret-value\n"
 # What still writes under no_log with a module that makes temporary files, and why. {(file, task): reason}
-STAYS = {
-    ("roles/podman_bitwarden_secrets/tasks/main.yml", "Deliver Podman secrets to host files"):
-        "follows once the changes to the Podman roles that are under way are merged",
-}
+STAYS = {}
 # What other accounts may read, and why it is no secret. {(file, task): reason}, for each task that names the parameter, whatever its value.
 READABLE = {
     ("roles/bind9_server/tasks/dnssec-restore.yml", "Bring the kept keys back"): "a signing key's public half, never the private one",

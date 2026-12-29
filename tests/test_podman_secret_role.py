@@ -1,12 +1,16 @@
+import base64
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
+
+from ansible_play import AVAILABLE, templar_render
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,11 +31,18 @@ class PodmanSecretRoleTests(unittest.TestCase):
 
     def test_secret_delivery_is_restricted_and_does_not_send_token(self):
         task = self.by_name["Deliver Podman secrets to host files"]
-        copy = task["ansible.builtin.copy"]
-        self.assertEqual(copy["mode"], "0600")
-        self.assertEqual(copy["owner"], "root")
+        file = task["secret_file"]
+        self.assertEqual((file["mode"], file["owner"], file["group"]), ("0600", "root", "root"))
         self.assertTrue(task["no_log"])
         self.assertNotIn("BWS_ACCESS_TOKEN", str(task))
+
+    @unittest.skipUnless(AVAILABLE, "needs Ansible")
+    def test_a_value_ends_with_one_line_break_and_gets_no_second_one(self):
+        content = self.by_name["Deliver Podman secrets to host files"]["secret_file"]["content"]
+        for value, written in (("synthetic", "synthetic\n"), ("a key\nin lines\n", "a key\nin lines\n"), ("two breaks\n\n", "two breaks\n\n"),
+                               ("0123", "0123\n"), ('{"a": 1}', '{"a": 1}\n'), ("ä b ", "ä b \n")):
+            with self.subTest(value=value):
+                self.assertEqual(base64.b64decode(templar_render({"secret_value": value}, content)).decode(), written)
 
     def test_checks_missing_and_ambiguous_values_before_delivery(self):
         names = [task["name"] for task in self.tasks]
@@ -65,13 +76,14 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
             )
             bws.chmod(0o700)
             config = root / "ansible.cfg"
-            config.write_text("[defaults]\n")
+            config.write_text(f"[defaults]\nlibrary = {ROOT / 'orchestration/ansible/plugins/modules'}\npipelining = True\n")
             playbook = root / "playbook.yml"
             playbook.write_text(yaml.safe_dump([{
                 "hosts": "localhost",
                 "connection": "local",
                 "gather_facts": False,
                 "vars": {
+                    "ansible_python_interpreter": sys.executable,
                     "podman_bitwarden_secrets_enabled": True,
                     "podman_bitwarden_secrets_dir": str(root / "secrets"),
                     "podman_bitwarden_secrets_entries": entries,
@@ -106,9 +118,10 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 self.assertTrue((root / "bws-called").exists())
                 delivered = root / "secrets" / entries[0]["filename"]
-                self.assertEqual(delivered.read_text(), project_secrets[0]["value"] + "\n")
+                self.assertEqual(delivered.read_text(), project_secrets[0]["value"].rstrip("\n") + "\n")
                 self.assertEqual(delivered.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(delivered.stat().st_uid, 0)
+                self.assertEqual([path.name for path in delivered.parent.iterdir()], [entries[0]["filename"]])
                 self.assertNotIn(project_secrets[0]["value"], result.stdout + result.stderr)
                 self.assertNotIn(environment["BWS_ACCESS_TOKEN"], result.stdout + result.stderr)
             return result
@@ -156,11 +169,13 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
 
     @unittest.skipUnless(os.geteuid() == 0, "Actual delivery requires a root-owned test host")
     def test_controller_retrieval_delivers_restricted_file(self):
-        self.run_role(
-            [{"key": "EXAMPLE_TOKEN", "filename": "token"}],
-            [{"key": "EXAMPLE_TOKEN", "value": "synthetic-value"}],
-            verify_delivery=True,
-        )
+        for value in ("synthetic-value", "synthetic\nkey\n"):
+            with self.subTest(value=value):
+                self.run_role(
+                    [{"key": "EXAMPLE_TOKEN", "filename": "token"}],
+                    [{"key": "EXAMPLE_TOKEN", "value": value}],
+                    verify_delivery=True,
+                )
 
 
 if __name__ == "__main__":
