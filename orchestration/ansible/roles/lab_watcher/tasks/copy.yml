@@ -41,7 +41,7 @@
 - name: Copy it now, when there is none from the last hour
   when:
     - lab_watcher_copy | length > 0 and not ansible_check_mode
-    - now(utc=true).timestamp() | int - lab_watcher_copied.stdout | default(0, true) | int > 3600
+    - now().timestamp() | int - lab_watcher_copied.stdout | default(0, true) | int > 3600
   block:
     - name: Wait until a new watcher has its database
       ansible.builtin.wait_for:

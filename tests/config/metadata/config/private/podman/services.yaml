@@ -12,7 +12,9 @@ podman_pod_services:
     uid: 70611
     dns_name: watcher.lab.example.net
     parts: [config, data, export]
-    local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
+    local:
+      config: {reason: runs-without-nas}
+      data: {reason: runs-without-nas}
     database: {part: data, copied_with: an invented copy}
 
 podman_container_networks:

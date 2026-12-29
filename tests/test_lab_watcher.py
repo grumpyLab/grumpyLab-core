@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import os
 from pathlib import Path
 import re
 import shutil
@@ -9,10 +10,14 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 import jinja2
 import yaml
+
+import ansible_play
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -470,6 +475,18 @@ class CopyTests(unittest.TestCase):
         self.assertNotIn("ExecCondition", text)  # that would be no failure, and nobody would be told
         plays = yaml.safe_load((PLAYBOOKS / "converge-watcher.yml").read_text())
         self.assertIn({"role": "service_messages", "when": "pod_service_export | length > 0", "service_messages_units": ["lab-watcher-copy"]}, plays[-1]["roles"])
+
+    @unittest.skipIf(ansible_play.Templar is None, "needs Ansible")
+    def test_an_hour_is_an_hour_in_every_time_zone(self):
+        task = next(task for task in yaml.safe_load((ROLE / "tasks/copy.yml").read_text()) if task["name"].startswith("Copy it now"))
+        self.addCleanup(time.tzset)
+        for zone in ("UTC", "WEST+6", "EAST-9"):
+            with unittest.mock.patch.dict(os.environ, TZ=zone):
+                time.tzset()
+                for age, wanted in ((60, False), (3500, False), (3700, True)):
+                    with self.subTest(zone=zone, age=age):
+                        copied = {"lab_watcher_copied": {"stdout": str(int(time.time()) - age)}}
+                        self.assertIs(ansible_play.templar_condition(copied, task["when"][1]), wanted)
 
 
 if __name__ == "__main__":
