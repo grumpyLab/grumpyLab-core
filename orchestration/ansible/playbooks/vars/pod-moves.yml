@@ -21,6 +21,14 @@ pod_moves:
     files:
       - {from: /etc/lab-watcher/config.yaml, to: config/config.yaml}
       - {from: /var/lib/lab-watcher, to: data}
+  mail-hub:
+    account: mail-hub
+    parents: [/etc/mail-hub]
+    files:
+      - {from: /etc/mail-hub/exim.conf, to: config/exim.conf}
+      - {from: /etc/mail-hub/log, to: config/log}
+      - {from: /etc/mail-hub/login, to: secrets/login}
+      - {from: /var/lib/mail-hub, to: data}
 # The certificate job's entry on a sandbox guest. An installation has its own in podman/services.yaml; make config-check compares it.
 certificate_job_entry:
   name: cert-get-put
@@ -28,7 +36,7 @@ certificate_job_entry:
   started_by: timer
   makes_secrets: certbot makes the private keys
   parts: [config, secrets]
-# The same for the lab watcher. Its number is an installation's own choice; make config-check compares its entry too.
+# The same for the lab watcher and the mail hub. Their numbers are an installation's own choice; make config-check compares its entries too.
 lab_watcher_entry:
   name: lab-watcher
   uid: 70500
@@ -36,3 +44,10 @@ lab_watcher_entry:
   parts: [config, data, export]
   local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
   database: {part: data, copied_with: Python's sqlite3 backup}
+mail_hub_entry:
+  name: mail-hub
+  uid: 70501
+  dns_name: hub.sandbox.test
+  parts: [config, secrets, data]
+  local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
+  host_files: {/etc/ssl/certs: it checks the provider's certificate against the host's CAs}

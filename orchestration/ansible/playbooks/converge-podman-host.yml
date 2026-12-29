@@ -16,7 +16,7 @@
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/pod-moves.yml') }}"
   vars:
     # A sandbox guest gets the entries that name it, and those of the core's own services whose group it is in. Never the real shares.
-    podman_layout_own: "{{ {'cert_get': certificate_job_entry, 'lab_watcher': lab_watcher_entry} }}"
+    podman_layout_own: "{{ {'cert_get': certificate_job_entry, 'lab_watcher': lab_watcher_entry, 'mail_hub': mail_hub_entry} }}"
     podman_layout_services: >-
       {{ podman_pod_services | default([]) if not sandbox_guest | default(false) | bool
          else (podman_pod_services | default([]) | selectattr('host', 'equalto', inventory_hostname) | list)

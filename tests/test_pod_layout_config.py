@@ -40,7 +40,7 @@ class PodLayoutConfigTests(unittest.TestCase):
         self.inventory = self.config / "metadata/inventory/private/hosts.yml"
         self.with_watcher = self.inventory.read_text()
         data = yaml.safe_load(self.with_watcher)
-        del data["all"]["children"]["lab_watcher"]
+        del data["all"]["children"]["lab_watcher"], data["all"]["children"]["mail_hub"]
         self.inventory.write_text(yaml.safe_dump(data))
         self.entries = yaml.safe_load((self.config / pod_layout_config.SERVICES).read_text())["podman_pod_services"]
         self.change(pod_layout_config.SERVICES, podman_pod_services=[])
@@ -146,19 +146,23 @@ class PodLayoutConfigTests(unittest.TestCase):
             self.assertIn("it runs_as_root, is started_by timer", "; ".join(self.result(wrong)[0]))
 
 
-    def test_the_watchers_host_and_its_entry_are_one_host(self):
+    def test_each_own_services_host_and_its_entry_are_one_host(self):
         self.inventory.write_text(self.with_watcher)
-        [watcher] = self.entries
-        self.assertEqual(self.result(watcher)[0], [])
-        self.assertEqual(self.result(watcher, shares={})[0], [])
-        self.assertIn("needs the entry lab-watcher", "; ".join(self.result(ENTRY)[0]))
-        for change in ({"parts": ["config", "data"], "database": None}, {"local": {"data": {"reason": "runs-without-nas"}}}, {"database": None}, {"unit": "watcher"}):
-            wrong = {key: value for key, value in {**watcher, **change}.items() if value}
-            self.assertIn("it has the parts config, data and export", "; ".join(self.result(wrong)[0]), change)
-        data = yaml.safe_load(self.with_watcher)
-        data["all"]["children"]["lab_watcher"] = {"hosts": {"infra01": None}}
-        self.inventory.write_text(yaml.safe_dump(data))
-        self.assertIn("its host is app01, and the inventory group lab_watcher has infra01", "; ".join(self.result(watcher)[0]))
+        self.assertEqual(self.result(*self.entries)[0], [])
+        self.assertEqual(self.result(*self.entries, shares={})[0], [])
+        both = "; ".join(self.result(ENTRY)[0])
+        self.assertIn("needs the entry lab-watcher", both)
+        self.assertIn("needs the entry mail-hub", both)
+        for number, group in enumerate(("lab_watcher", "mail_hub")):
+            for change in ({"parts": ["config", "tmp"], "tmp_max_gb": 1, "database": None}, {"local": {"data": {"reason": "runs-without-nas"}}}, {"unit": "another"},
+                           {"database": None} if group == "lab_watcher" else {"parts": ["config", "secrets", "data", "export"], "database": {"part": "data", "copied_with": "x"}}):
+                entries = copy.deepcopy(self.entries)
+                entries[number] = {key: value for key, value in {**entries[number], **change}.items() if value}
+                self.assertIn(f"service {entries[number]['name']}: it has the parts", "; ".join(self.result(*entries)[0]), change)
+            data = yaml.safe_load(self.with_watcher)
+            data["all"]["children"][group] = {"hosts": {"infra01": None}}
+            self.inventory.write_text(yaml.safe_dump(data))
+            self.assertIn(f"its host is app01, and the inventory group {group} has infra01", "; ".join(self.result(*self.entries)[0]))
 
 
 if __name__ == "__main__":

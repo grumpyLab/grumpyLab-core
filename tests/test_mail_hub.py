@@ -23,7 +23,7 @@ PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 CONFIG = ROOT / "tests/config"
 VALUES = {"mail_hub_name": "mail01.lab.example.net", "mail_hub_listen": ["203.0.113.42"], "mail_hub_senders": ["192.0.2.53", "203.0.113.42"],
           "mail_hub_recipients": ["alerts@example.net"], "mail_hub_return_address": "return@example.net", "mail_hub_provider": "smtp.provider.example",
-          "mail_hub_uid": 987, "mail_hub_gid": 986, "mail_hub_provider_user": "the-user", "mail_hub_provider_password": "the-password"}
+          "mail_hub_uid": 70501, "mail_hub_folder": "/srv/x/mail-hub", "mail_hub_provider_user": "the-user", "mail_hub_provider_password": "the-password"}
 
 
 def tasks() -> list[dict]:
@@ -83,43 +83,40 @@ class RoleTests(unittest.TestCase):
     def test_the_container_has_little(self):
         text = render("mail-hub.container.j2")
         self.assertRegex(text, r"(?m)^Image=ghcr\.io/devture/exim-relay@sha256:[0-9a-f]{64}$")
-        for line in ("Network=host", "User=987:986", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true", "Volume=/etc/mail-hub/login:/run/mail-hub:ro"):
+        for line in ("Network=host", "User=70501:70501", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true", "Volume=/srv/x/mail-hub/secrets/login:/run/mail-hub:ro",
+                     "Volume=/srv/x/mail-hub/data:/spool", "Volume=/etc/ssl/certs:/ca:ro"):
             self.assertIn(f"{line}\n", text)
 
-    def test_the_hub_has_a_system_account_of_its_own(self):
+    def test_the_hubs_account_has_the_number_of_its_entry(self):
         account = next(task for task in tasks() if "ansible.builtin.user" in task)["ansible.builtin.user"]
-        self.assertEqual((account["name"], account["system"], account["shell"], account["create_home"]), ("mail-hub", True, "/usr/sbin/nologin", False))
-        self.assertNotIn("uid", account)  # the distribution chooses it, so nobody else gets it
+        self.assertEqual((account["name"], account["uid"], account["shell"], account["create_home"]), ("mail-hub", "{{ mail_hub_uid }}", "/usr/sbin/nologin", False))
         self.assertEqual(account["group"], account["name"])
-        self.assertFalse([key for key in yaml.safe_load((ROLE / "defaults/main.yml").read_text()) if key.endswith(("_uid", "_gid"))])
-        self.assertIn("\nexim_user = 987\nexim_group = 986\n", render("exim.conf.j2"))
+        self.assertIn("\nexim_user = 70501\nexim_group = 70501\n", render("exim.conf.j2"))
 
     def test_an_account_of_that_name_that_isnt_ours_is_refused(self):
         names = [task["name"] for task in tasks()]
         refusal = next(task for task in tasks() if task["name"].startswith("Refuse an account"))
         self.assertLess(names.index(refusal["name"]), names.index("Create the hub's account, without a login"))
         check = jinja2.Environment(undefined=jinja2.StrictUndefined).compile_expression(refusal["ansible.builtin.assert"]["that"])
-        ours = ["x", "987", "986", "The mail hub's container", "/var/lib/mail-hub", "/usr/sbin/nologin"]
-        self.assertTrue(check(_account=None))
-        self.assertTrue(check(_account=ours))
-        for place, value in ((1, "1001"), (4, "/home/mail-hub"), (5, "/bin/bash")):
-            self.assertFalse(check(_account=[*ours[:place], value, *ours[place + 1:]]))
+        ours = ["x", "70501", "70501", "The mail hub's container", "/srv/x/mail-hub/data", "/usr/sbin/nologin"]
+        given = {"mail_hub_uid": 70501, "mail_hub_folder": "/srv/x/mail-hub"}
+        self.assertTrue(check(_account=None, **given))
+        self.assertTrue(check(_account=ours, **given))
+        # The last one is an account from before the pod layout, whose files haven't moved.
+        for place, value in ((1, "1001"), (4, "/home/mail-hub"), (5, "/bin/bash"), (4, "/var/lib/mail-hub")):
+            self.assertFalse(check(_account=[*ours[:place], value, *ours[place + 1:]], **given))
 
-    def test_a_folder_that_outlived_its_account_is_handed_over(self):
-        found = tasks()
-        names = [task["name"] for task in found]
-        handing = next(task for task in found if "block" in task and task["name"].startswith("Hand the folder"))
-        _, stop, change = handing["block"]
-        self.assertEqual((stop["ansible.builtin.systemd_service"]["name"], stop["ansible.builtin.systemd_service"]["state"]), ("mail-hub", "stopped"))
-        self.assertTrue(change["ansible.builtin.command"].startswith("chown --recursive --no-dereference -P "))
-        self.assertEqual(change["notify"], "Restart the mail hub")
-        # After the account, and before anything else gives the folder its owner and hides what is inside.
-        self.assertLess(names.index("Create the hub's account, without a login"), names.index(handing["name"]))
-        self.assertLess(names.index(handing["name"]), names.index("Create the hub's folders"))
+    def test_the_role_leaves_its_parts_to_the_pod_layout(self):
+        """One owner for each mode: it makes only folders below them."""
+        made = next(task for task in tasks() if task["name"] == "Create the folders for the logs and the login")
+        self.assertEqual([len(Path(name).parts) for name in made["loop"]], [2, 2])
+        self.assertEqual([task["name"] for task in tasks() if (task.get("ansible.builtin.file") or {}).get("state") == "directory"], [made["name"]])
+        self.assertFalse([task["name"] for task in tasks() if "chown" in str(task)])
 
     def test_only_the_hub_reads_the_login(self):
         writing = next(task for task in tasks() if task["name"].startswith("Write the login"))
-        self.assertEqual((writing["secret_file"]["mode"], writing["no_log"], writing["diff"]), ("0400", True, False))
+        self.assertEqual((writing["secret_file"]["mode"], writing["no_log"], writing["diff"]), ("0640", True, False))
+        self.assertEqual((writing["secret_file"]["owner"], writing["secret_file"]["group"]), ("root", "{{ mail_hub_uid }}"))  # it reads it, and can't change it
         for task in tasks():
             if re.search(r"mail_hub_provider_(user|password)", str(task)):
                 self.assertIs(task.get("no_log"), True, task["name"])

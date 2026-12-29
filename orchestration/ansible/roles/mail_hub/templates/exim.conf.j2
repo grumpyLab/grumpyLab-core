@@ -8,7 +8,7 @@ spool_directory = /spool
 log_file_path = /log/%s
 # It runs without root from the start, as an account of its own and not as the image's.
 exim_user = {{ mail_hub_uid }}
-exim_group = {{ mail_hub_gid }}
+exim_group = {{ mail_hub_uid }}
 deliver_drop_privilege = true
 keep_environment =
 add_environment =

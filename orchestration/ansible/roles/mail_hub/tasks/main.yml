@@ -34,8 +34,8 @@
          else 'The user or the password for the provider is not in the environment (provider in mail.yaml).' }}
     quiet: true
 
-# The login and the waiting mail are files on the host, so the number they belong to must be nobody else's. The image's
-# own, 100, is another service's on many hosts. A system account keeps its number for the hub alone.
+# The number is the entry's, the same on every host. The image's own, 100, is another service's on many hosts. An account from
+# before the pod layout gets number and home with its files (make pod-move-in), and gets the old ones back with them.
 - name: Look for the hub's account
   ansible.builtin.getent:
     database: passwd
@@ -48,85 +48,41 @@
   ansible.builtin.assert:
     that: >-
       _account is none
-      or (_account[1] | int < 1000 and _account[4] == '/var/lib/mail-hub' and _account[5] in ['/usr/sbin/nologin', '/sbin/nologin'])
+      or (_account[1] | int == mail_hub_uid | int and _account[4] == mail_hub_folder ~ '/data' and _account[5] in ['/usr/sbin/nologin', '/sbin/nologin'])
     fail_msg: >-
-      {{ inventory_hostname }} has an account mail-hub that isn't the hub's: a system account without a login, with the home
-      /var/lib/mail-hub. So the hub isn't set up here. Find out whose it is first.
+      {{ inventory_hostname }} has an account mail-hub that isn't the hub's: number {{ mail_hub_uid }}, without a login, with the home
+      {{ mail_hub_folder }}/data. So the hub isn't set up here. Find out whose it is first.
     quiet: true
 
 - name: Create the hub's group
   ansible.builtin.group:
     name: mail-hub
-    system: true
+    gid: "{{ mail_hub_uid }}"
 
-# With the group named: if it was there already, the account would otherwise get the distribution's common one.
 - name: Create the hub's account, without a login
   ansible.builtin.user:
     name: mail-hub
+    uid: "{{ mail_hub_uid }}"
     group: mail-hub
-    system: true
     shell: /usr/sbin/nologin
-    home: /var/lib/mail-hub
+    home: "{{ mail_hub_folder }}/data"
     create_home: false
     comment: The mail hub's container
-  register: mail_hub_account
 
-- name: Note its numbers
-  ansible.builtin.set_fact:
-    # A preview on a new host has no number yet, and shows nobody's.
-    mail_hub_uid: "{{ mail_hub_account.uid | default(65534) }}"
-    mail_hub_gid: "{{ mail_hub_account.group | default(65534) }}"
-
-# The folder can outlive the account: a restored backup, or an account that was deleted and made again. Then the waiting mail
-# would belong to the old number, which may be another service's by now, and the hub couldn't read it.
-- name: Look for files of another number in the hub's folder
-  when: not (ansible_check_mode and mail_hub_account is changed)  # a preview on a new host has no number to compare
-  ansible.builtin.command:
-    argv: [find, /var/lib/mail-hub, -xdev, "(", "!", -uid, "{{ mail_hub_uid }}", -o, "!", -gid, "{{ mail_hub_gid }}", ")", -print, -quit]
-  register: mail_hub_foreign_files
-  changed_when: false
-  failed_when: false  # no folder yet
-  check_mode: false  # read-only
-
-- name: Hand the folder to the hub's account
-  when: mail_hub_foreign_files.stdout | default('') | length > 0
-  block:
-    - name: Look whether there is a hub yet
-      ansible.builtin.stat:
-        path: /etc/containers/systemd/mail-hub.container
-      register: mail_hub_unit
-
-    - name: Stop the hub meanwhile
-      when: mail_hub_unit.stat.exists
-      ansible.builtin.systemd_service:
-        name: mail-hub
-        state: stopped
-        daemon_reload: true
-
-    - name: Change the owner of everything in it, following no link
-      ansible.builtin.command: chown --recursive --no-dereference -P {{ mail_hub_uid }}:{{ mail_hub_gid }} /var/lib/mail-hub
-      changed_when: true
-      notify: Restart the mail hub
-
-- name: Create the hub's folders
+# Below config/ and secrets/, whose owners and modes the pod layout sets.
+- name: Create the folders for the logs and the login
   ansible.builtin.file:
-    path: "{{ item.path }}"
+    path: "{{ mail_hub_folder }}/{{ item }}"
     state: directory
-    owner: "{{ item.owner }}"
-    group: "{{ item.group }}"
-    mode: "{{ item.mode }}"
-  loop:
-    - {path: /etc/mail-hub, owner: root, group: root, mode: "0755"}
-    - {path: /etc/mail-hub/log, owner: root, group: root, mode: "0755"}
-    - {path: /etc/mail-hub/login, owner: "{{ mail_hub_uid }}", group: "{{ mail_hub_gid }}", mode: "0500"}
-    - {path: /var/lib/mail-hub, owner: "{{ mail_hub_uid }}", group: "{{ mail_hub_gid }}", mode: "0700"}
-  loop_control:
-    label: "{{ item.path }}"
+    owner: root
+    group: "{{ mail_hub_uid }}"
+    mode: "0750"
+  loop: [config/log, secrets/login]
 
 # exim wants a file for each of its logs; these are the container's output, so the journal has them.
 - name: Send exim's logs to the journal
   ansible.builtin.file:
-    path: "/etc/mail-hub/log/{{ item }}"
+    path: "{{ mail_hub_folder }}/config/log/{{ item }}"
     src: /dev/stdout
     state: link
     force: "{{ ansible_check_mode }}"  # the folder is missing in a first preview
@@ -135,19 +91,20 @@
 - name: Write exim's settings
   ansible.builtin.template:
     src: exim.conf.j2
-    dest: /etc/mail-hub/exim.conf
+    dest: "{{ mail_hub_folder }}/config/exim.conf"
     owner: root
-    group: root
-    mode: "0644"
+    group: "{{ mail_hub_uid }}"
+    mode: "0640"
   notify: Restart the mail hub
 
+# Root's, so that the hub can read it and not change it.
 - name: Write the login for the provider, readable for the hub alone
   secret_file:
-    path: "/etc/mail-hub/login/{{ item.name }}"
+    path: "{{ mail_hub_folder }}/secrets/login/{{ item.name }}"
     content: "{{ (item.value ~ '\n') | b64encode }}"
-    owner: "{{ mail_hub_uid }}"
-    group: "{{ mail_hub_gid }}"
-    mode: "0400"
+    owner: root
+    group: "{{ mail_hub_uid }}"
+    mode: "0640"
   loop:
     - {name: user, value: "{{ mail_hub_provider_user }}"}
     - {name: password, value: "{{ mail_hub_provider_password }}"}
