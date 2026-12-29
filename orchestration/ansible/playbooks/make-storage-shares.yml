@@ -1,0 +1,16 @@
+---
+# Makes the shares that the storage appliance lacks (synology_shares in hosts/storage/nfs-server.yaml), with their NFS rules,
+# and changes nothing that is there (role synology, its README). Tier 3. The login needs sudo and Python 3.9 there.
+#   make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]
+- name: Make the missing shares on the storage appliance
+  hosts: synology
+  become: true
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/storage/nfs-server.yaml') }}"
+  tasks:
+    - name: Make the shares
+      ansible.builtin.include_role:
+        name: synology
+        tasks_from: shares

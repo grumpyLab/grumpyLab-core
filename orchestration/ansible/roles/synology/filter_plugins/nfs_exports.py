@@ -100,6 +100,11 @@ def nfs_export_differences(text, expected):
     return problems
 
 
+def shares_as_exports(shares):
+    """The shares that make storage-shares makes, as listed exports: they are described once."""
+    return [{"path": f"{share['volume']}/{share['name']}", "clients": [rule["client"] for rule in share["nfs"]]} for share in shares if share.get("nfs")]
+
+
 class FilterModule:
     def filters(self):
-        return {"nfs_export_differences": nfs_export_differences}
+        return {"nfs_export_differences": nfs_export_differences, "shares_as_exports": shares_as_exports}

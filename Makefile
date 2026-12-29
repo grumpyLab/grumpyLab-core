@@ -104,7 +104,7 @@ override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-
 	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
 	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge \
 	playbook-runner-converge pod-move-back pod-move-in pod-remove-old podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
-	proxmox-ldap-realm site-converge vm-converge watcher-converge
+	proxmox-ldap-realm site-converge storage-shares vm-converge watcher-converge
 CORE_COMMIT ?=
 export CORE_COMMIT
 # Templates for the sandbox are free, unless TEMPLATE_ARGS names a target of its own (--target, --all-targets, or short for them).
@@ -386,6 +386,7 @@ help:
 	@echo "  make proxmox-ldap-realm PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (a directory group as admins on the node)"
 	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
 	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity with a root login)"
+	@echo "  make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]   (Tier 3: makes the shares that the storage appliance lacks; changes and deletes none)"
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
@@ -642,6 +643,14 @@ proxmox-ldap-realm:
 # pinned host key, so it is Tier 3 by identity where that login is root.
 ansible-validate-nfs: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/configure-synology.yml $(NFS_LIMIT_ARGS)
+
+# The shares that the storage appliance lacks (synology_shares in hosts/storage/nfs-server.yaml). Tier 3, first with
+# ANSIBLE_CHECK=1. One by its name, so that the disposable one can go first, or all.
+.PHONY: storage-shares
+SHARE ?=
+storage-shares: ansible-keys-prepare
+	@[[ "$(SHARE)" =~ ^[A-Za-z][A-Za-z0-9_-]*$$ ]] || { echo "Usage: make $@ SHARE=<a name in synology_shares>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/make-storage-shares.yml -e synology_share=$(SHARE) $(NFS_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Read-only OPNsense API checks. Tier 1: a live
 # read with OPNSENSE_API_KEY / OPNSENSE_API_SECRET (a read-only API user). Runs on the
@@ -1364,6 +1373,7 @@ config-check:
 	python3 scripts/ansible_login_keys.py
 	python3 scripts/address_plan.py
 	python3 scripts/pod_layout_config.py
+	python3 scripts/storage_config.py
 	python3 scripts/bootstrap_levels.py
 	python3 scripts/agent_access_config.py check
 	python3 scripts/publication_check.py check --allow-example --config-dir "$(GRUMPYLAB_CONFIG_DIR)"

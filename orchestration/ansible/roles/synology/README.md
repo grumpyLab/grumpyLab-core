@@ -2,26 +2,52 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-29
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
 ## Purpose
 
-Validates Synology DSM NFS export state against repo-declared metadata without requiring Python on the appliance.
+For a Synology NAS (`nas01` in the [example lab](../../../../docs/example-lab.yaml)): checks its NFS exports against the configuration, and makes the shares that it lacks.
 
-## Status
+## The check
 
-Active validation-oriented role intended for the storage appliance (`nas01` in the [example lab](../../../../docs/example-lab.yaml)) and similar DSM-backed storage appliances.
-
-## What it does
+`make ansible-validate-nfs` (`tasks/main.yml`) changes nothing and needs no Python on the NAS. It
 
 - reads `/etc/exports` with `raw`
-- compares it with `synology_nfs_exports`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
+- compares it with `synology_nfs_exports` and `synology_shares`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
 - fails on a line that it can't read, instead of passing over it, and names its number and path
 - shows paths, clients and line numbers only, never the options of an entry
 - confirms required client hosts and trusted CIDRs are still authorized somewhere
 
 It doesn't compare the options of an entry, such as `no_root_squash`.
 
-This role is intended for the storage appliance and similar DSM-backed NFS appliances where SSH is available but normal fact gathering may not be.
+## Making shares
+
+`make storage-shares SHARE=<name>|all`, Tier 3, first with `ANSIBLE_CHECK=1` (`tasks/shares.yml`). It needs a login with `sudo` and Synology's package Python 3.9 (`ansible_python_interpreter`). An entry in `hosts/storage/nfs-server.yaml`:
+
+```yaml
+synology_shares:
+  - name: scratch_01
+    volume: /volume1
+    quota_gb: 300          # optional, and only on Btrfs
+    checksums: false       # only on Btrfs. It can't be changed once the share is there
+    recycle_bin: false
+    mode: "1777"           # of the top folder, set while it is empty
+    nfs:                   # root_is: guest, admin, or root, which keeps root's rights
+      - {client: 198.18.2.80/29, access: rw, root_is: guest}
+```
+
+- **The preview** names each share, each rule and each size, and how much room the volume has.
+- **It makes only what is missing.** A share that is there is compared, and a difference ends the run with its name. It deletes nothing.
+- **One thing wrong, and nothing is made:** a quota on a volume that can't have one, too little room, a folder of that name, or a difference in a described share.
+- **It stops when DSM's own rules and the table in use differ,** for any share. DSM writes that table anew from its rules with each change, and more than the new share would change.
+- **It never saves rules on a share that has some,** because DSM saves all of a share's rules at once. Change those in DSM.
+- **After every end that follows a first change it looks again,** also when a step failed: every other share has the settings and rules that it had, and the new one is as described. It says whether DSM restarted the NFS server within 20 seconds. NFS that ran before and is off now is an error.
+- **When DSM doesn't answer that look,** the message says what is made and open already, and what to check by hand.
+- **A run that broke off** is run again and goes on. What was there before the first change stays in `/var/lib/grumpylab-storage/before.json` on the NAS until such a look has ended well. So a run that was killed hides nothing: the next one compares with that, and changes nothing while something else is different. It names the share, the client, and its rule before and now. Put that right in DSM and run it again: the file then goes by itself. Delete the file only when somebody made that change on purpose.
+- **Between the entry in the configuration and the run** `make ansible-validate-nfs` fails, because it expects the new exports.
+
+**DSM's functions** (`synowebapi`: `SYNO.Core.Share`, `SYNO.Core.FileServ.NFS.SharePrivilege`) are described in no document of Synology's, but [its own storage driver](https://github.com/SynologyOpenSource/synology-csi) uses them. An update of DSM may change them. So the run stops on a version that isn't in `synology_dsm_versions`, and on an answer in a form that it doesn't know. By hand in DSM it all works the same.
+
+**Status:** tried against a stand-in only. The first run on a real NAS belongs in a quiet hour, with one share alone.

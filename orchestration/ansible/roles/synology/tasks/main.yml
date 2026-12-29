@@ -8,9 +8,10 @@
   ansible.builtin.assert:
     that: synology_export_differences | length == 0
     fail_msg: "{{ synology_export_differences }}"
-    success_msg: The {{ synology_nfs_exports | length }} exports and their clients are as listed, none missing and none too many.
+    success_msg: The {{ synology_exports_listed | length }} exports and their clients are as listed, none missing and none too many.
   vars:
-    synology_export_differences: "{{ synology_exports_raw.stdout | nfs_export_differences(synology_nfs_exports) }}"
+    synology_exports_listed: "{{ synology_nfs_exports + synology_shares | shares_as_exports }}"
+    synology_export_differences: "{{ synology_exports_raw.stdout | nfs_export_differences(synology_exports_listed) }}"
 
 - name: Ensure required NFS clients are still authorized
   ansible.builtin.assert:

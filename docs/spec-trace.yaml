@@ -452,7 +452,10 @@ docs/technical-specification.md:
       - orchestration/ansible/playbooks/converge-podman-host.yml
       - orchestration/ansible/playbooks/filter_plugins/container_files.py
       - scripts/pod_layout_config.py
+      - orchestration/ansible/plugins/modules/synology_shares.py
+      - scripts/storage_config.py
     checks:
+      - tests/test_synology_shares.py
       - tests/test_pod_layout.py
       - tests/test_pod_folders.py
       - tests/test_container_files.py
