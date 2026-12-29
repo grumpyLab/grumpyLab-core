@@ -476,7 +476,7 @@ docs/technical-specification.md:
     checks: [tests/test_pod_layout_move.py]
     unchecked: >-
       That each service's converge stops before its move, and that a certificate's renewal is noted once it is installed:
-      both come with the service's own ticket (#462, #463); for the certificate job they are there.
+      both come with the service's own ticket (#463); for the certificate job and the lab watcher they are there.
       That a person looks at the preview of the certificate job's first get, and starts the job once by hand.
   what-isnt-there-yet:
     files: [orchestration/ansible/playbooks/filter_plugins/container_files.py]

@@ -36,7 +36,8 @@
     state: present
   register: lab_watcher_nginx
 
-# The checks' results are files on the host, so the number they belong to must be nobody else's.
+# The number is the entry's, the same on every host, and the account's home is where its data lies. An account from before the
+# pod layout gets both with its files (make pod-move-in), and gets the old ones back with them.
 - name: Look for the watcher's account
   ansible.builtin.getent:
     database: passwd
@@ -49,89 +50,37 @@
   ansible.builtin.assert:
     that: >-
       _account is none
-      or (_account[1] | int < 1000 and _account[4] == '/var/lib/lab-watcher' and _account[5] in ['/usr/sbin/nologin', '/sbin/nologin'])
+      or (_account[1] | int == lab_watcher_uid | int and _account[4] == lab_watcher_folder ~ '/data' and _account[5] in ['/usr/sbin/nologin', '/sbin/nologin'])
     fail_msg: >-
-      {{ inventory_hostname }} has an account lab-watcher that isn't the watcher's: a system account without a login, with the home
-      /var/lib/lab-watcher. So the watcher isn't set up here. Find out whose it is first.
+      {{ inventory_hostname }} has an account lab-watcher that isn't the watcher's: number {{ lab_watcher_uid }}, without a login, with
+      the home {{ lab_watcher_folder }}/data. So the watcher isn't set up here. Find out whose it is first.
     quiet: true
 
 - name: Create the watcher's group
   ansible.builtin.group:
     name: lab-watcher
-    system: true
+    gid: "{{ lab_watcher_uid }}"
 
-# With the group named: if it was there already, the account would otherwise get the distribution's common one.
 - name: Create the watcher's account, without a login
   ansible.builtin.user:
     name: lab-watcher
+    uid: "{{ lab_watcher_uid }}"
     group: lab-watcher
-    system: true
     shell: /usr/sbin/nologin
-    home: /var/lib/lab-watcher
+    home: "{{ lab_watcher_folder }}/data"
     create_home: false
     comment: The lab watcher's container
-  register: lab_watcher_account
-
-- name: Note its numbers
-  ansible.builtin.set_fact:
-    # A preview on a new host has no number yet, and shows nobody's.
-    lab_watcher_uid: "{{ lab_watcher_account.uid | default(65534) }}"
-    lab_watcher_gid: "{{ lab_watcher_account.group | default(65534) }}"
-
-# The folder can outlive the account: a restored backup, or an account that was deleted and made again. Then the checks' results
-# would belong to the old number, which may be another service's by now, and the watcher couldn't read it.
-- name: Look for files of another number in the watcher's folder
-  when: not (ansible_check_mode and lab_watcher_account is changed)  # a preview on a new host has no number to compare
-  ansible.builtin.command:
-    argv: [find, /var/lib/lab-watcher, -xdev, "(", "!", -uid, "{{ lab_watcher_uid }}", -o, "!", -gid, "{{ lab_watcher_gid }}", ")", -print, -quit]
-  register: lab_watcher_foreign_files
-  changed_when: false
-  failed_when: false  # no folder yet
-  check_mode: false  # read-only
-
-- name: Hand the folder to the watcher's account
-  when: lab_watcher_foreign_files.stdout | default('') | length > 0
-  block:
-    - name: Look whether there is a watcher yet
-      ansible.builtin.stat:
-        path: /etc/containers/systemd/lab-watcher.container
-      register: lab_watcher_unit
-
-    - name: Stop the watcher meanwhile
-      when: lab_watcher_unit.stat.exists
-      ansible.builtin.systemd_service:
-        name: lab-watcher
-        state: stopped
-        daemon_reload: true
-
-    - name: Change the owner of everything in it, following no link
-      ansible.builtin.command: chown --recursive --no-dereference -P {{ lab_watcher_uid }}:{{ lab_watcher_gid }} /var/lib/lab-watcher
-      changed_when: true
-      notify: Restart the watcher
-
-- name: Create the watcher's folders
-  ansible.builtin.file:
-    path: "{{ item.path }}"
-    state: directory
-    owner: "{{ item.owner }}"
-    group: "{{ item.group }}"
-    mode: "{{ item.mode }}"
-  loop:
-    - {path: /etc/lab-watcher, owner: root, group: root, mode: "0755"}
-    - {path: /var/lib/lab-watcher, owner: "{{ lab_watcher_uid }}", group: "{{ lab_watcher_gid }}", mode: "0700"}
-  loop_control:
-    label: "{{ item.path }}"
 
 # It holds names, addresses and conditions, never a secret, so the container's account may read it.
 - name: Write Gatus' settings
   ansible.builtin.copy:
-    dest: /etc/lab-watcher/config.yaml
+    dest: "{{ lab_watcher_folder }}/config/config.yaml"
     content: |
       # Written by Ansible (role lab_watcher).
       {{ lab_watcher_settings | to_nice_yaml(indent=2, sort_keys=false) }}
     owner: root
-    group: root
-    mode: "0644"
+    group: "{{ lab_watcher_uid }}"
+    mode: "0640"
   notify: Restart the watcher
 
 - name: Define the container
@@ -186,3 +135,6 @@
         name: nginx
         state: started
         enabled: true
+
+- name: Copy its database every hour, where there is a share for it
+  ansible.builtin.include_tasks: copy.yml

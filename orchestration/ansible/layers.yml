@@ -109,6 +109,7 @@ outside:
     test-cloud-template.yml: Rehearsal in the sandbox
     test-container-firewall.yml: Rehearsal in the sandbox
     test-certificate-job.yml: Rehearsal in the sandbox
+    test-watcher-move.yml: Rehearsal in the sandbox
     test-mail-provider.yml: Rehearsal in the sandbox
     test-pod-layout.yml: Rehearsal in the sandbox
     test-pod-layout-shares.yml: Rehearsal in the sandbox
@@ -137,9 +138,6 @@ exceptions:
   converge-package-cache.yml:
     roles: [podman_runtime]
     reason: The cache runs on one host of its choice, which needn't be in podman_hosts
-  converge-watcher.yml:
-    roles: [podman_runtime]
-    reason: The watcher runs on one host of its choice, which needn't be in podman_hosts
   bootstrap-agent-access.yml:
     roles: [agent_accounts, common_baseline]
     no_base: true

@@ -9,7 +9,8 @@ pod_layout_services: []
 pod_layout_mount_options: vers=3,hard,nolock,noatime
 # Where a service's files lay before the pod layout, for the services that had them (files/pod-layout-move):
 #   demo:
-#     account: demo            # whose home moves with data/
+#     account: demo            # its home moves with data/, and it gets the entry's number; the way back restores both
+#     helpers: [demo-copy]     # units with a timer that work on its files in the new place; the way back turns them off
 #     parents: [/etc/demo]     # deleted with the old files once they are empty
 #     files: [{from: /etc/demo/demo.yaml, to: config/demo.yaml}, {from: /var/lib/demo, to: data}]
 #     proof: {is: what has to have happened, new_file_in: data}  # optional; the old files stay until it is noted

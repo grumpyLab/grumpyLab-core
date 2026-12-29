@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,7 +32,8 @@ UMASK = os.umask
 
 class Machine:
     def __init__(self, **states):
-        self.states, self.mounts, self.done, self.homes, self.ended_well = states, {}, [], {"demo": "/var/lib/demo"}, True
+        self.states, self.mounts, self.done, self.homes, self.ended_well = states, {}, [], {"demo": {"home": "/var/lib/demo", "uid": 987, "gid": 986}}, True
+        self.others = {}  # number: the account that has it
 
     def state(self, unit):
         return self.states.get(unit, "inactive")
@@ -39,16 +41,27 @@ class Machine:
     def systemctl(self, verb, *units):
         self.done.append(" ".join((verb, *units)))
         for unit in units:
-            self.states[unit] = {"start": "active", "stop": "inactive"}[verb]
+            if verb in ("start", "stop"):
+                self.states[unit] = {"start": "active", "stop": "inactive"}[verb]
 
     def containers(self, running):
         return self.mounts
 
-    def home(self, account):
-        return self.homes.get(account)
+    def account(self, name):
+        return self.homes.get(name)
 
-    def set_home(self, account, home):
-        self.homes[account] = home
+    def taken(self, name, uid, gid):
+        return [f"the account {self.others[number]} has the number {number}" for number in sorted({uid, gid}) if number in self.others]
+
+    def set_account(self, name, wanted):
+        self.homes[name] = dict(wanted)
+
+    # What the program at 8661e345 asks and does.
+    def home(self, name):
+        return self.homes[name]["home"] if name in self.homes else None
+
+    def set_home(self, name, home):
+        self.homes[name]["home"] = home
 
     def succeeded_since(self, unit, moment):
         return self.ended_well
@@ -108,6 +121,17 @@ class MoveCase(unittest.TestCase):
 
 
 class MoveInTests(MoveCase):
+    def test_a_number_that_somebody_else_has_is_refused(self):
+        before = self.everything()
+        self.machine.others = {self.entry["uid"]: "postgres"}
+        for options in ((), ("--check",)):
+            code, said = self.run_it("in", "demo", *options)
+            self.assertEqual(code, 1)
+            self.assertIn(f"the account postgres has the number {self.entry['uid']}, which the entry gives to demo", said)
+            self.assertNotIn("would: copy", said)
+        self.assertEqual(self.everything(), before)
+        self.assertEqual((self.machine.states["demo.service"], self.machine.done), ("active", []))
+
     def test_it_copies_compares_and_closes_the_old_files(self):
         self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
         before = self.files("old")
@@ -120,7 +144,7 @@ class MoveInTests(MoveCase):
         self.assertEqual(self.owners["local/demo/data.incoming/results.db"], (os.getuid(), os.getuid()))
         self.assertEqual(self.files("old"), before)
         self.assertEqual((self.mode("old/var"), self.mode("old/etc/demo.yaml"), self.owners["old/var"]), (0o700, 0o600, (0, 0)))
-        self.assertEqual(self.machine.homes["demo"], str(self.root / "local/demo/data"))
+        self.assertEqual(self.machine.homes["demo"], {"home": str(self.root / "local/demo/data"), "uid": self.entry["uid"], "gid": self.entry["uid"]})
         self.assertEqual(self.machine.done, ["stop demo.service"])  # its converge starts it, with the new quadlet
         self.assertEqual(self.run_it("needed", "demo")[0], 0)
         self.assertEqual(self.run_it("in", "demo"), (0, "demo has moved already\n"))
@@ -293,7 +317,7 @@ class MoveBackTests(MoveCase):
         self.assertEqual((self.mode("old/var"), self.mode("old/var/results.db"), self.mode("old/var/sub/new.pem"), self.mode("old/etc/demo.yaml")), (0o755, 0o640, 0o600, 0o644))
         self.assertEqual(self.owners["old/var.incoming/sub/new.pem"], (os.getuid(), os.getgid()))
         self.assertIn("/old/var:/data", (self.root / "quadlets/demo.container").read_text())
-        self.assertEqual(self.machine.homes["demo"], "/var/lib/demo")
+        self.assertEqual(self.machine.homes["demo"], {"home": "/var/lib/demo", "uid": 987, "gid": 986})
         self.assertEqual(self.machine.done, ["stop demo.service", "daemon-reload", "start demo.service"])
         # What lay in the old place is aside, so that nobody starts with it, and the new one is aside, so that the next converge stops.
         self.assertEqual([path.name.split("-")[0] for path in sorted((self.root / "old").glob("var.*"))], ["var.before"])
@@ -308,6 +332,157 @@ class MoveBackTests(MoveCase):
         before = self.everything()
         self.assertEqual(self.run_it("back", "demo", "--check")[0], 0)
         self.assertEqual((self.everything(), self.machine.done), (before, []))
+
+
+class WayBackNeedsTests(MoveCase):
+    """What the way back reads and asks before anything moves; its preview the same."""
+
+    def moved(self):
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        (self.root / "local/demo/data/results.db").write_text("old and new results\n")
+        self.machine.states["demo.service"] = "active"
+        self.machine.done = []
+
+    def record(self, change=None):
+        path = self.root / "records/demo.json"
+        found = json.loads(path.read_text())
+        if change:
+            change(found)
+            path.write_text(json.dumps(found))
+        return found
+
+    def refused(self, why):
+        before = self.everything()
+        for options in (("--check",), ()):
+            code, said = self.run_it("back", "demo", *options)
+            self.assertEqual(code, 1, said)
+            self.assertIn(why, said)
+            self.assertNotIn("would: bring", said)
+        self.assertEqual((self.everything(), self.machine.done), (before, []))
+        self.assertEqual(self.machine.states["demo.service"], "active")
+
+    def test_its_old_number_is_somebody_elses_now(self):
+        self.moved()
+        self.machine.others = {987: "postgres"}
+        self.refused("the account postgres has the number 987 now, which demo had before its move. Give that one another number, then try again")
+        self.machine.others = {}
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+
+    def test_the_account_is_gone(self):
+        self.moved()
+        del self.machine.homes["demo"]
+        self.refused("the account demo is gone from this host")
+
+    def test_a_record_that_lacks_something(self):
+        for name in ("quadlet", "files", "sums"):
+            with self.subTest(name=name):
+                PM.erase(self.root)
+                self.root.mkdir()
+                self.make()
+                self.moved()
+                self.record(lambda found, name=name: found.pop(name))
+                self.refused("says nothing of")
+
+    def test_the_copy_of_its_data_stops_and_stays_off(self):
+        self.moves["helpers"] = ["demo-copy"]
+        self.settings()
+        self.moved()
+        (self.root / "units/demo-copy.timer").write_text("[Timer]\n")
+        self.machine.states.update({"demo-copy.timer": "active", "demo-copy.service": "activating"})
+        self.assertEqual(self.run_it("back", "demo", "--check")[0], 0)
+        self.assertEqual(self.machine.done, [])
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.machine.done, ["stop demo.service", "stop demo-copy.timer", "stop demo-copy.service", "disable demo-copy.timer", "daemon-reload", "start demo.service"])
+        self.assertEqual(self.machine.states["demo-copy.timer"], "inactive")
+
+    def test_a_way_back_that_fails_starts_the_copys_timer_again(self):
+        self.moves["helpers"] = ["demo-copy"]
+        self.settings()
+        self.moved()
+        self.machine.states["demo-copy.timer"] = "active"
+        with mock.patch.object(PM, "compare", side_effect=PM.Refused("an invented difference")):
+            self.assertEqual(self.run_it("back", "demo")[0], 1)
+        self.assertEqual((self.machine.states["demo-copy.timer"], self.machine.states["demo.service"]), ("active", "active"))
+
+
+OLDER = "8661e3452e202e366b8e2c3d9132ae46ab49f4c0"  # the program before this one, whose records are on hosts
+
+
+def older_program():
+    done = subprocess.run(["git", "-c", f"safe.directory={ROOT}", "show", f"{OLDER}:{PROGRAM.relative_to(ROOT)}"], cwd=ROOT, capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else ""  # a shallow checkout doesn't have it
+
+
+@unittest.skipUnless(older_program(), f"needs the history back to {OLDER[:8]}")
+class OlderRecordTests(WayBackNeedsTests):
+    """A service that the program before this one has moved. It noted the account's home, and changed no number."""
+
+    def setUp(self):
+        super().setUp()
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "older"
+        path.write_text(older_program())
+        loader = importlib.machinery.SourceFileLoader("pod_layout_move_older", str(path))
+        self.older = importlib.util.module_from_spec(importlib.util.spec_from_loader("pod_layout_move_older", loader))
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            loader.exec_module(self.older)
+        for name in ("SETTINGS", "RECORDS", "LOCK", "QUADLETS", "UNITS"):
+            setattr(self.older, name, getattr(PM, name))
+        self.older.LAYOUT = self.root / "local"
+
+    def with_the_older(self, *arguments):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.older.main([*arguments], self.machine)
+
+    def moved(self):
+        self.assertEqual(self.with_the_older("in", "demo"), 0)
+        self.assertNotIn("account", self.record())
+        (self.root / "local/demo/data/results.db").write_text("old and new results\n")
+        self.machine.states["demo.service"] = "active"
+        self.machine.done = []
+
+    def test_the_way_back(self):
+        self.moved()
+        self.assertEqual(self.run_it("back", "demo", "--check")[0], 0, self.said)
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.files("old/var")["results.db"], "old and new results\n")
+        self.assertEqual(self.machine.homes["demo"], {"home": "/var/lib/demo", "uid": 987, "gid": 986})
+        self.assertEqual(self.machine.states["demo.service"], "active")
+
+    def test_a_service_without_an_account_as_the_certificate_job(self):
+        del self.moves["account"]
+        self.settings()
+        self.moved()
+        self.assertIsNone(self.record()["home"])
+        self.assertEqual(self.run_it("back", "demo", "--check")[0], 0, self.said)
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.files("old/var")["results.db"], "old and new results\n")
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+
+    def test_what_it_left_half_done(self):
+        """Cut off in the move, after the home was changed; and in the way back, after the first name."""
+        with mock.patch.object(self.older, "set_as", side_effect=lambda *_: (_ for _ in ()).throw(OSError(5, "an invented error"))), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.with_the_older("in", "demo"), 1)
+        self.record(lambda found: found.update(phase="copying"))
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        self.assertEqual(self.record()["account"], {"home": "/var/lib/demo", "uid": 987, "gid": 986})
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.machine.homes["demo"]["uid"], 987)
+
+    def test_a_way_back_that_it_left_half_done(self):
+        self.moved()
+        count, rename = [0], os.rename
+
+        def cut(source, target):
+            count[0] += "moved" not in str(source) and "records" not in str(source)
+            if count[0] == 2:
+                raise OSError(5, "an invented error", "somewhere")
+            rename(source, target)
+        with mock.patch.object(self.older.os, "rename", cut), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.with_the_older("back", "demo"), 1)
+        self.assertEqual(self.record()["phase"], "returning")
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.files("old/var")["results.db"], "old and new results\n")
+        self.assertEqual(self.machine.homes["demo"], {"home": "/var/lib/demo", "uid": 987, "gid": 986})
 
 
 class RemoveTests(MoveBackTests):
@@ -355,6 +530,22 @@ class RemoveTests(MoveBackTests):
         (self.root / "old/var/results.db").unlink()
         self.assertEqual(self.run_it("remove", "demo")[0], 0)
         self.assertIn("gone already", self.run_it("remove", "demo")[1])
+
+    def test_what_was_put_aside_in_a_part_that_the_service_mounts_goes_too(self):
+        self.assertEqual(self.run_it("back", "demo")[0], 0)
+        self.assertEqual(self.run_it("in", "demo")[0], 0)
+        self.assertEqual(len(list((self.root / "local/demo/config").glob("demo.yaml.back-*"))), 1)
+        self.machine.states["demo.service"] = "active"
+        (self.root / "quadlets/demo.container").write_text(f"Volume={self.root}/local/demo/data:/data\n")  # as its converge writes it
+        parts = [str(self.root / "local/demo/config"), str(self.root / "local/demo/data")]
+        [aside] = (self.root / "local/demo/config").glob("demo.yaml.back-*")
+        self.machine.mounts = {"demo": parts, "other": [str(aside)]}
+        self.assertIn("other still uses the old place", self.run_it("remove", "demo")[1])
+        self.machine.mounts = {"demo": parts}
+        code, said = self.run_it("remove", "demo")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(list((self.root / "local/demo/config").glob("*.back-*")), [])
+        self.assertEqual(self.files("local/demo/config"), {"demo.yaml": "the settings\n"})
 
     def test_a_job_needs_a_good_run_and_its_own_proof(self):
         self.settings(timer=True)

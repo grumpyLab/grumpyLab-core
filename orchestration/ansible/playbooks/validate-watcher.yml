@@ -16,6 +16,26 @@
     - name: Load the watcher's settings
       ansible.builtin.import_tasks: tasks/watcher-settings.yml
 
+    - name: Look at its place in the pod layout
+      ansible.builtin.include_tasks: tasks/pod-service.yml
+      vars: {pod_service: lab-watcher}
+
+    # As the watcher's account: root has no rights on the share.
+    - name: Read when its database was last copied
+      when: pod_service_export | length > 0
+      ansible.builtin.command:
+        argv: [setpriv, "--reuid={{ pod_service_uid }}", "--regid={{ pod_service_uid }}", --clear-groups, timeout, "10", stat, --format=%Y, "{{ pod_service_export }}/gatus.db"]
+      register: watcher_copy
+      changed_when: false
+      failed_when: false
+
+    - name: Assert that the copy is from the last two hours
+      when: pod_service_export | length > 0
+      ansible.builtin.assert:
+        that: ansible_facts.date_time.epoch | int - watcher_copy.stdout | default(0, true) | int < 7200 + 300
+        fail_msg: "{{ pod_service_export }}/gatus.db is missing or too old: journalctl -u lab-watcher-copy.service says why"
+        quiet: true
+
     - name: Gather service facts
       ansible.builtin.service_facts:
 

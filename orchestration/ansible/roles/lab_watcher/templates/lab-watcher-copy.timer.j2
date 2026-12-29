@@ -1,0 +1,11 @@
+# Written by Ansible (role lab_watcher).
+[Unit]
+Description=The hourly copy of the lab watcher's database
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

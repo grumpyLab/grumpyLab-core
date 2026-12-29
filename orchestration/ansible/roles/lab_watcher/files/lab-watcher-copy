@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""A whole copy of the lab watcher's running database, for its export/ on the share.
+
+  lab-watcher-copy DATABASE COPY
+
+Written by Ansible (role lab_watcher); lab-watcher-copy.service runs it as the watcher's account, after `pod-layout export-ready`.
+SQLite's own backup makes the copy beside the database, on the local disk. Only a finished one that SQLite finds whole goes to
+the share, and gets its name there last, so that the copy from the hour before stays until then.
+"""
+
+import contextlib
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+import tempfile
+
+
+def main(database, target):
+    if not Path(database).is_file():
+        print(f"lab-watcher-copy: there is no {database}", file=sys.stderr)
+        return 1
+    new = f"{target}.new"
+    with tempfile.TemporaryDirectory(dir=Path(database).parent, prefix=".copy-") as folder:
+        made = Path(folder, "copy.db")
+        with contextlib.closing(sqlite3.connect(f"file:{database}?mode=rw", uri=True, timeout=60)) as source, contextlib.closing(sqlite3.connect(made)) as copy:
+            source.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE")  # one file, without a log beside it
+            if (said := copy.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
+                print(f"lab-watcher-copy: the copy isn't whole: {said}", file=sys.stderr)
+                return 1
+        with open(made, "rb") as source, open(new, "wb") as copy:
+            os.fchmod(copy.fileno(), 0o600)
+            shutil.copyfileobj(source, copy)
+            copy.flush()
+            os.fsync(copy.fileno())
+    os.rename(new, target)
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: lab-watcher-copy DATABASE COPY")
+    os.umask(0o077)
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (OSError, sqlite3.Error) as exc:
+        sys.exit(f"lab-watcher-copy: {type(exc).__name__}: {exc}")

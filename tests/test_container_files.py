@@ -33,7 +33,7 @@ FILES = load(ANSIBLE / "playbooks/filter_plugins/container_files.py", "container
 Mount = FILES.Mount
 # How each file that starts a container is read here. Another one fails the test until it is added.
 TEMPLATES = {  # what each quadlet of a role needs to be rendered; its folders are the settings of the tests' configuration
-    "lab_watcher": {"lab_watcher_uid": 987, "lab_watcher_gid": 986},
+    "lab_watcher": {"lab_watcher_uid": 70500, "lab_watcher_folder": "/local/pods/lab-watcher"},
     "mail_hub": {"mail_hub_uid": 987, "mail_hub_gid": 986},
     "package_cache": {"package_cache_config_folder": "/local/pods/package-cache/config", "package_cache_cache_folder": "/local/pods/package-cache/cache"},
 }

@@ -72,10 +72,14 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 | Command (Tier 3; first with `ANSIBLE_CHECK=1`) | What it does |
 |---|---|
 | `make pod-move-in SERVICE=demo` | copies the files beside the new place, compares every one, gives them their names last, looks once more that nobody used or wrote the old ones, and closes those to all but root. Then converge the service: that starts it |
-| `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, home and quadlet that were noted, and starts it there |
+| `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, quadlet and the account's home and number that were noted, and starts it there |
 | `make pod-remove-old SERVICE=demo` | after a clean `make podman-validate`: deletes the old files and what a move put aside. It refuses while anything names or mounts the old place or a folder above it, and until the new place is proven: a service runs there, a job has ended well since the move. A file that it doesn't know, or that has changed since the move, stays and is named |
 
 **Cut off or ended by an error,** each of them is run again and finishes. A way back that isn't whole stops every converge of the service, and only `pod-move-back` goes on.
+
+**A number that somebody else has.** With the move a service's account gets the number of its entry, and its old one is free. Both ways ask first who has the number that they need, in the preview too, and refuse before anything moves.
+- **On the way in** another account has the entry's number: choose another number in the entry, or give that account another one.
+- **On the way back** the distribution has given the old number to a new account, which the message names. The service runs on in the new place, and nothing was changed. If it has to go back, that account needs another number first: stop what runs as it, `usermod --uid <free number> <account>`, and for its group `groupmod --gid`; then give it its files outside its home again, which `find / -xdev -uid <old number>` lists. Then try the way back once more.
 
 **A proof of its own:** with `proof: {is: the first renewal is installed, new_file_in: "secrets/store/*/archive"}` in its move, the old files stay until `pod-layout-move proven SERVICE` has noted it on the host. That refuses until the service has made a new file there; with `--check` it only says whether there is one.
 

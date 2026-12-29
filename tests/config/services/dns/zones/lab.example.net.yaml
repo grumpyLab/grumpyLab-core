@@ -60,3 +60,7 @@ ldap02:
   ttl: 3600
   type: CNAME
   value: infra02.lab.example.net.
+watcher:
+  ttl: 300
+  type: CNAME
+  value: app01.lab.example.net.

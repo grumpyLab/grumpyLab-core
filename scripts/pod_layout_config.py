@@ -40,6 +40,7 @@ OLD_SETTINGS = (
 SETTLED = ((CERTIFICATES, ("cert_get_put_state_dir",)), (CERTIFICATES, ("cert_get_put_timer_dir",)))
 # A plugin whose file the core doesn't write: its place is still the job's own folder.
 JOB = "cert-get-put"
+WATCHER = "lab-watcher"
 JOB_FILES = ("cert_get_put_dns_credentials_file", "cert_get_put_dns_environment_file")
 
 
@@ -105,6 +106,20 @@ def certificate_job_errors(root, services: list) -> list[str]:
     return errors
 
 
+def watcher_errors(root, services: list) -> list[str]:
+    """The same for the lab watcher: its data is local, because it runs while the storage is down, and has a copy on it."""
+    hosts = inventory(root).get("lab_watcher", set())
+    entry = next((entry for entry in services if entry.get("name") == WATCHER), None)
+    if not hosts and entry is None:
+        return []
+    if entry is None:
+        return [f"the watcher's host {', '.join(sorted(hosts))} (inventory group lab_watcher) needs the entry {WATCHER} in podman_pod_services"]
+    errors = [] if hosts == {entry.get("host")} else [f"service {WATCHER}: its host is {entry.get('host')}, and the inventory group lab_watcher has {', '.join(sorted(hosts)) or 'none'}"]
+    if set(entry.get("parts") or []) != {"config", "data", "export"} or set(entry.get("local") or {}) != {"config", "data"} or "database" not in entry or "unit" in entry:
+        errors.append(f"service {WATCHER}: it has the parts config, data and export, the first two local, and its database in data")
+    return errors
+
+
 def one_place_errors(root) -> list[str]:
     """The base folders and the interval are the same on every Podman host, so no host or group has its own."""
     found = [path for folder in ("metadata", "hosts") for path in sorted((root.config / folder).rglob("*.y*ml"))]
@@ -133,7 +148,7 @@ def validate(root) -> tuple[list[str], list[str]]:
             if entry.get("uid") in gone:
                 errors.append(f"{where}: {entry['uid']} belonged to a service that is gone (podman_pod_numbers_gone)")
             errors += [f"{where}: {error}" for error in (name_errors(entry, records) if "dns_name" in entry else [])]
-    errors += certificate_job_errors(root, services)
+    errors += certificate_job_errors(root, services) + watcher_errors(root, services)
     for mount in _load(root, MOUNTS).get("autofs_client_mounts") or []:
         for path in [str(value) for value in (mount.values() if isinstance(mount, dict) else [mount])]:
             if path.startswith("/") and any(rules.within(*pair) for pair in ((path, folders["local"]), (folders["local"], path))):

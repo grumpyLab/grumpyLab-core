@@ -1,15 +1,23 @@
 """The lab watcher: the checks made from the configuration, its validator, and what the role renders."""
 
+import contextlib
 import copy
+import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 import jinja2
 import yaml
+
+import ansible_play
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -285,7 +293,7 @@ class RoleTests(Case):
     def render(self, template: str, **values) -> str:
         env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROLE / "templates")), undefined=jinja2.StrictUndefined, trim_blocks=True)
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
-        return env.get_template(template).render({**defaults, "lab_watcher_uid": 987, "lab_watcher_gid": 986, "lab_watcher_name": self.watcher["name"], "lab_watcher_page_from": ["192.0.2.0/24"],
+        return env.get_template(template).render({**defaults, "lab_watcher_uid": 70500, "lab_watcher_folder": "/srv/x/lab-watcher", "lab_watcher_copy": "/srv/y/lab-watcher/export", "lab_watcher_name": self.watcher["name"], "lab_watcher_page_from": ["192.0.2.0/24"],
                                                   "lab_watcher_certificate": self.watcher["certificate"], "lab_watcher_settings": self.gatus(),
                                                   "lab_watcher_hosts": rules.watcher_names(self.checks()), **values})
 
@@ -294,36 +302,32 @@ class RoleTests(Case):
 
     def test_the_container_has_little(self):
         text = self.render("lab-watcher.container.j2")
-        for line in ("Network=host", "User=987:986", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true",
+        for line in ("Network=host", "User=70500:70500", "Volume=/srv/x/lab-watcher/config:/config:ro,Z", "Volume=/srv/x/lab-watcher/data:/data:Z", "ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true",
                      "AddHost=infra01.lab.example.net:192.0.2.53"):
             self.assertIn(f"{line}\n", text)
         self.assertNotIn("EnvironmentFile", text)  # it has no secret
 
-    def test_the_watcher_has_a_system_account_of_its_own(self):
+    def test_the_watchers_account_has_the_number_of_its_entry(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         account = next(task for task in tasks if "ansible.builtin.user" in task)["ansible.builtin.user"]
-        self.assertEqual((account["name"], account["system"], account["shell"], account["create_home"]), ("lab-watcher", True, "/usr/sbin/nologin", False))
-        self.assertNotIn("uid", account)  # the distribution chooses it, so nobody else gets it
+        self.assertEqual((account["name"], account["uid"], account["shell"], account["create_home"]), ("lab-watcher", "{{ lab_watcher_uid }}", "/usr/sbin/nologin", False))
         self.assertEqual(account["group"], account["name"])
-        self.assertFalse([key for key in yaml.safe_load((ROLE / "defaults/main.yml").read_text()) if key.endswith(("_uid", "_gid"))])
         refusal = next(task for task in tasks if task["name"].startswith("Refuse an account"))
-        check = jinja2.Environment(undefined=jinja2.StrictUndefined).compile_expression(refusal["ansible.builtin.assert"]["that"])
-        ours = ["x", "987", "986", "The lab watcher's container", "/var/lib/lab-watcher", "/usr/sbin/nologin"]
-        self.assertTrue(check(_account=None) and check(_account=ours))
-        for place, value in ((1, "1001"), (4, "/home/lab-watcher"), (5, "/bin/bash")):
-            self.assertFalse(check(_account=[*ours[:place], value, *ours[place + 1:]]))
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.filters["int"] = int
+        check = env.compile_expression(refusal["ansible.builtin.assert"]["that"])
+        ours = ["x", "70500", "70500", "The lab watcher's container", "/srv/x/lab-watcher/data", "/usr/sbin/nologin"]
+        given = {"lab_watcher_uid": 70500, "lab_watcher_folder": "/srv/x/lab-watcher"}
+        self.assertTrue(check(_account=None, **given) and check(_account=ours, **given))
+        # The last one is an account from before the pod layout, whose files haven't moved.
+        for place, value in ((1, "1001"), (4, "/home/lab-watcher"), (5, "/bin/bash"), (4, "/var/lib/lab-watcher")):
+            self.assertFalse(check(_account=[*ours[:place], value, *ours[place + 1:]], **given))
 
-    def test_a_folder_that_outlived_its_account_is_handed_over(self):
-        found = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
-        names = [task["name"] for task in found]
-        handing = next(task for task in found if "block" in task and task["name"].startswith("Hand the folder"))
-        _, stop, change = handing["block"]
-        self.assertEqual((stop["ansible.builtin.systemd_service"]["name"], stop["ansible.builtin.systemd_service"]["state"]), ("lab-watcher", "stopped"))
-        self.assertTrue(change["ansible.builtin.command"].startswith("chown --recursive --no-dereference -P "))
-        self.assertEqual(change["notify"], "Restart the watcher")
-        # After the account, and before anything else gives the folder its owner and hides what is inside.
-        self.assertLess(names.index("Create the watcher's account, without a login"), names.index(handing["name"]))
-        self.assertLess(names.index(handing["name"]), names.index("Create the watcher's folders"))
+    def test_the_role_leaves_its_folders_to_the_pod_layout(self):
+        """One owner for each mode: it makes no folder, and changes the mode of none."""
+        found = [task for path in (ROLE / "tasks").glob("*.yml") for task in yaml.safe_load(path.read_text())]
+        self.assertFalse([task["name"] for task in found if (task.get("ansible.builtin.file") or {}).get("state") == "directory"])
+        self.assertFalse([task["name"] for task in found if "chown" in str(task) or "chmod" in str(task)])
 
     def test_gatus_listens_on_its_host_alone(self):
         port = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["lab_watcher_local_port"]
@@ -389,6 +393,11 @@ class RoleTests(Case):
             found = {"results": [{"stat": {"exists": chain}}, {"stat": {"exists": key}}]}
             self.assertEqual(condition(lab_watcher_certificate_files=found), chain and key)
 
+    def test_nothing_is_changed_before_its_files_have_moved(self):
+        tasks = next(play for play in yaml.safe_load((PLAYBOOKS / "converge-watcher.yml").read_text()) if play.get("hosts") == "lab_watcher")["pre_tasks"]
+        names = [task["name"] for task in tasks]
+        self.assertEqual(names.index("Look at its place in the pod layout"), 1)  # after the settings, which only read on the controller
+
     def test_a_message_is_never_hidden(self):
         for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()):
             if "ansible.builtin.assert" in task:
@@ -410,6 +419,74 @@ class RoleTests(Case):
             check["address"] = "192.0.2.80"
         self.assertEqual([check["name"] for check in watcher["checks"]], ["ssh", "stopped", "silent-dns"])
         self.assertEqual(rules.watcher_errors(watcher, {}, [], []), [])
+
+
+class CopyTests(unittest.TestCase):
+    """files/lab-watcher-copy, with an invented database that is in use."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.folder / "export").mkdir()
+        self.database, self.copy = self.folder / "gatus.db", self.folder / "export/gatus.db"
+        self.writer = sqlite3.connect(self.database)
+        self.addCleanup(self.writer.close)
+        self.writer.execute("PRAGMA journal_mode=WAL")
+        self.writer.execute("CREATE TABLE results (number INTEGER)")
+        self.add(100)
+
+    def add(self, count):
+        self.writer.executemany("INSERT INTO results VALUES (?)", [(number,) for number in range(count)])
+        self.writer.commit()
+
+    def run_it(self, database=None):
+        return subprocess.run([sys.executable, str(ROLE / "files/lab-watcher-copy"), str(database or self.database), str(self.copy)], capture_output=True, text=True, check=False)
+
+    def rows(self):
+        with contextlib.closing(sqlite3.connect(self.copy)) as found:
+            return found.execute("SELECT count(*) FROM results").fetchone()[0]
+
+    def test_a_whole_copy_of_a_database_in_use(self):
+        self.writer.execute("INSERT INTO results VALUES (1)")  # not committed: it isn't in the copy, and doesn't stop it
+        for more, wanted in ((0, 100), (50, 151)):
+            if more:
+                self.add(more)
+            done = self.run_it()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(self.rows(), wanted)
+        self.assertEqual([path.name for path in self.copy.parent.iterdir()], ["gatus.db"])  # no log beside it, and no half
+        self.assertEqual(self.copy.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([path.name for path in self.folder.iterdir() if path.name.startswith(".copy-")], [])
+
+    def test_the_copy_from_before_stays_when_there_is_no_good_one(self):
+        self.assertEqual(self.run_it().returncode, 0)
+        before = self.copy.read_bytes()
+        broken = self.folder / "broken.db"
+        broken.write_bytes(b"no database at all" * 500)
+        for database, why in ((broken, "not a database"), (self.folder / "none.db", "there is no")):
+            done = self.run_it(database)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(why, done.stderr)
+            self.assertEqual(self.copy.read_bytes(), before)
+        self.assertFalse((self.folder / "none.db").exists())
+
+    def test_the_unit_asks_before_it_copies_and_a_missing_share_is_a_failure(self):
+        text = (ROLE / "templates/lab-watcher-copy.service.j2").read_text()
+        self.assertLess(text.index("ExecStartPre=/usr/local/sbin/pod-layout export-ready lab-watcher"), text.index("ExecStart=/usr/local/sbin/lab-watcher-copy"))
+        self.assertNotIn("ExecCondition", text)  # that would be no failure, and nobody would be told
+        plays = yaml.safe_load((PLAYBOOKS / "converge-watcher.yml").read_text())
+        self.assertIn({"role": "service_messages", "when": "pod_service_export | length > 0", "service_messages_units": ["lab-watcher-copy"]}, plays[-1]["roles"])
+
+    @unittest.skipIf(ansible_play.Templar is None, "needs Ansible")
+    def test_an_hour_is_an_hour_in_every_time_zone(self):
+        task = next(task for task in yaml.safe_load((ROLE / "tasks/copy.yml").read_text()) if task["name"].startswith("Copy it now"))
+        self.addCleanup(time.tzset)
+        for zone in ("UTC", "WEST+6", "EAST-9"):
+            with unittest.mock.patch.dict(os.environ, TZ=zone):
+                time.tzset()
+                for age, wanted in ((60, False), (3500, False), (3700, True)):
+                    with self.subTest(zone=zone, age=age):
+                        copied = {"lab_watcher_copied": {"stdout": str(int(time.time()) - age)}}
+                        self.assertIs(ansible_play.templar_condition(copied, task["when"][1]), wanted)
 
 
 if __name__ == "__main__":
