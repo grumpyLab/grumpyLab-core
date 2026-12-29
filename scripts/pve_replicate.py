@@ -15,20 +15,24 @@ full test suite, which runs only on the source:
 4. promote it, retiring the target's previous `current`.
 
 The dump is deleted from the transfer storage whether or not the restore
-worked. It carries a note with the target's name, by which the next run finds
+worked, and also after Ctrl-C, a closed terminal or a plain kill: the task that
+runs on the node then is waited for first (pve_api.run_to_end). It carries a note with the target's name, by which the next run finds
 what a run that broke off left there (remove_leftovers). The unit tests use a fake API, so a change here
-needs a run on a real target too.
+needs a run on a real target too: `Rehearsal` does steps 1 to 3 inside the sandbox host, with a second target
+that is on the same host. It shows the code's own path, not the rights between two nodes.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime as dt
 import ipaddress
 import re
 from typing import Callable
 
 import cloud_images as ci
+from proxmox_config import REHEARSAL_BLOCK, REHEARSAL_TEST_BLOCK, Target
+from pve_api import Abandoned, Cut
 from pve_templates import Outcome, TemplateService, TemplateVm
 
 # A dump and its restore take an hour or two at most; stale_vm_hours may be set lower, for VMs.
@@ -187,9 +191,16 @@ class Replicator:
         self.remove_leftovers(item.image_id)
         volid = self.dump(source)
         try:
-            return self.restore(item, volid, vmid)
-        finally:
+            copy = self.restore(item, volid, vmid)
+        except Abandoned:
+            self.log(f"left on {self.storage}: dump {volid}, and on {self.target.node} VM {vmid}, which may still be restored. "
+                     f"Once restored it has its source's tags, `current` too, so it has to go: a person destroys VM {vmid} there")
+            raise
+        except BaseException:
             self.delete_dump(volid)
+            raise
+        self.delete_dump(volid)
+        return copy
 
     @property
     def note(self) -> str:
@@ -233,6 +244,12 @@ class Replicator:
                 self.log(f"dump {volid} is left from a run that broke off")
                 self.delete_dump(volid)
 
+    def _own_dumps(self, vmid: int | None = None) -> set[str]:
+        """The dumps with this target's note, of one template or of all. The list has a note's first line only."""
+        content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content",
+                                      {"content": "backup", **({} if vmid is None else {"vmid": vmid})}) or []
+        return {entry["volid"] for entry in content if entry.get("volid") and (entry.get("notes") or "").strip() == self.note}
+
     def _backups(self, vmid: int) -> set[str]:
         content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.storage}/content",
                                       {"content": "backup", "vmid": vmid}) or []
@@ -243,23 +260,33 @@ class Replicator:
         self.log(f"dumping {source.name} ({source.vmid}) on {self.source.node} to {self.storage}")
         # remove=0: never prune other backups of this VMID by the storage's
         # retention settings.
-        self.source.api.call("POST", self.source.node, f"/nodes/{self.source.node}/vzdump", {
-            "vmid": source.vmid,
-            "storage": self.storage,
-            "mode": "stop",
-            "compress": "zstd",
-            "remove": 0,
-            "notes-template": self.note,
-        }, timeout=3600)
-        new = sorted(self._backups(source.vmid) - before)
+        try:
+            self.source.run_to_end("POST", f"/nodes/{self.source.node}/vzdump", {
+                "vmid": source.vmid,
+                "storage": self.storage,
+                "mode": "stop",
+                "compress": "zstd",
+                "remove": 0,
+                "notes-template": self.note,
+            }, timeout=3600)
+            new = sorted(self._backups(source.vmid) - before)
+        except Abandoned:
+            self.log(f"the dump of {source.vmid} stays on {self.storage} once it is written; the next copy of this image removes it when it is old enough")
+            raise
+        except KeyboardInterrupt:
+            left = sorted(self._own_dumps(source.vmid) - before)
+            if len(left) == 1:  # with more, one is another run's
+                self.delete_dump(left[0])
+            elif left:
+                self.log(f"left on {self.storage}, because one of them is another run's: {', '.join(left)}")
+            raise
         if len(new) != 1:
             raise RuntimeError(f"expected one new dump of {source.vmid} on {self.storage}, found {len(new)}")
         return new[0]
 
     def delete_dump(self, volid: str) -> None:
         try:
-            self.source.api.call("DELETE", self.source.node,
-                                 f"/nodes/{self.source.node}/storage/{self.storage}/content/{volid}")
+            self.source.run_to_end("DELETE", f"/nodes/{self.source.node}/storage/{self.storage}/content/{volid}")
             self.log(f"deleted dump {volid}")
         except Exception as exc:  # the replication result stands; the operator removes it
             self.log(f"WARNING: could not delete dump {volid} on {self.source.node}: {_first_line(exc)}")
@@ -269,13 +296,19 @@ class Replicator:
         assert source is not None
         node = self.target.node
         self.log(f"restoring {volid} on {node} as VMID {vmid}")
-        self.target.api.call("POST", node, f"/nodes/{node}/qemu", {
-            "vmid": vmid,
-            "archive": volid,
-            "storage": self.target.target.template_storage,
-            "pool": self.target.target.template_pool,
-            "unique": 1,
-        }, timeout=3600)
+        try:
+            self.target.run_to_end("POST", f"/nodes/{node}/qemu", {
+                "vmid": vmid,
+                "archive": volid,
+                "storage": self.target.target.template_storage,
+                "pool": self.target.target.template_pool,
+                "unique": 1,
+            }, timeout=3600)
+        except Cut as cut:
+            if cut.done:
+                self.log(f"removing the copy {vmid}")
+                self.target.destroy(vmid)
+            raise
         try:
             config = self.target.api.get(f"/nodes/{node}/qemu/{vmid}/config") or {}
             self.verify_digest(source, config, vmid)
@@ -291,8 +324,10 @@ class Replicator:
             self.target.api.call("POST", node, f"/nodes/{node}/qemu/{vmid}/config",
                                  {"tags": ci.tags_value(tags), "description": description})
             if not (self.target.api.get(f"/nodes/{node}/qemu/{vmid}/config") or {}).get("template"):
-                self.target.api.call("POST", node, f"/nodes/{node}/qemu/{vmid}/template")
-        except Exception:
+                self.target.run_to_end("POST", f"/nodes/{node}/qemu/{vmid}/template")
+        except Abandoned:
+            raise
+        except BaseException:
             self.log(f"restore of {vmid} failed; destroying it")
             self.target.destroy(vmid)
             raise
@@ -371,3 +406,88 @@ class Replicator:
                 if not (address.is_loopback or address.is_link_local):
                     return str(address)
         return None
+
+
+# Rehearsal in the sandbox --------------------------------------------------------
+
+REMOVE_LEFT = "make template-replicate TEMPLATE_TARGET=sandbox TEMPLATE_ARGS='--rehearse --remove-left'"
+# The tasks that a rehearsal starts, as Proxmox names them.
+TASKS = {"vzdump", "qmrestore", "qmclone", "qmtemplate", "qmdestroy", "qmstart", "qmstop", "imgdel"}
+# A test clone that runs longer than its boot check may take belongs to nobody who is still at work.
+BOOT_CHECK_SECONDS = 900
+
+
+class Rehearsal:
+    """Copies one of the sandbox host's `current` templates to a second target on the same host, and removes the copy.
+
+    The copy is never promoted. For a moment after the restore it has its source's tags, `current` too, so all other
+    commands in the sandbox pass over these numbers (proxmox_config.of_a_rehearsal).
+    """
+
+    def __init__(self, source: TemplateService, *, log: Callable[[str], None] = print, **service):
+        if source.target.kind != "sandbox":
+            raise ValueError(f"a rehearsal runs in the sandbox only, not on target {source.target.name}")
+        self.source = source
+        self.log = log
+        self.target = TemplateService(source.api, self.second(source.target), source.config, log=log, **service)
+        self.replicator = Replicator(source, self.target, log=log)
+
+    @staticmethod
+    def second(target: Target) -> Target:
+        return replace(target, name=f"{target.name}-rehearsal", source=target.name, transfer_storage=target.template_storage,
+                       login_user=None, vmid_block=REHEARSAL_BLOCK, test_vmid_block=REHEARSAL_TEST_BLOCK)
+
+    def problems(self, image_id: str) -> list[str]:
+        """Why it can't start now. It reads only."""
+        left = self.leftovers()
+        found = [f"{', '.join(left)}: another rehearsal is at work, or one was killed. When none is at work: {REMOVE_LEFT}"] if left else []
+        # A build, test or refresh of any image leaves such a VM while it runs. A lone promote leaves nothing to see.
+        found += sorted({other for other in map(self.source.other_run, self.source.target.images) if other})
+        item = self.replicator.plan([image_id])[0]
+        if item.action != "replicate" or item.source is None:
+            return [*found, f"{image_id}: {item.reason}"] if not found else found
+        storage = self.replicator.storage
+        status = self.source.api.get(f"/nodes/{self.source.node}/storage/{storage}/status") or {}
+        if "backup" not in str(status.get("content") or "").split(","):
+            found.append(f"storage {storage} takes no backups")
+        # The copy and its test clone, each as large as the template's disk, and the dump, which is smaller.
+        needed, free = 2.5 * (self.source.disk_gib(item.source.vmid) or 0), int(status.get("avail") or 0) / 1024 ** 3
+        self.log(f"{free:.0f} GiB free on {storage}, {needed:.0f} needed at most")
+        if free < needed:
+            found.append(f"storage {storage} has {free:.0f} GiB free, and this may need {needed:.0f}")
+        return found
+
+    def run(self, image_id: str) -> Outcome:
+        """Dump, restore and boot check, and then everything goes, whatever happened."""
+        try:
+            outcome = self.replicator.replicate([image_id], promote=False)[0]
+        except Abandoned:
+            raise
+        except BaseException:
+            self.clean()
+            raise
+        self.clean()
+        return outcome
+
+    def at_work(self) -> str:
+        """Why what is left may not be removed now, or ""."""
+        for task in self.source.api.get(f"/nodes/{self.source.node}/tasks", {"source": "active"}) or []:
+            if task.get("type") in TASKS and not task.get("endtime"):
+                return f"a task is at work on {self.source.node}: {task['type']} {task.get('id') or ''}".strip()
+        for vm in self.target._vms():
+            if vm.get("status") == "running" and int(vm.get("uptime") or 0) < BOOT_CHECK_SECONDS:
+                return f"{vm.get('name') or 'a VM'} ({vm['vmid']}) was started less than {BOOT_CHECK_SECONDS // 60} minutes ago"
+        return ""
+
+    def clean(self) -> None:
+        """Removes the rehearsal's VMs and dumps. Nothing but a rehearsal has these numbers and this note."""
+        for vm in self.target._vms():
+            if self.target.vm_kind(vm) in ("template", "test", "copy"):
+                self.log(f"removing {vm.get('name')} ({vm['vmid']})")
+                self.target.destroy(int(vm["vmid"]))
+        for volid in sorted(self.replicator._own_dumps()):
+            self.replicator.delete_dump(volid)
+
+    def leftovers(self) -> list[str]:
+        return [f"VM {vm['vmid']} {vm.get('name') or ''}".strip() for vm in self.target._vms()] + (
+            [f"dump {volid}" for volid in sorted(self.replicator._own_dumps())])

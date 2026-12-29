@@ -22,6 +22,10 @@
       source's current template by dump and restore, boot-check the copy on
       the target, and promote it; `refresh` on such a target does the same,
       `plan` previews it, and `test --vmid N` repeats the boot check
+  pve-template replicate --target sandbox --rehearse --image I [--dry-run]       (Tier 2)
+      the same copy and boot check inside the sandbox host, to a second target
+      of its own; the copy is never promoted, and all of it is removed again.
+      With --remove-left and no --image it removes what a killed rehearsal left
 
 Targets, images, storage, VMID blocks, and networks come from
 metadata/config/private/proxmox-templates.yaml and
@@ -32,13 +36,15 @@ read from the environment variable named in proxmox-access.yaml.
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from proxmox_config import Config, ConfigError, api_for  # noqa: E402
-from pve_replicate import Replicator  # noqa: E402
+from pve_api import endings_as_interrupts  # noqa: E402
+from pve_replicate import REMOVE_LEFT, Rehearsal, Replicator  # noqa: E402
 from pve_templates import AnsibleProvisioner, TemplateService  # noqa: E402
 from sandbox_host import sandbox_host  # noqa: E402
 from typed_confirmation import ask  # noqa: E402
@@ -60,12 +66,35 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--no-promote", action="store_true", help="refresh: leave passing templates tested")
     parser.add_argument("--not-kept", action="store_true",
                         help="prune: remove every template of one image that the target no longer keeps; asks first")
+    parser.add_argument("--rehearse", action="store_true",
+                        help="replicate: try it inside the sandbox host with one image, and remove the copy again")
+    parser.add_argument("--remove-left", action="store_true", help="with --rehearse: remove what a killed rehearsal left")
     parser.add_argument("--dry-run", action="store_true", help="show what would change without changing it")
     return parser.parse_args(argv)
 
 
+def say(text: str = "") -> None:
+    """print, also when nobody reads any more: a closed terminal must not end the clean-up."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        for stream in (1, 2):
+            os.dup2(nowhere, stream)
+        os.close(nowhere)
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    try:
+        with endings_as_interrupts():
+            return start(args)
+    except KeyboardInterrupt:
+        say("interrupted")
+        return 130
+
+
+def start(args: argparse.Namespace) -> int:
     try:
         config = Config()
         if not config.target_names():
@@ -94,11 +123,17 @@ def run(args: argparse.Namespace, config: Config, target_name: str) -> int:
         raise ConfigError("promote --vmid needs exactly one --image")
     if args.source and args.source != target.source:
         raise ConfigError(f"target {target.name} replicates from {target.source or 'nowhere'}, not {args.source}")
+    if args.remove_left and not args.rehearse:
+        raise ConfigError("--remove-left goes with --rehearse")
+    if args.rehearse and (args.command != "replicate" or target.kind != "sandbox" or len(args.image) != (0 if args.remove_left else 1)):
+        raise ConfigError("--rehearse goes with replicate, the sandbox as the target, and exactly one --image (none with --remove-left)")
     if target.kind == "sandbox":
         sandbox_host(config).ensure_running()  # it shuts itself down when nobody uses it
     api = api_for(target)
-    service = TemplateService(api, target, config, provisioner=AnsibleProvisioner(target))
+    service = TemplateService(api, target, config, provisioner=AnsibleProvisioner(target), log=say)
     images = args.image or None
+    if args.rehearse:
+        return rehearse(args, target, service)
     if args.command in ("plan", "refresh", "replicate"):
         show_versions(target, service)
     if target.replica and args.command in ("refresh", "replicate", "plan", "build", "test"):
@@ -185,12 +220,12 @@ def run_replica(args: argparse.Namespace, config: Config, target, service: Templ
     if args.command == "build":
         raise ConfigError(f"target {target.name} never builds; use replicate")
     source_target = config.target(target.source)
-    source = TemplateService(api_for(source_target), source_target, config)
-    replicator = Replicator(source, service)
+    source = TemplateService(api_for(source_target), source_target, config, log=say)
+    replicator = Replicator(source, service, log=say)
     if args.command == "plan" or args.dry_run:
         plan = replicator.plan(images, force=args.force)
         for item in plan:
-            print(f"{item.action:<9} {item.image_id:<14} {item.reason}")
+            say(f"{item.action:<9} {item.image_id:<14} {item.reason}")
         return 1 if any(i.action == "blocked" for i in plan) else 0
     _require_complete(target)
     if args.command == "test":
@@ -199,13 +234,57 @@ def run_replica(args: argparse.Namespace, config: Config, target, service: Templ
         replicator.boot_check(args.image[0], args.vmid, keep=args.keep)
         return 0
     outcomes = replicator.replicate(images, force=args.force, promote=not args.no_promote)
-    print(f"replicate summary ({source_target.name} -> {target.name}):")
+    say(f"replicate summary ({source_target.name} -> {target.name}):")
     for outcome in outcomes:
-        print(f"  {outcome.image_id:<14} {outcome.result:<12} {outcome.detail}")
+        say(f"  {outcome.image_id:<14} {outcome.result:<12} {outcome.detail}")
     if any(o.result == "promoted" for o in outcomes):
-        print(f"rollback if a promoted template misbehaves: make template-rollback TEMPLATE_TARGET={target.name} "
+        say(f"rollback if a promoted template misbehaves: make template-rollback TEMPLATE_TARGET={target.name} "
               f"TEMPLATE_IMAGE=<image>")
     return 1 if any(o.result in ("copy failed", "test failed", "blocked") for o in outcomes) else 0
+
+
+def rehearse(args: argparse.Namespace, target, service: TemplateService) -> int:
+    _require_complete(target)
+    rehearsal = Rehearsal(service, log=say)
+    if args.remove_left:
+        return remove_left(args, rehearsal)
+    [image_id] = args.image
+    problems = rehearsal.problems(image_id)
+    for problem in problems:
+        say(f"blocked: {problem}")
+    if problems or args.dry_run:
+        return 1 if problems else 0
+    try:
+        outcome = rehearsal.run(image_id)
+    except BaseException:
+        show_left(rehearsal.leftovers())
+        raise
+    left = rehearsal.leftovers()
+    passed = outcome.result == "tested" and not left
+    say(f"rehearsal passed: {image_id} was dumped, restored and boot-checked" if passed
+          else f"rehearsal FAILED: {image_id}: {outcome.result}: {outcome.detail}")
+    show_left(left)
+    return 0 if passed else 1
+
+
+def show_left(left: list[str]) -> None:
+    say(f"left behind: {', '.join(left) or 'nothing'}")
+    if left:
+        say(f"once no task is at work on it, this removes it: {REMOVE_LEFT}")
+
+
+def remove_left(args: argparse.Namespace, rehearsal: Rehearsal) -> int:
+    left = rehearsal.leftovers()
+    say(f"left by a rehearsal: {', '.join(left) or 'nothing'}")
+    if not left or args.dry_run:
+        return 0
+    busy = rehearsal.at_work()
+    if busy:
+        raise ConfigError(f"{busy}, so a rehearsal may still be at work. Nothing was removed; run this again later")
+    rehearsal.clean()
+    left = rehearsal.leftovers()
+    show_left(left)
+    return 1 if left else 0
 
 
 def show_versions(target, service: TemplateService) -> None:
