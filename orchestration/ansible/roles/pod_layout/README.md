@@ -93,6 +93,12 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 
 A job that is running is never stopped: the command refuses, and leaves everything as it was. What is needed for the way back is in `/var/lib/grumpylab-pods/moved/`, for root alone.
 
+## Starting a job once
+
+`make pod-run-job SERVICE=demo` (Tier 3; first with `ANSIBLE_CHECK=1`) starts a job whose entry says `started_by: timer`, waits up to an hour for its end and shows the log of this run. It ends with an error when the job did, or when the pod layout refused it.
+
+It doesn't start a job that runs already or whose unit is masked. With the timer off it stops too: somebody may have stopped it on purpose, or its files are being moved. `TIMER_IS_OFF=1` starts it once all the same, and leaves the timer off.
+
 ## On the host
 
 | Command | What it does |

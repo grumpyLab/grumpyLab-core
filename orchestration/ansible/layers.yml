@@ -98,6 +98,7 @@ outside:
     set-proxmox-ldap-realm.yml: Day-2 operations
     agent-rw-sudo.yml: Day-2 operations
     move-pod-files.yml: Day-2 operations
+    run-pod-job.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
     test-ansible-login-keys.yml: Rehearsal in the sandbox

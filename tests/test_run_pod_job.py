@@ -1,0 +1,143 @@
+"""make pod-run-job: one job of the pod layout, started once (playbooks/run-pod-job.yml), against an invented systemd."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ANSIBLE = ROOT / "orchestration/ansible"
+PODMAN_LINE = "2026-12-28 19:30:43 -0600 CST m=+0.07 container create " + "a1" * 32 + " (image=x, name=job)"
+# What `systemctl` and `journalctl` say. `start` notes that it was asked, and gives the state that belongs to the outcome.
+SYSTEMCTL = """#!/usr/bin/env python3
+import json, pathlib, sys
+here = pathlib.Path({folder!r})
+state = json.loads((here / "state.json").read_text())
+if sys.argv[1] == "start":
+    with open(here / "started", "a") as file:
+        file.write(" ".join(sys.argv[2:]) + "\\n")
+    state["job.service"].update(state["after"])
+    (here / "state.json").write_text(json.dumps(state))
+    sys.exit(state["code"])
+unit = state.get(sys.argv[2], {{"LoadState": "not-found", "ActiveState": "inactive"}})
+for name in [word.split("=")[1] for word in sys.argv[3:]]:
+    print(name + "=" + unit.get(name, ""))
+"""
+JOURNALCTL = """#!/usr/bin/env python3
+import sys
+print("asked for " + " ".join(sys.argv[3:]))
+print("web: not due")
+print({podman!r})
+"""
+SUDO = '#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n'
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible")
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, text in (("systemctl", SYSTEMCTL.format(folder=str(self.folder))), ("journalctl", JOURNALCTL.format(podman=PODMAN_LINE)), ("sudo", SUDO)):
+            (self.folder / name).write_text(text)
+            (self.folder / name).chmod(0o755)
+        services = self.folder / "config/metadata/config/private/podman/services.yaml"
+        services.parent.mkdir(parents=True)
+        (self.folder / "config/grumpylab-config.yaml").write_text("example: false\n")
+        services.write_text(yaml.safe_dump({"podman_pod_services": [{"name": "job", "host": "app01", "started_by": "timer"}, {"name": "page", "host": "app01"},
+                                                                    {"name": "named", "unit": "job", "host": "app01", "started_by": "timer"}]}))
+        host = {"ansible_connection": "local", "ansible_become_exe": str(self.folder / "sudo")}
+        (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {"podman_hosts": {"hosts": {"app01": host, "app02": host}}}}}))
+        self.state()
+
+    def state(self, result="success", active="inactive", timer="active", code=0, **service):
+        (self.folder / "state.json").write_text(json.dumps({
+            "job.service": {"LoadState": "loaded", "ActiveState": "inactive", **service}, "job.timer": {"LoadState": "loaded", "ActiveState": timer},
+            "after": {"Result": result, "ActiveState": active, "InvocationID": "f00d"}, "code": code}))
+
+    def run_it(self, *options, service="job", **extra):
+        """(exit code, what it said); every host is this machine, and nothing is a real unit."""
+        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps({"pod_service": service, **extra}), *options,
+                              str(ANSIBLE / "playbooks/run-pod-job.yml")], cwd=ANSIBLE, capture_output=True, text=True, check=False,
+                             env={**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
+                                  "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+        return run.returncode, " ".join((run.stdout + run.stderr).split())
+
+    def started(self):
+        path = self.folder / "started"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_it_runs_once_on_its_host_and_shows_this_runs_log(self):
+        code, said = self.run_it()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.started(), ["--wait job.service"])
+        self.assertIn("asked for _SYSTEMD_INVOCATION_ID=f00d + INVOCATION_ID=f00d", said)
+        self.assertIn("web: not due", said)
+        self.assertNotIn("container create", said)
+        self.assertIn("job.service on app01 ended well", said)
+        self.assertNotRegex(said, r"app02 : ok=\d+ changed=[1-9]")
+
+    def test_a_unit_with_another_name(self):
+        self.assertEqual(self.run_it(service="named")[0], 0)
+        self.assertEqual(self.started(), ["--wait job.service"])
+
+    def test_a_preview_starts_nothing(self):
+        code, said = self.run_it("--check")
+        self.assertEqual(code, 0, said)
+        self.assertIn("Would start job.service on app01 once. Nothing was started.", said)
+        self.assertEqual(self.started(), [])
+
+    def test_what_is_not_started(self):
+        for service in ("page", "nobody"):
+            with self.subTest(service=service):
+                code, said = self.run_it(service=service)
+                self.assertNotEqual(code, 0)
+                self.assertIn("that a timer starts", said)
+        for state, why in (({"ActiveState": "active"}, "it runs already"), ({"ActiveState": "activating"}, "it runs already"),
+                           ({"LoadState": "masked"}, "it is masked"), ({"LoadState": "not-found"}, "there is no such unit; its converge comes first"),
+                           ({"timer": "inactive"}, "Somebody may have stopped it on purpose")):
+            for options in ((), ("--check",)):
+                with self.subTest(state=state, options=options):
+                    self.state(**state)
+                    code, said = self.run_it(*options)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"job.service on app01 was not started: {why}", said.replace("its timer is off. ", ""))
+        self.assertEqual(self.started(), [])
+
+    def test_with_its_timer_off_only_when_a_person_says_so(self):
+        self.state(timer="inactive")
+        code, said = self.run_it(pod_job_timer_is_off=True)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.started(), ["--wait job.service"])
+        # It never starts one that runs or is masked, whatever a person says.
+        for state in ({"ActiveState": "active"}, {"LoadState": "masked"}):
+            self.state(timer="inactive", **state)
+            self.assertNotEqual(self.run_it(pod_job_timer_is_off=True)[0], 0)
+        self.assertEqual(len(self.started()), 1)
+
+    def test_a_run_that_did_not_end_well(self):
+        for state, why in (({"result": "exit-code", "active": "failed", "code": 1}, "ended with an error; its log is above"),
+                           ({"result": "exec-condition"}, "was refused by the pod layout"), ({"active": "activating", "code": 1}, "has not ended within")):
+            with self.subTest(state=state):
+                self.state(**state)
+                code, said = self.run_it()
+                self.assertNotEqual(code, 0)
+                self.assertIn(why, said)
+                self.assertIn("web: not due", said)  # the log is shown all the same
+
+
+class TargetTests(unittest.TestCase):
+    def test_the_target_checks_the_name_and_changes_a_live_host(self):
+        makefile = (ROOT / "Makefile").read_text()
+        recipe = re.search(r"^pod-run-job: ansible-keys-prepare\n((?:\t.*\n)+)", makefile, re.M)[1]
+        self.assertTrue(recipe.startswith("\t$(pod_service_given)\n\t$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/run-pod-job.yml "))
+        checked = re.search(r"^override CORE_CHECKED_TARGETS := ((?:.*\\\n)*.*)", makefile, re.M)[1]
+        self.assertIn(" pod-run-job ", checked)
+
+
+if __name__ == "__main__":
+    unittest.main()

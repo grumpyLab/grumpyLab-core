@@ -1,0 +1,105 @@
+---
+# Starts one job of the pod layout once, as its timer would, waits until it has ended, and shows the log of this run
+# (docs/technical-specification.md#the-pod-layout). Tier 3. Only a service whose entry says `started_by: timer`.
+#   make pod-run-job SERVICE=cert-get-put [ANSIBLE_CHECK=1] [TIMER_IS_OFF=1]
+# A job that runs already isn't started a second time. When its timer is off, somebody may have stopped it on purpose, or its
+# files are being moved: then it stops and says so, unless pod_job_timer_is_off is given.
+- name: Start one job once
+  hosts: podman_hosts
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  vars:
+    pod_job_entries: "{{ podman_pod_services | default([], true) | selectattr('name', 'equalto', pod_service) | list }}"
+    pod_job_unit: "{{ pod_job_entries[0].unit | default(pod_service) }}"
+    pod_job_seconds: 3600  # how long it may run while this waits
+  tasks:
+    - name: Require a service that a timer starts
+      ansible.builtin.assert:
+        that:
+          - pod_job_entries | length == 1
+          - pod_job_entries | selectattr('started_by', 'defined') | selectattr('started_by', 'equalto', 'timer') | length == 1
+        fail_msg: "{{ pod_service }} is no service in podman_pod_services (podman/services.yaml) that a timer starts (started_by: timer)."
+        quiet: true
+      run_once: true
+
+    - name: Go on with the service's host only
+      when: pod_job_entries[0].host != inventory_hostname
+      ansible.builtin.meta: end_host
+
+    - name: Look at the job and its timer
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ pod_job_unit }}.{{ item }}", --property=LoadState, --property=ActiveState, --property=UnitFileState]
+      loop: [service, timer]
+      register: pod_job_before
+      changed_when: false
+      check_mode: false
+
+    - name: Say why it isn't started
+      vars:
+        _job: "{{ pod_job_before.results[0].stdout_lines }}"
+        _timer: "{{ pod_job_before.results[1].stdout_lines }}"
+      ansible.builtin.set_fact:
+        pod_job_why_not: >-
+          {{ 'it is masked, so somebody has forbidden its start' if 'LoadState=masked' in _job
+             else 'there is no such unit; its converge comes first' if 'LoadState=loaded' not in _job
+             else 'it runs already; its log: make podman-logs PODMAN_SERVICE=' ~ pod_job_unit if _job | select('in', ['ActiveState=active', 'ActiveState=activating', 'ActiveState=deactivating']) | length > 0
+             else 'its timer is off. Somebody may have stopped it on purpose, or its files are being moved. To start the job once all the same: TIMER_IS_OFF=1'
+             if 'ActiveState=active' not in _timer and not pod_job_timer_is_off | default(false) | bool
+             else '' }}
+
+    - name: Stop when it can't or shouldn't be started
+      ansible.builtin.assert:
+        that: pod_job_why_not | length == 0
+        fail_msg: "{{ pod_job_unit }}.service on {{ inventory_hostname }} was not started: {{ pod_job_why_not }}."
+        quiet: true
+
+    - name: Say what a run would start
+      when: ansible_check_mode
+      ansible.builtin.debug:
+        msg: "Would start {{ pod_job_unit }}.service on {{ inventory_hostname }} once{{ ', although its timer is off' if pod_job_timer_is_off | default(false) | bool else '' }}. Nothing was started."
+
+    # A refusal by the pod layout is no failure for systemd, so what became of the run is asked afterwards.
+    - name: Start it and wait until it has ended
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [systemctl, start, --wait, "{{ pod_job_unit }}.service"]
+      async: "{{ pod_job_seconds }}"
+      poll: 5
+      register: pod_job_run
+      changed_when: true
+      failed_when: false
+
+    - name: Ask what became of it
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ pod_job_unit }}.service", --property=Result, --property=InvocationID, --property=ActiveState]
+      register: pod_job_after
+      changed_when: false
+
+    # Both fields: systemd's own lines about the run, and what the job wrote. Podman's lines about the container are left out.
+    - name: Read the log of this run
+      when: not ansible_check_mode
+      vars:
+        _id: "{{ pod_job_after.stdout_lines | select('match', 'InvocationID=') | first | regex_replace('^InvocationID=', '') }}"
+      ansible.builtin.command:
+        argv: [journalctl, --no-pager, --output=cat, "_SYSTEMD_INVOCATION_ID={{ _id }}", +, "INVOCATION_ID={{ _id }}"]
+      register: pod_job_log
+      changed_when: false
+
+    - name: Show it
+      when: not ansible_check_mode
+      ansible.builtin.debug:
+        msg: "{{ pod_job_log.stdout_lines | reject('search', ' (container|image) [a-z]+ [0-9a-f]{64} ') | list }}"
+
+    - name: Fail when the job did
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that: "'Result=success' in pod_job_after.stdout_lines and 'ActiveState=inactive' in pod_job_after.stdout_lines and pod_job_run.rc | default(1) == 0"
+        fail_msg: >-
+          {{ pod_job_unit }}.service on {{ inventory_hostname }}
+          {{ 'was refused by the pod layout; the log above says why' if 'Result=exec-condition' in pod_job_after.stdout_lines
+             else 'has not ended within ' ~ pod_job_seconds ~ ' seconds, and runs on' if 'ActiveState=inactive' not in pod_job_after.stdout_lines and 'ActiveState=failed' not in pod_job_after.stdout_lines
+             else 'ended with an error; its log is above' }}.
+        success_msg: "{{ pod_job_unit }}.service on {{ inventory_hostname }} ended well."

@@ -103,7 +103,7 @@ override CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-
 override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
 	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
 	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge \
-	playbook-runner-converge pod-move-back pod-move-in pod-remove-old podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
+	playbook-runner-converge pod-move-back pod-move-in pod-remove-old pod-run-job podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
 	proxmox-ldap-realm site-converge storage-shares vm-converge watcher-converge
 CORE_COMMIT ?=
 export CORE_COMMIT
@@ -391,6 +391,7 @@ help:
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
 	@echo "  make pod-move-in|pod-move-back|pod-remove-old SERVICE=<name> [ANSIBLE_CHECK=1]   (a service's files into the pod layout, back, or the old ones deleted)"
+	@echo "  make pod-run-job SERVICE=<name> [ANSIBLE_CHECK=1] [TIMER_IS_OFF=1]   (Tier 3: starts a job that a timer starts, once, and shows its log)"
 	@echo "  make podman-firewall-converge FIREWALL_HOST=app01 [ANSIBLE_CHECK=1]   (Tier 3: turns one container host's firewall on, and checks it)"
 	@echo "  make ansible-validate-podman-firewall FIREWALL_HOST=app01   (that check alone; without it a new firewall goes off again)"
 	@echo "  make podman-logs PODMAN_SERVICE=whoami [ANSIBLE_LIMIT=app01]"
@@ -685,6 +686,14 @@ pod-remove-old: ansible-keys-prepare
 	$(pod_service_given)
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-services.yml
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE) -e pod_move=remove $(ANSIBLE_CHECK_ARGS)
+
+# Starts one job once, waits until it has ended and shows this run's log. Tier 3. With its timer off it stops and says so,
+# because somebody may have stopped it on purpose; TIMER_IS_OFF=1 starts it all the same.
+.PHONY: pod-run-job
+TIMER_IS_OFF ?=
+pod-run-job: ansible-keys-prepare
+	$(pod_service_given)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/run-pod-job.yml -e pod_service=$(SERVICE) $(if $(filter 1,$(TIMER_IS_OFF)),-e pod_job_timer_is_off=true) $(ANSIBLE_CHECK_ARGS)
 
 # One container host's firewall, then its check with a login of its own; without that check the firewall goes off again.
 .PHONY: podman-firewall-converge ansible-validate-podman-firewall
