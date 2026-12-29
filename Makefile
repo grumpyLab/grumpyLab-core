@@ -809,8 +809,11 @@ ansible-validate-ldap-client: ansible-keys-prepare
 # Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
 # A Proxmox node in the list is reached as the agents' read-write account, with a sudo grant there (tasks/certificates-targets.yml).
+# With := on the targets' line, make 3.81 (macOS) stops for every target. The path has a name of its own, so that the line can
+# take = without naming itself.
+agent_rw_key_path := $(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))
 certificates-get certificates-put certificates-put-files certificates-check certificates-bootstrap: \
-	private export AGENT_RW_SSH_PRIVATE_KEY_FILE := $(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))
+	private export AGENT_RW_SSH_PRIVATE_KEY_FILE = $(agent_rw_key_path)
 .PHONY: certificates-collection certificates-get certificates-put certificates-put-files certificates-check certificates-bootstrap certificates-store certificates-token-check
 certificates-collection:
 	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections

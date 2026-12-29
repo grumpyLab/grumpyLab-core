@@ -525,7 +525,7 @@ exec sh -c "${@: -1}"
         text = (PLAYBOOKS / "certificates-bootstrap.yml").read_text()
         names = [play["name"] for play in yaml.safe_load(text)]
         self.assertLess(names.index("Try the targets before a request"), names.index("Choose what to request"))
-        exported = re.search(r"^(certificates-get [^\n]*bootstrap): \\\n\tprivate export AGENT_RW_SSH_PRIVATE_KEY_FILE := \$\(abspath", MAKEFILE, re.M)[1]
+        exported = re.search(r"^(certificates-get [^\n]*bootstrap): \\\n\tprivate export AGENT_RW_SSH_PRIVATE_KEY_FILE = \$\(agent_rw_key_path\)$", MAKEFILE, re.M)[1]
         self.assertEqual(set(exported.split()), {f"certificates-{name}" for name in ("get", "put", "put-files", "check", "bootstrap")})
 
     # The parent's own tests ran already.
