@@ -12,9 +12,7 @@
   ansible.builtin.debug:
     msg: "{{ synology_shares_made.said or ['Every share is there as described. Nothing was changed.'] }}"
 
-- name: Say whether NFS was restarted
-  when: synology_shares_made is changed and not ansible_check_mode
+- name: Say what became of the NFS server
+  when: synology_shares_made.nfs | length > 0
   ansible.builtin.debug:
-    msg: >-
-      {{ 'DSM restarted its NFS server for this. The clients waited meanwhile: look at the VMs whose disks are there.' if synology_shares_made.nfs_restarted
-         else 'The NFS server was not restarted.' }}
+    msg: "{{ synology_shares_made.nfs }}"

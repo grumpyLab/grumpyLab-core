@@ -20,7 +20,9 @@ SYNO.Core.FileServ.NFS.SharePrivilege (load, save). An answer in another form en
 - Everything is looked at and compared before the first change. One thing that isn't as it has to be, and nothing is made.
 - A share that is there is only compared. One that has no rule and is described with some gets them; that is also how a run
   goes on that broke off. DSM saves all rules of a share at once, so one that has a rule is never saved.
-- It deletes nothing: no share, no rule, no file.
+- After every end that follows a first change it looks once more, also when a step failed, and says what became of the NFS server.
+  What it saw before the first change stays in a file on the NAS until such a look has ended well, for a run that was killed.
+- It deletes nothing: no share, no rule, no file of a share.
 - Python 3.9, the newest that Synology has a package for.
 """
 
@@ -28,6 +30,7 @@ import json
 import os
 import re
 import subprocess
+import time
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -117,8 +120,10 @@ def read_table(text):
 
 
 class Nas:
-    def __init__(self, webapi="/usr/syno/bin/synowebapi", exports="/etc/exports", mounts="/proc/mounts", version="/etc.defaults/VERSION", proc="/proc"):
+    def __init__(self, webapi="/usr/syno/bin/synowebapi", exports="/etc/exports", mounts="/proc/mounts", version="/etc.defaults/VERSION", proc="/proc",
+                 keep="/var/lib/grumpylab-storage/before.json", settle=20):
         self.webapi, self.exports, self.mounts, self.version_file, self.proc = webapi, exports, mounts, version, proc
+        self.keep, self.settle = keep, settle  # for how many seconds the last look waits for what DSM still does
 
     def ask(self, api, method, **values):
         """DSM's answer. Its words about the call are on the error output, and only a code is passed on."""
@@ -129,7 +134,10 @@ class Nas:
         try:
             answer = json.loads(run.stdout)
             if answer["success"] is True:
-                return answer.get("data") or {}
+                data = answer.get("data") or {}
+                if not isinstance(data, dict):
+                    raise TypeError
+                return data
             code = str(answer["error"]["code"])
         except (ValueError, KeyError, TypeError):
             raise Refused(f"DSM's answer to {about} has a form that isn't known here") from None
@@ -141,7 +149,8 @@ class Nas:
 
     def shares(self):
         found = self.ask(SHARE, "list", additional=["share_quota", "enable_share_cow", "recyclebin", "hidden"]).get("shares")
-        if not isinstance(found, list) or not all(isinstance(share, dict) and isinstance(share.get("name"), str) and isinstance(share.get("vol_path"), str) for share in found):
+        if not isinstance(found, list) or not all(isinstance(share, dict) and isinstance(share.get("name"), str) and isinstance(share.get("vol_path"), str)
+                                                  and isinstance(share.get("quota_value") or 0, (int, float)) for share in found):
             raise Refused("DSM's list of the shares has a form that isn't known here")
         return {share["name"]: share for share in found}
 
@@ -161,9 +170,34 @@ class Nas:
         with open(self.mounts) as file:
             return {line.split()[1]: line.split()[2] for line in file if len(line.split()) > 2}
 
+    # What was seen before the first change. It stays until a last look has ended well, so that a run that was killed leaves it.
+    def kept(self):
+        try:
+            with open(self.keep) as file:
+                return json.load(file)
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            raise Refused(f"{self.keep}, which an earlier run left, can't be read. Look at the shares and their rules in DSM, then delete it") from None
+
+    def remember(self, before):
+        os.makedirs(os.path.dirname(self.keep), mode=0o700, exist_ok=True)
+        with open(f"{self.keep}.new", "w") as file:
+            os.fchmod(file.fileno(), 0o600)
+            json.dump(before, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.rename(f"{self.keep}.new", self.keep)
+
+    def forget(self):
+        if os.path.exists(self.keep):
+            os.unlink(self.keep)
+
     def nfs_started(self):
-        """When the oldest thread of the NFS server started, in ticks since the start of the machine; None if there is none."""
+        """[when the machine started, when the oldest thread of the NFS server did, in ticks after that]; None if there is no thread."""
         ticks = []
+        with open(f"{self.proc}/stat") as file:
+            boot = int(re.search(r"^btime (\d+)", file.read(), re.M)[1])
         for number in os.listdir(self.proc):
             try:
                 if number.isdigit():
@@ -173,7 +207,7 @@ class Nas:
                             ticks.append(int(rest.split()[19]))
             except OSError:
                 continue  # it has ended meanwhile
-        return min(ticks, default=None)
+        return [boot, min(ticks)] if ticks else None
 
     def look(self):
         """Everything as it is: the shares, each one's rules, and the table in use, which has to say the same."""
@@ -291,7 +325,7 @@ def do(nas, what, share):
 
 
 def run(nas, shares, only, versions, check):
-    """(changed, what was or would be done, whether the NFS server was restarted)."""
+    """(changed, what was or would be done, what became of the NFS server)."""
     if errors := share_errors(shares):
         raise Refused("; ".join(errors))
     if unknown := sorted(set(only) - {share["name"] for share in shares}):
@@ -300,27 +334,107 @@ def run(nas, shares, only, versions, check):
     if not any(version == known or version.startswith(f"{known}.") for known in versions):
         raise Refused(f"DSM is {version} here, and this was tried with {', '.join(versions)}. DSM's functions may have changed; try it with a preview first (synology_dsm_versions)")
     wanted = [share for share in shares if not only or share["name"] in only]
-    before, started = nas.look(), nas.nfs_started()
-    todo, against = plan(nas, wanted, before)
+    kept, seen = nas.kept(), nas.look()
+    if kept and (problems := changes(kept, seen, shares)):
+        raise Refused(f"nothing was changed now. An earlier run broke off, or its last look wasn't well, and since before it: {'; '.join(problems)}. Look at it in DSM. "
+                      f"Once all is right as it is, delete {nas.keep} on the NAS. {about_nfs(kept['nfs'], nas.nfs_started(), 0)}")
+    todo, against = plan(nas, wanted, seen)
     if against:
         raise Refused("nothing was changed, because " + "; ".join(against))
-    if check or not todo:
-        return bool(todo), [f"would {words}" for _, _, words in todo], False
-    done = []
-    for what, share, words in todo:
+    if check:
+        return bool(todo), [f"would {words}" for _, _, words in todo], ""
+    if not todo:
+        return False, [], last_look(nas, kept, shares, [], [], "") if kept else ""
+    before = kept or {**snapshot(seen), "nfs": nas.nfs_started()}
+    before["touching"] = sorted(set(before["touching"]) | {share["name"] for _, share, _ in todo})
+    nas.remember(before)
+    number, failed = 0, ""
+    for what, share, _ in todo:
         try:
             do(nas, what, share)
+        except Exception as error:  # whatever it is, the last look comes, because something may have changed
+            failed = str(error) if isinstance(error, (Refused, OSError, subprocess.TimeoutExpired)) else f"{type(error).__name__}: {error}"
+            break
+        number += 1
+    return True, [f"did {words}" for _, _, words in todo], last_look(nas, before, shares, todo[:number], todo[number:], failed)
+
+
+def snapshot(seen):
+    """What a last look needs of the state before the first change. It holds names, settings and rules, and no secret."""
+    shares, rules, table, _ = seen
+    return {"shares": {name: settings(share) for name, share in shares.items()}, "rules": rules, "lines": {path: line for path, (_, line) in table.items()}, "touching": []}
+
+
+def settings(share):
+    return {key: share.get(key) for key in ("vol_path", "quota_value", "enable_share_cow", "enable_recycle_bin", "hidden")}
+
+
+def changes(before, seen, described):
+    """What is otherwise than before the first change, without what the run itself was to make."""
+    shares, rules, table, against = seen
+    against = list(against)
+    for name, was in before["shares"].items():
+        if name not in shares:
+            against.append(f"{name} isn't there any more")
+        elif settings(shares[name]) != was:
+            against.append(f"the settings of {name} have changed")
+        elif name not in before["touching"] and rules[name] != before["rules"][name]:
+            against.append(f"the rules of {name} have changed")
+    against += [f"the line of {path} in the table in use has changed" for path, line in before["lines"].items()
+                if path.rsplit("/", 1)[-1] not in before["touching"] and table.get(path, ("", ""))[1] != line]
+    for share in described:
+        if share["name"] in before["touching"] and rules.get(share["name"]):
+            if {rule["client"]: meaning(rule) for rule in rules[share["name"]]} != {rule["client"]: meaning(rule_for_dsm(rule)) for rule in share.get("nfs", [])}:
+                against.append(f"the rules of {share['name']} aren't as described")
+    return against
+
+
+def about_nfs(was, now, seconds):
+    if now is None:
+        return "No thread of the NFS server runs: NFS is off, and its clients have no storage" + ("" if was else ". It was off before, too")
+    if was is None:
+        return "The NFS server runs now, and didn't before"
+    if abs(was[0] - now[0]) > 5:
+        return "The NAS itself was restarted since the first change"
+    if was[1] != now[1]:
+        return "DSM restarted its NFS server. The clients waited meanwhile: look at the VMs whose disks are there"
+    return f"The NFS server was not restarted within {seconds} seconds" if seconds else "The NFS server was not restarted"
+
+
+def last_look(nas, before, shares, done, undone, failed):
+    """After every end that follows a first change. DSM may take a moment, so it looks until the time is over."""
+    until, problems, unanswered = time.monotonic() + nas.settle, [], ""
+    # What this run has finished is compared with its description once more.
+    whole = [share for share in shares if share["name"] in {one["name"] for _, one, _ in done} - {one["name"] for _, one, _ in undone}]
+    while True:
+        last = time.monotonic() >= until
+        try:
+            seen, unanswered = nas.look(), ""
+            problems = changes(before, seen, shares)
+            if not problems:
+                todo, against = plan(nas, whole, seen)
+                problems = against + [f"it still had to {words}" for _, _, words in todo]
         except (Refused, OSError, subprocess.TimeoutExpired) as error:
-            raise Refused(f"{error}. Done before that: {'; '.join(done) or 'nothing'}. Another run goes on from here") from None
-        done.append(f"did {words}")
-    shares_now, rules_now, table, against = nas.look()
-    ours = {f"{share['volume']}/{share['name']}" for share in wanted}
-    against += [f"the line of {path} in the table in use has changed" for path, (_, line) in before[2].items() if path not in ours and table.get(path, ("", ""))[1] != line]
-    against += [f"the rules of {name} have changed" for name, rules in before[1].items() if f"{before[0][name]['vol_path']}/{name}" not in ours and rules_now.get(name) != rules]
-    against += [f"{name} isn't there any more" for name in before[0] if name not in shares_now]
-    if against:
-        raise Refused(f"it is made, but {'; '.join(against)}. Look at it in DSM. Done: {'; '.join(done)}")
-    return True, done, nas.nfs_started() != started
+            problems, unanswered = [], str(error)
+        now = nas.nfs_started()
+        nfs = about_nfs(before["nfs"], now, nas.settle)
+        if last or not problems and not unanswered and now and now != before["nfs"]:  # a restart is seen, and all is well
+            break
+        time.sleep(min(2, max(0.05, until - time.monotonic())))
+    if not problems and not unanswered:
+        nas.forget()
+        if not failed:
+            return f"{nfs}."
+    said = [failed or "it is made, but not all is well", f"Done: {'; '.join(f'did {words}' for _, _, words in done) or 'nothing'}"]
+    if unanswered:
+        made = [share["name"] for what, share, _ in done if what == "rules"]
+        said.append(f"The last look got no answer ({unanswered})" + (f". {', '.join(made)} is made and open to its clients" if made else "")
+                    + ". Check by hand in DSM: the NFS rules of every other share, first of the one with the VMs' disks; that NFS is on; and that the VMs run")
+    elif problems:
+        said.append(f"The last look found: {'; '.join(problems)}. Look at it in DSM")
+    else:
+        said.append("The last look found all other shares as before. Another run goes on from here")
+    raise Refused(". ".join([*said, nfs]))
 
 
 def main():
@@ -332,14 +446,14 @@ def main():
         "places": {"type": "dict", "default": {}},
     })
     try:
-        changed, said, restarted = run(Nas(**module.params["places"]), module.params["shares"], module.params["only"], module.params["versions"], module.check_mode)
+        changed, said, nfs = run(Nas(**module.params["places"]), module.params["shares"], module.params["only"], module.params["versions"], module.check_mode)
     except Refused as refused:
         module.fail_json(msg=str(refused))
     except OSError as error:
         module.fail_json(msg=f"{error.filename}: {error.strerror}")
     except subprocess.TimeoutExpired:
         module.fail_json(msg="DSM hasn't answered for five minutes")
-    module.exit_json(changed=changed, said=said, nfs_restarted=restarted)
+    module.exit_json(changed=changed, said=said, nfs=nfs)
 
 
 if __name__ == "__main__":

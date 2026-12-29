@@ -1,6 +1,7 @@
 """make storage-shares: the module synology_shares against a stand-in for DSM's `synowebapi`, with invented shares."""
 
 import ast
+import contextlib
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import tokenize
 import unittest
+import unittest.mock
 
 import yaml
 
@@ -30,7 +32,7 @@ SYS = {"kerberos": False, "kerberos_integrity": False, "kerberos_privacy": False
 OPTIONS = "no_wdelay,{},insecure_locks,sec={},anonuid=1025,anongid=100"
 # It keeps what DSM would, in state.json, and writes the export table anew from its rules after each change, as DSM does.
 WEBAPI = '''#!/usr/bin/env python3
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys
 here = pathlib.Path({folder!r})
 state = json.loads((here / "state.json").read_text())
 call = dict(word.split("=", 1) for word in sys.argv[2:])
@@ -57,6 +59,8 @@ def table():
 broken = state["broken"].get(call["api"].rsplit(".", 1)[-1] + " " + call["method"])
 if broken == "garbage":
     print("Segmentation fault"); sys.exit(0)
+if broken == "list":
+    say([1])
 if isinstance(broken, int):
     say(code=broken)
 if call["method"] == "list":
@@ -74,12 +78,24 @@ if call["method"] == "create":
     os.mkdir(info["vol_path"] + "/" + info["name"], 0o755)
 elif call["method"] == "save":
     state["rules"][call["share_name"]] = json.loads(call["rule"])
-if broken == "others":
+what = str(broken or "").split("+")
+if "others" in what:
     state["rules"]["vms"][0]["root_squash"] = "guest"
-if broken == "restart":
+if "settings" in what:
+    state["shares"]["vms"]["enable_recycle_bin"] = True
+if "restart" in what:
     (here / "proc/77/stat").write_text("77 (nfsd) S 2" + " 0" * 17 + " 9000 0\\n")
+if "later" in what:
+    subprocess.Popen(["sh", "-c", f"sleep 0.4; echo '77 (nfsd) S 2{{' 0' * 17}} 9000 0' > {{here}}/proc/77/stat"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+if "off" in what:
+    (here / "proc/77/stat").write_text("77 (sh) S 2" + " 0" * 17 + " 9000 0\\n")
+if "silent" in what:
+    state["broken"]["Share list"] = "garbage"
 table()
-say({{}})
+if "killed" in what:  # with the run that asked
+    (here / "state.json").write_text(json.dumps(state))
+    os.kill(os.getppid(), 9)
+say(code=2370) if "fail" in what else say({{}})
 '''
 
 
@@ -97,10 +113,12 @@ class Case(unittest.TestCase):
         (self.folder / "VERSION").write_text('majorversion="7"\nproductversion="7.4.1"\n')
         (self.folder / "proc/77/stat").write_text("77 (nfsd) S 2" + " 0" * 17 + " 4321 0\n")
         (self.folder / "proc/12/stat").write_text("12 (a (odd) name) S 2" + " 0" * 17 + " 1 0\n")
+        (self.folder / "proc/stat").write_text("cpu 1 2 3\nbtime 1700000000\n")
         (self.folder / "synowebapi").write_text(WEBAPI.format(folder=str(self.folder)))
         (self.folder / "synowebapi").chmod(0o755)
         self.places = {"webapi": str(self.folder / "synowebapi"), "exports": str(self.folder / "exports"), "mounts": str(self.folder / "mounts"),
-                       "version": str(self.folder / "VERSION"), "proc": str(self.folder / "proc")}
+                       "version": str(self.folder / "VERSION"), "proc": str(self.folder / "proc"),
+                       "keep": str(self.folder / "keep/before.json"), "settle": 0}
         self.state = {"broken": {}, "shares": {
             "vms": {"name": "vms", "vol_path": self.fast, "quota_value": 0, "enable_share_cow": True, "enable_recycle_bin": False},
             "temp": {"name": "temp", "vol_path": self.old, "quota_value": None, "enable_share_cow": None, "enable_recycle_bin": False}},
@@ -114,6 +132,11 @@ class Case(unittest.TestCase):
 
     def keep(self):
         (self.folder / "state.json").write_text(json.dumps(self.state))
+
+    def broken(self, **steps):
+        """From now on DSM does something else in these steps."""
+        self.state = {**self.now(), "broken": {step.replace("_", " "): what for step, what in steps.items()}}
+        self.keep()
 
     def now(self):
         return json.loads((self.folder / "state.json").read_text())
@@ -148,8 +171,9 @@ class MakeTests(Case):
 
     def test_it_makes_one_then_the_other_and_a_second_run_changes_nothing(self):
         lines = (self.folder / "exports").read_text().splitlines()
-        changed, said, restarted = self.run_it(self.pods, self.scratch, only=["scratch_01"])
-        self.assertEqual((changed, len(said), restarted), (True, 3, False))
+        changed, said, nfs = self.run_it(self.pods, self.scratch, only=["scratch_01"])
+        self.assertEqual((changed, len(said), nfs), (True, 3, "The NFS server was not restarted."))
+        self.assertFalse((self.folder / "keep/before.json").exists())
         state = self.now()
         self.assertEqual(state["shares"]["scratch_01"], {"name": "scratch_01", "vol_path": self.fast, "quota_value": 1024, "enable_share_cow": False, "enable_recycle_bin": False, "hidden": False})
         self.assertEqual(state["rules"]["scratch_01"], [rule("192.0.2.80/29", squash="guest")])
@@ -158,11 +182,11 @@ class MakeTests(Case):
         self.assertEqual(self.calls(), ["Share create", "SharePrivilege save"])
         self.assertTrue(set(lines) <= set((self.folder / "exports").read_text().splitlines()))
         self.assertEqual(len(self.run_it(self.pods, self.scratch)[1]), 3)
-        self.assertEqual(self.run_it(self.pods, self.scratch), (False, [], False))
+        self.assertEqual(self.run_it(self.pods, self.scratch), (False, [], ""))
         self.assertEqual(len(self.calls()), 4)
         # What the services have put there since doesn't matter.
         Path(self.fast, "scratch_01", "cache").mkdir()
-        self.assertEqual(self.run_it(self.pods, self.scratch), (False, [], False))
+        self.assertEqual(self.run_it(self.pods, self.scratch), (False, [], ""))
 
     def test_it_goes_on_after_a_run_that_broke_off(self):
         for broken in ({"SharePrivilege save": 2370}, {"SharePrivilege save": "nothing"}, {"SharePrivilege save": "garbage"}):
@@ -177,16 +201,97 @@ class MakeTests(Case):
                 self.keep()
                 os.chmod(f"{self.fast}/scratch_01", 0o755)  # as if it had ended before the mode
                 self.assertEqual([line.split()[1] for line in self.run_it(self.scratch)[1]], ["give", "open"])
-                self.assertEqual(self.run_it(self.scratch), (False, [], False))
+                self.assertEqual(self.run_it(self.scratch), (False, [], ""))
 
     def test_the_way_from_nothing_is_never_opened_before_its_mode(self):
         said = self.run_it(self.scratch, check=True)[1]
         self.assertLess([i for i, line in enumerate(said) if "mode" in line], [i for i, line in enumerate(said) if "by NFS" in line])
 
-    def test_it_says_when_nfs_was_restarted(self):
-        self.state["broken"] = {"SharePrivilege save": "restart"}
+    def test_it_says_what_became_of_nfs(self):
+        for what, settle, why in (("restart", 0, "DSM restarted its NFS server"), ("later", 5, "DSM restarted its NFS server"), ("", 1, "was not restarted within 1 seconds"),
+                                  ("off", 1, "NFS is off, and its clients have no storage")):
+            with self.subTest(what=what):
+                self.setUp()
+                self.places["settle"] = settle
+                self.broken(SharePrivilege_save=what)
+                self.assertIn(why, self.run_it(self.scratch)[2])
+
+
+class LastLookTests(Case):
+    def test_after_a_failed_step_too_and_with_what_became_of_nfs(self):
+        for what in ("others+restart+fail", "others+restart"):
+            with self.subTest(what=what):
+                self.setUp()
+                self.broken(SharePrivilege_save=what)
+                said = self.refused(self.scratch)
+                self.assertIn("the rules of vms have changed", said)
+                self.assertRegex(said, r"the line of \S+/vms in the table in use has changed")
+                self.assertIn("DSM restarted its NFS server", said)
+                # What was there before the first change isn't forgotten: the next run says it again, and changes nothing.
+                self.broken()
+                calls = self.calls()
+                for check in (True, False):
+                    self.assertIn("since before it: the rules of vms have changed", self.refused(self.scratch, check=check))
+                self.assertEqual(self.calls(), calls)
+
+    def test_a_run_that_was_killed(self):
+        for step, what, why in (("SharePrivilege_save", "others+killed", "the rules of vms have changed"), ("Share_create", "settings+killed", "the settings of vms have changed"),
+                                ("Share_create", "killed", ""), ("SharePrivilege_save", "killed", "")):
+            with self.subTest(step=step, what=what):
+                self.setUp()
+                self.broken(**{step: what})
+                pid = os.fork()
+                if not pid:  # the stand-in kills the process that asks it
+                    with contextlib.suppress(BaseException):
+                        self.run_it(self.scratch)
+                    os._exit(1)
+                self.assertEqual(os.WTERMSIG(os.waitpid(pid, 0)[1]), 9)
+                self.broken()
+                if why:
+                    said = self.refused(self.scratch)
+                    self.assertIn(why, said)
+                    self.assertIn(f"delete {self.folder}/keep/before.json", said)
+                    (self.folder / "keep/before.json").unlink()  # a person has looked
+                self.run_it(self.scratch)
+                self.assertFalse((self.folder / "keep/before.json").exists())
+                self.assertEqual(self.run_it(self.scratch), (False, [], ""))
+
+    def test_described_shares_that_were_there_are_looked_at_too(self):
+        vms = {"name": "vms", "volume": self.fast, "checksums": True, "mode": "0755", "nfs": [
+            {"client": "node01.lab.example.net", "access": "rw", "root_is": "root"}]}
+        self.state["rules"]["vms"].pop()
+        (self.folder / "exports").write_text((self.folder / "exports").read_text().replace("\tbastion01", "\n#"))
+        os.chmod(f"{self.fast}/vms", 0o755)
         self.keep()
-        self.assertTrue(self.run_it(self.scratch)[2])
+        self.broken(SharePrivilege_save="others")
+        self.assertIn("the rules of vms have changed", self.refused(vms, self.scratch))
+
+    def test_what_it_made_is_compared_with_its_description_at_the_end(self):
+        real = shares.do
+
+        def do(nas, what, share):
+            real(nas, what, share)
+            if what == "rules":  # DSM thinks again
+                state = self.now()
+                state["shares"]["scratch_01"]["quota_value"] = 5120
+                (self.folder / "state.json").write_text(json.dumps(state))
+        with unittest.mock.patch.object(shares, "do", do):
+            self.assertIn("scratch_01 has a quota of 5 GB, and not 1 GB", self.refused(self.scratch))
+
+    def test_dsm_does_not_answer_the_last_look(self):
+        self.broken(SharePrivilege_save="silent")
+        said = self.refused(self.scratch)
+        for words in ("The last look got no answer", "scratch_01 is made and open to its clients", "Check by hand in DSM: the NFS rules of every other share", "The NFS server was not restarted"):
+            self.assertIn(words, said)
+        self.assertTrue((self.folder / "keep/before.json").exists())
+        self.assertEqual((self.folder / "keep/before.json").stat().st_mode & 0o777, 0o600)
+
+    def test_a_python_error_in_a_step_is_no_way_past_the_last_look(self):
+        def do(*_):
+            raise KeyError("something")
+        with unittest.mock.patch.object(shares, "do", do):
+            said = self.refused(self.scratch)
+        self.assertIn("KeyError: 'something'. Done: nothing. The last look found all other shares as before", said)
 
 
 class RefusalTests(Case):
@@ -217,7 +322,7 @@ class RefusalTests(Case):
         self.state["rules"]["vms"].pop()
         (self.folder / "exports").write_text((self.folder / "exports").read_text().replace("\tbastion01", "\n#"))
         self.keep()
-        self.assertEqual(self.run_it(vms), (False, [], False))
+        self.assertEqual(self.run_it(vms), (False, [], ""))
         for change, why in (({"volume": self.old}, "is on"), ({"quota_gb": 5}, "has no quota, and not 5 GB"), ({"checksums": False}, "is with checksums, and is described without"),
                             ({"recycle_bin": True}, "is without a recycle bin, and is described with"), ({"mode": "1777"}, "has the mode 0755, and not 1777, and isn't empty"),
                             ({"nfs": [{**vms["nfs"][0], "root_is": "guest"}]}, "its rule for node01.lab.example.net isn't as described"),
@@ -240,7 +345,7 @@ class RefusalTests(Case):
     def test_another_version_or_answer_of_dsm(self):
         self.assertIn("DSM is 7.4.1 here, and this was tried with 7.3", self.refused(self.scratch, versions=("7.3",)))
         self.assertIn("this was tried with 7.40", self.refused(self.scratch, versions=("7.40",)))
-        for broken, why in (({"Share list": "garbage"}, "DSM's answer to list of all shares has a form"), ({"SharePrivilege load": 2370}, "it can't read the rules of that share (error 2370)"),
+        for broken, why in (({"Share list": "garbage"}, "DSM's answer to list of all shares has a form"), ({"Share list": "list"}, "DSM's answer to list of all shares has a form"), ({"SharePrivilege load": 2370}, "it can't read the rules of that share (error 2370)"),
                             ({"Share list": 119}, "without a reason that is known here (error 119)")):
             with self.subTest(broken=broken):
                 self.state["broken"] = broken
