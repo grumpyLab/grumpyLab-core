@@ -1,0 +1,412 @@
+#!/bin/bash
+# Gives a Synology NAS (DSM 7) Ansible's login: a local administrator who comes in with a key only, from the addresses
+# that you name, and has sudo without a password. The operator runs it once, as root on the NAS. It needs nothing else.
+#
+#   synology-ansible-login look --login NAME [--from ADDRESS[,ADDRESS]] [--dsm VERSION]
+#       changes nothing: shows what is there, and says what stands in the way
+#   synology-ansible-login run  --login NAME --from ADDRESS[,ADDRESS] --key 'ssh-ed25519 AAAA... comment' [--dsm VERSION]
+#       looks first, stops when something isn't as expected, and asks. Then it makes the account, waits until you have given
+#       it a new password in Control Panel, and only then makes it an administrator with the key and the sudo line.
+#       A second run changes nothing, or puts back what is missing, for example after an update of DSM
+#   synology-ansible-login back --login NAME
+#       takes away what "run" made, and nothing else
+#
+#   --dsm      the version that was looked at for this script (7.3.2 without it); on another one it stops
+#   --python   the package of Synology's that Ansible needs (Python3.9 without it)
+#
+# "run" and "back" refuse while another one of them is at work, and name its process.
+#
+# It restarts no service, and touches no share, no other account and not root's own way in.
+#
+# The password: DSM's program takes one only as an argument, and every account that is logged in on the NAS can read the
+# arguments of a running program. That first password is random and opens an ordinary account without any right of its own,
+# until you replace it. Nobody has to keep the new one: Ansible comes with its key.
+#
+# Synology documents few of its programs for the command line. So each step is checked by what is there afterwards,
+# never by what the program said, and a step that didn't work takes away what this run has made.
+set -uo pipefail
+umask 077
+export LC_ALL=C PATH="/usr/syno/sbin:/usr/syno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+MARK="Ansible login by grumpyLab"  # the account's full name: by it, a later run knows its own
+ADMINS=administrators
+HOMES=/var/services/homes
+say() { printf '%s\n' "$*"; }
+stop() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
+problems=()
+problem() { problems+=("$*"); printf '  NOT AS EXPECTED: %s\n' "$*"; }
+usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2; }
+
+mode="${1:-}"; shift || true
+login="" from="" key="" dsm=7.3.2 package=Python3.9
+while (($#)); do
+  (($# >= 2)) || usage
+  case "$1" in
+    --login) login="$2" ;;
+    --from) from="$2" ;;
+    --key) key="$2" ;;
+    --dsm) dsm="$2" ;;
+    --python) package="$2" ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[[ "$mode" == look || "$mode" == run || "$mode" == back ]] || usage
+[[ "$login" =~ ^[a-z][a-z0-9_-]{0,30}$ && ! "$login" =~ ^(root|admin|guest|administrators|users|http)$ ]] || stop "--login: a plain name for the account, not one of DSM's own"
+[[ "$package" =~ ^Python3\.[0-9]+$ ]] || stop "--python: a package such as Python3.9"
+if [[ "$mode" == run || -n "$from" ]]; then
+  part='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  [[ "$from" =~ ^$part(\.$part){3}(,$part(\.$part){3})*$ ]] || stop "--from: one IPv4 address or more, with commas and no spaces between them; no networks"
+fi
+if [[ "$mode" == run ]]; then
+  read -r kind body _ <<< "$key"  # without its comment, whatever is in that
+  [[ "$key" != *$'\n'* && "$kind" =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)$ && "$body" =~ ^[A-Za-z0-9+/]{60,}=*$ ]] \
+    || stop "--key: the public half in one line, as it is in the .pub file, without options in front"
+  key="$kind $body $login"
+fi
+[[ "$(id -u)" == 0 ]] || stop "run this as root on the NAS"
+
+SUDO_FILE="/etc/sudoers.d/grumpylab-$login"
+SUDO_NEW="/etc/sudoers.d/.grumpylab-$login.new"  # sudo passes over names with a dot
+SUDO_LINE="$login ALL=(ALL) NOPASSWD: ALL"
+OPTIONS="no-agent-forwarding,no-port-forwarding,no-X11-forwarding"
+KEY_LINE="from=\"$from\",$OPTIONS $key"
+home="$HOMES/$login"
+keys="$home/.ssh/authorized_keys"
+
+# --- one run at a time. A run that hangs in a lost connection cleans up when that finally ends, and would take away what
+# another one has finished meanwhile. The note has the process's number and when it began, so that one left by a killed run
+# never blocks, also when its number belongs to another process by now.
+TURN=/run/grumpylab-synology-login
+began() { local text; text="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1; read -ra text <<< "${text##*) }"; printf '%s' "${text[19]}"; }
+me="$$ $(began $$)"
+give_turn() { [[ "$(cat "$TURN" 2>/dev/null)" != "$me" ]] || rm -f "$TURN"; rm -f "$TURN.$$"; }
+take_turn() {
+  local number at
+  trap give_turn EXIT
+  printf '%s\n' "$me" > "$TURN.$$" || stop "$TURN can't be written"
+  until ln "$TURN.$$" "$TURN" 2>/dev/null; do  # it fails when somebody was first, and is never there half-written
+    number="" at=""
+    read -r number at < "$TURN" || true
+    [[ ! "$number" =~ ^[0-9]+$ || -z "$at" || "$(began "$number")" != "$at" ]] \
+      || stop "another run is at work, process $number, perhaps in a window whose connection was lost. End it there, or with: kill $number   It then takes away what it has made. Nothing was changed by this one"
+    rm -f "$TURN"
+  done
+  rm -f "$TURN.$$"
+}
+
+# --- questions; none of these changes anything.
+# What a program prints is read whole before it is searched: "program | grep -q" can end the program too early, and pipefail
+# then makes a "found" into a "not found", now and then.
+finds() { grep -q "${@:2}" <<< "$1"; }  # TEXT, grep's own arguments...
+members() { local text; text="$(synogroup --get "$ADMINS" 2>/dev/null)"; sed -n 's/^[0-9][0-9]*:\[\(.*\)\]$/\1/p' <<< "$text" | sort; }
+is_admin() { local text; text="$(members)"; finds "$text" -xF -- "$login"; }
+number_of() { awk -F: -v name="$1" '$1 == name {print $3}' /etc/passwd; }
+password_mark() { awk -F: -v name="$login" '$1 == name {print $2}' /etc/shadow; }  # only compared, never shown
+known() { getent passwd "$login" >/dev/null 2>&1 || synouser --get "$login" >/dev/null 2>&1; }
+ours() { local text; [[ -n "$(number_of "$login")" ]] || return 1; text="$(synouser --get "$login" 2>/dev/null)"; finds "$text" -F -- "[$MARK]"; }
+homes_on() { [[ -d "$HOMES" && "$(readlink -f "$HOMES")" != *fake_home* ]]; }
+# The real question, not "sudo -l", which also shows our line when a later one asks for the password again.
+sudo_works() { [[ "$(sudo -n -u "$login" sudo -n id -u 2>/dev/null </dev/null)" == 0 ]]; }
+root_sudo() { sudo -n true 2>&1 </dev/null; printf 'ended with %s\n' "$?"; }  # with whatever it complains about
+sudo_file_ours() { [[ -f "$SUDO_FILE" && ! -L "$SUDO_FILE" && "$(cat "$SUDO_FILE")" == "$SUDO_LINE" ]]; }
+# Lines in the account's key files that this script didn't write.
+other_keys() {
+  local file
+  for file in "$keys" "${keys}2"; do
+    [[ -e "$file" ]] || continue
+    if [[ "$file" == "$keys" ]]; then grep -vE "^from=\"[0-9.,]+\",$OPTIONS (ssh|ecdsa)-|^[[:space:]]*$" "$file"; else cat "$file"; fi
+  done
+}
+# The programs that must not be restarted by this, each with its processes' numbers.
+services() {
+  local folder name
+  for folder in /proc/[0-9]*; do
+    name="$(cat "$folder/comm" 2>/dev/null)" || continue
+    case "$name" in nfsd | rpc.mountd | mountd | smbd | nginx | iscsi*) echo "$name ${folder#/proc/}" ;; esac
+  done | sort | awk '{found[$1] = found[$1] " " $2} END {for (name in found) print name ":" found[name]}' | sort
+}
+compare_services() {
+  local now
+  now="$(services)"
+  if [[ "$1" == "$now" ]]; then
+    say "NFS, SMB, iSCSI and the web server have the same processes as before."
+  else
+    say "Some processes of these services have changed. That can be ordinary work: SMB and the web server start and end helpers"
+    say "all the time. After a restart all numbers of a service would be new, nfsd's too."
+    diff <(echo "$1") <(echo "$now")
+  fi
+}
+key_file_right() {
+  [[ -f "$keys" && ! -L "$keys" && "$(cat "$keys")" == "$KEY_LINE" ]] \
+    && [[ "$(stat -c '%u %a' "$home" "$home/.ssh" "$keys" | tr '\n' ' ')" == "$1 700 $1 700 $1 600 " ]]
+}
+
+look() {
+  local version found program python other text address
+  say "This NAS"
+  version="$(sed -n 's/^productversion="\(.*\)"$/\1/p' /etc.defaults/VERSION 2>/dev/null)"
+  say "  DSM ${version:-unknown}, build $(sed -n 's/^buildnumber="\(.*\)"$/\1/p' /etc.defaults/VERSION 2>/dev/null)"
+  [[ "$version" == "$dsm" ]] || problem "DSM is '${version:-unknown}', and this was written for $dsm. Read what changed, then name the version with --dsm"
+  for program in synouser synogroup getent sudo sshd awk sed grep stat comm paste diff tr readlink; do
+    command -v "$program" >/dev/null || problem "there is no program $program"
+  done
+  text="$(synouser --help 2>&1)"
+  finds "$text" -e '--add' || problem "synouser doesn't know --add"
+  # The older --member replaces the whole list, so one slip would throw out every other administrator.
+  text="$(synogroup --help 2>&1)"
+  finds "$text" -e '--memberadd' || problem "synogroup doesn't know --memberadd, the only safe way to add one member"
+
+  say "Accounts"
+  say "  administrators: $(members | paste -sd ' ' -)"
+  [[ -n "$(members)" ]] || problem "the members of $ADMINS can't be read"
+  say "  local accounts and their numbers: $(awk -F: '$3 >= 1024 && $3 < 60000 {printf "%s=%s ", $1, $3}' /etc/passwd)"
+  if ours; then
+    say "  $login is there, number $(number_of "$login"), made by this script"
+    if [[ -n "$(other_keys)" ]]; then problem "$home/.ssh has keys that this script didn't write; look whose they are and take them out"; fi
+  elif known; then
+    problem "there is an account $login already ($(getent passwd "$login" | cut -d: -f1,3 | tr ':' ' ')) without the full name that this script gives. If it is left from a run of this script, remove it in Control Panel > User & Group"
+  else
+    say "  $login isn't there yet"
+    getent group "$login" >/dev/null 2>&1 && problem "there is a group with the name $login"
+    [[ ! -e "$home" && ! -L "$home" ]] || problem "$home is there already, though the account isn't"
+  fi
+
+  say "Homes"
+  if homes_on; then
+    say "  $HOMES leads to $(readlink -f "$HOMES")"
+  else
+    problem "DSM gives its accounts no homes, and a key has to lie in one. Control Panel > User & Group > Advanced > User Home turns that on; it makes a shared folder 'homes', so decide that first"
+  fi
+
+  say "SSH"
+  # A shell that root got with "sudo -i" doesn't know it any more; "who" does.
+  say "  this session comes from: ${SSH_CLIENT:-$(who -m 2>/dev/null)}"
+  for address in ${from//,/ }; do
+    text="$(sshd -T -C "user=$login,host=nas,addr=$address" 2>/dev/null)" || text=""
+    [[ -n "$text" ]] || { problem "sshd's settings can't be read"; break; }
+    grep -E '^(pubkeyauthentication|passwordauthentication|permitrootlogin|strictmodes|authorizedkeysfile|allowusers|allowgroups|denyusers|denygroups) ' <<< "$text" | sort -u | sed "s/^/  for $address: /"
+    finds "$text" -x 'pubkeyauthentication yes' || problem "sshd takes no keys from $address"
+    finds "$text" '^authorizedkeysfile .*\.ssh/authorized_keys' || problem "sshd doesn't read .ssh/authorized_keys"
+    ! finds "$text" -E '^(allowusers|allowgroups|denyusers|denygroups) ' || problem "sshd has a list of who may log in; somebody has to look whether it lets $login in"
+  done
+  [[ -n "$from" ]] || say "  sshd's settings weren't asked, without --from"
+
+  say "sudo"
+  text="$(sudo -V 2>/dev/null)"
+  say "  ${text%%$'\n'*}"
+  found="$(grep -hE '^[[:space:]]*[#@]includedir[[:space:]]+/etc/sudoers\.d[[:space:]]*$' /etc/sudoers 2>/dev/null)"
+  [[ -n "$found" && -d /etc/sudoers.d ]] || problem "/etc/sudoers doesn't read /etc/sudoers.d, so a line of its own can't work there"
+  # shellcheck disable=SC2012  # names only, for a person
+  say "  files in /etc/sudoers.d: $(ls /etc/sudoers.d 2>/dev/null | paste -sd ' ' -)"
+  text="$(root_sudo)"
+  [[ "$text" == *"ended with 0" ]] || problem "sudo doesn't work for root even now; repair that first"
+  [[ "$text" == "ended with 0" ]] || say "  it complains already: ${text%$'\n'ended with*}"
+  if [[ -e "$SUDO_FILE" || -L "$SUDO_FILE" ]] && ! sudo_file_ours; then problem "$SUDO_FILE is there with something else in it"; fi
+  # Not in our own two: the second is what a run leaves that was cut off before it used the line. sudo doesn't read it.
+  other="$(grep -rlE "^[[:space:]]*$login[[:space:]]" /etc/sudoers /etc/sudoers.d 2>/dev/null | grep -vxF -e "$SUDO_FILE" -e "$SUDO_NEW")"
+  [[ -z "$other" ]] || problem "sudo has a line for $login already, in $(paste -sd ' ' - <<< "$other")"
+  if command -v visudo >/dev/null; then say "  visudo is there to check a line"; else say "  no visudo; the line is tested the moment it is in place"; fi
+
+  say "Python for Ansible"
+  python="/var/packages/$package/target/usr/bin/python${package#Python}"
+  if [[ -x "$python" ]]; then
+    say "  $("$python" --version 2>&1) at $python, from $(sed -n 's/^maintainer="\(.*\)"$/\1/p' "/var/packages/$package/INFO" 2>/dev/null)"
+    grep -qE '^maintainer="Synology( Inc\.?)?"$' "/var/packages/$package/INFO" 2>/dev/null || problem "the package $package isn't Synology's own"
+  else
+    problem "the package is missing. Package Center > search for '${package/Python/Python }' (by Synology Inc.) > Install; then look again"
+  fi
+
+  say "Certificates in DSM's list (for later; names, dates and services only)"
+  if command -v synowebapi >/dev/null && command -v jq >/dev/null; then
+    synowebapi --exec api=SYNO.Core.Certificate.CRT method=list version=1 2>/dev/null \
+      | jq -r '.data.certificates[]? | "  \(.desc // "" | if . == "" then "(no description)" else . end): for \(.subject.common_name // "?"), until \(.valid_till // "?")\(if .is_default then ", the default" else "" end); used by: \([.services[]?.display_name] | join(", "))"' 2>/dev/null \
+      || say "  can't be read"
+  else
+    say "  can't be read here"
+  fi
+
+  say ""
+  if ((${#problems[@]})); then
+    say "${#problems[@]} thing(s) not as expected; nothing was changed:"
+    printf '  - %s\n' "${problems[@]}"
+    return 1
+  fi
+  say "Everything is as expected; nothing was changed."
+}
+
+# --- changes
+made_account=no  # by this run, whatever full name DSM gave it
+placed_sudo=no   # by this run, and not yet proven
+
+# What "run" made goes again, in the order that never leaves a way in without its limits.
+take_away() {
+  local left=0 real
+  if sudo_file_ours; then rm -f "$SUDO_FILE"; say "removed the sudo line"; fi
+  rm -f "$SUDO_NEW"
+  if homes_on && [[ -d "$home" && ! -L "$home" ]]; then rm -f "$keys" "$keys.new"; rmdir "$home/.ssh" 2>/dev/null; fi
+  if [[ "$made_account" == yes ]] || ours; then
+    [[ -z "$(number_of "$login")" ]] || synouser --del "$login" >/dev/null 2>&1
+    if [[ -n "$(number_of "$login")" ]]; then
+      say "THE ACCOUNT $login IS STILL THERE. Remove it: Control Panel > User & Group > $login > Delete"; left=1
+    else
+      say "removed the account $login"
+    fi
+  fi
+  if homes_on && [[ -d "$home" && ! -L "$home" ]]; then
+    real="$(readlink -f "$home")"
+    rmdir "$home" 2>/dev/null || say "its home $real isn't empty and stays; look into it, then remove it by hand"
+  fi
+  [[ "$(root_sudo)" == *"ended with 0" ]] || { say "SUDO DOESN'T WORK FOR ROOT: look at /etc/sudoers.d at once, before you close this window"; left=1; }
+  return "$left"
+}
+
+# Nothing may stop the cleaning half-way: no second Ctrl-C, no closed window, no reader that has gone.
+undisturbed() { trap '' INT TERM HUP PIPE; trap give_turn EXIT; }
+
+failed() {
+  undisturbed
+  say ""
+  printf 'FAILED: %s\n' "$*" >&2
+  rm -f "$SUDO_NEW" "$keys.new"
+  if [[ "$placed_sudo" == yes ]]; then rm -f "$SUDO_FILE"; say "the new sudo line is out again"; fi
+  if [[ "$made_account" == yes ]]; then
+    say "What this run made goes again:"
+    take_away
+  else
+    say "The account was there before this run, so it stays. Look again, then run again, or go back."
+  fi
+  exit 1
+}
+
+make_account() {
+  local before password number
+  before="$(awk -F: '{print $3}' /etc/passwd | sort)"
+  # DSM may ask for each kind of character. Anyone who is logged in here can read this one while the program runs. It opens
+  # an account that is in no group but "users", until new_password has seen another one.
+  password="aB3-$(head -c 256 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 40)"
+  made_account=yes
+  synouser --add "$login" "$password" "$MARK" 0 "" 0 >/dev/null 2>&1
+  password=""
+  number="$(number_of "$login")"
+  [[ -n "$number" ]] || failed "DSM didn't make the account"
+  [[ "$number" =~ ^[0-9]+$ ]] && ((number >= 1024)) && ! finds "$before" -x -- "$number" || failed "the account got the number '$number', which somebody else has"
+  ours || failed "DSM made the account, but without the full name '$MARK', by which a later run would know it"
+  say "made the account $login, number $number. It has no rights yet"
+}
+
+# Not for an administrator: then an earlier run has seen the new password already.
+new_password() {
+  local first answer
+  first="$(password_mark)"
+  [[ -n "$first" ]] || failed "the account's entry in /etc/shadow can't be read"
+  say ""
+  say "NOW IN DSM: Control Panel > User & Group > $login > Edit > set a new password, long and random. Nobody has to keep it."
+  say "The first one stood in a command for a moment, where anyone logged in on this NAS could read it."
+  while [[ "$(password_mark)" == "$first" ]]; do
+    printf "Type 'done' when it is set (anything else stops, and takes the account away): "
+    read -r answer < /dev/tty || answer=""
+    [[ "$answer" == "done" ]] || failed "no new password was set"
+    [[ "$(password_mark)" != "$first" ]] || say "The password is still the first one."
+  done
+  say "the password is a new one"
+}
+
+put_key() {
+  local number="$1" folder="$home/.ssh"
+  ! key_file_right "$number" || return 0
+  [[ ! -L "$home" && ! -L "$folder" && ! -L "$keys" ]] || failed "there is a link in $home, where a folder or file belongs"
+  [[ -z "$(other_keys)" ]] || failed "$folder has keys that this script didn't write"
+  # DSM makes a home open for others, and sshd then ignores the key in it. This closes it.
+  mkdir -p "$folder" && printf '%s\n' "$KEY_LINE" > "$keys.new" \
+    && chown "$number" "$home" "$folder" "$keys.new" \
+    && chmod 0700 "$home" "$folder" && chmod 0600 "$keys.new" && mv "$keys.new" "$keys"
+  key_file_right "$number" || failed "the key isn't in place as it should be"
+  say "the key is in place, accepted only from ${from//,/ and }"
+}
+
+join_admins() {
+  local before after
+  ! is_admin || return 0
+  before="$(members)"
+  synogroup --memberadd "$ADMINS" "$login" >/dev/null 2>&1  # it may end with 1 although it worked
+  after="$(members)"
+  [[ -z "$(comm -23 <(echo "$before") <(echo "$after"))" ]] || say "ADMINISTRATORS ARE MISSING NOW. Before: $(paste -sd ' ' - <<< "$before"). Now: $(paste -sd ' ' - <<< "$after"). Put them back in Control Panel > User & Group"
+  [[ "$after" == "$(printf '%s\n%s\n' "$before" "$login" | sort)" ]] || failed "$ADMINS doesn't have exactly one member more"
+  say "$login is an administrator, beside $(paste -sd ' ' - <<< "$before")"
+}
+
+put_sudo() {
+  local before after text
+  if [[ ! -e "$SUDO_FILE" ]]; then
+    printf '%s\n' "$SUDO_LINE" > "$SUDO_NEW" && chown 0:0 "$SUDO_NEW" && chmod 0440 "$SUDO_NEW" || failed "the sudo line can't be written"
+    [[ "$(cat "$SUDO_NEW")" == "$SUDO_LINE" && "$(stat -c '%u %g %a' "$SUDO_NEW")" == "0 0 440" ]] || failed "the sudo line isn't on the disk as it was written"
+    if command -v visudo >/dev/null; then
+      text="$(visudo -cf "$SUDO_NEW" 2>&1)" || failed "visudo refuses the line, and it was never in use: $text"
+    fi
+    before="$(root_sudo)"
+    placed_sudo=yes
+    mv "$SUDO_NEW" "$SUDO_FILE"
+    # At once: one bad file there would take sudo from everybody. A newer sudo goes on with a bad line and only complains.
+    after="$(root_sudo)"
+    [[ "$after" == "$before" ]] || failed "sudo doesn't like the new line: ${after%$'\n'ended with*}"
+    sudo_works || failed "$login has no sudo without a password, in spite of the line"
+    placed_sudo=no
+    say "the sudo line is in place, in $SUDO_FILE"
+  fi
+  sudo_works || failed "$login has no sudo without a password; another line in sudo's settings comes after ours"
+}
+
+case "$mode" in
+  look)
+    look
+    exit
+    ;;
+  back)
+    take_turn
+    ours || [[ -e "$SUDO_FILE" || -e "$SUDO_NEW" ]] || { say "there is nothing of this script here for $login"; exit 0; }
+    ! known || ours || stop "the account $login doesn't have the full name that this script gives; nothing was changed. If it is left from a run of this script, remove it in Control Panel > User & Group"
+    # With our file changed by hand, its rights would outlive the account, for whoever gets that name next.
+    [[ ! -e "$SUDO_FILE" && ! -L "$SUDO_FILE" ]] || sudo_file_ours || stop "$SUDO_FILE has more in it than this script's line. Take that out, or the file away, and run this again; nothing was changed"
+    if homes_on && [[ -n "$(other_keys)" ]]; then
+      say "These keys were added by somebody else. They go with the account:"
+      other_keys | awk '{print "  " $NF}'
+    fi
+    before="$(services)"
+    undisturbed
+    take_away; code=$?
+    compare_services "$before"
+    say "The package $package stays; the Package Center removes it if nothing else needs it."
+    exit "$code"
+    ;;
+esac
+
+take_turn
+look || exit 1
+number="$(number_of "$login")"
+if ours && is_admin && key_file_right "$number" && [[ -e "$SUDO_FILE" ]] && sudo_works; then
+  say "$login is complete already. Nothing to do."
+  exit 0
+fi
+say ""
+say "This makes $login a local administrator with sudo without a password, for whoever has that key and comes from ${from//,/ or }."
+printf "Type '%s' to go on: " "$login"
+read -r answer < /dev/tty || answer=""
+[[ "$answer" == "$login" ]] || stop "not confirmed; nothing was changed"
+
+before="$(services)"
+trap 'failed "it was interrupted"' EXIT INT TERM HUP PIPE
+ours || make_account
+number="$(number_of "$login")"
+is_admin || new_password
+put_key "$number"
+join_admins
+put_sudo
+trap - INT TERM HUP PIPE
+trap give_turn EXIT
+
+say ""
+compare_services "$before"
+say "Done. Still to do by hand, now:"
+say "  1. Keep this window open, and try the login from ${from%%,*} with Ansible's key. \"sudo -n id -u\" must print 0."
+say "  2. Control Panel > Application Privileges > DSM > Edit: deny it for $login."
