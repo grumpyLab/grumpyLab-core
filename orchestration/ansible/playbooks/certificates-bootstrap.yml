@@ -109,6 +109,10 @@
     - name: Name the targets
       ansible.builtin.import_tasks: tasks/certificates-targets.yml
 
+- name: Try the targets before a request
+  ansible.builtin.import_playbook: try-certificate-targets.yml
+  when: certificates_acme == 'production'  # staging installs nothing
+
 - name: Read what each target serves
   hosts: cert_get_put_targets
   gather_facts: false
@@ -220,7 +224,8 @@
       ansible.builtin.set_fact:
         certificates_due: >-
           {{ groups['cert_get_put_targets'] | default([]) | map('extract', hostvars)
-             | map(attribute='certificates_due_here', default=[]) | flatten | unique | sort }}
+             | map(attribute='certificates_due_here', default=[]) | flatten | unique
+             | difference(certificates_waiting | default([])) | sort }}
       when: certificates_acme == 'production'
 
     - name: Report what is due

@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -84,7 +85,7 @@ class WiringTests(unittest.TestCase):
         for name, imported in expected.items():
             with self.subTest(playbook=name):
                 plays = yaml.safe_load((PLAYBOOKS / name).read_text())
-                [play] = [play for play in plays if "ansible.builtin.import_playbook" in play]
+                [play] = [play for play in plays if play.get("ansible.builtin.import_playbook", "").startswith("grumpylab.")]
                 self.assertEqual(play["ansible.builtin.import_playbook"], imported)
                 if name != "certificates-put.yml":  # there, what follows only notes that a renewal is in use
                     self.assertIs(play, plays[-1])
@@ -405,6 +406,136 @@ exit 9
         self.assertEqual(names[-1], "Note the first renewal from the new place")
 
 
+class NodeTests(NoteTests):
+    """A Proxmox node in the list, with the connection that the inventory gives it, not a sandbox guest's (core#559)."""
+
+    # Lets in only the agents' read-write account through the jump host, as a real node does, and runs the command here.
+    SSH = r"""#!/bin/bash
+echo "$*" >> FOLDER/ssh-calls
+[[ "$*" == *'User="agent-rw"'* && "$*" == *scripts/agent-jump* && "$*" == *StrictHostKeyChecking=yes* && ! -e FOLDER/down ]] \
+  || { echo "deploy@node: Permission denied (publickey)." >&2; exit 255; }
+exec sh -c "${@: -1}"
+"""
+    BEGINS = "Load the certificate settings on the get host"
+
+    def setUp(self):
+        super().setUp()
+        for name in ("shared/defaults/agent-access.yaml", "private/agent-access.yaml", "private/ssh/known_hosts"):
+            there, source = self.folder / "config/metadata/config" / name, ROOT / "tests/config/metadata/config" / name
+            there.parent.mkdir(parents=True, exist_ok=True)
+            there.write_text(source.read_text() if source.exists() else "")
+        (self.folder / "ssh").write_text(self.SSH.replace("FOLDER", str(self.folder)))
+        (self.folder / "ssh").chmod(0o755)
+        inventory = yaml.safe_load((self.folder / "inventory.yml").read_text())
+        children = inventory["all"]["children"]
+        node = {**children["others"]["hosts"].pop("two"), "ansible_connection": "ssh", "ansible_host": "192.0.2.250", "ansible_ssh_executable": str(self.folder / "ssh")}
+        children["proxmox"] = {"hosts": {"two": node}}
+        inventory["all"]["vars"]["ansible_user"] = "deploy"  # Ansible's login, which a node doesn't have
+        (self.folder / "inventory.yml").write_text(yaml.safe_dump(inventory))
+        self.enterContext(mock.patch.dict(os.environ, {"AGENT_RW_SSH_PRIVATE_KEY_FILE": str(self.folder / "agent-rw.key")}))
+
+    def calls(self):
+        path = self.folder / "ssh-calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_put_reaches_the_node_and_the_others_as_before(self):
+        code, _, said = self.put()
+        self.assertEqual(code, 0, said)
+        for name in ("one", "two"):
+            self.assertTrue((self.folder / name / "cert.pem").exists(), name)
+        self.assertTrue(self.calls())
+        self.assertFalse([call for call in self.calls() if "agent-jump" not in call])
+
+    def test_without_the_keys_path_nothing_connects(self):
+        with mock.patch.dict(os.environ):
+            del os.environ["AGENT_RW_SSH_PRIVATE_KEY_FILE"]
+            code, _, said = self.put()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.folder / "one/cert.pem").exists(), said)
+
+    def before_a_request(self, *options, **extra):
+        """certificates-get.yml up to the request: the exit code, what it says, and the certificates that it would go on with, or None."""
+        plays = yaml.safe_load((PLAYBOOKS / "certificates-get.yml").read_text())
+        first = plays[:[play["name"] for play in plays].index(self.BEGINS) + 1]
+        first[-1]["tasks"] = [task for task in first[-1]["tasks"] if "dns-token" not in str(task)]
+        for step in [play for play in first if "ansible.builtin.import_playbook" in play] + [task for play in first for task in play.get("tasks", [])]:
+            for word in ("ansible.builtin.import_playbook", "ansible.builtin.import_tasks", "ansible.builtin.include_tasks"):
+                if word in step:
+                    step[word] = str(PLAYBOOKS / step[word])
+        first[-1]["tasks"].append({"ansible.builtin.debug": {"msg": "THE REQUEST FOR {{ cert_get_put_certificates | map(attribute='name') | join('+') }}."}})
+        (self.folder / "get.yml").write_text(yaml.safe_dump(first, sort_keys=False))
+        extra = {"cert_get_put_get_become": False, "certificates_job_folder": str(self.folder / "job"),
+                 "certificates_move_program": str(self.folder / "pod-layout-move"), **extra}
+        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps(extra), *options, str(self.folder / "get.yml")],
+                             cwd=ANSIBLE, capture_output=True, text=True, check=False,
+                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"),
+                                  "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+        said = " ".join((run.stdout + run.stderr).split()).replace("''", "'")  # YAML doubles an apostrophe
+        found = re.search(r"THE REQUEST FOR ([a-z+]*)\.", said)
+        return run.returncode, said, found and found[1]
+
+    def as_root(self):
+        """The stand-in for sudo runs the command, in which `id` answers as for root, unless the grant is over."""
+        (self.folder / "root").mkdir()
+        (self.folder / "root/id").write_text("#!/bin/sh\necho 0\n")
+        (self.folder / "root/id").chmod(0o755)
+        (self.folder / "sudo").write_text(f'#!/bin/sh\n[ ! -e {self.folder}/no-sudo ] || {{ echo "sudo: a password is required" >&2; exit 1; }}\n'
+                                          f'while [ "$1" != /bin/sh ]; do shift; done\nPATH={self.folder}/root:$PATH exec "$@"\n')
+
+    def test_a_target_that_is_asked_for_by_name_is_tried_before_the_request(self):
+        self.as_root()
+        for options in ((), ("--check",)):
+            code, said, requested = self.before_a_request(*options, cert_get_put_only=["two"])
+            self.assertEqual((code, requested), (0, "one+two"), said)
+            self.assertNotIn("WARNING: No login", said)
+            for problem in ("down", "no-sudo"):
+                with self.subTest(problem=problem, options=options):
+                    (self.folder / problem).touch()
+                    code, said, requested = self.before_a_request(*options, cert_get_put_only=["two"])
+                    (self.folder / problem).unlink()
+                    self.assertNotEqual(code, 0)
+                    self.assertIsNone(requested, said)
+                    self.assertIn("No login with root rights on two, so a certificate couldn't be installed there. A Proxmox node needs a sudo grant", said)
+                    self.assertIn("Nothing was requested.", said)
+
+    def test_a_host_that_is_away_holds_up_no_renewal_but_gets_no_first_certificate(self):
+        self.as_root()
+        (self.folder / "no-sudo").touch()  # the grant on the node is over
+        code, said, requested = self.before_a_request()
+        self.assertEqual(requested, "one+two", said)
+        self.assertRegex(said, "WARNING: No login with root rights on (one, )?two")  # the local host too, unless the test runs as root
+        (self.folder / "no-sudo").unlink()
+        (self.folder / "down").touch()
+        for options in ((), ("--check",)):
+            code, said, requested = self.before_a_request(*options)  # both are in the store
+            self.assertEqual(requested, "one+two", said)
+            self.assertIn("WARNING: No login with root rights on two", said)
+            self.assertNotIn("Not requested", said)
+        shutil.rmtree(self.store / "live/two")
+        for options in ((), ("--check",)):
+            code, said, requested = self.before_a_request(*options)
+            self.assertEqual(requested, "one", said)
+            self.assertIn("Not requested, because it would be the first certificate for a target that can't be reached: two.", said)
+        code, said, requested = self.before_a_request(cert_get_put_only=["one"])  # the other one, by name
+        self.assertEqual((code, requested), (0, "one+two"), said)
+        self.assertNotIn("on two", said)
+
+    def test_the_bootstrap_tries_them_too_and_make_passes_the_key(self):
+        text = (PLAYBOOKS / "certificates-bootstrap.yml").read_text()
+        names = [play["name"] for play in yaml.safe_load(text)]
+        self.assertLess(names.index("Try the targets before a request"), names.index("Choose what to request"))
+        self.assertIn("difference(certificates_waiting | default([]))", text)
+        exported = re.search(r"^(certificates-get [^\n]*bootstrap): \\\n\tprivate export AGENT_RW_SSH_PRIVATE_KEY_FILE := \$\(abspath", MAKEFILE, re.M)[1]
+        self.assertEqual(set(exported.split()), {f"certificates-{name}" for name in ("get", "put", "put-files", "check", "bootstrap")})
+
+    # The parent's own tests ran already.
+    test_only_a_run_that_left_every_certificate_in_use_notes_it = None
+    test_a_target_that_cannot_be_reached_or_ends_with_an_error_notes_nothing = None
+    test_a_list_without_targets_notes_nothing = None
+    test_what_is_renewed_while_it_runs_is_not_noted = None
+
+
 class DnsTokenTests(unittest.TestCase):
     """tasks/certificates-dns-token.yml in a local play: the get host's token from
     the secrets store to its credentials file."""
@@ -536,7 +667,8 @@ class DnsTokenTests(unittest.TestCase):
         self.assertNotIn("CLOUDFLARE_TOKEN", (PLAYBOOKS / "tasks/certificates-dns-token.yml").read_text()
                          .replace("not CLOUDFLARE_TOKEN", ""))
         plays = yaml.safe_load((PLAYBOOKS / "certificates-get.yml").read_text())
-        self.assertEqual(plays[0]["tasks"][1]["ansible.builtin.import_tasks"], "tasks/certificates-dns-token.yml")
+        [get_host] = [play for play in plays if play.get("hosts") == "cert_get"]
+        self.assertEqual(get_host["tasks"][-1]["ansible.builtin.import_tasks"], "tasks/certificates-dns-token.yml")
         catalog = yaml.safe_load((ROOT / "tests/config/metadata/config/shared/secrets-manager-catalog.yaml")
                                  .read_text())["keys"]
         self.assertIn({"name": "CERT_GET_PUT_DNS_TOKEN", "project": "main"}, catalog)

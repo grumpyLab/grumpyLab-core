@@ -1,0 +1,71 @@
+---
+# Before a certificate is requested: can each target be reached, with root rights? Without that the request would count
+# against the CA's limits and put the name into the public logs, and nothing could be installed. It changes nothing.
+# Imported by certificates-get.yml and certificates-bootstrap.yml, after the targets are named
+# (tasks/certificates-targets.yml).
+#
+# With CERTIFICATES_ONLY a target that can't be reached stops the run. A run for the whole list only names it: a host
+# that is away must not hold up a renewal that is due. But a first certificate for it is left out, because nothing
+# depends on it yet and a request can't be taken back. certificates_waiting, on localhost, has the names that this is for.
+- name: Try the login and sudo on each target
+  hosts: cert_get_put_asked
+  gather_facts: false
+  ignore_unreachable: true
+  tasks:
+    # Without a grant, Ansible itself ends the task ("Missing sudo password"), whatever failed_when says.
+    - name: Try it
+      block:
+        - name: Ask who we are with sudo
+          ansible.builtin.raw: id -u
+          become: true
+          register: certificates_tried
+          changed_when: false
+          failed_when: false
+          check_mode: false  # read-only, and a preview should say it too
+
+        # The last line, because a login may print something before.
+        - name: Note whether that was root
+          ansible.builtin.set_fact:
+            certificates_reached: "{{ (certificates_tried.stdout_lines | default([], true) | last | default('') | trim) == '0' }}"
+      rescue:
+        - name: Note that it wasn't
+          ansible.builtin.set_fact:
+            certificates_reached: false
+
+- name: Say which targets can't be reached
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true  # so that the get host's plays don't start
+  vars:
+    asked: "{{ groups['cert_get_put_asked'] | default([]) }}"
+    away: "{{ asked | reject('in', reached) | list }}"
+    reached: >-
+      {{ asked | map('extract', hostvars) | selectattr('certificates_reached', 'defined') | selectattr('certificates_reached')
+         | map(attribute='inventory_hostname') | list }}
+    said: >-
+      No login with root rights on {{ away | join(', ') }}, so a certificate couldn't be installed there.
+      {{ 'A Proxmox node needs a sudo grant for the time of the run: make agent-access-sudo-grant.'
+         if away | intersect(groups['proxmox'] | default([])) else '' }}
+  tasks:
+    - name: Stop before a certificate is requested by name
+      when: cert_get_put_only | default(certificates_only | default([])) | length > 0
+      ansible.builtin.assert:
+        that: away | length == 0
+        fail_msg: "{{ said | trim }} Nothing was requested."
+        quiet: true
+
+    - name: Name them in a run for the whole list
+      when: away | length > 0
+      ansible.builtin.debug:
+        msg: "WARNING: {{ said | trim }}"
+
+    - name: Keep the names of their certificates
+      when: hosts_of | intersect(away) | length > 0
+      ansible.builtin.set_fact:
+        certificates_waiting: "{{ certificates_waiting | default([]) + [item.name] }}"
+      loop: "{{ cert_get_put_certificates | default([]) | selectattr('targets', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      vars:
+        named: "{{ item.targets | map(attribute='hosts') | flatten }}"
+        hosts_of: "{{ named | map('extract', groups) | select('defined') | flatten + named | select('in', groups['all']) | list }}"
