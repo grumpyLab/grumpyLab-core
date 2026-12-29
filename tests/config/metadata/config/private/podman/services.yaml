@@ -22,8 +22,10 @@ podman_pod_services:
     uid: 70612
     dns_name: mail01.lab.example.net
     parts: [config, secrets, data]
-    local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
-    host_files: {/etc/ssl/certs: it checks the provider's certificate against the host's CAs}
+    local:
+      config: {reason: runs-without-nas}
+      data: {reason: runs-without-nas}
+    host_files: {/etc/ssl/certs: an invented reason}
 
 podman_container_networks:
   - {name: podman, interface: podman0, subnet: 10.88.0.0/16}
