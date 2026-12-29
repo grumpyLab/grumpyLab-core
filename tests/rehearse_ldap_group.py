@@ -79,7 +79,12 @@ uidNumber: {number}
 gidNumber: {number}
 homeDirectory: /home/{name}
 userPassword: x
-""" for name, number in (("one", 70020), ("two", 70022), ("three", 70024)))
+""" for name, number in (("one", 70020), ("two", 70022), ("three", 70024))) + """
+dn: cn=lab-readers,ou=Groups,dc=example,dc=com
+objectClass: groupOfNames
+cn: lab-readers
+member: uid=one,ou=People,dc=example,dc=com
+"""
 ENV = {"LDAP_BIND_DN": f"cn=lookup,{BASE}", "LDAP_BIND_PASSWORD": "l00kup", "LDAP_ADMIN_DN": f"cn=admin,{BASE}", "LDAP_ADMIN_PASSWORD": "adm1n"}
 
 
@@ -87,10 +92,18 @@ def in_container(argv, stdin):
     return subprocess.run(["podman", "exec", "--interactive", NAME, "sh", "-c", argv[-1]], input=stdin, capture_output=True, text=True, check=False)
 
 
-def group(command, *members, gid=70010, answer="lab-admins", environ=ENV):
+def group(command, *members, gid=70010, answer="lab-admins", environ=ENV, name="lab-admins", runner=in_container):
     print(f"--- {command} {' '.join(members)}")
-    args = argparse.Namespace(command=command, name="lab-admins", gid=gid, member=list(members))
-    return ldap_group.run(args, environ=environ, runner=in_container, asking=lambda text: answer)
+    args = argparse.Namespace(command=command, name=name, gid=gid, member=list(members))
+    return ldap_group.run(args, environ=environ, runner=runner, asking=lambda text: answer)
+
+
+def answer_lost(argv, stdin):
+    """The server makes the change, and its answer doesn't come back."""
+    result = in_container(argv, stdin)
+    if "ldapmodify" in argv[-1]:
+        raise subprocess.TimeoutExpired(argv, 120)
+    return result
 
 
 def now():
@@ -135,6 +148,13 @@ def main():
                 refused("not confirmed", "set", "two", answer="no")
                 refused("ldapmodify as admin failed", "set", "two", environ={**ENV, "LDAP_ADMIN_DN": ENV["LDAP_BIND_DN"], "LDAP_ADMIN_PASSWORD": "l00kup"})
                 refused("ldapsearch as bind failed", "set", "two", environ={**ENV, "LDAP_BIND_PASSWORD": "wrong"})
+                refused("another kind of entry (groupOfNames)", "plan", "one", name="lab-readers", gid=70012)
+                try:
+                    group("set", "one", runner=answer_lost)
+                    raise AssertionError("a lost answer went unnoticed")
+                except LdapError as error:
+                    assert "may have been made" in str(error), error
+                assert group("set", "one", answer=None) == 0 and "three" not in now()
                 subprocess.run(["podman", "exec", NAME, "bash", "-c", "ldapdelete -x -H ldaps://ldap.example.com -D cn=admin,dc=example,dc=com -w adm1n cn=lab-admins,ou=Groups,dc=example,dc=com"], check=True)
                 refused("the number 70020 is in use", "set", "one", gid=70020)
         finally:

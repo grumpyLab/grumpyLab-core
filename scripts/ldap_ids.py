@@ -188,7 +188,10 @@ class Ldap:
         script = (check + "IFS= read -r pw; exec 3< <(printf %s \"$pw\"); unset pw; exec "
                   + shlex.join([tool, "-x", *tls, "-H", uri, "-D", dn, "-y", "/dev/fd/3", *args]))
         argv = [str(ROOT / "scripts/agent-ssh"), self.jump, "bash -c " + shlex.quote(script)]
-        result = self.run(argv, password.replace("\n", "") + "\n" + stdin_extra)
+        try:
+            result = self.run(argv, password.replace("\n", "") + "\n" + stdin_extra)
+        except subprocess.TimeoutExpired as exc:
+            raise LdapError(f"{tool} as {identity}: no answer from {uri} after {exc.timeout:.0f} seconds") from None
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip().replace(password, "***") if password else ""
             # Over ldaps:// the LDAP tools say this for a refused certificate too.

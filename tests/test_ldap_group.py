@@ -31,16 +31,26 @@ class Directory:
         self.people, self.numbers, self.place = ["one", "two", "three"], {1000}, True
         self.groups = {uri: {} for uri in URIS}
         self.replicates, self.calls = True, []
+        self.others = []  # (dn, objectClass) of entries of another kind with the group's name
+        self.silent = lambda uri, writes: False  # no answer within the time
+        self.lost = False  # the change is made, but its answer doesn't come
 
     def __call__(self, argv, stdin):
         script = argv[-1]
         self.calls.append((script, stdin))
         uri = next(uri for uri in URIS if uri in script)
-        if "ldapmodify" in script:
+        writes = "ldapmodify" in script
+        if self.silent(uri, writes):
+            raise subprocess.TimeoutExpired(argv, 120)
+        if writes:
             self.write(uri, stdin.split("\n", 1)[1])
+            if self.lost:
+                raise subprocess.TimeoutExpired(argv, 120)
             return subprocess.CompletedProcess(argv, 0, "", "")
         out = ""
-        if "organizationalUnit" in script:
+        if "(|(cn=" in script:
+            out = "\n".join(f"dn: {dn}\nobjectClass: {kind}\n" for dn, kind in self.others)
+        elif "organizationalUnit" in script:
             out = f"dn: ou=Groups,{BASE}\nou: Groups\n" if self.place else ""
         elif "posixAccount" in script:
             asked = re.findall(r"\(uid=([^)]+)\)", script)
@@ -77,7 +87,7 @@ class GroupTests(unittest.TestCase):
 
     def run_it(self, command, *members, gid=70010, answer="lab-admins\n", name="lab-admins"):
         args = ldap_group.argparse.Namespace(command=command, name=name, gid=gid, member=list(members))
-        out = io.StringIO()
+        out = self.said = io.StringIO()
         self.asked = []
         with contextlib.redirect_stdout(out):
             code = ldap_group.run(args, environ=ENV, runner=self.directory, asking=lambda text: self.asked.append(text) or answer, wait=lambda seconds: None)
@@ -87,9 +97,52 @@ class GroupTests(unittest.TestCase):
         return [stdin for script, stdin in self.directory.calls if "ldapmodify" in script]
 
     def refused(self, text, *arguments, **options):
-        with self.assertRaisesRegex(LdapError, text):
+        with self.assertRaisesRegex(LdapError, text) as caught:
             self.run_it(*arguments, **options)
+        self.assertIn("Nothing was changed", str(caught.exception))
         self.assertEqual(self.writes(), [])
+
+    def test_a_server_that_does_not_answer_before_the_write(self):
+        for uri in URIS:
+            with self.subTest(uri=uri):
+                self.directory.silent = lambda asked, writes, uri=uri: asked == uri
+                self.refused(re.escape(uri) + ".*no answer.*120 seconds", "set", "one")
+
+    def test_no_answer_to_the_write(self):
+        self.run_it("set", "one", "two")
+        self.directory.lost = True
+        with self.assertRaisesRegex(LdapError, "may have been made on " + re.escape(URIS[0]) + "(.|\n)*command again"):
+            self.run_it("set", "one")
+        self.assertIn("Somebody left", self.said.getvalue())
+        self.directory.lost = False
+        self.assertIn("Nothing to change", self.run_it("set", "one")[1])
+
+    def test_a_server_that_does_not_answer_after_the_write(self):
+        self.run_it("set", "one", "two")
+        for uri in URIS:
+            with self.subTest(uri=uri):
+                self.directory.calls.clear()
+                self.directory.silent = lambda asked, writes, uri=uri: asked == uri and not writes and self.writes()
+                members = ["one"] if uri == URIS[0] else ["two"]
+                with self.assertRaisesRegex(LdapError, re.escape(uri) + "(.|\n)*was made on " + re.escape(URIS[0]) + "(.|\n)*command again"):
+                    self.run_it("set", *members)
+                self.assertIn("Somebody left", self.said.getvalue())
+                self.assertEqual([f"{other} has it" in self.said.getvalue() for other in URIS], [other != uri for other in URIS])
+
+    def test_accounts_that_are_no_persons(self):
+        self.directory.people += ["agent", "agent-ro"]
+        with mock.patch.object(ldap_group, "managed_accounts", return_value=[Account("agent-ro", 70002, 70002)]):
+            for name in ("agent", "agent-ro"):
+                self.refused(f"no person's account, so no member: {name}\n", "set", "one", name)
+                self.refused("of their own", "set", "one", name=name)
+
+    def test_names_that_belong_to_something_else(self):
+        for name in ("root", "sudo", "wheel", "systemd-journal"):
+            self.refused("of their own", "plan", "one", name=name)
+        self.directory.others = [(f"cn=lab-admins,ou=Groups,{BASE}", "groupOfNames")]
+        self.refused(r"another kind of entry \(groupOfNames\)", "plan", "one")
+        self.directory.others = [(f"cn=lab-admins,ou=Rules,{BASE}", "sudoRole")]
+        self.assertIn(f"also belongs to cn=lab-admins,ou=Rules,{BASE} (sudoRole)", self.run_it("plan", "one")[1])
 
     def test_a_preview_writes_nothing_and_asks_nothing(self):
         code, said = self.run_it("plan", "one", "two")
