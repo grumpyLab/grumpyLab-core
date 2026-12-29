@@ -265,6 +265,11 @@ class SettingsPlayTests(unittest.TestCase):
         self.assertEqual(job["proof"]["new_file_in"], "secrets/store/*/archive")
         self.assertIn("renewed in the new place", job["proof"]["is"])
 
+    def test_a_refused_start_names_the_converge_that_comes_next(self):
+        targets = (ROOT / "Makefile").read_text()
+        for name, move in yaml.safe_load((PLAYBOOKS / "vars/pod-moves.yml").read_text())["pod_moves"].items():
+            self.assertIn(f"\n{move['converge'].removeprefix('make ')}:", targets, name)
+
     def test_which_playbooks_stop(self):
         loads = lambda play: any("certificates-settings.yml" in str(task) for task in play.get("tasks", []))  # noqa: E731
         for name in ("certificates-get.yml", "certificates-put.yml", "certificates-put-files.yml"):

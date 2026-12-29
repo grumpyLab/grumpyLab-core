@@ -34,6 +34,13 @@ in)
     [[ $(account) == "70500:70500:$new/data" ]] && ok "its account has the number of its entry, and its home there" || fail "account: $(account)"
     [[ $(stat -c '%u:%g %a' "$new/config/config.yaml") == "0:70500 640" && $(stat -c '%u:%g' "$new/data/gatus.db") == "70500:70500" ]] && ok "its settings are root's, its data its own" || fail "owners"
     [[ $(stat -c '%u %a' $old) == "0 700" ]] && ok "the old folder is closed" || fail "the old folder" ;;
+restarted)  # the guest has restarted after `in`, before the converge: systemd wanted to start the old unit
+    (( $(cut -d. -f1 /proc/uptime) < 1800 )) && [[ $(systemctl show lab-watcher.service -p LoadState --value) == loaded ]] || fail "the guest hasn't restarted, or the unit isn't there"
+    sleep 90; runs && fail "it started from the old place"
+    journalctl -b -u lab-watcher.service -o cat | grep -q "is refused: its files have moved.*make watcher-converge" && ok "it was refused, and its log names the converge" || fail "the log"
+    before=$(journalctl -b -u lab-watcher.service -o cat | grep -c "is refused")
+    $layout try-again; sleep 2; (( $(journalctl -b -u lab-watcher.service -o cat | grep -c "is refused") == before )) && ok "and it isn't tried again" || fail "it was tried again"
+    [[ $(stat -c '%u %a' $old) == "0 700" ]] && ok "the old folder is closed still" || fail "the old folder" ;;
 new)
     runs || fail "it doesn't run"
     grep -q "^Volume=$new/data:/data" $quadlet && ! grep -q "$old\|/etc/lab-watcher" $quadlet && ok "its unit names the new place only" || fail "the quadlet"

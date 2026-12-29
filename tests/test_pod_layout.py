@@ -46,7 +46,7 @@ class Machine:
         found = FILTERS.pod_layout_settings(list(entries), shares, "app01")
         self.name, self.services, self.shares = found["host"], found["services"], found["shares"]
         self.up, self.text, self.here, self.held, self.types = {"pods": pods, "scratch": scratch}, note, points_here, held, types or {}
-        self.remembered, self.links, self.folder = [], links or {}, True
+        self.remembered, self.links, self.folder, self.moved = [], links or {}, True, ""
 
     def type_of(self, path):
         return self.types.get(path, "ext4")
@@ -67,6 +67,9 @@ class Machine:
 
     def has_folder(self, service):
         return self.folder
+
+    def wrong_place(self, service):
+        return self.moved
 
     def points_here(self, name):
         return self.here
@@ -220,6 +223,26 @@ class TryAgainTests(unittest.TestCase):
     def test_a_running_a_masked_and_a_missing_one(self):
         for state in ({"ActiveState": "active"}, {"ActiveState": "activating"}, {"LoadState": "masked"}, {"LoadState": "not-found"}):
             self.assertEqual(self.started(Machine(entry()), ExecMainStartTimestampMonotonic="0", **state), [], state)
+
+    def test_what_would_start_in_the_old_place_is_refused_and_not_tried_again(self):
+        for machine in (Machine(entry()), Machine(entry(**LOCAL), shares={}), Machine(entry(**LOCAL), pods=False, held=True)):
+            machine.moved = "its files have moved"
+            self.assertEqual(PL.decide(machine, "demo"), (False, False, "its files have moved"))
+            self.assertEqual(PL.may_start(machine, "demo"), 1)
+            self.assertNotIn("demo.service", self.started(machine, ExecMainStartTimestampMonotonic="0"))
+            machine.moved = ""
+            self.assertEqual(self.started(machine, ExecMainStartTimestampMonotonic="0")[-1:], ["demo.service"])
+
+    def test_only_a_service_with_a_move_is_asked_about(self):
+        program = Path(self.enterContext(tempfile.TemporaryDirectory())) / "move"
+        host = PL.Host.__new__(PL.Host)
+        host.moves = {"demo": {}}
+        with mock.patch.object(PL, "MOVE", str(program)):
+            self.assertEqual(host.wrong_place("other"), "")  # the program isn't even there
+            for text, wanted in (("exit 0", ""), ("echo the reason; exit 3", "the reason"), ("echo a fault >&2; exit 1", "nobody can say whether its files have moved (a fault)")):
+                program.write_text(f"#!/bin/sh\n{text}\n")
+                program.chmod(0o755)
+                self.assertEqual(host.wrong_place("demo"), wanted)
 
     def test_a_refusal_for_good_leaves_no_mark(self):
         machine = Machine(entry(), pods=False)

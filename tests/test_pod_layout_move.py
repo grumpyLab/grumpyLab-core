@@ -405,6 +405,74 @@ class WayBackNeedsTests(MoveCase):
         self.assertEqual((self.machine.states["demo-copy.timer"], self.machine.states["demo.service"]), ("active", "active"))
 
 
+class MayStartTests(WayBackNeedsTests):
+    """Nothing starts from the old place after a move, whoever asks."""
+
+    def asks(self):
+        code, said = self.run_it("may-start", "demo")
+        self.assertIn(code, (0, PM.NEEDED), said)
+        return code == 0, said
+
+    def test_from_before_the_move_to_after_the_way_back(self):
+        self.moves["converge"] = "make demo-converge"
+        self.settings()
+        self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
+        self.assertEqual(self.asks(), (True, ""))  # it runs in the old place as ever
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        may, said = self.asks()
+        self.assertFalse(may)
+        self.assertIn(f"its files have moved, and {self.root}/quadlets/demo.container still names the old place. Its converge comes first: make demo-converge", said)
+        old = (self.root / "quadlets/demo.container").read_text()
+        (self.root / "quadlets/demo.container").write_text(f"Volume={self.root}/local/demo/data:/data\n")  # its converge
+        self.assertEqual(self.asks(), (True, ""))
+        (self.root / "quadlets/demo.container.d").mkdir()
+        (self.root / "quadlets/demo.container.d/more.conf").write_text(old)
+        self.assertFalse(self.asks()[0])
+        (self.root / "quadlets/demo.container.d/more.conf").rename(self.root / "quadlets/other.container")  # not this service's
+        self.assertTrue(self.asks()[0])
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.asks(), (True, ""))
+
+    def test_a_move_that_fails_may_start_it_again(self):
+        starts = []
+        real = self.machine.systemctl
+
+        def systemctl(verb, *units):
+            starts.append((verb, self.asks()[0]))
+            real(verb, *units)
+        with mock.patch.object(self.machine, "systemctl", systemctl), mock.patch.object(PM, "compare", side_effect=PM.Refused("an invented difference")):
+            self.assertEqual(self.run_it("in", "demo")[0], 1)
+        self.assertEqual(starts, [("stop", False), ("start", True)])  # from the stop on nobody starts it, and then the program itself does
+        self.assertEqual((self.record()["phase"], self.asks()[0]), ("copying", True))
+
+    def test_a_way_back_starts_it_and_one_that_was_cut_off_does_not(self):
+        self.moved()
+        starts = []
+        real = self.machine.systemctl
+
+        def systemctl(verb, *units):
+            starts.append((verb, self.asks()[0]))
+            real(verb, *units)
+        with mock.patch.object(self.machine, "systemctl", systemctl):
+            self.assertEqual(self.run_it("back", "demo")[0], 0)
+        self.assertEqual((starts[0], starts[-1]), (("stop", False), ("start", True)))
+        self.record(lambda found: found.update(phase="returning"))
+        may, said = self.asks()
+        self.assertFalse(may)
+        self.assertIn("make pod-move-back SERVICE=demo", said)
+
+    def test_a_name_in_the_lock_alone_is_no_move(self):
+        for text in ("demo", "other", ""):  # left by one that was killed
+            (self.root / "lock").write_text(text)
+            self.assertTrue(self.asks()[0], text)
+        with open(self.root / "lock", "w") as lock:
+            PM.fcntl.flock(lock, PM.fcntl.LOCK_EX)
+            (self.root / "lock").write_text("other")
+            self.assertTrue(self.asks()[0])
+            (self.root / "lock").write_text("demo")
+            self.assertIn("being moved at this moment", self.asks()[1])
+
+
 OLDER = "8661e3452e202e366b8e2c3d9132ae46ab49f4c0"  # the program before this one, whose records are on hosts
 
 

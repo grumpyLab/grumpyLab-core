@@ -9,6 +9,7 @@ pod_layout_services: []
 pod_layout_mount_options: vers=3,hard,nolock,noatime
 # Where a service's files lay before the pod layout, for the services that had them (files/pod-layout-move):
 #   demo:
+#     converge: make demo-converge  # what writes its unit for the new place; a refused start names it
 #     account: demo            # its home moves with data/, and it gets the entry's number; the way back restores both
 #     helpers: [demo-copy]     # units with a timer that work on its files in the new place; the way back turns them off
 #     parents: [/etc/demo]     # deleted with the old files once they are empty
