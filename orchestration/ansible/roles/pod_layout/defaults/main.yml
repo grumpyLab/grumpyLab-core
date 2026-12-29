@@ -16,5 +16,8 @@ pod_layout_mount_options: vers=3,hard,nolock,noatime
 pod_layout_moves: {}
 # A service that another host ran, when that host is dead and a person has made sure that it is off: demo@app02
 pod_layout_host_is_off: ""
+# How often the host tries again to mount a share and to start what was refused; empty: the default (filter_plugins/pod_layout.py).
+# The first try after a start of the host is always after a minute.
+pod_layout_try_again_seconds:
 # How long one try to mount may take. After it, the timer tries again.
 pod_layout_mount_seconds: 30

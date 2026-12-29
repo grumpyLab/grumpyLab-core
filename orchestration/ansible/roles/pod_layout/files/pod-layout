@@ -8,7 +8,7 @@ Written by Ansible (role pod_layout). The rules are in the core's docs/technical
                                   with --empty also its folder, when that is gone and its files are lost or not needed
   pod-layout may-start SERVICE    0 if it may start on this host now, 1 if not, with the reason; for systemd's ExecCondition
   pod-layout failed SERVICE       notes that a start failed because a mount did; for systemd's OnFailure
-  pod-layout try-again            starts what was refused or never started; for the timer, every minute
+  pod-layout try-again            starts what was refused or never started; for the timer (podman_pod_try_again_seconds)
   pod-layout export-ready SERVICE 0 if a copy may be written to its export/ now; for the job that writes it
   pod-layout status               what it finds for each service; changes nothing
   pod-layout disk FOLDER          0 if this folder is, or would be, on a disk of this host, and no link; before the settings are there
