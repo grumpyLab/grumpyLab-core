@@ -10,6 +10,7 @@
     # The containers' folders can lie on network storage, and a program waits there for as long as it is silent.
     within_30_seconds: [timeout, --kill-after=5, "30"]
     within_10_minutes: [timeout, --kill-after=5, "600"]  # for what reads whole folders
+    folders_of_the_host: "{{ podman_pod_services | default([], true) | selectattr('host', 'equalto', inventory_hostname) | selectattr('host_files', 'defined') | map(attribute='host_files') | map('list') | flatten | unique }}"
     # How Ansible shows that the limit ended it: by a plain signal, or by a kill, which also ends "timeout" itself.
     ended_by_limit: [124, 137, -9]
   tasks:
@@ -101,24 +102,59 @@
       ansible.builtin.debug:
         msg: "NO COPY of the database of {{ _bare | join(', ') }}: there is no share for export/"
 
+    # It prints the names of files only. Links are followed, as a container follows them; pipes and devices have no content to look at.
     - name: Look for private keys in the folders of the host that containers read
+      when: folders_of_the_host | length > 0
       ansible.builtin.command:
-        argv: "{{ within_10_minutes + ['grep', '--dereference-recursive', '--files-with-matches', '--max-count=1', '--no-messages', '--regexp=PRIVATE KEY-----', '--'] + _folders }}"
-      vars:
-        _folders: "{{ podman_pod_services | default([], true) | selectattr('host', 'equalto', inventory_hostname) | selectattr('host_files', 'defined') | map(attribute='host_files') | map('list') | flatten | unique }}"
-      when: _folders | length > 0
+        argv: "{{ within_10_minutes + ['grep', '--devices=skip', '--dereference-recursive', '--files-with-matches', '--max-count=1', '--regexp=PRIVATE KEY-----', '--'] + folders_of_the_host }}"
+      environment: {LC_ALL: C}  # its messages are compared below
       register: podman_host_keys
       changed_when: false
-      failed_when: podman_host_keys.rc == 0  # 0: it found one. It prints the file's name only
+      failed_when: false
 
-    - name: Require that the search came to its end
+    - name: Require that it found none
+      when: podman_host_keys is not skipped
       ansible.builtin.assert:
-        that: podman_host_keys.rc | default(1) not in ended_by_limit
+        that: podman_host_keys.stdout_lines | length == 0
+        quiet: true
+        fail_msg: "A private key lies in a folder of the host that a container reads: {{ podman_host_keys.stdout_lines | join(', ') }}"
+
+    # grep ends with 1 when it read everything, and with 2 when it couldn't read something.
+    - name: Require that the search came to its end
+      when: podman_host_keys is not skipped
+      ansible.builtin.assert:
+        that: podman_host_keys.rc in [1, 2]
         quiet: true
         fail_msg: >-
-          The search for private keys took longer than 10 minutes and was ended, so nobody knows whether there is one. The folders that the
+          {{ 'The search for private keys took longer than 10 minutes and was ended, so nobody knows whether there is one. The folders that the
           containers read (host_files in podman/services.yaml) are very large, or their storage is very slow or has gone silent: look at the
-          mounts on this host, then run this again.
+          mounts on this host, then run this again.' if podman_host_keys.rc in ended_by_limit
+          else 'The search for private keys broke off (it ended with ' ~ podman_host_keys.rc ~ '), so nobody knows whether there is one. '
+          ~ podman_host_keys.stderr }}
+
+    # Such a link can lie in an ordinary folder of certificates, and there is nothing behind it to read.
+    - name: Find the links that lead nowhere
+      when: podman_host_keys.rc | default(1) == 2
+      ansible.builtin.command:
+        argv: "{{ within_10_minutes + ['find', '-L'] + folders_of_the_host + ['-type', 'l'] }}"
+      register: podman_dead_links
+      changed_when: false
+      failed_when: false  # what it doesn't name counts as not read
+
+    - name: Require that everything else was read
+      when: podman_host_keys.rc | default(1) == 2
+      vars:
+        _nowhere: "{{ podman_dead_links.stdout_lines | difference(folders_of_the_host) }}"
+        _expected: "{{ ['grep: '] | product(_nowhere, [': No such file or directory']) | map('join') | list }}"
+        _unread: "{{ podman_host_keys.stderr_lines | difference(_expected) | reject('search', ': warning: recursive directory loop$') | list }}"
+      ansible.builtin.assert:
+        that:
+          - podman_host_keys.stderr_lines | length > 0
+          - _unread | length == 0
+        quiet: true
+        fail_msg: >-
+          The search for private keys couldn't read everything in the folders that the containers read (host_files in podman/services.yaml),
+          so nobody knows whether there is one: {{ _unread | join('; ') or 'it gave no reason' }}
 
     - name: Stop when a container has files outside the pod layout
       vars:
