@@ -24,6 +24,7 @@ if sys.argv[1] == "start":
         file.write(" ".join(sys.argv[2:]) + "\\n")
     state["job.service"].update(state["after"])
     (here / "state.json").write_text(json.dumps(state))
+    print(state["error"], end="", file=sys.stderr)
     sys.exit(state["code"])
 if sys.argv[1] == "stop":
     (here / "keeper").unlink()
@@ -62,10 +63,11 @@ class RunTests(unittest.TestCase):
         (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {"podman_hosts": {"hosts": {"app01": host, "app02": host}}}}}))
         self.state()
 
-    def state(self, result="success", active="inactive", timer="active", code=0, **service):
+    def state(self, result="success", active="inactive", timer="active", code=0, last="01d", new="f00d", error="", **service):
         (self.folder / "state.json").write_text(json.dumps({
-            "job.service": {"LoadState": "loaded", "ActiveState": "inactive", **service}, "job.timer": {"LoadState": "loaded", "ActiveState": timer},
-            "after": {"Result": result, "ActiveState": active, "InvocationID": "f00d"}, "code": code}))
+            "job.service": {"LoadState": "loaded", "ActiveState": "inactive", "Result": "success", "InvocationID": last, **service},
+            "job.timer": {"LoadState": "loaded", "ActiveState": timer},
+            "after": {"Result": result, "ActiveState": active, "InvocationID": new}, "code": code, "error": error}))
 
     def run_it(self, *options, service="job", **extra):
         """(exit code, what it said); every host is this machine, and nothing is a real unit."""
@@ -142,6 +144,22 @@ class RunTests(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertIn(why, said)
                 self.assertIn("web: not due", said)  # the log is shown all the same
+
+
+    def test_a_start_that_systemd_did_not_make(self):
+        """Then its outcome and its log are those of the run before."""
+        mount = "A dependency job for job.service failed. See 'journalctl -xe' for details."
+        masked = "Failed to start job.service: Unit job.service is masked."
+        for state, why in (({}, "it gives no error, so a condition of the unit was not met"), ({"code": 1, "error": mount}, mount), ({"code": 1, "error": masked}, masked)):
+            for last in ("01d", ""):  # with a run before, and without
+                with self.subTest(state=state, last=last):
+                    self.state(last=last, new=last, **state)
+                    code, said = self.run_it()
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"job.service on app01 was not started by systemd: {why}", said)
+                    self.assertNotIn("web: not due", said)
+                    self.assertNotIn("ended well", said)
+                    self.assertFalse((self.folder / "keeper").exists())
 
 
 class TargetTests(unittest.TestCase):

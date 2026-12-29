@@ -74,6 +74,12 @@
           changed_when: false  # it goes again below
           failed_when: pod_job_keeper.rc != 0 and 'already' not in pod_job_keeper.stderr  # left by a run that broke off
 
+        - name: Remember the run before this one
+          ansible.builtin.command:
+            argv: [systemctl, show, "{{ pod_job_unit }}.service", --property=InvocationID]
+          register: pod_job_last
+          changed_when: false
+
         - name: Start it and wait until it has ended
           ansible.builtin.command:
             argv: [systemctl, start, --wait, "{{ pod_job_unit }}.service"]
@@ -88,13 +94,26 @@
             argv: [systemctl, show, "{{ pod_job_unit }}.service", --property=Result, --property=InvocationID, --property=ActiveState]
           register: pod_job_after
           changed_when: false
-          failed_when: "'InvocationID=' in pod_job_after.stdout_lines"  # it knows of no run, and would call that a success
       always:
         - name: Let it forget the run
           ansible.builtin.command:
             argv: [systemctl, stop, "{{ _keeper }}.service"]
           changed_when: false
           failed_when: false
+
+    # A mount that failed, a mask or a condition of the unit can keep systemd from starting it, the last one without an error.
+    # Then the outcome and the ID are still those of the run before, and so would be the log.
+    - name: Stop when systemd started nothing
+      when: not ansible_check_mode
+      vars:
+        _id: "{{ pod_job_after.stdout_lines | select('match', 'InvocationID=') | first | default('InvocationID=') }}"
+        _own: "{{ pod_job_run.stderr | default('') | trim }}"
+      ansible.builtin.assert:
+        that: _id != 'InvocationID=' and _id not in pod_job_last.stdout_lines
+        fail_msg: >-
+          {{ pod_job_unit }}.service on {{ inventory_hostname }} was not started by systemd:
+          {{ _own or 'it gives no error, so a condition of the unit was not met (systemctl status ' ~ pod_job_unit ~ ' names it)' }}
+        quiet: true
 
     # Both fields: systemd's own lines about the run, and what the job wrote.
     - name: Read the log of this run
