@@ -11,7 +11,7 @@
 #   synology-ansible-login back --login NAME
 #       takes away what "run" made, and nothing else
 #
-#   --dsm      the version that was looked at for this script (7.3.2 without it); on another one it stops
+#   --dsm      the version that was looked at for this script (7.4.1 without it); on another one it stops
 #   --python   the package of Synology's that Ansible needs (Python3.9 without it)
 #
 # "run" and "back" refuse while another one of them is at work, and name its process.
@@ -38,7 +38,7 @@ problem() { problems+=("$*"); printf '  NOT AS EXPECTED: %s\n' "$*"; }
 usage() { sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 
 mode="${1:-}"; shift || true
-login="" from="" key="" dsm=7.3.2 package=Python3.9
+login="" from="" key="" dsm=7.4.1 package=Python3.9
 while (($#)); do
   (($# >= 2)) || usage
   case "$1" in
@@ -103,7 +103,9 @@ members() { local text; text="$(synogroup --get "$ADMINS" 2>/dev/null)"; sed -n 
 is_admin() { local text; text="$(members)"; finds "$text" -xF -- "$login"; }
 number_of() { awk -F: -v name="$1" '$1 == name {print $3}' /etc/passwd; }
 password_mark() { awk -F: -v name="$login" '$1 == name {print $2}' /etc/shadow; }  # only compared, never shown
-known() { getent passwd "$login" >/dev/null 2>&1 || synouser --get "$login" >/dev/null 2>&1; }
+# DSM has no getent. Its own program also knows the accounts of a directory, which are in no file.
+known() { [[ -n "$(number_of "$login")" ]] || synouser --get "$login" >/dev/null 2>&1; }
+group_there() { local text; text="$(cut -d: -f1 /etc/group)"; finds "$text" -xF -- "$login"; }
 ours() { local text; [[ -n "$(number_of "$login")" ]] || return 1; text="$(synouser --get "$login" 2>/dev/null)"; finds "$text" -F -- "[$MARK]"; }
 homes_on() { [[ -d "$HOMES" && "$(readlink -f "$HOMES")" != *fake_home* ]]; }
 # The real question, not "sudo -l", which also shows our line when a later one asks for the password again.
@@ -143,12 +145,13 @@ key_file_right() {
 }
 
 look() {
-  local version found program python other text address
+  local version update found program python other text address
   say "This NAS"
   version="$(sed -n 's/^productversion="\(.*\)"$/\1/p' /etc.defaults/VERSION 2>/dev/null)"
-  say "  DSM ${version:-unknown}, build $(sed -n 's/^buildnumber="\(.*\)"$/\1/p' /etc.defaults/VERSION 2>/dev/null)"
+  update="$(sed -n 's/^smallfixnumber="\(.*\)"$/\1/p' /etc.defaults/VERSION 2>/dev/null)"
+  say "  DSM ${version:-unknown}, build $(sed -n 's/^buildnumber="\(.*\)"$/\1/p' /etc.defaults/VERSION 2>/dev/null), Update ${update:-unknown}"
   [[ "$version" == "$dsm" ]] || problem "DSM is '${version:-unknown}', and this was written for $dsm. Read what changed, then name the version with --dsm"
-  for program in synouser synogroup getent sudo sshd awk sed grep stat comm paste diff tr readlink; do
+  for program in synouser synogroup sudo sshd awk sed grep stat comm paste diff tr readlink cut sort head who; do
     command -v "$program" >/dev/null || problem "there is no program $program"
   done
   text="$(synouser --help 2>&1)"
@@ -165,10 +168,11 @@ look() {
     say "  $login is there, number $(number_of "$login"), made by this script"
     if [[ -n "$(other_keys)" ]]; then problem "$home/.ssh has keys that this script didn't write; look whose they are and take them out"; fi
   elif known; then
-    problem "there is an account $login already ($(getent passwd "$login" | cut -d: -f1,3 | tr ':' ' ')) without the full name that this script gives. If it is left from a run of this script, remove it in Control Panel > User & Group"
+    found="$(number_of "$login")"
+    problem "there is an account $login already (${found:+number }${found:-from a directory}) without the full name that this script gives. If it is left from a run of this script, remove it in Control Panel > User & Group"
   else
     say "  $login isn't there yet"
-    getent group "$login" >/dev/null 2>&1 && problem "there is a group with the name $login"
+    ! group_there || problem "there is a group with the name $login"
     [[ ! -e "$home" && ! -L "$home" ]] || problem "$home is there already, though the account isn't"
   fi
 
