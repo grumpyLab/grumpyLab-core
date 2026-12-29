@@ -17,6 +17,7 @@ pod_moves:
   lab-watcher:
     account: lab-watcher
     parents: [/etc/lab-watcher]
+    helpers: [lab-watcher-copy]  # its timer copies the database, which is in the new place only: off with the way back
     files:
       - {from: /etc/lab-watcher/config.yaml, to: config/config.yaml}
       - {from: /var/lib/lab-watcher, to: data}

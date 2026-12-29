@@ -44,9 +44,9 @@ They are in the [pod layout](../pod_layout/README.md): the settings in `config/`
 3. `make watcher-converge` starts it in the new place. Before step 2 it stops and names that command.
 4. The page shows the results from before. Then `make pod-remove-old SERVICE=lab-watcher` deletes the old folders.
 
-**The way back,** until step 4: `make pod-move-back SERVICE=lab-watcher` brings the results since then to the old place, gives the account its old number and home, and starts the old unit.
+**The way back,** until step 4: `make pod-move-back SERVICE=lab-watcher` brings the results since then to the old place, gives the account its old number and home, turns the hourly copy off, and starts the old unit. If another account has got the old number meanwhile, it refuses and names that one ([what then](../pod_layout/README.md#moving-an-installation-in)).
 
-**The copy.** With a share, `lab-watcher-copy.timer` copies the running database every hour to `export/gatus.db`: with SQLite's own backup, checked, and in place only when it is whole. Without the share, or while the note names another host, there is no copy, the service fails, and root gets a mail. To start a new host from the copy: stop the watcher, put the file into `data/` as `gatus.db`, with the watcher's number and mode `0600`, and start it.
+**The copy.** With a share, `lab-watcher-copy.timer` copies the running database every hour to `export/gatus.db`, and the converge makes the first one: with SQLite's own backup, checked, and in place only when it is whole. Without the share, or while the note names another host, there is no copy, the service fails, and root gets a mail. To start a new host from the copy: stop the watcher, put the file into `data/` as `gatus.db`, with the watcher's number and mode `0600`, and start it.
 
 The role is for the Debian family. The playbook fills the variables from `metadata/config/private/watcher.yaml`; a sandbox guest gets a throwaway certificate and watches itself.
 

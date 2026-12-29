@@ -26,3 +26,29 @@
     state: started
     enabled: true
     daemon_reload: "{{ lab_watcher_copy_units is changed }}"
+
+# The timer comes at the next full hour, and the validation wants a copy from the last two. As the watcher's account: root has no
+# rights on the share.
+- name: Look when it was last copied
+  when: lab_watcher_copy | length > 0
+  ansible.builtin.command:
+    argv: [setpriv, "--reuid={{ lab_watcher_uid }}", "--regid={{ lab_watcher_uid }}", --clear-groups, timeout, "10", stat, --format=%Y, "{{ lab_watcher_copy }}/gatus.db"]
+  register: lab_watcher_copied
+  changed_when: false
+  failed_when: false  # none yet
+  check_mode: false
+
+- name: Copy it now, when there is none from the last hour
+  when:
+    - lab_watcher_copy | length > 0 and not ansible_check_mode
+    - now(utc=true).timestamp() | int - lab_watcher_copied.stdout | default(0, true) | int > 3600
+  block:
+    - name: Wait until a new watcher has its database
+      ansible.builtin.wait_for:
+        path: "{{ lab_watcher_folder }}/data/gatus.db"
+        timeout: 60
+
+    - name: Copy it
+      ansible.builtin.systemd_service:
+        name: lab-watcher-copy.service
+        state: started

@@ -85,12 +85,12 @@ class Machine:
         return {"home": found.pw_dir, "uid": found.pw_uid, "gid": found.pw_gid}
 
     def taken(self, name, uid, gid):
-        """Who has one of these numbers already, and isn't this account or its group."""
+        """Who has one of these numbers already, and isn't this account or its group: a sentence for each."""
         found = []
-        for ask, number, whose in ((pwd.getpwuid, uid, "pw_name"), (grp.getgrgid, gid, "gr_name")):
+        for ask, number, whose, what in ((pwd.getpwuid, uid, "pw_name", "account"), (grp.getgrgid, gid, "gr_name", "group")):
             with contextlib.suppress(KeyError):
                 if (other := getattr(ask(number), whose)) != name:
-                    found.append(other)
+                    found.append(f"the {what} {other} has the number {number}")
         return found
 
     def set_account(self, name, wanted):
@@ -203,6 +203,7 @@ class Move:
         self.unit, self.timer = self.entry["unit"], self.entry["timer"]
         self.pairs = [(pair["from"], str(self.layout / service / pair["to"]), pair["to"].split("/")) for pair in move["files"]]
         self.account, self.parents, self.proof = move.get("account"), move.get("parents", []), move.get("proof")
+        self.helpers = move.get("helpers", [])  # units with a timer that work on its files in the new place, such as its copy
         self.path = RECORDS / f"{service}.json"
         self.record = json.loads(self.path.read_text()) if self.path.exists() else {}
 
@@ -311,21 +312,22 @@ class Move:
             raise Refused(f"there is nothing of {self.service} in the old place")
         if self.phase != "copying" and (full := [new for _, new, _ in there if not empty(new)]):
             raise Refused(f"{', '.join(full)} has files already, and no move made them")
+        wanted = {"home": str(self.layout / self.service / "data"), "uid": self.entry["uid"], "gid": self.entry["uid"]}
+        if self.account and (others := self.machine.taken(self.account, wanted["uid"], wanted["gid"])):
+            raise Refused(f"{' and '.join(others)}, which the entry gives to {self.service}")
         for old, new, part in there:
             self.movable(old, part)
             self.say(f"copy {old} to {new}, compare, and close the old one")
         with self.held([old for old, _, _ in there]):
             if self.check:
                 return None
-            wanted = {"home": str(self.layout / self.service / "data"), "uid": self.entry["uid"], "gid": self.entry["uid"]}
-            if self.account and (others := self.machine.taken(self.account, wanted["uid"], wanted["gid"])):
-                raise Refused(f"{', '.join(sorted(set(others)))} has the number {wanted['uid']} already, which the entry gives to {self.service}")
             files = {old: {name: [info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)] for name, info in tree(old).items()} for old, _, _ in there}
             if self.phase == "copying":  # a run that was cut off: nobody has started with what it copied, and it may have closed an old folder
                 for _, new, _ in there:
                     erase(new)
                 for old, noted in self.record["files"].items():
                     files[old]["."] = noted["."]
+                self.save(account=self.noted_account())
             else:
                 self.save(quadlet=self.unit_files(), account=self.machine.account(self.account) if self.account else None)
             self.save(phase="copying", files=files, time=time.strftime("%Y-%m-%d %H:%M:%S %z"))
@@ -378,6 +380,47 @@ class Move:
         """The old quadlet and timer, for the way back. They hold no secret."""
         return {str(path): path.read_text() for path in (QUADLETS / f"{self.unit}.container", UNITS / f"{self.unit}.timer") if path.is_file()}
 
+    def noted_account(self):
+        """The account's home and numbers from before the move. A record of the program before this one has the home alone, and
+        that program changed no number, so today's are the old ones."""
+        if "account" in self.record or not self.record.get("home"):
+            return self.record.get("account")
+        now = self.machine.account(self.account)
+        return now and {**now, "home": self.record["home"]}
+
+    def can_go_back(self, moved):
+        """Everything that the way back will read and need, before anything moves. The preview asks the same."""
+        wants = [("quadlet", self.record), *((old, self.record.get(name) or {}) for old, _ in moved for name in ("files", "sums")),
+                 *([("stamp", self.record)] if self.phase == "returning" else [])]
+        if missing := sorted({name for name, where in wants if name not in where}):
+            raise Refused(f"{self.path} says nothing of {', '.join(missing)}, so this program can't bring {self.service} back. Nothing was changed")
+        account = self.noted_account()
+        if not account and not self.record.get("home"):
+            return
+        if not self.machine.account(self.account):
+            raise Refused(f"the account {self.account} is gone from this host, and the way back needs it. Nothing was changed")
+        if others := self.machine.taken(self.account, account["uid"], account["gid"]):
+            raise Refused(f"{' and '.join(others)} now, which {self.account} had before its move. Give that one another number, then try again")
+
+    @contextlib.contextmanager
+    def without_helpers(self):
+        """The timers that work on its files in the new place stop for the way back, and stay off: the old place has none."""
+        units = [f"{name}.{kind}" for name in self.helpers for kind in ("timer", "service")]
+        on = [unit for unit in units if self.machine.state(unit) in ("active", "activating")]
+        for unit in on:
+            self.machine.systemctl("stop", unit)
+        try:
+            yield
+        except BaseException:
+            if self.phase == "done":  # the new place still counts
+                for unit in on:
+                    if unit.endswith(".timer"):
+                        self.machine.systemctl("start", unit)
+            raise
+        for name in self.helpers:
+            if (UNITS / f"{name}.timer").exists():
+                self.machine.systemctl("disable", f"{name}.timer")
+
     def move_back(self):
         if self.phase in ("removing", "removed"):
             raise Refused(f"the old files of {self.service} are deleted, or partly so; there is no way back any more")
@@ -389,6 +432,8 @@ class Move:
                 raise Refused(why)
             if gone := [old for old, _ in moved if not os.path.lexists(old)]:
                 raise Refused(f"{', '.join(gone)} was removed already")
+        if self.phase != "back":
+            self.can_go_back(moved)
         for old, new in moved if self.phase == "done" else []:
             self.say(f"bring {new} back to {old}, and put aside what lies there")
         if self.phase != "done":
@@ -396,40 +441,45 @@ class Move:
         with self.held([new for _, new in moved]):
             if self.check:
                 return None
-            if self.phase == "done":
-                try:
-                    for old, new in moved:
-                        incoming = f"{old}.incoming"
-                        erase(incoming)
-                        copy(new, incoming)
-                        self.as_before(old, incoming)
-                        compare(new, incoming)
-                    os.sync()
-                    self.nobody_uses([new for _, new in moved])
-                    for old, new in moved:
-                        compare(new, f"{old}.incoming")
-                except BaseException:
-                    for old, _ in moved:
-                        erase(f"{old}.incoming")
-                    raise
-                stamp = time.strftime("%Y%m%d-%H%M%S")
-                aside = dict(self.record.get("aside", {}))
-                for old, new in moved:  # what lay here before is never started again, a mail queue above all
-                    aside[f"{old}.before-{stamp}"] = self.record["sums"][old]
-                    aside[f"{new}.back-{stamp}"] = contents(new)
-                self.save(phase="returning", stamp=stamp, aside=aside)
-            if self.phase == "returning":
-                self.names_back(moved, self.record["stamp"])
-                if self.record["account"]:
-                    self.machine.set_account(self.account, self.record["account"])
-                for path, text in self.record["quadlet"].items():
-                    write_whole(Path(path), text, 0o644)
-                os.sync()
-                self.save(phase="back")
+            with self.without_helpers():
+                self.bring_back(moved)
         self.machine.systemctl("daemon-reload")
         self.machine.systemctl("start", f"{self.unit}.timer" if self.timer else f"{self.unit}.service")
         print(f"{self.service} runs in the old place again. The next converge stops until it is moved in once more")
         return None
+
+    def bring_back(self, moved):
+        """Today's files to the old place, and what was noted; from the step on where a run before this one was cut off."""
+        if self.phase == "done":
+            try:
+                for old, new in moved:
+                    incoming = f"{old}.incoming"
+                    erase(incoming)
+                    copy(new, incoming)
+                    self.as_before(old, incoming)
+                    compare(new, incoming)
+                os.sync()
+                self.nobody_uses([new for _, new in moved])
+                for old, new in moved:
+                    compare(new, f"{old}.incoming")
+            except BaseException:
+                for old, _ in moved:
+                    erase(f"{old}.incoming")
+                raise
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            aside = dict(self.record.get("aside", {}))
+            for old, new in moved:  # what lay here before is never started again, a mail queue above all
+                aside[f"{old}.before-{stamp}"] = self.record["sums"][old]
+                aside[f"{new}.back-{stamp}"] = contents(new)
+            self.save(phase="returning", stamp=stamp, aside=aside, account=self.noted_account())
+        if self.phase == "returning":
+            self.names_back(moved, self.record["stamp"])
+            if account := self.noted_account():
+                self.machine.set_account(self.account, account)
+            for path, text in self.record["quadlet"].items():
+                write_whole(Path(path), text, 0o644)
+            os.sync()
+            self.save(phase="back")
 
     def names_back(self, moved, stamp):
         """Each folder's name, one after the other. Whatever was done before a cut is seen by which names are there."""
