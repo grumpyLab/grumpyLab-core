@@ -95,14 +95,19 @@ class PodLayoutConfigTests(unittest.TestCase):
             self.change(pod_layout_config.CERTIFICATES, cert_get_put_dns_environment_file=value)
             self.assertEqual(any("the certificate job's files are in" in error for error in self.result(ENTRY, podman_pod_folders=folders)[0]), refused, value)
 
-    def test_no_host_or_group_has_base_folders_of_its_own(self):
+    def test_how_often_a_host_tries_again(self):
+        self.assertEqual(self.result(ENTRY, podman_pod_try_again_seconds=300)[0], [])
+        self.assertIn("podman_pod_try_again_seconds is a whole number from 60 to 3600", "; ".join(self.result(ENTRY, podman_pod_try_again_seconds=5)[0]))
+
+    def test_no_host_or_group_has_base_folders_or_an_interval_of_its_own(self):
         for name, setting in (("metadata/inventory/private/host_vars/app01.yml", "podman_pod_folders"), ("metadata/config/shared/defaults/podman.yaml", "podman_pod_folders"),
-                              ("metadata/inventory/private/group_vars/podman_hosts.yml", "pod_layout_folders")):
-            with self.subTest(name=name):
+                              ("metadata/inventory/private/group_vars/podman_hosts.yml", "pod_layout_folders"),
+                              ("metadata/inventory/private/host_vars/app01.yml", "podman_pod_try_again_seconds"), ("metadata/config/shared/defaults/podman.yaml", "pod_layout_try_again_seconds")):
+            with self.subTest(name=name, setting=setting):
                 path = self.config / name
                 before = path.read_text() if path.is_file() else None
                 self.change(name, **{setting: {"local": "/srv/x/y"}})
-                self.assertIn(f"podman_pod_folders is set once for all Podman hosts, in {pod_layout_config.SERVICES}, and not in {name}", "; ".join(self.result(ENTRY)[0]))
+                self.assertIn(f"{setting.replace('pod_layout', 'podman_pod')} is set once for all Podman hosts, in {pod_layout_config.SERVICES}, and not in {name}", "; ".join(self.result(ENTRY)[0]))
                 path.write_text(before) if before is not None else path.unlink()
 
     def test_a_setting_that_names_a_place(self):

@@ -12,7 +12,7 @@ Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-lay
 - **Makes each service's folders** with the owners and modes of the layout. On a share it works as the service's account, because root has no rights there. It never makes anything below a share that isn't mounted, and never takes over a folder that belongs to somebody else.
 - **Gives `tmp/` a limit:** it is a file system of its own, in a file of the size `tmp_max_gb`. Its content may be lost at any time.
 - **Has each container ask before it starts:** `pod-layout may-start SERVICE`, as `ExecCondition=` of its unit. A refusal is no failure; the unit stays inactive, and its log says why.
-- **Tries again every minute** (`pod-layout-try-again.timer`): the mounts, and each service that was refused, whose start failed because a mount did, or that hasn't run since the machine started. What somebody stopped by hand stays stopped. To keep one stopped that was refused, mask its unit.
+- **Tries again** (`pod-layout-try-again.timer`), one minute after a start of the host and then every ten minutes, or as `podman_pod_try_again_seconds` says: the mounts, and each service that was refused, whose start failed because a mount did, or that hasn't run since the machine started. What somebody stopped by hand stays stopped. To keep one stopped that was refused, mask its unit.
 
 ## The settings
 
@@ -21,6 +21,7 @@ podman_pod_folders:            # only where they aren't these, the default ones;
   pods: /vol/pods
   scratch: /vol/scratch
   local: /local/pods           # on a disk of the host
+podman_pod_try_again_seconds: 600   # how often a host tries again after a failure of the storage; 60 to 3600, this is the default
 podman_pod_shares:
   pods: {server: nas.lab.example.net, export: /volume1/pods}         # kept; in the storage's own backup
   scratch: {server: nas.lab.example.net, export: /volume2/scratch}   # can be lost; a quota, no backup

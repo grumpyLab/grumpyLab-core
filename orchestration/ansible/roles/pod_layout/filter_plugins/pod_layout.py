@@ -24,6 +24,22 @@ def pod_folders(given: dict | None) -> dict:
     return {**FOLDERS, **(given or {})}
 
 
+# How often a host tries again where an installation doesn't say it (podman_pod_try_again_seconds), and what it may say.
+TRY_AGAIN, TRY_AGAIN_LIMITS = 600, (60, 3600)
+
+
+def interval_errors(seconds: object) -> list[str]:
+    least, most = TRY_AGAIN_LIMITS
+    right = seconds is None or isinstance(seconds, int) and not isinstance(seconds, bool) and least <= seconds <= most
+    return [] if right else [f"podman_pod_try_again_seconds is a whole number from {least} to {most}"]
+
+
+def try_again_times(seconds: int | None) -> dict:
+    """The timer's interval and its accuracy: a twentieth, so that a long one needn't wake the host on the second."""
+    seconds = seconds or TRY_AGAIN
+    return {"every": seconds, "accuracy": min(max(seconds // 20, 5), 30)}
+
+
 def within(path: str, folder: str) -> bool:
     return f"{path}/".startswith(f"{folder}/")
 
@@ -118,9 +134,9 @@ def reach_errors(entry: dict, folders: dict) -> list[str]:
     return errors
 
 
-def pod_layout_errors(services: list, shares: dict, given: dict | None = None) -> list[str]:
+def pod_layout_errors(services: list, shares: dict, given: dict | None = None, seconds: int | None = None) -> list[str]:
     """What would make the role write something wrong. The whole check of a configuration is make config-check's."""
-    errors, names, numbers = folder_errors(given), set(), set()
+    errors, names, numbers = folder_errors(given) + interval_errors(seconds), set(), set()
     if errors:
         return errors
     folders = pod_folders(given)
@@ -198,4 +214,4 @@ def mount_unit(path: str) -> str:
 class FilterModule:
     def filters(self):
         return {"pod_layout_errors": pod_layout_errors, "pod_layout_settings": pod_layout_settings, "pod_layout_mount_unit": mount_unit, "pod_layout_gone": gone,
-                "pod_layout_changed_folders": changed_folders}
+                "pod_layout_changed_folders": changed_folders, "pod_layout_try_again_times": try_again_times}

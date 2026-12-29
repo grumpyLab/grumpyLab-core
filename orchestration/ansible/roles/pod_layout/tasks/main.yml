@@ -1,7 +1,7 @@
 ---
 - name: Stop on wrong entries
   vars:
-    _errors: "{{ pod_layout_services | pod_layout_errors(pod_layout_shares, pod_layout_folders) }}"
+    _errors: "{{ pod_layout_services | pod_layout_errors(pod_layout_shares, pod_layout_folders, pod_layout_try_again_seconds) }}"
   ansible.builtin.assert:
     that: _errors | length == 0
     fail_msg: "podman/services.yaml: {{ _errors | join('; ') }}"
@@ -138,7 +138,7 @@
     label: "{{ item.key }}"
   notify: Reload systemd for the pod layout
 
-- name: Define what tries again every minute
+- name: Define what tries again
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/systemd/system/pod-layout-{{ item }}"
@@ -146,6 +146,7 @@
     group: root
     mode: "0644"
   loop: [try-again.service, try-again.timer, failed@.service]
+  register: pod_layout_again_units
   notify: Reload systemd for the pod layout
 
 - name: Apply the changes now
@@ -167,9 +168,10 @@
   register: pod_layout_made
   changed_when: pod_layout_made.stdout | length > 0
 
+# Another interval counts from now on: the timer itself is started again, and tries once at that moment. No container is touched.
 - name: Start what tries again
   when: not ansible_check_mode
   ansible.builtin.systemd_service:
     name: pod-layout-try-again.timer
-    state: started
+    state: "{{ 'restarted' if pod_layout_again_units.results | selectattr('item', 'equalto', 'try-again.timer') | selectattr('changed') else 'started' }}"
     enabled: true

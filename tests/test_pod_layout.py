@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest import mock
 
+import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -416,6 +417,34 @@ class ExportTests(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 self.assertEqual(PL.export_ready(Machine(fields, **machine), "demo"), code)
             self.assertIn(text, err.getvalue())
+
+
+class IntervalTests(unittest.TestCase):
+    """How often a host tries again (podman_pod_try_again_seconds)."""
+
+    def timer(self, seconds):
+        env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROLE / "templates")), undefined=jinja2.StrictUndefined, trim_blocks=True)
+        env.filters.update(FILTERS.FilterModule().filters())
+        text = env.get_template("try-again.timer.j2").render(pod_layout_try_again_seconds=seconds)
+        self.assertTrue(text.startswith("# Written by Ansible"))
+        return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+    def test_only_the_repeated_tries_follow_it(self):
+        for seconds, every, accuracy in ((None, "600", "30"), (60, "60", "5"), (300, "300", "15"), (3600, "3600", "30")):
+            found = self.timer(seconds)
+            self.assertEqual((found["OnBootSec"], found["OnUnitInactiveSec"], found["AccuracySec"]), ("60", every, accuracy))
+            self.assertNotIn("minute", found["Description"])
+
+    def test_what_is_refused(self):
+        for seconds in (59, 3601, 0, -5, True, "600", 600.0, "ten minutes"):
+            self.assertIn("a whole number from 60 to 3600", "; ".join(FILTERS.pod_layout_errors([], {}, None, seconds)), seconds)
+        for seconds in (None, 60, 600, 3600):
+            self.assertEqual(FILTERS.pod_layout_errors([], {}, None, seconds), [])
+
+    def test_a_changed_one_starts_the_timer_again_and_nothing_else(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        restarted = [task for task in tasks if "restarted" in str(task)]
+        self.assertEqual([task["ansible.builtin.systemd_service"]["name"] for task in restarted], ["pod-layout-try-again.timer"])
 
 
 class EntryTests(unittest.TestCase):

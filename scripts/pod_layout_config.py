@@ -23,7 +23,7 @@ from operators_config import inventory
 CORE = Path(__file__).resolve().parents[1]
 SERVICES = "metadata/config/private/podman/services.yaml"
 DEFAULTS = "metadata/config/shared/defaults/podman.yaml"
-FOLDERS = "podman_pod_folders"
+FOLDERS, INTERVAL = "podman_pod_folders", "podman_pod_try_again_seconds"
 CERTIFICATES = "metadata/config/private/certificates.yaml"
 PACKAGE_CACHE = "metadata/config/private/package-cache.yaml"
 DNS = "metadata/config/private/dns-server.yaml"
@@ -106,10 +106,11 @@ def certificate_job_errors(root, services: list) -> list[str]:
 
 
 def one_place_errors(root) -> list[str]:
-    """The base folders are the same on every Podman host, so no host or group has its own."""
+    """The base folders and the interval are the same on every Podman host, so no host or group has its own."""
     found = [path for folder in ("metadata", "hosts") for path in sorted((root.config / folder).rglob("*.y*ml"))]
-    return [f"{FOLDERS} is set once for all Podman hosts, in {SERVICES}, and not in {path.relative_to(root.config)}"
-            for path in found if path != root.config / SERVICES and re.search(rf"^\s*(?:pod_layout_folders|{FOLDERS})\s*:", path.read_text(), re.M)]
+    return [f"{name} is set once for all Podman hosts, in {SERVICES}, and not in {path.relative_to(root.config)}"
+            for path in found if path != root.config / SERVICES
+            for name in (FOLDERS, INTERVAL) if re.search(rf"^\s*(?:{name}|{name.replace('podman_pod', 'pod_layout')})\s*:", path.read_text(), re.M)]
 
 
 def validate(root) -> tuple[list[str], list[str]]:
@@ -119,7 +120,7 @@ def validate(root) -> tuple[list[str], list[str]]:
     if not isinstance(services, list) or not all(isinstance(entry, dict) for entry in services) or not isinstance(shares, dict):
         return ["podman_pod_services is a list of entries, and podman_pod_shares names the shares"], []
     given = settings.get("podman_pod_folders")
-    errors += rules.pod_layout_errors(services, shares, given)
+    errors += rules.pod_layout_errors(services, shares, given, settings.get(INTERVAL))
     errors += one_place_errors(root)
     folders = rules.pod_folders(None if errors else given)
     if not errors and services:

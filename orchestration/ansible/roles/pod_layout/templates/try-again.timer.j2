@@ -1,11 +1,13 @@
+{% set times = pod_layout_try_again_seconds | pod_layout_try_again_times %}
 # Written by Ansible (role pod_layout).
 [Unit]
-Description=Every minute: start the containers that were refused, once they may start
+Description=Start the containers that were refused, once they may start
 
 [Timer]
+# The first try after a start of the host, whatever the interval: a share is often there a little later than the host.
 OnBootSec=60
-OnUnitInactiveSec=60
-AccuracySec=5
+OnUnitInactiveSec={{ times.every }}
+AccuracySec={{ times.accuracy }}
 
 [Install]
 WantedBy=timers.target

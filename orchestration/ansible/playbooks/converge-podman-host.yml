@@ -35,6 +35,7 @@
       when: podman_layout_shares | length + podman_layout_services | length > 0 or podman_layout_there.stat.exists
       vars:
         pod_layout_folders: "{{ podman_pod_folders | default({}, true) }}"
+        pod_layout_try_again_seconds: "{{ podman_pod_try_again_seconds | default(none) }}"
         pod_layout_shares: "{{ podman_layout_shares }}"
         pod_layout_services: "{{ podman_layout_services }}"
         pod_layout_moves: "{{ pod_moves }}"
