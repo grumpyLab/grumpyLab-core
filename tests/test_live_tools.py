@@ -72,6 +72,7 @@ WITHOUT = {
     "session-title": READS_FILES,
     "settings_compare.py": "asks Ansible for variables as a syntax check does, and contacts no host",
     "settings_files.py": READS_FILES,
+    "synology-ansible-login": ON_THE_HOST,
     "toolbox": "starts a command in the toolbox, which refuses for itself",
     "validate-config.py": READS_FILES,
     "whole_tree.py": "starts a check for the toolbox, and the check refuses for itself",
