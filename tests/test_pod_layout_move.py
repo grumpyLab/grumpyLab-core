@@ -108,6 +108,14 @@ class MoveCase(unittest.TestCase):
         self.assertNotIn("invented key", out.getvalue())
         return code, out.getvalue()
 
+    def record(self, change=None):
+        path = self.root / "records/demo.json"
+        found = json.loads(path.read_text())
+        if change:
+            change(found)
+            path.write_text(json.dumps(found))
+        return found
+
     def files(self, folder):
         top = self.root / folder
         return {str(path.relative_to(top)): os.readlink(path) if path.is_symlink() else path.read_text() for path in sorted(top.rglob("*")) if path.is_symlink() or path.is_file()}
@@ -342,14 +350,6 @@ class WayBackNeedsTests(MoveCase):
         (self.root / "local/demo/data/results.db").write_text("old and new results\n")
         self.machine.states["demo.service"] = "active"
         self.machine.done = []
-
-    def record(self, change=None):
-        path = self.root / "records/demo.json"
-        found = json.loads(path.read_text())
-        if change:
-            change(found)
-            path.write_text(json.dumps(found))
-        return found
 
     def refused(self, why):
         before = self.everything()
@@ -785,22 +785,32 @@ class CutTests(MoveCase):
 
     def test_the_move_in(self):
         first = {"results.db": "old results\n", "sub/key.pem": "an invented key\n", "link": "sub/key.pem"}
+        halves = []
 
         def look():
             stops = self.run_it("needed", "demo")[0] == PM.NEEDED
             self.assertTrue(stops or self.new_is_whole(first), "a converge would start with less than everything")
+            # Its unit still names the old place. It may start there until all of it has moved, also beside half a copy.
+            self.assertEqual(self.run_it("may-start", "demo")[0], 0 if stops else PM.NEEDED, self.said)
+            halves.append(stops and any(self.files("local/demo").values()))
             self.assertEqual(self.files("old/var"), first)
             self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
             self.assertTrue(self.new_is_whole(first))
             self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
             self.assertEqual((self.files("old/var"), self.mode("old/var"), self.mode("old/etc/demo.yaml")), (first, 0o755, 0o644))
         self.every_cut("in", lambda: None, look)
+        self.assertIn(True, halves, "no cut left half a copy")
 
     def test_the_way_back(self):
         def look():
             before = self.everything()
             stops = self.run_it("needed", "demo")[0] == PM.NEEDED
             self.assertTrue(stops or self.new_is_whole(self.TODAY), "a converge would start with less than everything")
+            may = self.run_it("may-start", "demo")[0] == 0
+            self.assertEqual(may, self.record()["phase"] != "returning")
+            if may:  # the place that its unit names has everything
+                old = "/old/var:/data" in (self.root / "quadlets/demo.container").read_text()
+                self.assertTrue(self.files("old/var") == self.TODAY if old else self.new_is_whole(self.TODAY))
             if json.loads((self.root / "records/demo.json").read_text())["phase"] == "returning":
                 for command in ("in", "remove"):
                     self.assertEqual(self.run_it(command, "demo")[0], 1)
@@ -820,6 +830,7 @@ class CutTests(MoveCase):
         def look():
             self.assertTrue(self.new_is_whole(self.TODAY))
             self.assertEqual(self.run_it("needed", "demo")[0], 0)
+            self.assertEqual(self.run_it("may-start", "demo")[0], 0, self.said)
             code, said = self.run_it("remove", "demo")
             self.assertTrue(code == 0 or "gone already" in said, said)
             self.assertEqual(self.files("old"), {})
