@@ -6,6 +6,12 @@
   hosts: mail_hub
   become: true
   gather_facts: true
+  vars:
+    # The hub's folder can lie on network storage. Nothing in the container can end a program there that waits for it while it is
+    # silent. This ends the call on the host.
+    in_container: [timeout, --kill-after=5, "30", podman, exec, mail-hub]
+    # How Ansible shows that the limit ended it: by a plain signal, or by a kill, which also ends "timeout" itself.
+    ended_by_limit: [124, 137, -9]
   tasks:
     - name: Load the hub's settings
       ansible.builtin.import_tasks: tasks/mail-hub-settings.yml
@@ -24,13 +30,21 @@
         argv: "{{ item }}"
       register: mail_hub_seen
       changed_when: false
-      failed_when: mail_hub_seen.rc | default(0) != 0 and item[0] != 'ufw'  # a host may have no ufw
+      failed_when: mail_hub_seen.rc | default(0) not in [0] + ended_by_limit and item[0] != 'ufw'  # a host may have no ufw
       loop:
         - [ss, --no-header, --listening, --tcp, --numeric, "sport = :{{ mail_hub_now.port }}"]
         - [ufw, status]
-        - [podman, exec, mail-hub, exim, -bp]
+        - "{{ in_container + ['exim', '-bp'] }}"
       loop_control:
-        label: "{{ item[0] }}"
+        label: "{{ 'the waiting mail' if 'exim' in item else item[0] }}"
+
+    - name: Require an answer about the waiting mail
+      ansible.builtin.assert:
+        that: mail_hub_seen.results[2].rc not in ended_by_limit
+        quiet: true
+        fail_msg: >-
+          The hub gave no answer in 30 seconds to the question for its waiting mail. If its folder is on network storage, that is probably
+          silent: look at the mounts on this host. The question may wait in the container until the storage answers.
 
     - name: Say that only the hub itself limits who reaches it
       when: "'Status: active' not in mail_hub_seen.results[1].stdout | default('')"
