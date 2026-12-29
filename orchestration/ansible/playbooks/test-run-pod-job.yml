@@ -81,7 +81,14 @@
         state: started
         no_block: true
 
-    - name: Mask it
+    - name: Mask it, until the next start of the machine
       when: rehearsal_case == 'masked'
-      ansible.builtin.command: systemctl mask --runtime job.service
-      changed_when: true
+      ansible.builtin.file:
+        src: /dev/null
+        path: /run/systemd/system/job.service
+        state: link
+
+    - name: Let systemd see the mask
+      when: rehearsal_case == 'masked'
+      ansible.builtin.systemd_service:
+        daemon_reload: true
