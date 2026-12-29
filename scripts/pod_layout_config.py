@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import ipaddress
 from pathlib import Path
+import posixpath
 import re
 import sys
 
@@ -42,6 +43,8 @@ SETTLED = ((CERTIFICATES, ("cert_get_put_state_dir",)), (CERTIFICATES, ("cert_ge
 JOB = "cert-get-put"
 WATCHER = "lab-watcher"
 JOB_FILES = ("cert_get_put_dns_credentials_file", "cert_get_put_dns_environment_file")
+# A setting for one account's home, or for the folder that has them: home, agent_host_home, agent_access_home_base.
+HOMES = re.compile(r"""(?<![\w-])((?:\w+_)?home(?:_base)?)["']?\s*:\s*["']?(/[\w./-]*)""")
 
 
 def _module(path: str, name: str):
@@ -120,11 +123,30 @@ def watcher_errors(root, services: list) -> list[str]:
     return errors
 
 
+def _files(root) -> list[Path]:
+    return [path for folder in ("metadata", "hosts") for path in sorted((root.config / folder).rglob("*.y*ml"))]
+
+
+def _clean(path: str) -> str:
+    """The same folder in one form: without a slash at the end, a double one or a dot. The root folder is empty then, and holds all."""
+    return posixpath.normpath("/" + path.lstrip("/")).rstrip("/")
+
+
+def home_errors(root, folders: dict) -> list[str]:
+    """No base folder is in, on or above a folder of homes: a service's folder could then be an account's home."""
+    homes = {}
+    for path in [*sorted((CORE / "orchestration/ansible/roles").glob("*/defaults/main.yml")), *_files(root)]:
+        lines = "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
+        homes.update({_clean(value): name for name, value in HOMES.findall(lines)})
+    homes.pop("", None)  # an account whose home is the root folder has none
+    return [f"{FOLDERS}: {place} is {path}, and {name} has homes in {home}" for place, path in folders.items() for home, name in sorted(homes.items())
+            if rules.within(path, home) or rules.within(home, path)]
+
+
 def one_place_errors(root) -> list[str]:
     """The base folders and the interval are the same on every Podman host, so no host or group has its own."""
-    found = [path for folder in ("metadata", "hosts") for path in sorted((root.config / folder).rglob("*.y*ml"))]
     return [f"{name} is set once for all Podman hosts, in {SERVICES}, and not in {path.relative_to(root.config)}"
-            for path in found if path != root.config / SERVICES
+            for path in _files(root) if path != root.config / SERVICES
             for name in (FOLDERS, INTERVAL) if re.search(rf"^\s*(?:{name}|{name.replace('podman_pod', 'pod_layout')})\s*:", path.read_text(), re.M)]
 
 
@@ -138,6 +160,7 @@ def validate(root) -> tuple[list[str], list[str]]:
     errors += rules.pod_layout_errors(services, shares, given, settings.get(INTERVAL))
     errors += one_place_errors(root)
     folders = rules.pod_folders(None if errors else given)
+    errors += home_errors(root, folders)
     if not errors and services:
         hosts, records = inventory(root).get("podman_hosts", set()), zones(root)
         gone = settings.get("podman_pod_numbers_gone") or []
@@ -150,9 +173,9 @@ def validate(root) -> tuple[list[str], list[str]]:
             errors += [f"{where}: {error}" for error in (name_errors(entry, records) if "dns_name" in entry else [])]
     errors += certificate_job_errors(root, services) + watcher_errors(root, services)
     for mount in _load(root, MOUNTS).get("autofs_client_mounts") or []:
-        for path in [str(value) for value in (mount.values() if isinstance(mount, dict) else [mount])]:
-            if path.startswith("/") and any(rules.within(*pair) for pair in ((path, folders["local"]), (folders["local"], path))):
-                errors.append(f"{path} is a network drive on or in {folders['local']}, or above it, where only a disk of the host may be")
+        path = str(mount.get("mountpoint") if isinstance(mount, dict) else mount)
+        if path.startswith("/") and any(rules.within(*pair) for pair in ((_clean(path), folders["local"]), (folders["local"], _clean(path)))):
+            errors.append(f"{path} is a network drive on or in {folders['local']}, or above it, where only a disk of the host may be")
     for name, keys, ticket in OLD_SETTINGS:
         if (value := _setting(_load(root, name), keys)) not in (None, ""):
             notes.append(f"{'.'.join(keys)} in {Path(name).name} names a place itself; it goes with {ticket}")
