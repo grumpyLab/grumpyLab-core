@@ -81,7 +81,7 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 - **On the way in** another account has the entry's number: choose another number in the entry, or give that account another one.
 - **On the way back** the distribution has given the old number to a new account, which the message names. The service runs on in the new place, and nothing was changed. If it has to go back, that account needs another number first: stop what runs as it, `usermod --uid <free number> <account>`, and for its group `groupmod --gid`; then give it its files outside its home again, which `find / -xdev -uid <old number>` lists. Then try the way back once more.
 
-**A proof of its own:** with `proof: {is: the first renewal is installed, new_file_in: "secrets/store/*/archive"}` in its move, the old files stay until `pod-layout-move proven SERVICE` has noted it on the host. That refuses until the service has made a new file there; with `--check` it only says whether there is one.
+**A proof of its own:** with `proof: {is: the first renewal is installed, new_file_in: "secrets/store/*/archive"}` in its move, the old files stay until `pod-layout-move proven SERVICE` has noted it on the host. That refuses until the service has made a new file there, in a folder that had files before the move: the renewal of a moved certificate counts, and the first certificate for a new name doesn't. With `--check` it only says whether there is one.
 
 **It refuses** a link in the way to the old place, a link inside with a full path to it or one that leads out of the folder, a socket, and a part that belongs on network storage. Files that end in `.env` in `secrets/` become root's alone (`0600`).
 
