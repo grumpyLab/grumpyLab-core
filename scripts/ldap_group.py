@@ -35,6 +35,7 @@ except ModuleNotFoundError as exc:  # host Python without the toolbox's packages
 
 DIRECTORY = "metadata/config/private/ldap/directory.yaml"
 AGENT_HOSTS = "metadata/config/private/agent-hosts.yaml"
+HOSTS = "metadata/config/shared/defaults/hosts.yaml"
 GROUP = re.compile(r"[a-z][a-z0-9-]{1,31}")
 MEMBER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
 # docs/access-specification.md#account-uid-and-gid-allocation
@@ -45,6 +46,12 @@ SYSTEM = re.compile(r"systemd-.*|" + "|".join("""
     www-data backup operator list irc src shadow utmp video sasl plugdev staff games users nogroup nobody input kvm render sgx
     crontab netdev ssh sshd ssh-keys docker podman libvirt lxd ceph admin admins administrators http postfix messagebus polkitd
     """.split()))
+
+
+def ansible_login(root) -> str | None:
+    """The login that Ansible has on the hosts. It can be a person's too, so it is named and not refused."""
+    hosts = root / HOSTS
+    return ((yaml.safe_load(hosts.read_text()) or {}).get("host_defaults") or {}).get("ansible_user") if hosts.exists() else None
 
 
 def accounts_of_ours(root) -> set[str]:
@@ -185,6 +192,8 @@ def prepare(args: argparse.Namespace, environ: dict, runner, asking) -> tuple[li
         raise LdapError(f"{args.name} is a name that hosts use for a group or an account of their own; take another one")
     if ours & set(members):
         raise LdapError(f"no person's account, so no member: {', '.join(sorted(ours & set(members)))}")
+    if ansible_login(root) in members:
+        print(f"Note: {ansible_login(root)} is Ansible's login on the hosts. As a member it gets what the group gives.")
     servers = [Group(Ldap({**environ, "LDAP_URI": uri, "LDAP_BASE_DN": settings["base_dn"]}, run=runner), settings["base_dn"], args.name)
                for uri in settings["uris"]]
     states = [server.read() for server in servers]

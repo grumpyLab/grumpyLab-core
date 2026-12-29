@@ -136,6 +136,16 @@ class GroupTests(unittest.TestCase):
                 self.refused(f"no person's account, so no member: {name}\n", "set", "one", name)
                 self.refused("of their own", "set", "one", name=name)
 
+    def test_ansibles_login_is_named_and_not_refused(self):
+        login = ldap_group.ansible_login(TREE)
+        self.assertTrue(login)
+        self.directory.people.append(login)
+        for command in ("plan", "set", "plan"):  # the last one has nothing to change
+            code, said = self.run_it(command, "one", login)
+            self.assertEqual(code, 0)
+            self.assertIn(f"Note: {login} is Ansible's login on the hosts", said.splitlines()[0])
+        self.assertNotIn("Ansible's login", self.run_it("plan", "one")[1])
+
     def test_names_that_belong_to_something_else(self):
         for name in ("root", "sudo", "wheel", "systemd-journal"):
             self.refused("of their own", "plan", "one", name=name)
