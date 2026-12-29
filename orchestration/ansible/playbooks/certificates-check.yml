@@ -16,6 +16,8 @@
 - name: Load the certificate settings on the targets
   hosts: cert_get_put_targets
   gather_facts: false
+  vars:
+    certificates_store_stop: false  # it only reads, so it only says that a move is due
   tasks:
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/certificates-settings.yml

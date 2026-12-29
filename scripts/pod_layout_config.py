@@ -33,12 +33,13 @@ OLD_SETTINGS = (
     (DEFAULTS, ("podman_runtime_secret_dir",), "#464"),
     (DEFAULTS, ("podman_bitwarden_secrets_dir",), "#464"),
     (SERVICES, ("podman_bitwarden_secrets_dir",), "#464"),
-    (CERTIFICATES, ("cert_get_put_state_dir",), "#465"),
-    (CERTIFICATES, ("cert_get_put_dns_credentials_file",), "#465"),
-    (CERTIFICATES, ("cert_get_put_dns_environment_file",), "#465"),
     (PACKAGE_CACHE, ("package_cache", "folders"), "#488"),
 )
-SETTLED = ((CERTIFICATES, ("cert_get_put_timer_dir",)),)
+SETTLED = ((CERTIFICATES, ("cert_get_put_state_dir",)), (CERTIFICATES, ("cert_get_put_timer_dir",)))
+# A plugin whose file the core doesn't write: its place is still the job's own folder.
+JOB = "cert-get-put"
+JOB_FILES = ("cert_get_put_dns_credentials_file", "cert_get_put_dns_environment_file")
+JOB_SECRETS = f"/local/pods/{JOB}/secrets/"
 
 
 def _module(path: str, name: str):
@@ -89,6 +90,20 @@ def name_errors(entry: dict, records: dict[str, dict]) -> list[str]:
     return [] if given == right else [f"{name} has to be {wanted}, its host"]
 
 
+def certificate_job_errors(root, services: list) -> list[str]:
+    """The get host and the certificate job's entry are the same host, and the entry says what the job does."""
+    hosts = inventory(root).get("cert_get", set())
+    entry = next((entry for entry in services if entry.get("name") == JOB), None)
+    if not hosts and entry is None:
+        return []
+    if entry is None:
+        return [f"the get host {', '.join(sorted(hosts))} (inventory group cert_get) needs the entry {JOB} in podman_pod_services"]
+    errors = [] if hosts == {entry.get("host")} else [f"service {JOB}: its host is {entry.get('host')}, and the inventory group cert_get has {', '.join(sorted(hosts)) or 'none'}"]
+    if "runs_as_root" not in entry or entry.get("started_by") != "timer" or "makes_secrets" not in entry or set(entry.get("parts") or []) != {"config", "secrets"}:
+        errors.append(f"service {JOB}: it runs_as_root, is started_by timer, makes_secrets, and has the parts config and secrets")
+    return errors
+
+
 def validate(root) -> tuple[list[str], list[str]]:
     errors, notes = [], []
     settings = _load(root, SERVICES)
@@ -105,7 +120,8 @@ def validate(root) -> tuple[list[str], list[str]]:
                 errors.append(f"{where}: {entry['host']} isn't in the inventory group podman_hosts")
             if entry.get("uid") in gone:
                 errors.append(f"{where}: {entry['uid']} belonged to a service that is gone (podman_pod_numbers_gone)")
-            errors += [f"{where}: {error}" for error in name_errors(entry, records)]
+            errors += [f"{where}: {error}" for error in (name_errors(entry, records) if "dns_name" in entry else [])]
+    errors += certificate_job_errors(root, services)
     for mount in _load(root, MOUNTS).get("autofs_client_mounts") or []:
         for path in [str(value) for value in (mount.values() if isinstance(mount, dict) else [mount])]:
             if path == "/local" or path.startswith("/local/"):
@@ -116,6 +132,10 @@ def validate(root) -> tuple[list[str], list[str]]:
     for name, keys in SETTLED:
         if _setting(_load(root, name), keys) not in (None, ""):
             errors.append(f"{'.'.join(keys)} in {Path(name).name}: the layout says where this lies, not a setting")
+    for name in JOB_FILES:
+        value = str(_load(root, CERTIFICATES).get(name) or "")
+        if value and (not value.startswith(JOB_SECRETS) or "/.." in value):
+            errors.append(f"{name} in {Path(CERTIFICATES).name}: the certificate job's files are in {JOB_SECRETS}")
     return errors, notes
 
 

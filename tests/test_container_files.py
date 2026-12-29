@@ -16,6 +16,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import publication_check  # noqa: E402
 ANSIBLE = ROOT / "orchestration/ansible"
 
 
@@ -49,13 +50,15 @@ def tracked() -> list[str]:
 
 
 def certificate_job() -> str:
-    """The quadlet of the certificates' collection, rendered by Ansible with the paths that an installation has today."""
+    """The quadlet of the certificates' collection, rendered by Ansible with the paths that the core's own task sets."""
     roles = ANSIBLE / "collections/ansible_collections/grumpylab/cert_get_put/roles"
-    play = [{"hosts": "localhost", "gather_facts": False, "tasks": [{"ansible.builtin.debug": {
-        "msg": "QUADLET{{ lookup('ansible.builtin.template', job) | b64encode }}QUADLET"}}],
+    [paths] = [task for task in yaml.safe_load((ANSIBLE / "playbooks/tasks/certificates-settings.yml").read_text()) if task["name"] == "Take the paths of the pod layout"]
+    play = [{"hosts": "localhost", "gather_facts": False, "tasks": [
+        paths,
+        {"ansible.builtin.set_fact": {"cert_get_put_secrets": {"credentials": "{{ cert_get_put_dns_credentials_file }}", "environment": ""}}},
+        {"ansible.builtin.debug": {"msg": "QUADLET{{ lookup('ansible.builtin.template', job) | b64encode }}QUADLET"}}],
         "vars_files": [str(roles / name) for name in ("common/defaults/main.yml", "common/vars/main.yml", "get/defaults/main.yml", "get/vars/main.yml")],
-        "vars": {"job": str(roles / "get/templates/cert-get-put.container.j2"), "cert_get_put_image": "image", "cert_get_put_dns_plugin": "dns-rfc2136",
-                 "cert_get_put_secrets": {"credentials": "/etc/cert_get_put/credentials", "environment": ""}}}]
+        "vars": {"job": str(roles / "get/templates/cert-get-put.container.j2"), "cert_get_put_image": "image", "cert_get_put_dns_plugin": "dns-cloudflare"}}]
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder, "play.yml")
         path.write_text(yaml.safe_dump(play))
@@ -105,7 +108,7 @@ class CoreTests(unittest.TestCase):
         cls.mounts = core_mounts()
 
     def test_every_container_of_the_core_is_known_here(self):
-        self.assertEqual(set(self.mounts), {"whoami", "lab-watcher", "mail-hub", "package-cache", "cert-get-put", "playbook-runner"})
+        self.assertEqual(set(self.mounts), {"whoami", *publication_check.CORE_CONTAINERS})  # none of them is an installation's name
         self.assertEqual({len(mounts) > 0 for service, mounts in self.mounts.items() if service != "whoami"}, {True})
         starts = {name for name in tracked() if not name.startswith(TOOLBOX) and not TESTS_OWN.fullmatch(name) and not name.endswith(".md")
                   and (ROOT / name).is_file() and not (ROOT / name).is_symlink() and FILES.starts_container((ROOT / name).read_text(errors="replace"))}
@@ -224,7 +227,8 @@ Tmpfs=/tmp
                  container("by-hand", ("bind", "/etc/by-hand", False), ("volume", "/var/lib/containers/storage/volumes/0a1b/_data", True)),
                  container("demo", ("bind", "/local/pods/demo/data", True), ("bind", "/usr/share/zoneinfo", False)), container("whoami")]
         found = FILES.container_files(lines, [{"name": "demo", "host_files": {"/usr/share/zoneinfo": "its clock"}}])
-        self.assertEqual(found["old"], ["cert-get-put: /etc/cert_get_put/credentials moves with #465", "cert-get-put: /var/lib/cert_get_put/production moves with #465"])
+        self.assertEqual(found["old"], ["cert-get-put: /etc/cert_get_put/credentials is to be moved: make pod-move-in SERVICE=cert-get-put",
+                                        "cert-get-put: /var/lib/cert_get_put/production is to be moved: make pod-move-in SERVICE=cert-get-put"])
         self.assertEqual(found["wrong"], ["by-hand: /etc/by-hand is outside this service's folders", "by-hand: an unnamed volume for /x is a volume of Podman's own"])
         self.assertEqual(FILES.container_files([], None), {"wrong": [], "old": []})
         # A path counts where it leads, too.

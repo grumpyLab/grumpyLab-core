@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-21  
+**Last updated:** 2026-12-28  
 **Status:** Active runbook  
 **Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
 
@@ -26,6 +26,8 @@ Two jobs ([where they run](../technical-specification.md#certificates)):
 |---|---|---|---|
 | `get` | On the get host, by its timer | Asks the CA for what is due, through a DNS challenge at the provider. Touches no service | No new certificate; the old one stays in use. Go to step 2 |
 | `put_and_check` | From the toolbox: `make certificates-put` | Installs what changed, restarts the services, checks every certificate | The previous files are put back. Go to step 4 |
+
+The job's files are on the get host in `/local/pods/cert-get-put`: the store in `secrets/store/`, the DNS token in `secrets/credentials`. If a run stops with "still in the old place", move them first: `make pod-move-in SERVICE=cert-get-put`.
 
 On the get host, `journalctl -u cert-get-put.service --since -2d` shows the timer's runs, and `systemctl list-timers cert-get-put.timer` its next one. `make certificates-put` prints its own result, and `make certificates-check` reports every certificate without changing anything. The collection's [table of messages](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#when-something-fails) says what each one means.
 

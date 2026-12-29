@@ -14,6 +14,7 @@
 - name: Load the certificate settings on the get host
   hosts: cert_get
   gather_facts: false
+  any_errors_fatal: true
   tasks:
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/certificates-settings.yml

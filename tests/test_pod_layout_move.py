@@ -370,8 +370,17 @@ class RemoveTests(MoveBackTests):
         (self.root / "local/demo/data/sub/new.pem").write_text("a new one\n")
         (self.root / "local/demo/data/sub/new.pem").chmod(0o600)
         self.assertEqual({name: value for name, value in self.everything().items() if name.startswith("old/")}, {name: value for name, value in before.items() if name.startswith("old/")})
+        self.moves["proof"]["new_file_in"] = "data/archive"  # something new, but not what the proof asks for
+        self.settings(timer=True)
+        self.assertIn("not yet: a renewal", self.run_it("proven", "demo")[1])
+        self.moves["proof"]["new_file_in"] = "da[t]a/sub"
+        self.settings(timer=True)
+        self.assertEqual(self.run_it("proven", "demo", "--check")[0], 0)  # only says it
+        self.assertIn("not yet: a renewal", self.run_it("remove", "demo")[1])
         self.assertEqual(self.run_it("proven", "demo")[0], 0)
+        self.assertIn("noted already", self.run_it("proven", "demo", "--check")[1])
         self.assertEqual(self.run_it("remove", "demo")[0], 0)
+        self.assertIn("are deleted", self.run_it("proven", "demo")[1])
         self.assertEqual(self.files("old"), {})
 
     def test_what_refuses(self):

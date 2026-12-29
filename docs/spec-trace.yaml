@@ -180,8 +180,8 @@ docs/technical-specification.md:
     checks: [tests/test_certificates.py, tests/test_certificate_days.py]
     unchecked: >-
       That a replaced provider token is updated both in Secrets Manager and in the get host's file. That a fetched
-      certificate is installed within the days between its renewal and the first warning. That nothing is requested
-      into an empty store beside a full one: the stop comes with the certificate job's move (#465).
+      certificate is installed within the days between its renewal and the first warning. That a person
+      looks at the preview of the first get after the move.
   bootstrap-from-the-toolbox:
     files:
       - orchestration/ansible/playbooks/certificates-bootstrap.yml
@@ -474,8 +474,8 @@ docs/technical-specification.md:
     checks: [tests/test_pod_layout_move.py]
     unchecked: >-
       That each service's converge stops before its move, and that a certificate's renewal is noted once it is installed:
-      both come with the service's own ticket (#462, #463, #465).
-      That the certificate job finds nothing due before its timer runs again.
+      both come with the service's own ticket (#462, #463); for the certificate job they are there.
+      That a person looks at the preview of the certificate job's first get, and starts the job once by hand.
   what-isnt-there-yet:
     files: [orchestration/ansible/playbooks/filter_plugins/container_files.py]
     checks: [tests/test_container_files.py]

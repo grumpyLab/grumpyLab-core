@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
@@ -440,13 +441,20 @@ class Move:
         """For a service whose move has a proof of its own: something new, made by it in the new place, that is in use."""
         if not self.proof:
             raise Refused(f"{self.service} needs no proof of its own")
+        if self.phase in ("removing", "removed"):
+            raise Refused("its old files are deleted, or partly so")
         if self.phase != "done":
             raise Refused(f"{self.service} hasn't moved")
+        if self.record.get("proven"):
+            raise Refused(f"that is noted already, on {self.record['proven']}")
         known = {name for old in self.record["moved"] for name in self.record["sums"][old]}
-        made = [name for old, new, _ in self.pairs if old in self.record["moved"] and below(new, LAYOUT / self.service / self.proof["new_file_in"])
-                for name, info in tree(new).items() if stat.S_ISREG(info.st_mode) and name not in known]
+        within = str(LAYOUT / self.service / self.proof["new_file_in"])
+        made = [name for old, new, _ in self.pairs if old in self.record["moved"] for name, info in tree(new).items()
+                if stat.S_ISREG(info.st_mode) and name not in known and fnmatch.fnmatch(str(at(new, name)), f"{within}/*")]
         if not made:
             raise Refused(f"not yet: {self.proof['is']}")
+        if self.check:
+            return self.say(f"note for {self.service}: {self.proof['is']}")
         self.save(proven=time.strftime("%Y-%m-%d %H:%M:%S %z"))
         print(f"noted for {self.service}: {self.proof['is']}")
 

@@ -83,12 +83,31 @@ class PodLayoutConfigTests(unittest.TestCase):
                 self.assertEqual(any("network drive" in error for error in self.result(ENTRY)[0]), refused)
 
     def test_a_setting_that_names_a_place(self):
-        self.change(pod_layout_config.CERTIFICATES, cert_get_put_dns_credentials_file="/etc/cert_get_put/credentials")
+        self.change(pod_layout_config.DEFAULTS, podman_runtime_env_dir="/etc/grumpylab/podman/env")
         errors, notes = self.result(ENTRY)
         self.assertEqual(errors, [])
-        self.assertIn("cert_get_put_dns_credentials_file in certificates.yaml names a place itself; it goes with #465", notes)
-        self.change(pod_layout_config.CERTIFICATES, cert_get_put_timer_dir="/srv/timer")
-        self.assertIn("the layout says where this lies", "; ".join(self.result(ENTRY)[0]))
+        self.assertIn("podman_runtime_env_dir in podman.yaml names a place itself; it goes with #464", notes)
+        for name in ("cert_get_put_state_dir", "cert_get_put_timer_dir"):
+            self.change(pod_layout_config.CERTIFICATES, **{name: "/srv/x"})
+            self.assertIn(f"{name} in certificates.yaml: the layout says where this lies", "; ".join(self.result(ENTRY)[0]))
+            self.change(pod_layout_config.CERTIFICATES, **{name: None})
+        for value, refused in (("/etc/cert_get_put/credentials", True), ("/local/pods/cert-get-put/secrets/route53.ini", False), ("/local/pods/cert-get-put/secrets/../x", True)):
+            self.change(pod_layout_config.CERTIFICATES, cert_get_put_dns_environment_file=value)
+            self.assertEqual(any("the certificate job's files are in" in error for error in self.result(ENTRY)[0]), refused, value)
+
+    def test_the_get_host_and_the_jobs_entry_are_one_host(self):
+        job = {"name": "cert-get-put", "host": "app01", "runs_as_root": "certbot's image", "started_by": "timer", "makes_secrets": "it makes the keys", "parts": ["config", "secrets"]}
+        inventory = self.config / "metadata/inventory/private/hosts.yml"
+        data = yaml.safe_load(inventory.read_text())
+        self.assertIn("isn't", "; ".join(self.result({**job, "host": "app09"})[0]))
+        self.assertIn("cert_get has none", "; ".join(self.result(job)[0]))
+        data["all"]["children"]["cert_get"] = {"hosts": {"app01": None}}
+        inventory.write_text(yaml.safe_dump(data))
+        self.assertEqual(self.result(job, shares={})[0], [])
+        self.assertIn("needs the entry cert-get-put", "; ".join(self.result(ENTRY)[0]))
+        for change in ({"started_by": None}, {"makes_secrets": None}, {"parts": ["secrets"]}):
+            wrong = {key: value for key, value in {**job, **change}.items() if value}
+            self.assertIn("it runs_as_root, is started_by timer", "; ".join(self.result(wrong)[0]))
 
 
 if __name__ == "__main__":

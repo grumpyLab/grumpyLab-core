@@ -1,0 +1,33 @@
+---
+# Sandbox rehearsal of the certificate job's move into the pod layout, one step at a time, between the real playbooks
+# (docs/technical-specification.md#moving-an-installation-into-the-layout). The certificate is invented, and the job's
+# container gets no network, so nothing can reach a certificate authority.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-certificate-job.yml --group podman_hosts --group cert_get -e rehearsal_step=old'
+# On a guest that has converge-podman-host.yml and certificates-get.yml from before the layout:
+#   old      puts an invented certificate into the store, and runs the job there
+#   stopped  after a converge or a get with the layout: it stopped, and nothing has changed
+#   in       moves it; then converge-podman-host.yml and certificates-get.yml again
+#   new      runs the job in the new place: nothing is due
+#   back     brings it back, and runs it there; then `in` and both playbooks once more
+#   remove   deletes the old files
+- name: Rehearse the certificate job's move
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that:
+          - sandbox_guest | default(false) | bool
+          - rehearsal_step | default('') in ['old', 'stopped', 'in', 'new', 'back', 'remove']
+        fail_msg: Run this only through make sandbox-converge, with -e rehearsal_step=<step>.
+
+    - name: Do the step and look
+      ansible.builtin.script:
+        cmd: "files/test-certificate-job.sh {{ rehearsal_step }}"
+        executable: /bin/bash
+      register: rehearsal_seen
+
+    - name: Show what was seen
+      ansible.builtin.debug:
+        msg: "{{ rehearsal_seen.stdout_lines }}"

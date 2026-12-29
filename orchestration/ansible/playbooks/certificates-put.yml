@@ -20,11 +20,72 @@
 - name: Load the certificate settings on the targets and the get host
   hosts: cert_get_put_targets:cert_get
   gather_facts: false
+  any_errors_fatal: true  # when the get host stops (certificates-store.yml), no target may go on
   tasks:
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/certificates-settings.yml
+
+# Asked before the installation: what the timer renews while this runs isn't installed by it.
+- name: Look for a certificate that was renewed in the new place
+  hosts: cert_get
+  gather_facts: false
+  tasks:
+    - name: Ask the pod layout
+      when: cert_get_put_runner | default('podman') == 'podman'
+      ansible.builtin.command:
+        argv: ["{{ certificates_move_program | default('/usr/local/sbin/pod-layout-move') }}", proven, cert-get-put, --check]
+      become: "{{ cert_get_put_get_become | default(true) }}"
+      register: certificates_renewed
+      changed_when: false
+      check_mode: false
+      failed_when: certificates_renewed.rc not in [0, 1]
 
 - name: Install and check the certificates
   ansible.builtin.import_playbook: grumpylab.cert_get_put.put_and_check
   vars:
     cert_get_put_hosts: cert_get_put_targets
+
+# A target that wasn't reached, or whose certificate was refused, installed with an error or not served, has failed
+# by now and isn't in this play. The collection goes on with the others, so the end of the run alone proves nothing.
+- name: Remember the targets that have everything
+  hosts: cert_get_put_targets
+  gather_facts: false
+  tasks:
+    - name: Remember it
+      ansible.builtin.set_fact:
+        certificates_installed: true
+
+# The proof that the store works in the pod layout: a certificate that was renewed there is in use. Until it is noted,
+# make pod-remove-old refuses to delete the old store.
+- name: Note the first renewal from the new place
+  hosts: localhost
+  gather_facts: false
+  vars:
+    get_host: "{{ groups['cert_get'] | default([]) | first | default('') }}"
+    renewed: "{{ (hostvars[get_host].certificates_renewed | default({})) if get_host in hostvars else {} }}"
+    behind: >-
+      {{ groups['cert_get_put_targets'] | default([]) | map('extract', hostvars) | rejectattr('certificates_installed', 'defined')
+         | map(attribute='inventory_hostname') | list }}
+    why_not: >-
+      {{ (renewed.stderr | default('') | trim | regex_replace('^pod-layout-move: ', '')) if renewed.rc != 0
+         else 'a preview notes nothing' if ansible_check_mode
+         else 'only a run for all certificates counts' if cert_get_put_only | default([]) | length > 0
+         else 'no certificate has a target' if groups['cert_get_put_targets'] | default([]) | length == 0
+         else 'not every certificate is in use on ' ~ behind | join(', ') if behind | length > 0
+         else '' }}
+  tasks:
+    - name: Note it on the get host
+      when: renewed.rc is defined and why_not | length == 0
+      ansible.builtin.command:
+        argv: ["{{ certificates_move_program | default('/usr/local/sbin/pod-layout-move') }}", proven, cert-get-put]
+      delegate_to: "{{ get_host }}"
+      become: "{{ cert_get_put_get_become | default(true) }}"
+      changed_when: true
+
+    - name: Say whether the old store may go
+      when: renewed.rc is defined
+      ansible.builtin.debug:
+        msg: >-
+          The certificate job's old store:
+          {{ 'noted, a certificate that was renewed in the new place is in use. make pod-remove-old SERVICE=cert-get-put may delete the old one' if why_not | length == 0
+             else 'not noted, because ' ~ why_not }}.

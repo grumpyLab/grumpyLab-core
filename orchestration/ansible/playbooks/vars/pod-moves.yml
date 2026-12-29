@@ -1,0 +1,23 @@
+---
+# What the core's own containers need of the pod layout, for converge-podman-host.yml
+# (docs/technical-specification.md#moving-an-installation-into-the-layout).
+#
+# Where each service's files lay before (role pod_layout, pod_layout_moves). The last one of a list gets its name last.
+pod_moves:
+  cert-get-put:
+    parents: [/etc/cert_get_put, /var/lib/cert_get_put]  # deleted only when empty: a target keeps its previous files in the second one
+    files:
+      - {from: /var/lib/cert_get_put/timer, to: config/timer}
+      - {from: /etc/cert_get_put/credentials, to: secrets/credentials}
+      - {from: /var/lib/cert_get_put/staging, to: secrets/store/staging}
+      - {from: /var/lib/cert_get_put/custom, to: secrets/store/custom}
+      - {from: /var/lib/cert_get_put/production, to: secrets/store/production}
+    # certificates-put.yml notes it. Until then the old store stays. Only a certificate counts, not what a failed request leaves.
+    proof: {is: the first certificate that was renewed in the new place is installed on its targets, new_file_in: "secrets/store/*/archive"}
+# The certificate job's entry on a sandbox guest. An installation has its own in podman/services.yaml; make config-check compares it.
+certificate_job_entry:
+  name: cert-get-put
+  runs_as_root: a sandbox guest tries it as it is
+  started_by: timer
+  makes_secrets: certbot makes the private keys
+  parts: [config, secrets]

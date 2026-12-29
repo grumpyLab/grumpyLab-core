@@ -3,9 +3,12 @@
 The wiring only: the collection's own tests cover what it does. Nothing here
 reaches a certificate authority or a DNS provider."""
 
+import base64
+import grp
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import subprocess
@@ -61,7 +64,7 @@ class WiringTests(unittest.TestCase):
     def test_the_files_alone_are_for_one_named_certificate(self):
         """Without its service, put's own check would fail and take the files away again (core#428)."""
         plays, whole = (yaml.safe_load((PLAYBOOKS / name).read_text()) for name in ("certificates-put-files.yml", "certificates-put.yml"))
-        self.assertEqual(plays[:-1], whole[:-1])  # the same hosts and settings
+        self.assertEqual(plays[:-1], whole[:len(plays) - 1])  # the same hosts and settings
         self.assertEqual(plays[-1]["ansible.builtin.import_playbook"], "grumpylab.cert_get_put.put")
         self.assertEqual(plays[-1]["vars"], {"cert_get_put_hosts": "cert_get_put_targets", "cert_get_put_files_only": True})
         # The collection knows the setting: a wrong name would touch the service after all.
@@ -81,9 +84,12 @@ class WiringTests(unittest.TestCase):
         for name, imported in expected.items():
             with self.subTest(playbook=name):
                 plays = yaml.safe_load((PLAYBOOKS / name).read_text())
-                self.assertEqual(plays[-1]["ansible.builtin.import_playbook"], imported)
+                [play] = [play for play in plays if "ansible.builtin.import_playbook" in play]
+                self.assertEqual(play["ansible.builtin.import_playbook"], imported)
+                if name != "certificates-put.yml":  # there, what follows only notes that a renewal is in use
+                    self.assertIs(play, plays[-1])
                 if name != "certificates-get.yml":
-                    self.assertEqual(plays[-1]["vars"], {"cert_get_put_hosts": "cert_get_put_targets"})
+                    self.assertEqual(play["vars"], {"cert_get_put_hosts": "cert_get_put_targets"})
 
     def test_the_renewal_runbook_names_the_get_hosts_units(self):
         runbook = (ROOT / "docs/runbooks/certificate-renewal-failure.md").read_text()
@@ -118,21 +124,34 @@ class SettingsPlayTests(unittest.TestCase):
             "cert_get": {"hosts": {"getter": {}}},
             "webs": {"hosts": {"web-1": {}, "web-2": {}}},
             "others": {"hosts": {"dir-a": {}, "unrelated": {}}}}}}))
+        # The get host's folder in the pod layout, and what the layout's program answers there.
+        self.job = self.folder / "job"
+        (self.job / "secrets").mkdir(parents=True)
+        self.answers(0)
+
+    def answers(self, code, text=""):
+        program = self.folder / "pod-layout-move"
+        program.write_text(f"#!/bin/sh\n[ \"$*\" = 'needed cert-get-put' ] || exit 9\necho '{text}'\nexit {code}\n")
+        program.chmod(0o755)
 
     def write_settings(self, settings):
         (self.config / "metadata/config/private/certificates.yaml").write_text(yaml.safe_dump(settings))
 
-    def run_play(self, *options, sandbox=False, targets=False):
-        tasks = [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-settings.yml")}]
+    def run_play(self, *options, sandbox=False, targets=False, host="getter", **extra):
+        extra = {"cert_get_put_get_become": False, "certificates_job_folder": str(self.job), "certificates_move_program": str(self.folder / "pod-layout-move"), **extra}
+        options = (*options, "-e", json.dumps(extra))
+        tasks =[{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-settings.yml")}]
         if targets:
             tasks.append({"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-targets.yml")})
         tasks.append({"ansible.builtin.debug": {"msg": "RESULT {{ {'list': cert_get_put_certificates | map(attribute='name'),"
                                                        " 'hosts': cert_get_put_certificates | map(attribute='targets', default=[])"
                                                        " | flatten | map(attribute='hosts') | flatten | unique | sort,"
                                                        " 'schedule': cert_get_put_timer_schedule | default(''),"
+                                                       " 'paths': [cert_get_put_state_dir | default(''), cert_get_put_timer_dir | default(''),"
+                                                       " cert_get_put_dns_credentials_file | default('')],"
                                                        " 'targets': groups['cert_get_put_targets'] | default([]) | sort}"
                                                        " | to_json }}"}})
-        play = [{"hosts": "getter", "connection": "local", "gather_facts": False,
+        play = [{"hosts": host, "connection": "local", "gather_facts": False,
                  "vars": {"sandbox_guest": sandbox}, "tasks": tasks}]
         (self.folder / "play.yml").write_text(json.dumps(play))
         run = subprocess.run(["ansible-playbook", "-i", "inventory.yml", *options, "play.yml"], cwd=self.folder,
@@ -192,6 +211,197 @@ class SettingsPlayTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("dir-z, which the inventory does not have", shown)
 
+    def test_the_pod_layout_says_where_the_jobs_files_lie(self):
+        ours = [f"{self.job}/secrets/store", f"{self.job}/config/timer", f"{self.job}/secrets/credentials"]
+        # Not a setting, and the same on a target, where put asks for the store's path.
+        for more, host, paths in (({"cert_get_put_dns_plugin": "dns-cloudflare", "cert_get_put_state_dir": "/elsewhere", "cert_get_put_timer_dir": "/elsewhere"}, "getter", ours),
+                                  ({"cert_get_put_dns_plugin": "dns-cloudflare"}, "web-1", ours),
+                                  ({"cert_get_put_dns_plugin": "dns-route53", "cert_get_put_dns_credentials_file": "/its/own"}, "getter", [*ours[:2], "/its/own"])):
+            with self.subTest(more=more, host=host):
+                self.write_settings({"cert_get_put_certificates": self.LIST, **more})
+                code, shown, result = self.run_play(host=host)
+                self.assertEqual(code, 0, shown)
+                self.assertEqual(result["paths"], paths)
+
+    def test_a_store_in_the_old_place_stops_every_run_on_the_get_host(self):
+        self.write_settings({"cert_get_put_certificates": self.LIST})
+        self.answers(3, "the files of cert-get-put are still in the old place; move them first: make pod-move-in SERVICE=cert-get-put")
+        for options in ((), ("--check",)):
+            code, shown, result = self.run_play(*options)
+            self.assertNotEqual(code, 0)
+            self.assertIn("make pod-move-in SERVICE=cert-get-put. Nothing was requested or changed.", " ".join(shown.split()))
+            self.assertIsNone(result)
+        self.assertEqual(self.run_play(host="web-1")[0], 0)  # any_errors_fatal in the playbooks stops the targets
+        code, shown, result = self.run_play(certificates_store_stop=False)  # certificates-check
+        self.assertEqual(code, 0, shown)
+        self.assertIn("make pod-move-in SERVICE=cert-get-put", shown)
+        self.answers(1, "something else is wrong")
+        self.assertNotEqual(self.run_play(certificates_store_stop=False)[0], 0)
+
+    def test_a_get_host_without_the_jobs_folder_needs_its_converge_first(self):
+        self.write_settings({"cert_get_put_certificates": self.LIST})
+        shutil.rmtree(self.job)
+        code, shown, _ = self.run_play()
+        self.assertNotEqual(code, 0)
+        self.assertIn("make podman-converge comes first", " ".join(shown.split()))
+
+    def test_the_toolboxs_bootstrap_is_never_stopped(self):
+        """With its own extra variables, on the get host as well: it is the failsafe, and its store is another one."""
+        self.write_settings({"cert_get_put_certificates": self.LIST})
+        self.answers(3, "the files are still in the old place")
+        given = yaml.safe_load((PLAYBOOKS / "vars/certificates-bootstrap.yml").read_text())
+        for missing in (False, True):
+            if missing:
+                shutil.rmtree(self.job)
+            code, shown, result = self.run_play(**{**given, "certificates_acme": "production", "certificates_store": "/the/toolboxs/store"})
+            self.assertEqual(code, 0, shown)
+            self.assertEqual(result["paths"], ["/the/toolboxs/store", "", ""])
+
+    def test_the_old_store_needs_a_renewal_from_the_new_place(self):
+        """Without a proof of its own, one good run that renews nothing would be enough to delete the old store."""
+        job = yaml.safe_load((PLAYBOOKS / "vars/pod-moves.yml").read_text())["pod_moves"]["cert-get-put"]
+        self.assertEqual(job["proof"]["new_file_in"], "secrets/store/*/archive")
+        self.assertIn("renewed in the new place", job["proof"]["is"])
+
+    def test_which_playbooks_stop(self):
+        loads = lambda play: any("certificates-settings.yml" in str(task) for task in play.get("tasks", []))  # noqa: E731
+        for name in ("certificates-get.yml", "certificates-put.yml", "certificates-put-files.yml"):
+            [play] = [play for play in yaml.safe_load((PLAYBOOKS / name).read_text()) if loads(play) and "cert_get" in play["hosts"].split(":")]
+            self.assertIs(play["any_errors_fatal"], True, name)
+            self.assertNotIn("certificates_store_stop", play.get("vars", {}), name)
+        [check] = [play for play in yaml.safe_load((PLAYBOOKS / "certificates-check.yml").read_text()) if loads(play) and play["hosts"] != "localhost"]
+        self.assertIs(check["vars"]["certificates_store_stop"], False)
+
+
+@unittest.skipUnless((ANSIBLE / "collections/ansible_collections/grumpylab/cert_get_put").is_dir() and shutil.which("openssl"),
+                     "needs make certificates-collection and openssl (run in the toolbox)")
+class NoteTests(unittest.TestCase):
+    """certificates-put.yml itself, with the real collection, against folders on this machine: when it notes the first renewal,
+    which lets make pod-remove-old delete the old store. The certificates are invented."""
+
+    NEW_KEY = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
+    PROGRAM = """#!/bin/sh
+echo "$*" >> {folder}/calls
+case "$*" in
+  "needed cert-get-put") exit 0 ;;
+  "proven cert-get-put --check") [ -e {folder}/renewed ] && exit 0; echo "pod-layout-move: not yet: a renewal" >&2; exit 1 ;;
+  "proven cert-get-put") exit 0 ;;
+esac
+exit 9
+"""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.store = self.folder / "job/secrets/store/production"
+        (self.folder / "config/metadata/config/private").mkdir(parents=True)
+        (self.folder / "config/grumpylab-config.yaml").write_text("example: false\n")
+        for name, text in (("pod-layout-move", self.PROGRAM.replace("{folder}", str(self.folder))),
+                           # Nobody becomes root here: what sudo would run, runs as it is.
+                           ("sudo", '#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n')):
+            (self.folder / name).write_text(text)
+            (self.folder / name).chmod(0o755)
+        targets = {name: {"cert_get_put_backup_dir": str(self.folder / name / "before")} for name in ("one", "two")}
+        (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {
+            "vars": {"ansible_connection": "local", "ansible_become_exe": str(self.folder / "sudo")},
+            "children": {"cert_get": {"hosts": {"getter": {}}}, "others": {"hosts": targets}}}}))
+        entries, owner, group = [], pwd.getpwuid(os.getuid()).pw_name, grp.getgrgid(os.getgid()).gr_name
+        for name in targets:
+            (self.folder / name).mkdir()
+            entries.append({"name": name, "names": [f"{name}.lab.example.net"], "targets": [{"hosts": [name], "files": [
+                {"content": "fullchain", "path": str(self.folder / name / "cert.pem"), "owner": owner, "group": group},
+                {"content": "key", "path": str(self.folder / name / "key.pem"), "owner": owner, "group": group}]}]})
+        (self.folder / "config/metadata/config/private/certificates.yaml").write_text(yaml.safe_dump(
+            {"cert_get_put_environment": "production", "cert_get_put_certificates": entries}))
+        self.openssl("req", "-x509", *self.NEW_KEY, "-days", "300", "-subj", "/CN=An invented CA",
+                     "-keyout", "ca.key", "-out", "ca.pem")
+        for name in targets:
+            self.certificate(name)
+
+    def openssl(self, *arguments):
+        subprocess.run(["openssl", *arguments], cwd=self.folder, check=True, capture_output=True)
+
+    def certificate(self, name, covers=None):
+        live = self.store / "live" / name
+        live.mkdir(parents=True, exist_ok=True)
+        for folder in (self.store.parent, self.store):
+            folder.chmod(0o700)
+        (self.folder / "names").write_text(f"subjectAltName=DNS:{covers or name}.lab.example.net\nextendedKeyUsage=serverAuth\n")
+        self.openssl("req", *self.NEW_KEY, "-subj", f"/CN={covers or name}.lab.example.net",
+                     "-keyout", str(live / "privkey.pem"), "-out", "asked.pem")
+        self.openssl("x509", "-req", "-in", "asked.pem", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "90",
+                     "-extfile", "names", "-out", str(live / "cert.pem"))
+        shutil.copy(self.folder / "ca.pem", live / "chain.pem")
+        (live / "privkey.pem").chmod(0o600)
+
+    def put(self, *options, **extra):
+        """The exit code, whether it noted a renewal, and its last line."""
+        (self.folder / "calls").write_text("")
+        extra = {"cert_get_put_get_become": False, "certificates_job_folder": str(self.folder / "job"),
+                 "certificates_move_program": str(self.folder / "pod-layout-move"), **extra}
+        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps(extra), *options,
+                              str(PLAYBOOKS / "certificates-put.yml")], cwd=ANSIBLE, capture_output=True, text=True, check=False,
+                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"),
+                                  "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+        shown = " ".join((run.stdout + run.stderr).split())
+        said = re.search(r"The certificate job's old store: (.*?)\.\W", shown)
+        return run.returncode, "proven cert-get-put" in (self.folder / "calls").read_text().splitlines(), said.group(1) if said else shown[-3000:]
+
+    def test_only_a_run_that_left_every_certificate_in_use_notes_it(self):
+        code, noted, said = self.put()
+        self.assertEqual((code, noted), (0, False), said)
+        self.assertIn("not noted, because not yet: a renewal", said)
+
+        (self.folder / "renewed").touch()
+        self.certificate("one", covers="another")  # its target refuses it, and the other one is installed
+        self.certificate("two")
+        code, noted, said = self.put()
+        self.assertNotEqual(code, 0)
+        self.assertFalse(noted, said)
+        self.assertIn("not noted, because not every certificate is in use on one", said)
+
+        self.certificate("one")
+        for options, extra, why in ((("--check",), {}, "a preview notes nothing"), ((), {"cert_get_put_only": ["one"]}, "only a run for all certificates counts")):
+            code, noted, said = self.put(*options, **extra)
+            self.assertFalse(noted, said)
+            self.assertIn(why, said)
+
+        code, noted, said = self.put()
+        self.assertEqual((code, noted), (0, True), said)
+        self.assertIn("noted, a certificate that was renewed in the new place is in use", said)
+        self.assertNotIn("not noted", said)
+
+    def test_a_target_that_cannot_be_reached_or_ends_with_an_error_notes_nothing(self):
+        (self.folder / "renewed").touch()
+        inventory = yaml.safe_load((self.folder / "inventory.yml").read_text())
+        for change in ({"ansible_connection": "ssh", "ansible_host": "127.0.0.1", "ansible_port": 1}, {"cert_get_put_backup_dir": "/dev/null/no"}):
+            with self.subTest(change=change):
+                changed = json.loads(json.dumps(inventory))
+                changed["all"]["children"]["others"]["hosts"]["two"].update(change)
+                (self.folder / "inventory.yml").write_text(yaml.safe_dump(changed))
+                (self.folder / "one/cert.pem").unlink(missing_ok=True)
+                self.certificate("two")
+                code, noted, said = self.put()
+                self.assertNotEqual(code, 0)
+                self.assertFalse(noted, said)
+                self.assertTrue((self.folder / "one/cert.pem").exists(), said)  # the first target was served
+
+    def test_a_list_without_targets_notes_nothing(self):
+        (self.folder / "renewed").touch()
+        settings = self.folder / "config/metadata/config/private/certificates.yaml"
+        settings.write_text(yaml.safe_dump({"cert_get_put_environment": "production", "cert_get_put_certificates": []}))
+        code, noted, said = self.put()
+        self.assertEqual((code, noted), (0, False), said)
+        self.assertIn("not noted, because no certificate has a target", said)
+
+    def test_what_is_renewed_while_it_runs_is_not_noted(self):
+        # The question comes before the installation, the note after it.
+        plays = yaml.safe_load((PLAYBOOKS / "certificates-put.yml").read_text())
+        names = [play["name"] for play in plays]
+        self.assertLess(names.index("Look for a certificate that was renewed in the new place"), names.index("Install and check the certificates"))
+        self.assertLess(names.index("Install and check the certificates"), names.index("Remember the targets that have everything"))
+        self.assertEqual(names[-1], "Note the first renewal from the new place")
+
 
 class DnsTokenTests(unittest.TestCase):
     """tasks/certificates-dns-token.yml in a local play: the get host's token from
@@ -204,15 +414,18 @@ class DnsTokenTests(unittest.TestCase):
             self.skipTest("needs ansible-playbook")
         self.folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.folder)
-        self.file = self.folder / "etc/cert_get_put/credentials"
+        self.file = self.folder / "secrets/credentials"
+        self.file.parent.mkdir(mode=0o750)  # the pod layout's
 
-    def run_play(self, *options, token=None, sandbox=False, plugin="dns-cloudflare"):
+    TASKS = PLAYBOOKS / "tasks/certificates-dns-token.yml"
+
+    def run_play(self, *options, token=None, sandbox=False, plugin="dns-cloudflare", tasks=TASKS):
         variables = {"sandbox_guest": sandbox, "cert_get_put_get_become": False,
                      "cert_get_put_dns_plugin": plugin, "cert_get_put_dns_credentials_file": str(self.file)}
         play = [{"hosts": "localhost", "connection": "local", "gather_facts": False, "vars": variables,
-                 "tasks": [{"ansible.builtin.include_tasks": str(PLAYBOOKS / "tasks/certificates-dns-token.yml")}]}]
+                 "tasks": [{"ansible.builtin.include_tasks": str(tasks)}]}]
         (self.folder / "play.yml").write_text(json.dumps(play))
-        environment = {key: value for key, value in os.environ.items() if key != "CERT_GET_PUT_DNS_TOKEN"}
+        environment ={key: value for key, value in os.environ.items() if key != "CERT_GET_PUT_DNS_TOKEN"}
         if token is not None:
             environment["CERT_GET_PUT_DNS_TOKEN"] = token
         run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-v", *options, "play.yml"], cwd=self.folder,
@@ -221,12 +434,29 @@ class DnsTokenTests(unittest.TestCase):
                                   "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg")})  # this checkout's, also when run without make
         return run.returncode, run.stdout + run.stderr
 
+    def test_a_diff_never_shows_the_token(self):
+        # First that this test would see it: the same tasks, written with Ansible's own module and without no_log and diff: false.
+        text, content = self.TASKS.read_text(), "content: \"{{ (certificates_dns_token_field ~ ' = ' ~ certificates_dns_token ~ '\\n') | b64encode }}\"\n"
+        for part in ("      secret_file:\n        path: ", content, "      no_log: true\n", "      diff: false\n"):
+            self.assertEqual(text.count(part), 1, part)
+        open_tasks = self.folder / "open.yml"
+        open_tasks.write_text(text.replace("      secret_file:\n        path: ", "      ansible.builtin.copy:\n        dest: ")
+                              .replace(content, content.replace(" | b64encode", "")).replace("      no_log: true\n", "").replace("      diff: false\n", ""))
+        self.assertIn(self.TOKEN, self.run_play("--diff", token=self.TOKEN, tasks=open_tasks)[1])
+        self.file.unlink()
+        for options in (("--diff", "--check"), ("--diff", "-vvvv"), ("--diff",)):  # a preview, the first write, and nothing to do
+            code, shown = self.run_play(*options, token=self.TOKEN)
+            self.assertEqual(code, 0, shown)
+            self.assertNotIn(self.TOKEN, shown)
+            self.assertNotIn(base64.b64encode(f"dns_cloudflare_api_token = {self.TOKEN}\n".encode()).decode(), shown)
+        self.assertIn(self.TOKEN, self.file.read_text())
+
     def test_the_token_is_written_for_root_only_and_never_shown(self):
         code, shown = self.run_play(token=self.TOKEN)
         self.assertEqual(code, 0, shown)
         self.assertEqual(self.file.read_text(), f"dns_cloudflare_api_token = {self.TOKEN}\n")
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.file.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.file.parent.stat().st_mode & 0o777, 0o750)  # as the pod layout made it
         if os.geteuid() == 0:
             self.assertEqual((self.file.stat().st_uid, self.file.stat().st_gid), (0, 0))
         self.assertNotIn(self.TOKEN, shown)
