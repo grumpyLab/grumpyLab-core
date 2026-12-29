@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -278,6 +279,49 @@ class PerNodeEnvironmentTests(unittest.TestCase):
         makefile = (ROOT / "Makefile").read_text()
         operator_vars = makefile.split("OPERATOR_ENV_VARS :=", 1)[1].split("\n\n", 1)[0]
         self.assertNotRegex(operator_vars, r"_TOKEN_(ID|SECRET)_[A-Z]|PROXMOX_API_URL_[A-Z]")
+
+
+class OldMakeTests(unittest.TestCase):
+    """The make of macOS, 3.81, reads the Makefile too: for the targets that run on the host (core#585)."""
+
+    @staticmethod
+    def refused(text):
+        """The target lines that give a variable with `private` and `:=`, for which make 3.81 says "multiple target patterns".
+
+        It doesn't know `private`, so it takes the second colon for that of a static pattern."""
+        lines = [line for line in re.sub(r"\\\n\s*", " ", text).splitlines() if not line.startswith(("\t", "#"))]
+        # Up to the first =, which is the assignment's own.
+        given = [(line, re.match(r"[^=]*?[^:=\s][^=:]*:(?![:=])([^=]*)=", line)) for line in lines]
+        return [line for line, match in given if match and re.search(r"\bprivate\b", match[1]) and match[1].endswith(":")]
+
+    def test_the_makefile_has_no_line_that_stops_it(self):
+        for name in ("Makefile", "Makefile.venv"):
+            self.assertEqual(self.refused((ROOT / name).read_text()), [], "give the value a variable of its own with :=, and name that one here with =")
+
+    def test_what_counts(self):
+        for line in ("a b: private export X := 1", "a: export private X := 1", "a: private X ::= 1", "a:private X:=1", "$(LIST): private X := $(Y)", "a b: \\\n\tprivate export X := $(abspath $(X))"):
+            self.assertEqual(len(self.refused(line + "\n")), 1, line)
+        for line in ("a: private export X = 1", "a: private export X = $(Y:=.o)", "a: export X := 1", "private := 1", "PRIVATE_DIR := a", "private_x := $(a)", "a: b private\n\tX := 1", "# a: private X := 1"):
+            self.assertEqual(self.refused(line + "\n"), [], line)
+
+    @filters
+    def test_the_agents_key_path_reaches_the_certificates_targets_alone(self):
+        targets = [f"certificates-{name}" for name in ("get", "put", "put-files", "check", "bootstrap")]
+        others = ["certificates-collection", "ansible-keys-prepare", "podman-converge"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile.venv", root / "Makefile.venv")
+            # Recipes that only say what they get, in place of the real ones.
+            (root / "say.mk").write_text(f"{' '.join(targets + others)}:\n\t@echo \"$@ $${{AGENT_RW_SSH_PRIVATE_KEY_FILE-unset}}\"\n")
+            result = subprocess.run(["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "say.mk", *targets, "podman-converge"],
+                                    cwd=root, capture_output=True, text=True, check=False,
+                                    # Invented, so that nothing is fetched.
+                                    env={**configuration.child_env(), "TMPDIR": os.environ.get("TMPDIR", str(root)), "ANSIBLE_PRIVATE_KEY_B64": "eA==", "CERT_GET_PUT_DNS_TOKEN": "x"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            said = dict(line.split(" ", 1) for line in result.stdout.splitlines() if line.split(" ")[0] in targets + others)
+            self.assertRegex(said[targets[0]], r"^/\S+/agent-rw\.key$")
+            self.assertEqual({name: said[name] for name in targets}, dict.fromkeys(targets, said[targets[0]]))
+            self.assertEqual({name: said[name] for name in others}, dict.fromkeys(others, "unset"))
 
 
 class MakeTargetDefaultTests(unittest.TestCase):
