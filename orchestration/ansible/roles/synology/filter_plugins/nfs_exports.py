@@ -105,6 +105,44 @@ def shares_as_exports(shares):
     return [{"path": f"{share['volume']}/{share['name']}", "clients": [rule["client"] for rule in share["nfs"]]} for share in shares if share.get("nfs")]
 
 
+# The pod layout's shares: root is guest there, and a write is confirmed when it is stored (docs/technical-specification.md#the-pod-layout).
+POD_RULE = {"access": "rw", "root_is": "guest"}
+
+
+def pod_shares(shares, named):
+    """The names of the described shares that podman_pod_shares names."""
+    exports = {str(share.get("export")) for share in (named or {}).values() if isinstance(share, dict)}
+    return [share["name"] for share in shares or [] if f"{share['volume']}/{share['name']}" in exports]
+
+
+def pod_share_problems(shares, named, hosts, group):
+    """Why the clients of these shares can't follow from the Podman hosts. `hosts` describes them, `group` is podman_hosts of the inventory."""
+    ours = pod_shares(shares, named)
+    if not ours:
+        return []
+    problems = [f"share {share['name']}: podman_pod_shares names it, so its clients follow from the Podman hosts. Take nfs out of its entry"
+                for share in shares if share["name"] in ours and "nfs" in share]
+    if not group:
+        problems.append(f"no host is in podman_hosts, so {' and '.join(ours)} would be open to nobody")
+    known = {host.get("name"): host.get("storage_address") for host in hosts or []}
+    for name in sorted(group or []):
+        try:
+            ipaddress.IPv4Address(known.get(name))
+        except ValueError:
+            problems.append(f"{name} is in podman_hosts and has no storage_address in hosts/podman/hosts.yaml, by which it may use {' and '.join(ours)}")
+    return problems
+
+
+def with_podman_hosts(shares, named, hosts, group):
+    """The described shares, and those of the pod layout with a rule for the address of each Podman host at the storage."""
+    if problems := pod_share_problems(shares, named, hosts, group):
+        raise ValueError("; ".join(problems))
+    ours = pod_shares(shares, named)
+    addresses = sorted((host["storage_address"] for host in hosts or [] if host.get("name") in (group or [])), key=ipaddress.IPv4Address)
+    return [{**share, "nfs": [{"client": address, **POD_RULE} for address in addresses]} if share["name"] in ours else share for share in shares or []]
+
+
 class FilterModule:
     def filters(self):
-        return {"nfs_export_differences": nfs_export_differences, "shares_as_exports": shares_as_exports}
+        return {"nfs_export_differences": nfs_export_differences, "shares_as_exports": shares_as_exports,
+                "pod_shares": pod_shares, "with_podman_hosts": with_podman_hosts}

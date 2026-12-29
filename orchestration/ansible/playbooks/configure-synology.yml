@@ -4,5 +4,9 @@
   gather_facts: false
   vars_files:
     - "{{ lookup('grumpylab_path', 'hosts/storage/nfs-server.yaml') }}"
+  vars:
+    # An installation without Podman hosts has neither file.
+    synology_pod_shares: "{{ (lookup('file', lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml'), errors='ignore') | default('{}', true) | from_yaml | default({}, true)).podman_pod_shares | default({}, true) }}"
+    synology_podman_hosts: "{{ (lookup('file', lookup('grumpylab_path', 'hosts/podman/hosts.yaml'), errors='ignore') | default('{}', true) | from_yaml | default({}, true)).podman_hosts | default([], true) }}"
   roles:
     - synology

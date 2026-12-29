@@ -27,6 +27,7 @@ import storage_config  # noqa: E402
 spec = importlib.util.spec_from_file_location("synology_shares_module", MODULE)
 shares = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shares)
+exports = storage_config.exports  # the role's filters
 
 SYS = {"kerberos": False, "kerberos_integrity": False, "kerberos_privacy": False, "sys": True}
 OPTIONS = "no_wdelay,{},insecure_locks,sec={},anonuid=1025,anongid=100"
@@ -147,8 +148,8 @@ class Case(unittest.TestCase):
         path = self.folder / "calls"
         return [line for line in path.read_text().splitlines() if line.split()[1] not in ("list", "load")] if path.exists() else []
 
-    def run_it(self, *wanted, only=(), check=False, versions=("7.4",)):
-        return shares.run(shares.Nas(**self.places), list(wanted), list(only), list(versions), check)
+    def run_it(self, *wanted, only=(), check=False, versions=("7.4",), follow=()):
+        return shares.run(shares.Nas(**self.places), list(wanted), list(only), list(versions), check, list(follow))
 
     def refused(self, *wanted, **options):
         with self.assertRaises(shares.Refused) as caught:
@@ -347,6 +348,122 @@ class LastLookTests(Case):
         self.assertIn("KeyError: 'something'. Done: nothing. The last look found all other shares as before", said)
 
 
+class FollowTests(Case):
+    """The pod layout's shares: their rules are kept as the Podman hosts say."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_it(self.pods, self.for_hosts(81, 82), follow=["scratch_01"])
+        self.others = {name: rules for name, rules in self.now()["rules"].items() if name != "scratch_01"}
+        (self.folder / "calls").unlink()
+
+    def for_hosts(self, *numbers, **more):
+        return {**self.scratch, "nfs": [{"client": f"192.0.2.{number}", "access": "rw", "root_is": "guest", **more} for number in numbers]}
+
+    def keeps(self, *numbers, **options):
+        return self.run_it(self.pods, self.for_hosts(*numbers), follow=["scratch_01"], **options)
+
+    def clients(self):
+        return [rule["client"] for rule in self.now()["rules"]["scratch_01"]]
+
+    def test_a_host_more_and_one_that_is_gone(self):
+        Path(self.fast, "scratch_01", "cache").mkdir()  # in use
+        before = self.now()
+        changed, said, nfs = self.keeps(82, 83, check=True)
+        self.assertEqual((changed, said), (True, ["would change who may use scratch_01 by NFS: add 192.0.2.83 reads and writes, its root is guest; "
+                                                  "take out 192.0.2.81, which loses what it still has mounted there"]))
+        self.assertIn("DSM may restart its NFS server when it saves rules", nfs)
+        self.assertEqual((self.now(), self.calls()), (before, []))
+        changed, said, nfs = self.keeps(82, 83)
+        self.assertEqual((changed, len(said), nfs), (True, 1, "The NFS server was not restarted."))
+        self.assertEqual((self.clients(), self.calls()), (["192.0.2.82", "192.0.2.83"], ["SharePrivilege save"]))
+        self.assertEqual({name: rules for name, rules in self.now()["rules"].items() if name != "scratch_01"}, self.others)
+        self.assertEqual(self.keeps(83, 82), (False, [], ""))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_rule_with_other_rights_is_set_right(self):
+        self.state = self.now()
+        self.state["rules"]["scratch_01"][0]["root_squash"] = "root"
+        self.keep()
+        (self.folder / "exports").write_text((self.folder / "exports").read_text().replace("192.0.2.81(rw,sync,no_wdelay,root_squash", "192.0.2.81(rw,sync,no_wdelay,no_root_squash"))
+        self.assertEqual(self.keeps(81, 82, check=True)[1], ["would change who may use scratch_01 by NFS: set 192.0.2.81 right, which has (reads and writes, root keeps its rights, sys): "
+                                                             "192.0.2.81 reads and writes, its root is guest"])
+        self.keeps(81, 82)
+        self.assertEqual({rule["root_squash"] for rule in self.now()["rules"]["scratch_01"]}, {"guest"})
+
+    def test_never_everybody_and_never_another_share(self):
+        self.assertIn("which isn't described", self.refused(self.pods, self.for_hosts(), follow=["scratch_01"]))
+        self.assertIn("so nothing is added here", self.refused(self.pods, self.for_hosts(81, 82, 83)))
+        more = {**self.pods, "nfs": [*self.pods["nfs"], {"client": "app01", "access": "rw", "root_is": "guest"}]}
+        self.assertIn("pods_01: it has no rule for app01. It has others", self.refused(more, self.for_hosts(81), follow=["scratch_01"]))
+        self.assertEqual(self.calls(), [])
+
+    def test_what_changes_beside_it_or_meanwhile(self):
+        self.broken(SharePrivilege_save="others")
+        self.assertIn("the rules of vms have changed", self.refused(self.pods, self.for_hosts(81), follow=["scratch_01"]))
+        self.setUp()
+        real = shares.do
+
+        def do(nas, what, share):
+            state = self.now()
+            state["rules"]["scratch_01"].append(rule("192.0.2.99", squash="guest"))
+            (self.folder / "state.json").write_text(json.dumps(state))
+            real(nas, what, share)
+        with unittest.mock.patch.object(shares, "do", do):
+            self.assertIn("the rules of scratch_01 have changed meanwhile, so nothing is saved over them", self.refused(self.pods, self.for_hosts(81), follow=["scratch_01"]))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_run_that_broke_off_goes_on(self):
+        for what in ("nothing", 2370, "garbage"):  # nothing was saved
+            with self.subTest(what=what):
+                self.setUp()
+                self.broken(SharePrivilege_save=what)
+                self.assertIn("Another run goes on from here", self.refused(self.pods, self.for_hosts(81), follow=["scratch_01"]))
+                self.assertEqual(self.clients(), ["192.0.2.81", "192.0.2.82"])
+                self.broken()
+                self.keeps(81)
+                self.assertEqual((self.clients(), self.keeps(81)), (["192.0.2.81"], (False, [], "")))
+        for ends in ("before", "after"):  # killed on either side of the save
+            with self.subTest(ends=ends):
+                self.setUp()
+                pid = os.fork()
+                if not pid:
+                    with contextlib.suppress(BaseException):
+                        if ends == "after":
+                            self.broken(SharePrivilege_save="killed")
+                        else:
+                            shares.do = lambda *_: os._exit(9)
+                        self.keeps(81)
+                    os._exit(1)
+                os.waitpid(pid, 0)
+                self.assertTrue((self.folder / "keep/before.json").exists())
+                self.broken()
+                self.keeps(81)
+                self.assertFalse((self.folder / "keep/before.json").exists())
+                self.assertEqual((self.clients(), self.keeps(81)), (["192.0.2.81"], (False, [], "")))
+
+
+class PodmanHostTests(unittest.TestCase):
+    """Who may use the pod layout's shares follows from podman_hosts."""
+
+    named = {"pods": {"server": "nas01", "export": "/volume1/pods_01"}, "scratch": {"server": "nas01", "export": "/volume1/other"}}
+    hosts = [{"name": "app02", "storage_address": "198.18.2.100"}, {"name": "app01", "storage_address": "198.18.2.81"}, {"name": "gone01", "storage_address": "198.18.2.83"}, {"name": "app03", "address": "192.0.2.3"}]
+    given = [{"name": "pods_01", "volume": "/volume1", "mode": "1777"}, {"name": "media", "volume": "/volume1", "mode": "0755", "nfs": [{"client": "old01", "access": "rw", "root_is": "root"}]}]
+
+    def test_each_of_them_and_nobody_else(self):
+        found = exports.with_podman_hosts(self.given, self.named, self.hosts, ["app02", "app01"])
+        self.assertEqual(found[0]["nfs"], [{"client": f"198.18.2.{number}", "access": "rw", "root_is": "guest"} for number in (81, 100)])
+        self.assertEqual((found[1], shares.share_errors(found)), (self.given[1], []))
+        self.assertEqual(exports.pod_shares(self.given, self.named), ["pods_01"])
+        self.assertEqual(exports.with_podman_hosts(self.given, {}, [], []), self.given)  # none of them is described
+
+    def test_what_is_refused(self):
+        for given, group, why in ((self.given, ["app03"], "app03 is in podman_hosts and has no storage_address"), (self.given, ["app09"], "app09 is in podman_hosts and has no storage_address"),
+                                  (self.given, [], "pods_01 would be open to nobody"), ([{**self.given[0], "nfs": []}], ["app01"], "Take nfs out of its entry")):
+            with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
+                exports.with_podman_hosts(given, self.named, self.hosts, group)
+
+
 class RefusalTests(Case):
     def test_nothing_is_made_when_one_thing_is_wrong(self):
         quota = 10 ** 9
@@ -459,30 +576,24 @@ class DescriptionTests(Case):
         services.write_text(yaml.safe_dump({**given, "podman_pod_shares": {"pods": {"server": "nas01", "export": f"{self.fast}/pods_01"},
                                                                            "scratch": {"server": "nas01", "export": f"{self.fast}/scratch_01", "max_gb": 300}}}))
         hosts = config / storage_config.HOSTS
-        # app01 comes from another address at the storage. Its neighbour there is no container host.
-        hosts.write_text(yaml.safe_dump({"podman_hosts": [{"name": "app01", "address": "203.0.113.42", "storage_address": "198.18.2.81"}, {"name": "old01", "address": "198.18.2.86"}]}))
-        rule = {"client": "198.18.2.81", "access": "rw", "root_is": "guest"}
-        pods = {**self.pods, "nfs": [rule]}
-        scratch = {**self.scratch, "quota_gb": 300, "nfs": [{**rule, "client": "198.18.2.80/30"}]}
+        hosts.write_text(yaml.safe_dump({"podman_hosts": [{"name": "app01", "address": "203.0.113.42", "storage_address": "198.18.2.81"}]}))
+        pods, scratch = ({key: value for key, value in share.items() if key != "nfs"} for share in (self.pods, {**self.scratch, "quota_gb": 300}))
 
         def found(*wanted):
             (config / storage_config.STORAGE).write_text(yaml.safe_dump({"synology_shares": list(wanted)}))
             return "; ".join(storage_config.validate(checkout_paths.tree(ROOT, config)))
 
         self.assertEqual(found(pods, scratch), "")
-        self.assertEqual(found(pods, {key: value for key, value in {**scratch, "no_quota": "the volume is ext4"}.items() if key != "quota_gb"}), "")
-        for change, why in (({"root_is": "root"}, "root of 198.18.2.81 would keep every right there"), ({"confirms_early": True}, "would be confirmed before it is stored"),
-                            ({"client": "198.18.2.80/29"}, "198.18.2.80/29 has 198.18.2.86 (old01), which is no container host's address at the storage"),
-                            ({"client": "203.0.113.42"}, "203.0.113.42 has 203.0.113.42 (app01), which is no container host's address at the storage"),
-                            ({"client": "198.18.2.88/29"}, "has no container host's address"), ({"client": "app01"}, "app01 has to be the address of a container host")):
-            with self.subTest(change=change):
-                said = found({**pods, "nfs": [{**rule, **change}]}, scratch)
-                self.assertIn("share pods_01, the containers' pods: ", said)
-                self.assertIn(why, said)
-        self.assertIn("it has quota_gb, or no_quota with the reason", found({key: value for key, value in scratch.items() if key != "quota_gb"}))
+        without = {key: value for key, value in scratch.items() if key != "quota_gb"}
+        self.assertEqual(found(pods, {**without, "no_quota": "the volume is ext4"}), "")
+        self.assertIn("it has quota_gb, or no_quota with the reason", found(without))
         self.assertIn("its quota is 200 GB, and max_gb in metadata/config/private/podman/services.yaml is 300", found({**scratch, "quota_gb": 200}))
+        self.assertIn("share pods_01: podman_pod_shares names it, so its clients follow from the Podman hosts. Take nfs out of its entry", found(self.pods, scratch))
         # Another share may have what these two may not.
-        self.assertEqual(found({**pods, "name": "media", "nfs": [{"client": "old01", "access": "rw", "root_is": "root", "confirms_early": True}]}), "")
+        self.assertEqual(found({**self.pods, "name": "media", "nfs": [{"client": "old01", "access": "rw", "root_is": "root", "confirms_early": True}]}), "")
+        hosts.write_text(yaml.safe_dump({"podman_hosts": [{"name": "app01", "address": "203.0.113.42"}]}))
+        self.assertIn("app01 is in podman_hosts and has no storage_address in hosts/podman/hosts.yaml, by which it may use pods_01 and scratch_01", found(pods, scratch))
+        self.assertEqual(found({**self.pods, "name": "media"}), "")
 
     def test_no_quota_only_where_the_volume_has_none(self):
         without = {key: value for key, value in self.scratch.items() if key != "quota_gb"}
@@ -512,19 +623,29 @@ class DescriptionTests(Case):
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible")
 class PlaybookTests(Case):
-    def play(self, share, *options):
+    def play(self, share, *options, playbook="make-storage-shares.yml", podman=None):
         config = self.folder / "config"
         path = config / storage_config.STORAGE
         path.parent.mkdir(parents=True, exist_ok=True)
         (config / "grumpylab-config.yaml").write_text("example: false\n")
         path.write_text(yaml.safe_dump({"synology_shares": [self.pods, self.scratch]}))
+        groups = {}
+        if podman:  # {host: its address at the storage}: the shares of the pod layout follow from them
+            mine = [{key: value for key, value in share_.items() if key != "nfs"} for share_ in (self.pods, self.scratch)]
+            path.write_text(yaml.safe_dump({"synology_shares": mine, "synology_nfs_exports": [{"path": f"{self.fast}/vms", "clients": ["node01.lab.example.net", "bastion01.lab.example.net"]},
+                                                                                             {"path": f"{self.old}/temp", "clients": ["192.0.2.0/24"]}]}))
+            for name, data in ((storage_config.PODMAN, {"podman_pod_shares": {"pods": {"server": "nas01", "export": f"{self.fast}/pods_01"}, "scratch": {"server": "nas01", "export": f"{self.fast}/scratch_01"}}}),
+                               (storage_config.HOSTS, {"podman_hosts": [{"name": host, "storage_address": address} for host, address in podman.items()]})):
+                (config / name).parent.mkdir(parents=True, exist_ok=True)
+                (config / name).write_text(yaml.safe_dump(data))
+            groups = {"podman_hosts": {"hosts": dict.fromkeys(podman)}}
         sudo = self.folder / "sudo"
         sudo.write_text('#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n')
         sudo.chmod(0o755)
         host = {"ansible_connection": "local", "ansible_become_exe": str(sudo), "ansible_python_interpreter": sys.executable}
-        (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {"synology": {"hosts": {"nas01": host}}}}}))
-        extra = {"synology_share": share, "synology_places": self.places}
-        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps(extra), *options, str(ANSIBLE / "playbooks/make-storage-shares.yml")],
+        (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {"synology": {"hosts": {"nas01": host}}, **groups}}}))
+        extra = {"synology_share": share, "synology_places": self.places, "synology_exports_file": self.places["exports"]}
+        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps(extra), *options, str(ANSIBLE / "playbooks" / playbook)],
                              cwd=ANSIBLE, capture_output=True, text=True, check=False,
                              env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(config), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
         return run.returncode, " ".join((run.stdout + run.stderr).split())
@@ -541,6 +662,26 @@ class PlaybookTests(Case):
         code, said = self.play("scratch_01")
         self.assertIn("Every share is there as described. Nothing was changed.", said)
         self.assertNotEqual(self.play("")[0], 0)
+
+    def test_the_pod_layouts_shares_follow_the_podman_hosts(self):
+        one, two = {"app01": "198.18.2.81"}, {"app01": "198.18.2.81", "app02": "198.18.2.82"}
+        code, said = self.play("all", podman=one)
+        self.assertEqual(code, 0, said)
+        self.assertEqual({name: [rule["client"] for rule in self.now()["rules"][name]] for name in ("pods_01", "scratch_01")}, {"pods_01": ["198.18.2.81"], "scratch_01": ["198.18.2.81"]})
+        code, said = self.play("all", podman=one, playbook="configure-synology.yml")
+        self.assertEqual(code, 0, said)
+        code, said = self.play("all", podman=two, playbook="configure-synology.yml")
+        self.assertNotEqual(code, 0)
+        self.assertIn("scratch_01: 198.18.2.82 is in the configuration, but not allowed on the storage host", said)
+        code, said = self.play("all", "--check", "--limit", "nas01", podman=two)  # a limit hides no Podman host
+        self.assertEqual(code, 0, said)
+        self.assertIn("would change who may use scratch_01 by NFS: add 198.18.2.82 reads and writes", said)
+        self.assertIn("DSM may restart its NFS server", said)
+        self.assertEqual(self.play("all", podman=two)[0], 0)
+        self.assertEqual(self.play("all", podman=two, playbook="configure-synology.yml")[0], 0)
+        self.assertIn("Every share is there as described", self.play("all", podman=two)[1])
+        self.assertEqual(self.play("all", podman=one)[0], 0)
+        self.assertEqual(self.now()["rules"]["scratch_01"], [rule("198.18.2.81", squash="guest")])
 
     def test_the_target_needs_a_name_and_the_right_core(self):
         makefile = (ROOT / "Makefile").read_text()

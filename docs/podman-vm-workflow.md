@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-29  
 **Status:** Scaffold: not yet run from start to end on a real host  
 **Scope:** Deploying, checking and rolling back a container service on a Podman host
 
@@ -11,6 +11,7 @@ How services are described, and how their secrets reach the host: [technical spe
 ## Before you start
 
 - The host is in `podman_hosts` in the inventory and described in the configuration's `hosts/podman/hosts.yaml`.
+- If the containers' files are on shares of a Synology NAS: the host has its `storage_address` there, and `make storage-shares SHARE=all` has opened the shares to it, first with `ANSIBLE_CHECK=1`. Until then its first converge can't mount them.
 - The service has its quadlet under `services/containers/podman/quadlets/`, its entry in `metadata/config/shared/services.yaml`, and its settings for this installation in `metadata/config/private/podman/services.yaml`.
 - If it needs secrets: they are in Secrets Manager, and `BWS_PROJECT_ID` and a read token are set where Ansible runs.
 

@@ -5,6 +5,11 @@ synology_nfs_required_clients: []
 synology_nfs_trusted_networks: []
 # The shares that make storage-shares makes (tasks/shares.yml); the README has an entry.
 synology_shares: []
+# The pod layout's shares (podman_pod_shares), and the Podman hosts as hosts/podman/hosts.yaml describes them. Who may use these
+# shares follows from them, and from podman_hosts in the inventory; the playbooks give both.
+synology_pod_shares: {}
+synology_podman_hosts: []
+synology_shares_wanted: "{{ synology_shares | with_podman_hosts(synology_pod_shares, synology_podman_hosts, groups['podman_hosts'] | default([])) }}"
 # Which one of them: its name, or all.
 synology_share: ""
 # The versions of DSM whose functions were tried. With another one nothing is made: look at a preview first, then add it.

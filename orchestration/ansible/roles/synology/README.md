@@ -38,12 +38,18 @@ synology_shares:
       - {client: 198.18.2.80/29, access: rw, root_is: guest}
 ```
 
-- **The two shares of the pod layout** (`podman_pod_shares`) have stricter rules, which `make config-check` holds them to: root is guest, a write is confirmed only when it is stored, and each client is a container host's address at the storage, or a network in which nobody else has one. The disposable one has `quota_gb`, the same as its `max_gb`, or `no_quota`.
+- **The two shares of the pod layout** (`podman_pod_shares`) have no `nfs` in their entry. They are open to the `storage_address` of each host in the inventory group `podman_hosts` (`hosts/podman/hosts.yaml`), which reads and writes there, with root as guest and each write confirmed when it is stored. Each run brings their rules in line with that: it adds a new host, takes out one that is gone, and sets a changed rule right. `make config-check` refuses an entry with clients of its own, and a Podman host without a `storage_address`. The disposable share has `quota_gb`, the same as its `max_gb`, or `no_quota`.
+
+  ```yaml
+  - {name: scratch_01, volume: /volume1, no_quota: the volume is ext4, mode: "1777"}
+  ```
+
+  **Before a host is taken out,** its services are stopped and its shares unmounted: it loses what it still has mounted. Take it out of `podman_hosts`, then run `make storage-shares`. Whether DSM restarts its NFS server when it saves rules is described nowhere; the run says what happened.
 - **The preview** names each share, each rule and each size, and how much room the volume has.
-- **It makes only what is missing.** A share that is there is compared, and a difference ends the run with its name. It deletes nothing.
+- **It makes only what is missing.** A share that is there is compared, and a difference ends the run with its name. It deletes no share and no file.
 - **One thing wrong, and nothing is made:** a quota on a volume that can't have one, too little room, a folder of that name, or a difference in a described share.
 - **It stops when DSM's own rules and the table in use differ,** for any share. DSM writes that table anew from its rules with each change, and more than the new share would change.
-- **It never saves rules on a share that has some,** because DSM saves all of a share's rules at once. Change those in DSM.
+- **It never saves rules on any other share that has some,** because DSM saves all of a share's rules at once. Change those in DSM.
 - **After every end that follows a first change it looks again,** also when a step failed: every other share has the settings and rules that it had, and the new one is as described. It says whether DSM restarted the NFS server within 20 seconds. NFS that ran before and is off now is an error.
 - **When DSM doesn't answer that look,** the message says what is made and open already, and what to check by hand.
 - **A run that broke off** is run again and goes on. What was there before the first change stays in `/var/lib/grumpylab-storage/before.json` on the NAS until such a look has ended well. So a run that was killed hides nothing: the next one compares with that, and changes nothing while something else is different. It names the share, the client, and its rule before and now. Put that right in DSM and run it again: the file then goes by itself. Delete the file only when somebody made that change on purpose.

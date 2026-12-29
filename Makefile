@@ -386,7 +386,7 @@ help:
 	@echo "  make proxmox-ldap-realm PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (a directory group as admins on the node)"
 	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
 	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity with a root login)"
-	@echo "  make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]   (Tier 3: makes the shares that the storage appliance lacks; changes and deletes none)"
+	@echo "  make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]   (Tier 3: makes the shares that the storage appliance lacks, and opens the containers' shares to exactly the Podman hosts)"
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"

@@ -1,5 +1,5 @@
 #!/usr/bin/python
-"""Make the shares that a Synology NAS lacks, with their NFS rules, and change nothing that is there.
+"""Make the shares that a Synology NAS lacks, with their NFS rules, and change nothing that is there but the rules of `follow`.
 
 It calls DSM's own functions with DSM's program `synowebapi`, as root on the NAS. Synology describes them nowhere, but its own
 published storage driver (github.com/SynologyOpenSource/synology-csi) uses the same: SYNO.Core.Share (list, create) and
@@ -16,13 +16,15 @@ SYNO.Core.FileServ.NFS.SharePrivilege (load, save). An answer in another form en
             nfs:
               - {client: 192.0.2.0/29, access: rw, root_is: guest}   # root_is: guest, admin, or root for root's own rights
         only: [pods_01]          # these alone; empty: all of them
+        follow: [pods_01]        # their NFS rules are kept as described, also when they have some
 
 - Everything is looked at and compared before the first change. One thing that isn't as it has to be, and nothing is made.
 - A share that is there is only compared. One that has no rule and is described with some gets them; that is also how a run
-  goes on that broke off. DSM saves all rules of a share at once, so one that has a rule is never saved.
+  goes on that broke off. DSM saves all rules of a share at once, so one that has a rule is never saved, unless `follow` names
+  it: then rules are added, taken out and set right, but never all of them taken out.
 - After every end that follows a first change it looks once more, also when a step failed, and says what became of the NFS server.
   What it saw before the first change stays in a file on the NAS until such a look has ended well, for a run that was killed.
-- It deletes nothing: no share, no rule, no file of a share.
+- It deletes no share and no file of a share, and no rule but one of a share in `follow`.
 - Python 3.9, the newest that Synology has a package for.
 """
 
@@ -275,6 +277,19 @@ def compare(share, there):
     return differ
 
 
+def differences(has, wanted):
+    """What the rules of a share that follows a list become, one text for each client."""
+    before, after = {rule["client"]: rule for rule in has}, {rule["client"]: rule for rule in wanted}
+    return ([f"add {in_words(after[client])}" for client in sorted(set(after) - set(before))]
+            + [f"take out {client}, which loses what it still has mounted there" for client in sorted(set(before) - set(after))]
+            + [f"set {client} right, which has ({rule_in_words(before[client])}): {in_words(after[client])}" for client in sorted(set(before) & set(after))
+               if meaning(before[client]) != meaning(rule_for_dsm(after[client]))])
+
+
+def same_rules(one, other):
+    return {rule["client"]: meaning(rule) for rule in one} == {rule["client"]: meaning(rule) for rule in other}
+
+
 def plan(nas, wanted, seen):
     """(what is to be done, what stands against it). Asked for all shares before the first change."""
     shares, rules, _, against = seen
@@ -315,6 +330,8 @@ def plan(nas, wanted, seen):
         described = {rule["client"]: meaning(rule_for_dsm(rule)) for rule in share.get("nfs", [])}
         if not has and described:
             todo.append(("rules", share, f"open {name} by NFS: {'; '.join(in_words(rule) for rule in share['nfs'])}"))
+        elif has != described and share.get("follows") and described:
+            todo.append(("follow", {**share, "had": rules[name]}, f"change who may use {name} by NFS: {'; '.join(differences(rules[name], share['nfs']))}"))
         elif has != described:
             against += [f"{name}: its rule for {client} isn't as described" for client in sorted(set(has) & set(described)) if has[client] != described[client]]
             against += [f"{name}: it has a rule for {client}, which isn't described" for client in sorted(set(has) - set(described))]
@@ -343,19 +360,21 @@ def do(nas, what, share):
         if mode_of(folder) != share["mode"]:
             raise Refused(f"{folder} has the mode {mode_of(folder)} after the change to {share['mode']}")
     else:
-        if nas.rules(name):
-            raise Refused(f"{name} has got a rule meanwhile, so nothing is saved over it")
-        nas.ask(RULES, "save", share_name=name, rule=[rule_for_dsm(rule) for rule in share["nfs"]])
-        if {rule["client"]: meaning(rule) for rule in nas.rules(name)} != {rule["client"]: meaning(rule_for_dsm(rule)) for rule in share["nfs"]}:
+        wanted = [rule_for_dsm(rule) for rule in share["nfs"]]
+        if not same_rules(nas.rules(name), share["had"] if what == "follow" else []):
+            raise Refused(f"the rules of {name} have changed meanwhile, so nothing is saved over them")
+        nas.ask(RULES, "save", share_name=name, rule=wanted)
+        if not same_rules(nas.rules(name), wanted):
             raise Refused(f"DSM says that it saved the rules of {name}, but they aren't so. Run it again")
 
 
-def run(nas, shares, only, versions, check):
+def run(nas, shares, only, versions, check, follow=()):
     """(changed, what was or would be done, what became of the NFS server)."""
     if errors := share_errors(shares):
         raise Refused("; ".join(errors))
     if unknown := sorted(set(only) - {share["name"] for share in shares}):
         raise Refused(f"no share {', '.join(unknown)} is described")
+    shares = [{**share, "follows": share["name"] in follow} for share in shares]
     version = nas.version()
     if not any(version == known or version.startswith(f"{known}.") for known in versions):
         raise Refused(f"DSM is {version} here, and this was tried with {', '.join(versions)}. DSM's functions may have changed; try it with a preview first (synology_dsm_versions)")
@@ -375,7 +394,11 @@ def run(nas, shares, only, versions, check):
     if against:
         raise Refused("nothing was changed, because " + "; ".join(against) + (f". {earlier}" if earlier else ""))
     if check:
-        return bool(todo), [f"would {words}" for _, _, words in todo], f"{earlier}. A run goes on from there." if earlier else ""
+        said = [f"{earlier}. A run goes on from there."] if earlier else []
+        if any(what == "follow" for what, _, _ in todo):
+            said.append("DSM may restart its NFS server when it saves rules: Synology says nothing about it. Then every host with a share of this NAS waits "
+                        "until it is back. A run says what happened")
+        return bool(todo), [f"would {words}" for _, _, words in todo], " ".join(said)
     if not todo:
         return False, [], last_look(nas, kept, shares, [], [], "") if kept else ""
     before = kept or {**snapshot(seen), "nfs": nas.nfs_started()}
@@ -438,7 +461,9 @@ def changes(before, seen, described):
     for share in described:
         if share["name"] in before["touching"] and rules.get(share["name"]):
             wanted = [rule_for_dsm(rule) for rule in share.get("nfs", [])]
-            if {rule["client"]: meaning(rule) for rule in rules[share["name"]]} != {rule["client"]: meaning(rule) for rule in wanted}:
+            if same_rules(rules[share["name"]], before["rules"].get(share["name"], [])):
+                continue  # not saved yet
+            if not same_rules(rules[share["name"]], wanted):
                 against.append(f"the rules of {share['name']} aren't as described: {'; '.join(rule_changes(wanted, rules[share['name']])).replace(' was (', ' is described as (')}")
     return against
 
@@ -482,7 +507,7 @@ def last_look(nas, before, shares, done, undone, failed):
             return f"{nfs}."
     said = [failed or "it is made, but not all is well", f"Done: {'; '.join(f'did {words}' for _, _, words in done) or 'nothing'}"]
     if unanswered:
-        made = [share["name"] for what, share, _ in done if what == "rules"]
+        made = [share["name"] for what, share, _ in done if what in ("rules", "follow")]
         said.append(f"The last look got no answer ({unanswered})" + (f". {', '.join(made)} is made and open to its clients" if made else "")
                     + f". {BY_HAND}")
     elif problems:
@@ -498,12 +523,14 @@ def main():
     module = AnsibleModule(supports_check_mode=True, argument_spec={
         "shares": {"type": "list", "elements": "dict", "required": True},
         "only": {"type": "list", "elements": "str", "default": []},
+        "follow": {"type": "list", "elements": "str", "default": []},
         "versions": {"type": "list", "elements": "str", "required": True},
         # Where DSM has its own; the tests give others.
         "places": {"type": "dict", "default": {}},
     })
     try:
-        changed, said, nfs = run(Nas(**module.params["places"]), module.params["shares"], module.params["only"], module.params["versions"], module.check_mode)
+        changed, said, nfs = run(Nas(**module.params["places"]), module.params["shares"], module.params["only"], module.params["versions"], module.check_mode,
+                                 module.params["follow"])
     except Refused as refused:
         module.fail_json(msg=str(refused))
     except OSError as error:
