@@ -28,7 +28,7 @@
     - name: Keep why it was refused
       ansible.builtin.set_fact:
         rehearsal_refused: true
-        rehearsal_why: "{{ ansible_failed_result.msg | default('') ~ (ansible_failed_result.results | default([]) | map(attribute='msg') | join(' ')) }}"
+        rehearsal_why: "{{ ansible_failed_result.msg | default('') ~ (ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ')) }}"
 
 - name: "Read the accounts after: {{ refusal.round }}"
   ansible.builtin.shell: *state
