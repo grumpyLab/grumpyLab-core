@@ -2,6 +2,7 @@
 """Runs scripts/synology-ansible-login in a container that plays a Synology NAS. By hand, where Podman is:
 
     python3 tests/rehearse_synology_ansible_login.py
+    REHEARSAL_BASE=<an image with another sudo> python3 tests/rehearse_synology_ansible_login.py
 
 sudo and the SSH server are real, so the login is really tried. DSM's own programs are stand-ins, written after what
 people report of the real ones: an account's shell comes with the administrators' group, a home is open for everybody,
@@ -19,13 +20,14 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/synology-ansible-login"
 IMAGE, NAME = "localhost/synology-login-rehearsal", "synology-login-rehearsal"
-CONTAINERFILE = """\
-FROM docker.io/library/debian:trixie-slim
+# Another base brings another sudo. DSM 7.4 has 1.9.5p2, as Debian 11 had (its packages: snapshot.debian.org).
+BASE = os.environ.get("REHEARSAL_BASE", "docker.io/library/debian:trixie-slim")
+CONTAINERFILE = f"FROM {BASE}\n" + """\
 RUN apt-get update -q && apt-get install -y -q --no-install-recommends openssh-server openssh-client sudo jq diffutils gawk >/dev/null
 RUN mkdir -p /run/sshd /usr/syno/sbin /usr/syno/bin /volume1/homes /volume1/@fake_home_link /var/services /etc.defaults \\
       /var/packages/Python3.9/target/usr/bin \\
  && ln -s /volume1/homes /var/services/homes \\
- && printf 'majorversion="7"\\nproductversion="7.3.2"\\nbuildnumber="86009"\\n' > /etc.defaults/VERSION \\
+ && printf 'majorversion="7"\\nproductversion="7.4.1"\\nbuildnumber="90080"\\nsmallfixnumber="2"\\n' > /etc.defaults/VERSION \\
  && printf 'package="Python3.9"\\nmaintainer="Synology Inc."\\n' > /var/packages/Python3.9/INFO \\
  && printf '#!/bin/sh\\necho Python 3.9.14\\n' > /var/packages/Python3.9/target/usr/bin/python3.9 \\
  && chmod 755 /var/packages/Python3.9/target/usr/bin/python3.9 \\
@@ -36,6 +38,8 @@ RUN mkdir -p /run/sshd /usr/syno/sbin /usr/syno/bin /volume1/homes /volume1/@fak
 COPY synouser synogroup /usr/syno/sbin/
 COPY synowebapi /usr/syno/bin/
 RUN chmod 755 /usr/syno/sbin/synouser /usr/syno/sbin/synogroup /usr/syno/bin/synowebapi && ssh-keygen -A >/dev/null
+# DSM has no getent, so the script may not find one either. Only the stand-ins know where it is.
+RUN mv /usr/bin/getent /usr/lib/getent-of-the-stand-ins
 CMD ["/usr/sbin/sshd", "-D", "-e"]
 """
 SYNOUSER = r"""#!/bin/bash
@@ -47,7 +51,7 @@ case "$1" in
     full="$4"; [ ! -e /run/no-name ] || full=""
     useradd -M -N -d "/var/services/homes/$2" -c "$full" -s /usr/sbin/nologin "$2" && echo "$2:$3" | chpasswd
     mkdir -p "/var/services/homes/$2" && chown "$2" "/var/services/homes/$2" && chmod 777 "/var/services/homes/$2" ;;
-  --get) line="$(getent passwd "$2")" || { echo "SynoErr=[user_db_get.c]"; exit 1; }
+  --get) line="$([ "$2" = "$(cat /run/in-a-directory 2>/dev/null)" ] && echo "$2:x:2000001:1:From a directory::/bin/sh" || /usr/lib/getent-of-the-stand-ins passwd "$2")" || { echo "SynoErr=[user_db_get.c]"; exit 1; }
     IFS=: read -r name _ uid _ full _ shell <<< "$line"
     printf 'User Name   : [%s]\nUser uid    : [%s]\nFullname    : [%s]\nUser Shell  : [%s]\n' "$name" "$uid" "$full" "$shell"
     [ ! -e /run/wordy ] || seq 1 200000 ;;  # a reader that stops early ends this with an error
@@ -58,7 +62,7 @@ SYNOGROUP = r"""#!/bin/bash
 echo "synogroup $*" >> /run/calls
 case "$1" in
   --help) echo "--member groupname [username1 username2 ...]"; [ -e /run/old ] || echo "--memberadd groupname username1 ..." ;;
-  --get) echo "Group Name: [$2]"; echo "Group Members:"; n=0; for one in $(getent group "$2" | cut -d: -f4 | tr , ' '); do echo "$n:[$one]"; n=$((n + 1)); done ;;
+  --get) echo "Group Name: [$2]"; echo "Group Members:"; n=0; for one in $(/usr/lib/getent-of-the-stand-ins group "$2" | cut -d: -f4 | tr , ' '); do echo "$n:[$one]"; n=$((n + 1)); done ;;
   --memberadd) [ ! -e /run/no-member ] || exit 0
     [ ! -e /run/slow ] || sleep 20
     [ ! -e /run/loses-anna ] || gpasswd -d anna "$2" >/dev/null
@@ -148,7 +152,7 @@ class Rehearsal(unittest.TestCase):
     def test_look_changes_nothing(self):
         code, said = self.script("look", "--from", "127.0.0.1")
         self.assertEqual(code, 0, said)
-        for text in ("DSM 7.3.2, build 86009", "administrators: admin anna", "deploy isn't there yet", "Python 3.9.14", "for synology.com, until Jan 1 00:00:00 2039 GMT, the default; used by: DSM Desktop Service",
+        for text in ("DSM 7.4.1, build 90080, Update 2", "administrators: admin anna", "deploy isn't there yet", "Python 3.9.14", "for synology.com, until Jan 1 00:00:00 2039 GMT, the default; used by: DSM Desktop Service",
                      "Everything is as expected; nothing was changed."):
             self.assertIn(text, said)
         self.assertNotIn("never shown", said)
@@ -165,7 +169,7 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(self.login(), "0")
         self.assertIn("Permission denied", self.login(key="other"))
         self.assertIn("Permission denied", self.login(source="127.0.0.9"))
-        self.assertEqual(self.inside("id -nG anna; id -nG admin; getent group administrators | cut -d: -f4"), "anna administrators\nadmin administrators\nadmin,anna,deploy")
+        self.assertEqual(self.inside("id -nG anna; id -nG admin; grep ^administrators: /etc/group | cut -d: -f4"), "anna administrators\nadmin administrators\nadmin,anna,deploy")
         self.assertNotIn("the list was replaced", self.inside("cat /run/calls"))
         complete = self.state()
         code, said = self.run_it()
@@ -205,10 +209,11 @@ class Rehearsal(unittest.TestCase):
 
     def test_what_is_not_as_expected_stops_it(self):
         for change, text in (
-                ("useradd -u 1050 deploy", "an account deploy already"),
+                ("useradd -u 1050 deploy", "an account deploy already (number 1050)"),
                 ("groupadd deploy", "a group with the name deploy"),
                 ("mkdir /volume1/homes/deploy", "is there already"),
-                ("sed -i 's/7.3.2/7.4/' /etc.defaults/VERSION", "DSM is '7.4'"),
+                ("sed -i 's/7.4.1/7.5/' /etc.defaults/VERSION", "DSM is '7.5'"),
+                ("echo deploy > /run/in-a-directory", "an account deploy already (from a directory)"),
                 ("echo 'deploy ALL=(ALL) ALL' > /etc/sudoers.d/mine", "a line for deploy already"),
                 ("sed -i /includedir/d /etc/sudoers", "doesn't read /etc/sudoers.d"),
                 ("rm -r /var/packages/Python3.9", "Package Center"),
