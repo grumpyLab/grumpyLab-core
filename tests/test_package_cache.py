@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 import jinja2
@@ -185,6 +186,53 @@ class Mirrors(unittest.TestCase):
             self.assertEqual(self.run_role(use, other), (other, False))
         self.assertEqual(self.run_role(False, self.DEBIANS), (self.DEBIANS, False))
         self.assertEqual(self.run_role(False, other + self.OURS + self.DEBIANS), (other + self.DEBIANS, True))
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class Validation(unittest.TestCase):
+    """The validation's own question to the cache, with a program in Podman's place (core#551)."""
+
+    PLAY = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-package-cache.yml").read_text())[0]
+
+    def ask(self, podman):
+        """The run's exit code and text, how often it asked, and how long it took; the limits are a second each."""
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        program = tmp / "podman"
+        program.write_text(f"#!/bin/bash\necho \"$*\" >>{tmp}/asked\n{podman}\n")
+        program.chmod(0o755)
+        first = [task["name"] for task in self.PLAY["tasks"]].index("Ask the cache whether it is well")
+        tasks = copy.deepcopy(self.PLAY["tasks"][first:first + 2])
+        tasks[0]["delay"] = 0
+        words = [{"--kill-after=5": "--kill-after=1", "30": "1"}.get(word, word) for word in self.PLAY["vars"]["in_container"]]
+        self.assertEqual(words[:3], ["timeout", "--kill-after=1", "1"])
+        playbook = tmp / "play.yml"
+        playbook.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {**self.PLAY["vars"], "in_container": words}, "tasks": tasks}], sort_keys=False))
+        began = time.monotonic()
+        done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(playbook)], cwd=ROOT, capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"), "ANSIBLE_NOCOLOR": "1"})
+        return done.returncode, " ".join((done.stdout + done.stderr).split()), (tmp / "asked").read_text().splitlines(), time.monotonic() - began
+
+    def test_a_call_that_hangs_is_ended_and_not_repeated(self):
+        for podman in ("exec sleep 90", "trap '' TERM\nwhile :; do sleep 1; done"):  # the second one ends only by a kill
+            with self.subTest(podman=podman):
+                code, text, asked, seconds = self.ask(podman)
+                self.assertNotEqual(code, 0)
+                self.assertIn("Its storage is probably silent", text)
+                self.assertEqual(asked, ["exec package-cache healthcheck"])
+                self.assertLess(seconds, 60)
+
+    def test_an_answer_counts_and_a_bad_one_is_asked_again(self):
+        code, text, asked, _ = self.ask("exit 0")
+        self.assertEqual((code, len(asked)), (0, 1), text)
+        code, text, asked, _ = self.ask("echo no space; exit 1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("The cache is not well: no space", text)
+        self.assertGreater(len(asked), 1)
+
+    def test_nothing_is_asked_in_the_container_without_the_limit(self):
+        commands = [str(task["ansible.builtin.command"]) for task in self.PLAY["tasks"] if "ansible.builtin.command" in task]
+        self.assertEqual(sum("in_container + " in command for command in commands), 2)
+        self.assertFalse([command for command in commands if "podman" in command])
 
 
 class Roles(unittest.TestCase):

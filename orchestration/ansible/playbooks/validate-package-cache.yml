@@ -13,17 +13,34 @@
       ubuntu: ubuntu/dists/noble/InRelease
       rocky: rocky/9/BaseOS/x86_64/os/repodata/repomd.xml
       proxmox: proxmox/pve/dists/trixie/InRelease
+    # Nothing in the container can end a program there that waits for silent network storage, nor does Podman's own limit.
+    # This ends the call on the host; the program itself stays in the container until the storage answers.
+    in_container: [timeout, --kill-after=5, "30", podman, exec, package-cache]
+    # How Ansible shows that the limit ended it: by a plain signal, or by a kill, which also ends "timeout" itself.
+    ended_by_limit: [124, 137, -9]
   tasks:
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/package-cache-settings.yml
 
     - name: Ask the cache whether it is well
-      ansible.builtin.command: podman exec package-cache healthcheck
+      ansible.builtin.command:
+        argv: "{{ in_container + ['healthcheck'] }}"
       changed_when: false
+      failed_when: false
       retries: 6
       delay: 5
       register: package_cache_health
-      until: package_cache_health.rc == 0
+      # Not again after the limit: each call can leave one more program that waits.
+      until: package_cache_health.rc == 0 or package_cache_health.rc in ended_by_limit
+
+    - name: Require that it is well
+      ansible.builtin.assert:
+        that: package_cache_health.rc == 0
+        quiet: true
+        fail_msg: >-
+          {{ 'The cache gave no answer in 30 seconds. Its storage is probably silent: look at the mounts of its folders on this host.
+          The question may wait in the container until the storage answers.' if package_cache_health.rc in ended_by_limit
+          else 'The cache is not well: ' ~ package_cache_health.stdout ~ ' ' ~ package_cache_health.stderr }}
 
     # From this machine by its own address, so it has to be in one of the client networks.
     - name: Fetch a small file of each distribution
@@ -46,7 +63,8 @@
         - [--proxy, "{{ address }}", http://example.com/]
 
     - name: Read how full it is
-      ansible.builtin.command: podman exec package-cache status
+      ansible.builtin.command:
+        argv: "{{ in_container + ['status'] }}"
       register: package_cache_status
       changed_when: false
 
