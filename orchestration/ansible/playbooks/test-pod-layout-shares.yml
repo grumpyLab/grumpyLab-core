@@ -149,3 +149,30 @@
     - name: Show what was seen
       ansible.builtin.debug:
         msg: "{{ rehearsal_seen.stdout_lines }}"
+
+    # Each mount has a cache of its own, as two hosts have.
+    - name: Mount the first share twice more, as two hosts
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          for one in a b; do
+            install -d /mnt/host-$one
+            findmnt /mnt/host-$one >/dev/null || mount -t nfs -o vers=3,hard,nolock,noatime,nosharecache 127.0.0.1:/srv/pods /mnt/host-$one
+          done
+      changed_when: false
+
+    - name: Let both write a note at the same moment, and cut one off
+      ansible.builtin.script:
+        cmd: files/test-pod-layout-two-hosts.py /srv/pods /mnt/host-a /mnt/host-b
+        executable: python3
+      register: rehearsal_two
+      changed_when: false
+
+    - name: Show what became of the notes
+      ansible.builtin.debug:
+        msg: "{{ rehearsal_two.stdout_lines }}"
+
+    - name: Take both mounts and what the two have made away
+      ansible.builtin.shell:
+        cmd: umount /mnt/host-a /mnt/host-b && rmdir /mnt/host-a /mnt/host-b && find /srv/pods -mindepth 1 -maxdepth 1 -name '*round*' -exec rm -r {} +
+      changed_when: false
