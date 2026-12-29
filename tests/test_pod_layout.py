@@ -46,7 +46,7 @@ class Machine:
         found = FILTERS.pod_layout_settings(list(entries), shares, "app01")
         self.name, self.services, self.shares = found["host"], found["services"], found["shares"]
         self.up, self.text, self.here, self.held, self.types = {"pods": pods, "scratch": scratch}, note, points_here, held, types or {}
-        self.remembered, self.links = [], links or {}
+        self.remembered, self.links, self.folder = [], links or {}, True
 
     def type_of(self, path):
         return self.types.get(path, "ext4")
@@ -64,6 +64,9 @@ class Machine:
         if isinstance(self.text, Exception):
             raise self.text
         return self.text
+
+    def has_folder(self, service):
+        return self.folder
 
     def points_here(self, name):
         return self.here
@@ -112,6 +115,29 @@ class DecideTests(unittest.TestCase):
             self.assertIn("Look whether another host runs it; if none does", why)
             self.assertIn("sudo pod-layout take demo", why)
         self.assertEqual(self.decide(entry(), note=PL.Silent("no answer"))[:2], (False, True))
+
+    def test_what_a_person_does_about_a_note(self):
+        """`status` and the refusal say the same as the converge."""
+        said = PL.decide(Machine(entry(), note=PL.Refused("PermissionError: denied")), "demo")
+        self.assertEqual(said[:2], (False, True))
+        self.assertIn("(PermissionError: denied). In the share's folder on the storage server, look at the owner and the rights of demo/ and demo/holder, and whether another host runs", said[2])
+        self.assertNotIn("rights", PL.decide(Machine(entry(), note=PL.Silent("no answer within 5 seconds")), "demo")[2])
+        for held, folder, wanted in ((True, True, PL.NO_NOTE), (True, False, PL.GONE), (False, False, PL.NO_RECORD), ("no note", False, PL.NO_RECORD)):
+            with self.subTest(held=held, folder=folder):
+                machine = Machine(entry(), note=None, held=held)
+                machine.folder = folder
+                self.assertEqual(PL.decide(machine, "demo"), (False, True, wanted.format(service="demo", **PL.PLACES)))
+        # One that starts without the storage reports the same.
+        machine = Machine(entry(**LOCAL), note=None, held=True)
+        machine.folder = False
+        self.assertTrue(PL.decide(machine, "demo")[2].endswith("REPORT: " + PL.GONE.format(service="demo", **PL.PLACES)))
+
+    def test_an_error_is_no_silence(self):
+        with self.assertRaises(PL.Refused):
+            PL.limited(lambda: Path("/proc/self/mem").read_bytes())
+        with self.assertRaises(PL.Silent) as caught:
+            PL.limited(lambda: time.sleep(30), 0.2)
+        self.assertNotIsInstance(caught.exception, PL.Refused)
 
     def test_a_service_that_needs_nothing_from_the_storage_starts_without_its_note_and_says_so(self):
         """As if the storage were down (decided on 2026-12-26). One with files there stays refused."""
@@ -445,6 +471,27 @@ class IntervalTests(unittest.TestCase):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         restarted = [task for task in tasks if "restarted" in str(task)]
         self.assertEqual([task["ansible.builtin.systemd_service"]["name"] for task in restarted], ["pod-layout-try-again.timer"])
+
+
+class StorageRehearsalTests(unittest.TestCase):
+    def test_it_serves_one_address_only(self):
+        """Its value goes through a shell, and without one the server would export to everybody."""
+        from ansible.plugins.test import core
+        [play] = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/test-pod-layout-storage.yml").read_text())
+        [task] = [task for task in play["tasks"] if task["name"] == "Require the other guest's address"]
+        env = jinja2.Environment()
+        env.tests.update(core.TestModule().tests())
+
+        def passes(step, **given):
+            asked = env.compile_expression(task["when"])(rehearsal_step=step, **given)
+            return not asked or env.compile_expression(task["ansible.builtin.assert"]["that"])(rehearsal_step=step, **given)
+        for step in ("serve", "silent"):
+            self.assertTrue(passes(step, rehearsal_client="192.0.2.7"))
+            for wrong in ("", "192.0.2", "192.0.2.256", "192.0.2.0/24", "guest", "192.0.2.7 *", "192.0.2.7;id", "192.0.2.7\n", "$(id)", None):
+                self.assertFalse(passes(step, rehearsal_client=wrong), wrong)
+            self.assertFalse(passes(step))
+        self.assertTrue(passes("empty"))
+        self.assertFalse(passes("empty", rehearsal_client="1;id"))
 
 
 class EntryTests(unittest.TestCase):

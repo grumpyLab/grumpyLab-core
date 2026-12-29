@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-28
+**Last updated:** 2026-12-29
 
 Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-layout) on a Podman host: the two shares, each service's folders, and the check before each start. `make podman-converge` runs it on the hosts in `podman_hosts` once `podman/services.yaml` has a share or a service.
 
@@ -96,6 +96,12 @@ A job that is running is never stopped: the command refuses, and leaves everythi
 | `sudo pod-layout take SERVICE` | writes a note that is missing, for this host. With `--empty` also the service's folder, when that is gone |
 
 **A note that is missing:** the role writes a service's folder and its note in one step, the first time only. A folder without a note is therefore one that lost it. A service with files on the storage doesn't start, and the note isn't written again by itself: another host may be running the service. Look there first. If none does, run `take` on the host that shall run it.
+
+**To test a missing note,** delete it on the storage server or write another one over it; never move it aside there. A host may still show a file for up to a minute that exists somewhere else on the server ([rehearsal](../../playbooks/test-pod-layout-storage.yml)).
+
+**A note that can't be read:** in the share's folder on the storage server, look at the owner and the rights of `SERVICE/` and `SERVICE/holder`, and whether another host runs the service. Nothing is written over it.
+
+**No folder, and no record of one on this host:** that is a new service, or a host that was rebuilt, or one whose service went to another host. Only the first one is right to converge: the converge makes empty folders and a note for this host.
 
 A service that needs nothing from the storage still starts without its note, by the same rules as when the storage is down. `status`, its log and every converge name the missing note until somebody has looked.
 
