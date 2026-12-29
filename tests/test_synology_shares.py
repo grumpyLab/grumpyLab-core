@@ -96,6 +96,7 @@ table()
 if "killed" in what:  # with the run that asked
     (here / "state.json").write_text(json.dumps(state))
     os.kill(os.getppid(), 9)
+    os._exit(0)  # it has written its state, and the test may read that at any moment from now on
 say(code=2370) if "fail" in what else say({{}})
 '''
 
