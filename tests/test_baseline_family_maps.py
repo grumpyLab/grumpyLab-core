@@ -111,7 +111,9 @@ class FamilyMapTests(unittest.TestCase):
                      "local_users_uid_owner": {"results": []}, "local_users_gid_owner": {"results": []},
                      "local_users_operators_present": [], "local_users_operators_known": {"results": []},
                      "local_users_group_ids": {"results": []}, "ansible_facts": {"os_family": "Debian"}}
-        loops = [t for name in ("checks", "main") for t in load(ROLES / f"local_users/tasks/{name}.yml") if "loop" in t]
+        # The record is looked for in its two places, whoever is in the list.
+        loops = [t for name in ("checks", "main") for t in load(ROLES / f"local_users/tasks/{name}.yml")
+                 if "loop" in t and t["name"] != "Read which operators an earlier run made"]
         self.assertGreater(len(loops), 8)
         for step in loops:
             self.assertEqual(render({**variables, **step.get("vars", {})}, step["loop"]), [], step["name"])

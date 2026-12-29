@@ -222,6 +222,12 @@ docs/technical-specification.md:
     unchecked: >-
       That the base was really applied to each host, and that every MUST about Ansible names its check or says
       that it is unchecked.
+  our-own-files-on-a-host:
+    files: []
+    checks: [tests/test_own_paths.py]
+    unchecked: >-
+      That Ansible alone writes the files in /etc/grumpylab, what a tool writes under a path that it puts together
+      while it runs, and what is on the hosts already.
   agent-hosts:
     files:
       - orchestration/ansible/roles/agent_host/tasks/workspace.yml

@@ -14,13 +14,18 @@ local_users_accounts: >-
 
 # The operators this role made on the host, one name on each line, so that one who
 # leaves the list is found and removed.
-local_users_operators_record: /etc/grumpylab/operators
+local_users_operators_record: /var/lib/grumpylab/operators
 
 # sshd's settings for the operators, and the program that checks them. Only the tests set others.
 local_users_sshd_file: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
 local_users_sshd_program: /usr/sbin/sshd
 # What that file held before a change, until sshd has taken the change in. Root's alone.
-local_users_sshd_earlier: /etc/grumpylab/operators-sshd.earlier
+local_users_sshd_earlier: /var/lib/grumpylab/operators-sshd.earlier
+
+# Where the role kept these two until core#556. What is still there counts as well, until a run has written it in the
+# new place. A name that only the old record has is somebody whom this role made, so it must never be passed over.
+local_users_operators_record_old: /etc/grumpylab/operators
+local_users_sshd_earlier_old: /etc/grumpylab/operators-sshd.earlier
 
 # Supplementary group names in host data use Debian names. Per OS family
 # (ansible_facts.os_family), rename them, or drop them with a null value where

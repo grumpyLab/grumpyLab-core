@@ -5,7 +5,7 @@
   ansible.builtin.shell: &state
     # The names too: a file that isn't there yet, like the record before the first operator, is a state as well.
     cmd: >-
-      set -o pipefail; for f in /etc/passwd /etc/group /etc/shadow /etc/grumpylab /etc/grumpylab/operators /etc/ssh/authorized_keys.d/* /etc/ssh/sshd_config.d/*; do
+      set -o pipefail; for f in /etc/passwd /etc/group /etc/shadow /etc/grumpylab /etc/grumpylab/operators /var/lib/grumpylab /var/lib/grumpylab/operators /etc/ssh/authorized_keys.d/* /etc/ssh/sshd_config.d/*; do
       if [ -f "$f" ]; then echo "$f"; cat "$f"; elif [ -e "$f" ]; then echo "$f"; fi; done | sha256sum
     executable: /bin/bash
   register: rehearsal_before
@@ -28,7 +28,7 @@
     - name: Keep why it was refused
       ansible.builtin.set_fact:
         rehearsal_refused: true
-        rehearsal_why: "{{ ansible_failed_result.msg | default('') ~ (ansible_failed_result.results | default([]) | map(attribute='msg') | join(' ')) }}"
+        rehearsal_why: "{{ ansible_failed_result.msg | default('') ~ (ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ')) }}"
 
 - name: "Read the accounts after: {{ refusal.round }}"
   ansible.builtin.shell: *state

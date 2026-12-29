@@ -1,11 +1,20 @@
 ---
 # Reads only. Every refusal of this role is here, and main.yml runs it before the first
 # change: a run that is refused leaves the accounts, the keys and the record as they were.
+# In both places. Only a file that isn't there counts as none: one that can't be read would forget who was an operator.
 - name: Read which operators an earlier run made
   ansible.builtin.slurp:
-    src: "{{ local_users_operators_record }}"
+    src: "{{ item }}"
+  loop: ["{{ local_users_operators_record }}", "{{ local_users_operators_record_old }}"]
   register: local_users_record
-  failed_when: false
+  failed_when: local_users_record.content is not defined and 'File not found' not in local_users_record.msg | default('')
+
+- name: Take the names of both records together
+  ansible.builtin.set_fact:
+    local_users_recorded: "{{ _texts | map('b64decode') | map('split', '\n') | flatten | select | unique }}"
+    local_users_has_record: "{{ _texts | length > 0 }}"
+  vars:
+    _texts: "{{ local_users_record.results | selectattr('content', 'defined') | map(attribute='content') | list }}"
 
 - name: Look for the local accounts
   ansible.builtin.command:
@@ -16,9 +25,7 @@
 
 - name: Refuse to guess who the operators are
   ansible.builtin.assert:
-    that: >-
-      local_users_operators is not none
-      or (local_users_record.content | default('') | b64decode).splitlines() | select | list | length == 0
+    that: local_users_operators is not none or local_users_recorded | length == 0
     fail_msg: >-
       {{ inventory_hostname }} has operators, but the configuration has no operators.yaml. Nothing was changed.
       To remove them all, write `operators: []`.
@@ -59,12 +66,11 @@
   ansible.builtin.set_fact:
     local_users_operators_present: "{{ _present }}"
     local_users_operators_gone: >-
-      {{ (_recorded + _absent) | unique | difference(_present) | intersect(_local) | difference(_never) | sort }}
+      {{ (local_users_recorded + _absent) | unique | difference(_present) | intersect(_local) | difference(_never) | sort }}
     local_users_new: "{{ local_users_accounts | map(attribute='name') | difference(_local) | sort }}"
   vars:
     _present: "{{ local_users_operators | default([], true) | rejectattr('state', 'equalto', 'absent') | map(attribute='name') | sort }}"
     _absent: "{{ local_users_operators | default([], true) | selectattr('state', 'equalto', 'absent') | map(attribute='name') | list }}"
-    _recorded: "{{ (local_users_record.content | default('') | b64decode).splitlines() | select | list }}"
     _local: "{{ local_users_passwd.stdout_lines | map('split', ':') | map('first') | list }}"
     # Whatever the record says: never the login this run uses, or root.
     _never: "{{ ['root', ansible_user | default('root'), local_users_sudo_user.stdout | default('root', true)] }}"
