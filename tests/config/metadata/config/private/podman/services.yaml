@@ -16,6 +16,16 @@ podman_pod_services:
       config: {reason: runs-without-nas}
       data: {reason: runs-without-nas}
     database: {part: data, copied_with: an invented copy}
+  # The mail hub (mail.yaml). Local for the same reason: a message about the storage has to get out.
+  - name: mail-hub
+    host: app01
+    uid: 70612
+    dns_name: mail01.lab.example.net
+    parts: [config, secrets, data]
+    local:
+      config: {reason: runs-without-nas}
+      data: {reason: runs-without-nas}
+    host_files: {/etc/ssl/certs: an invented reason}
 
 podman_container_networks:
   - {name: podman, interface: podman0, subnet: 10.88.0.0/16}

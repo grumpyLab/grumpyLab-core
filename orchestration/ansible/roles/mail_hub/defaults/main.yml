@@ -5,6 +5,8 @@ mail_hub_image: ghcr.io/devture/exim-relay@sha256:3017c7251bb4dccb4b66cd6b1638a6
 mail_hub_settings_path: /etc/exim/exim.conf  # where the image's exim looks for its settings
 mail_hub_command: exim -bdf -q15m  # stay in the foreground; try waiting mail every 15 minutes
 
+mail_hub_uid: 0              # its account's number, from its entry in podman_pod_services
+mail_hub_folder: ""          # its folder in the pod layout, which the role pod_layout makes
 mail_hub_name: ""            # the hub's full name
 mail_hub_listen: []          # the host's addresses where the hub takes mail
 mail_hub_port: 8025          # above 1024, so that it needs no right of root's

@@ -1,0 +1,33 @@
+---
+# Sandbox rehearsal of the mail hub's move into the pod layout with mail waiting, one step at a time, between the real playbooks
+# (docs/technical-specification.md#moving-an-installation-into-the-layout). The provider is another guest's (test-mail-provider.yml).
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-mail-hub-move.yml --group podman_hosts --group mail_hub -e rehearsal_step=wait'
+# On a guest that has converge-mail-hub.yml from before the layout, with the provider's service stopped on its guest:
+#   wait     sends two mails, which wait
+#   stopped  after converge-podman-host.yml, and converge-mail-hub.yml that stopped: nothing has changed, and it runs
+#   in       moves it with the waiting mail; then converge-mail-hub.yml
+#   new      the mail still waits, once each
+#   back     brings it back with today's queue: one more mail waits, and none that is gone; then `in` and converge-mail-hub.yml
+#   sent     after the provider's service is started: every mail goes out, and the queue is empty
+#   remove   deletes the old files
+- name: Rehearse the mail hub's move
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that:
+          - sandbox_guest | default(false) | bool
+          - rehearsal_step | default('') in ['wait', 'stopped', 'in', 'new', 'back', 'sent', 'remove']
+        fail_msg: Run this only through make sandbox-converge, with -e rehearsal_step=<step>.
+
+    - name: Do the step and look
+      ansible.builtin.script:
+        cmd: "files/test-mail-hub-move.sh {{ rehearsal_step }}"
+        executable: /bin/bash
+      register: rehearsal_seen
+
+    - name: Show what was seen
+      ansible.builtin.debug:
+        msg: "{{ rehearsal_seen.stdout_lines }}"

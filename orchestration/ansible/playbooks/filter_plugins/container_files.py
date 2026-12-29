@@ -34,8 +34,6 @@ NEEDS = {
 # Where files of the core's containers still lie, and the ticket that moves them. This list only gets shorter: a test
 # fails for a line that nothing uses any more. "/" stands for any path, where a setting chooses it.
 OLD_PLACES = (
-    ("mail-hub", "/etc/mail-hub", "#463"),
-    ("mail-hub", "/var/lib/mail-hub", "#463"),
     ("package-cache", "/", "#488"),
     ("playbook-runner", "/etc/playbook-runner", "#532"),
     ("playbook-runner", "/var/lib/playbook-runner", "#532"),
@@ -47,6 +45,8 @@ MOVED = (
     *(("cert-get-put", f"/var/lib/cert_get_put/{name}") for name in ("timer", "staging", "custom", "production")),
     ("lab-watcher", "/etc/lab-watcher"),
     ("lab-watcher", "/var/lib/lab-watcher"),
+    ("mail-hub", "/etc/mail-hub"),
+    ("mail-hub", "/var/lib/mail-hub"),
 )
 # What podman's options and a quadlet's keys do to files. One that isn't here is refused, because nobody has looked at it.
 HARMLESS_VALUES = set("""name network net user workdir entrypoint env hostname label cap-add cap-drop security-opt pull log-driver log-opt memory

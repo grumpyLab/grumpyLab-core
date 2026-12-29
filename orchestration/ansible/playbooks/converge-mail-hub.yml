@@ -2,6 +2,8 @@
 # Service layer: the lab's mail hub (role mail_hub) on the one host of the inventory group mail_hub, from
 # metadata/config/private/mail.yaml. Tier 3 in production.
 #   make mail-hub-converge [ANSIBLE_CHECK=1]
+# The host's converge comes first: it makes the folders (make podman-converge). On a guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-hub converge-podman-host.yml --group podman_hosts --group mail_hub'
 #   make sandbox-converge SANDBOX_ARGS='sbx-hub converge-mail-hub.yml --group mail_hub \
 #     -e mail_sandbox_provider=<guest with test-mail-provider.yml>:<its address> -e mail_sandbox_senders=<address>[,<address>]'
 - name: Converge the base
@@ -18,6 +20,10 @@
       ansible.builtin.import_tasks: tasks/mail-hub-settings.yml
       tags: [always]
 
+    - name: Look at its place in the pod layout
+      ansible.builtin.include_tasks: tasks/pod-service.yml
+      vars: {pod_service: mail-hub}
+
     - name: Trust the sandbox's throwaway authority
       when: mail_sandbox
       ansible.builtin.import_tasks: tasks/mail-sandbox-ca.yml
@@ -32,8 +38,9 @@
         ufw_firewall_prune_comment: mail hub (mail.yaml)
         ufw_firewall_own_open: "The hub's port {{ mail_hub_now.port }} is open to every network that reaches this host; only the hub itself refuses hosts that aren't in mail_relays."
   roles:
-    - podman_runtime
     - role: mail_hub
+      mail_hub_uid: "{{ pod_service_uid }}"
+      mail_hub_folder: "{{ pod_service_folder }}"
       mail_hub_name: "{{ mail_hub_now.name }}"
       mail_hub_listen: "{{ mail_hub_now.listen }}"
       mail_hub_port: "{{ mail_hub_now.port }}"

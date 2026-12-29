@@ -612,6 +612,32 @@ class RemoveTests(MoveBackTests):
                 self.assertEqual(self.files("old"), before)
 
 
+class SettingsTests(MoveCase):
+    """`settings: true`: what a converge writes for one place, as the number of the account in a program's settings."""
+
+    def test_the_way_back_takes_the_old_ones_and_todays_data(self):
+        self.moves["files"][0]["settings"] = True
+        self.settings()
+        (self.root / "old/etc/demo.yaml").chmod(0o644)
+        self.assertEqual(self.run_it("in", "demo")[0], 0)
+        (self.root / "local/demo/config/demo.yaml").write_text("the settings of the new place\n")
+        (self.root / "local/demo/data/results.db").write_text("old and new results\n")
+        self.assertIn("take " + str(self.root / "old/etc/demo.yaml") + " as it was", self.run_it("back", "demo", "--check")[1])
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.files("old/etc"), {"demo.yaml": "the settings\n"})  # and no copy beside it
+        self.assertEqual(self.mode("old/etc/demo.yaml"), 0o644)
+        self.assertEqual(self.files("old/var")["results.db"], "old and new results\n")
+        [aside] = (self.root / "local/demo/config").iterdir()
+        self.assertEqual((aside.name.split("-")[0], aside.read_text()), ("demo.yaml.back", "the settings of the new place\n"))
+        self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
+        # In again, and the old ones and what was put aside can go.
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        (self.root / "quadlets/demo.container").write_text("Volume=/local/pods/demo/data:/data\n")
+        self.machine.states["demo.service"] = "active"
+        self.assertEqual(self.run_it("remove", "demo")[0], 0, self.said)
+        self.assertEqual(self.files("local/demo/config"), {"demo.yaml": "the settings\n"})
+
+
 class CutTests(MoveCase):
     """Every step of each command, cut as by a kill in a process of its own, or ended by an error."""
 
@@ -732,6 +758,17 @@ class CutTests(MoveCase):
             self.assertEqual([name for name in self.everything() if ".back-" in name or ".before-" in name], [])
             self.assertTrue(self.new_is_whole(self.TODAY))
         self.every_cut("remove", self.back_and_in_again, look)
+
+
+class SettingsCutTests(CutTests):
+    """The way back once more, with settings that stay as they were."""
+
+    test_the_move_in = test_the_removal = None
+
+    def make(self):
+        super().make()
+        self.moves["files"][0]["settings"] = True
+        self.settings()
 
 
 if __name__ == "__main__":

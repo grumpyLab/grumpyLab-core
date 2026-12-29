@@ -110,6 +110,7 @@ outside:
     test-container-firewall.yml: Rehearsal in the sandbox
     test-certificate-job.yml: Rehearsal in the sandbox
     test-watcher-move.yml: Rehearsal in the sandbox
+    test-mail-hub-move.yml: Rehearsal in the sandbox
     test-mail-provider.yml: Rehearsal in the sandbox
     test-pod-layout.yml: Rehearsal in the sandbox
     test-pod-layout-shares.yml: Rehearsal in the sandbox
@@ -127,8 +128,8 @@ exceptions:
     roles: [ufw_firewall]
     reason: Of the firewall it only adds its own rule, for the host's containers
   converge-mail-hub.yml:
-    roles: [podman_runtime, ufw_firewall]
-    reason: The hub runs on one host of its choice, which needn't be in podman_hosts; of the firewall it only adds its own rules
+    roles: [ufw_firewall]
+    reason: Of the firewall it only adds its own rules
   converge-podman-firewall.yml:
     roles: [ufw_firewall]
     reason: The base has no host firewall yet; until it has, these playbooks add it

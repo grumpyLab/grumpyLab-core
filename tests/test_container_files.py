@@ -34,7 +34,7 @@ Mount = FILES.Mount
 # How each file that starts a container is read here. Another one fails the test until it is added.
 TEMPLATES = {  # what each quadlet of a role needs to be rendered; its folders are the settings of the tests' configuration
     "lab_watcher": {"lab_watcher_uid": 70500, "lab_watcher_folder": "/local/pods/lab-watcher"},
-    "mail_hub": {"mail_hub_uid": 987, "mail_hub_gid": 986},
+    "mail_hub": {"mail_hub_uid": 70501, "mail_hub_folder": "/local/pods/mail-hub"},
     "package_cache": {"package_cache_config_folder": "/local/pods/package-cache/config", "package_cache_cache_folder": "/local/pods/package-cache/cache"},
 }
 STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook",       # core_mounts asks the program itself
