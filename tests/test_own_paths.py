@@ -55,7 +55,9 @@ class OwnPathTests(unittest.TestCase):
 
     def test_every_path_of_ours_is_in_its_place(self):
         found = {}
-        for name in subprocess.run(["git", "ls-files", "--", *FOLDERS], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines():
+        # safe.directory: in CI's toolbox, root reads a checkout that another user owns.
+        listed = subprocess.run(["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), "ls-files", "--", *FOLDERS], capture_output=True, text=True, check=True)
+        for name in listed.stdout.splitlines():
             path = ROOT / name
             if path.is_file() and not path.is_symlink():
                 for match in OURS.findall(path.read_text(errors="replace")):
