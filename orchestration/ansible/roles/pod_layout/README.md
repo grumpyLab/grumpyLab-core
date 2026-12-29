@@ -72,7 +72,7 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 | Command (Tier 3; first with `ANSIBLE_CHECK=1`) | What it does |
 |---|---|
 | `make pod-move-in SERVICE=demo` | copies the files beside the new place, compares every one, gives them their names last, looks once more that nobody used or wrote the old ones, and closes those to all but root. Then converge the service: that starts it |
-| `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, quadlet and the account's home and number that were noted, and starts it there |
+| `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, quadlet and the account's home and number that were noted, and starts it there. Settings that its converge writes (`settings: true`) are the old ones again, because they belong to the old unit |
 | `make pod-remove-old SERVICE=demo` | after a clean `make podman-validate`: deletes the old files and what a move put aside. It refuses while anything names or mounts the old place or a folder above it, and until the new place is proven: a service runs there, a job has ended well since the move. A file that it doesn't know, or that has changed since the move, stays and is named |
 
 **Cut off or ended by an error,** each of them is run again and finishes. A way back that isn't whole stops every converge of the service, and only `pod-move-back` goes on.

@@ -202,6 +202,8 @@ class Move:
         self.entry, move = found["services"][service], found["moves"][service]
         self.unit, self.timer = self.entry["unit"], self.entry["timer"]
         self.pairs = [(pair["from"], str(self.layout / service / pair["to"]), pair["to"].split("/")) for pair in move["files"]]
+        # Settings that a converge writes for one place, such as the number of its account. Going back, the old ones count again.
+        self.settings = {pair["from"] for pair in move["files"] if pair.get("settings")}
         self.account, self.parents, self.proof = move.get("account"), move.get("parents", []), move.get("proof")
         self.helpers = move.get("helpers", [])  # units with a timer that work on its files in the new place, such as its copy
         self.path = RECORDS / f"{service}.json"
@@ -435,7 +437,7 @@ class Move:
         if self.phase != "back":
             self.can_go_back(moved)
         for old, new in moved if self.phase == "done" else []:
-            self.say(f"bring {new} back to {old}, and put aside what lies there")
+            self.say(f"take {old} as it was, and put {new} aside" if old in self.settings else f"bring {new} back to {old}, and put aside what lies there")
         if self.phase != "done":
             self.say(f"finish the way back of {self.service}")
         with self.held([new for _, new in moved]):
@@ -451,8 +453,9 @@ class Move:
     def bring_back(self, moved):
         """Today's files to the old place, and what was noted; from the step on where a run before this one was cut off."""
         if self.phase == "done":
+            brought = [(old, new) for old, new in moved if old not in self.settings]
             try:
-                for old, new in moved:
+                for old, new in brought:
                     incoming = f"{old}.incoming"
                     erase(incoming)
                     copy(new, incoming)
@@ -460,16 +463,17 @@ class Move:
                     compare(new, incoming)
                 os.sync()
                 self.nobody_uses([new for _, new in moved])
-                for old, new in moved:
+                for old, new in brought:
                     compare(new, f"{old}.incoming")
             except BaseException:
-                for old, _ in moved:
+                for old, _ in brought:
                     erase(f"{old}.incoming")
                 raise
             stamp = time.strftime("%Y%m%d-%H%M%S")
             aside = dict(self.record.get("aside", {}))
             for old, new in moved:  # what lay here before is never started again, a mail queue above all
-                aside[f"{old}.before-{stamp}"] = self.record["sums"][old]
+                if old not in self.settings:
+                    aside[f"{old}.before-{stamp}"] = self.record["sums"][old]
                 aside[f"{new}.back-{stamp}"] = contents(new)
             self.save(phase="returning", stamp=stamp, aside=aside, account=self.noted_account())
         if self.phase == "returning":
@@ -485,7 +489,9 @@ class Move:
         """Each folder's name, one after the other. Whatever was done before a cut is seen by which names are there."""
         for old, new in moved:
             before, incoming, back = f"{old}.before-{stamp}", f"{old}.incoming", f"{new}.back-{stamp}"
-            if os.path.lexists(incoming):
+            if old in self.settings:
+                self.as_before(old, old)
+            elif os.path.lexists(incoming):
                 if os.path.lexists(old):
                     if os.path.lexists(before):
                         raise Refused(f"{old} and {before} are both there, and nothing of this program made that; look at them")
