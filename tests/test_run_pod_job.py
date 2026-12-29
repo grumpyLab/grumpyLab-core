@@ -61,7 +61,13 @@ class RunTests(unittest.TestCase):
                                                                     {"name": "named", "unit": "job", "host": "app01", "started_by": "timer"}]}))
         host = {"ansible_connection": "local", "ansible_become_exe": str(self.folder / "sudo")}
         (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {"podman_hosts": {"hosts": {"app01": host, "app02": host}}}}}))
+        self.place(1, "pod-layout-move: job never had files in another place", error=True)
         self.state()
+
+    def place(self, code, text="", error=False):
+        """What `pod-layout-move may-start` answers."""
+        (self.folder / "move").write_text(f'#!/bin/sh\necho "$@" > {self.folder}/asked\necho "{text}" >&{2 if error else 1}\nexit {code}\n')
+        (self.folder / "move").chmod(0o755)
 
     def state(self, result="success", active="inactive", timer="active", code=0, last="01d", new="f00d", error="", **service):
         (self.folder / "state.json").write_text(json.dumps({
@@ -71,7 +77,7 @@ class RunTests(unittest.TestCase):
 
     def run_it(self, *options, service="job", **extra):
         """(exit code, what it said); every host is this machine, and nothing is a real unit."""
-        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps({"pod_service": service, **extra}), *options,
+        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps({"pod_service": service, "pod_job_move_program": str(self.folder / "move"), **extra}), *options,
                               str(ANSIBLE / "playbooks/run-pod-job.yml")], cwd=ANSIBLE, capture_output=True, text=True, check=False,
                              env={**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
                                   "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
@@ -134,6 +140,29 @@ class RunTests(unittest.TestCase):
             self.state(timer="inactive", **state)
             self.assertNotEqual(self.run_it(pod_job_timer_is_off=True)[0], 0)
         self.assertEqual(len(self.started()), 1)
+
+    def test_never_in_the_wrong_place_whatever_a_person_says(self):
+        moved = "its files have moved, and its unit still names the old place. Its converge comes first: make demo-converge"
+        for code, text, error, why in ((3, moved, False, moved), (3, "its files are being moved at this moment", False, "its files are being moved at this moment"),
+                                       (1, "a broken record", True, "nobody can say whether its files have moved (a broken record)"), (2, "invalid choice: may-start", True, "make podman-converge")):
+            self.place(code, text, error)
+            for timer in ("active", "inactive"):
+                for options in ((), ("--check",)):
+                    with self.subTest(text=text, timer=timer, options=options):
+                        self.state(timer=timer)
+                        code, said = self.run_it(*options, pod_job_timer_is_off=True)
+                        self.assertNotEqual(code, 0)
+                        self.assertIn("job.service on app01 was not started: ", said)
+                        self.assertIn(why, said)
+        self.assertIn("nobody can say", self.run_it(pod_job_move_program="/nowhere/pod-layout-move")[1])
+        self.assertEqual(self.started(), [])
+        self.place(0)
+        self.state()
+        self.assertEqual(self.run_it(service="named")[0], 0)  # asked by the service's name, started by its unit's
+        self.assertEqual(((self.folder / "asked").read_text(), self.started()), ("may-start named\n", ["--wait job.service"]))
+
+    def test_the_program_says_so_of_a_service_that_never_moved(self):
+        self.assertIn("never had files in another place", (ANSIBLE / "roles/pod_layout/files/pod-layout-move").read_text())
 
     def test_a_run_that_did_not_end_well(self):
         for state, why in (({"result": "exit-code", "active": "failed", "code": 1}, "ended with an error; its log is above"),

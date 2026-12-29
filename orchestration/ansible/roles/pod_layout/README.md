@@ -97,7 +97,7 @@ A job that is running is never stopped: the command refuses, and leaves everythi
 
 `make pod-run-job SERVICE=demo` (Tier 3; first with `ANSIBLE_CHECK=1`) starts a job whose entry says `started_by: timer`, waits up to an hour for its end and shows the log of this run. It ends with an error when the job did, or when the pod layout refused it.
 
-It doesn't start a job that runs already or whose unit is masked. With the timer off it stops too: somebody may have stopped it on purpose, or its files are being moved. `TIMER_IS_OFF=1` starts it once all the same, and leaves the timer off.
+It doesn't start a job that runs already or whose unit is masked, nor one whose files are being moved, or have moved while its unit still names the old place. With the timer off it stops too, because somebody may have stopped it on purpose. `TIMER_IS_OFF=1` starts it once all the same, and leaves the timer off.
 
 ## On the host
 

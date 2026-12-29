@@ -2,8 +2,9 @@
 # Starts one job of the pod layout once, as its timer would, waits until it has ended, and shows the log of this run
 # (docs/technical-specification.md#the-pod-layout). Tier 3. Only a service whose entry says `started_by: timer`.
 #   make pod-run-job SERVICE=cert-get-put [ANSIBLE_CHECK=1] [TIMER_IS_OFF=1]
-# A job that runs already isn't started a second time. When its timer is off, somebody may have stopped it on purpose, or its
-# files are being moved: then it stops and says so, unless pod_job_timer_is_off is given.
+# A job that runs already isn't started a second time. When its timer is off, somebody may have stopped it on purpose: then it
+# stops and says so, unless pod_job_timer_is_off is given. While its files are moved, or its unit still names their old place,
+# nothing starts it (pod-layout-move may-start).
 - name: Start one job once
   hosts: podman_hosts
   become: true
@@ -36,8 +37,22 @@
       changed_when: false
       check_mode: false
 
+    - name: Ask whether it would start in the right place
+      ansible.builtin.command:
+        argv: ["{{ pod_job_move_program | default('/usr/local/sbin/pod-layout-move') }}", may-start, "{{ pod_service }}"]
+      register: pod_job_place
+      changed_when: false
+      check_mode: false
+      failed_when: false  # its answer is judged below
+
     - name: Say why it isn't started
       vars:
+        # A service that never had files in another place has nothing to ask about.
+        _place: >-
+          {{ pod_job_place.stdout | trim if pod_job_place.rc == 3
+             else '' if pod_job_place.rc == 0 or 'never had files in another place' in pod_job_place.stderr | default('')
+             else 'nobody can say whether its files have moved (' ~ (pod_job_place.stderr | default('', true) or pod_job_place.msg | default('')) | trim
+                  ~ '). The host\'s own converge brings the program that knows: make podman-converge' }}
         _job: "{{ pod_job_before.results[0].stdout_lines }}"
         _timer: "{{ pod_job_before.results[1].stdout_lines }}"
       ansible.builtin.set_fact:
@@ -45,7 +60,8 @@
           {{ 'it is masked, so somebody has forbidden its start' if 'LoadState=masked' in _job
              else 'there is no such unit; its converge comes first' if 'LoadState=loaded' not in _job
              else 'it runs already; its log: make podman-logs PODMAN_SERVICE=' ~ pod_job_unit if _job | select('in', ['ActiveState=active', 'ActiveState=activating', 'ActiveState=deactivating']) | length > 0
-             else 'its timer is off. Somebody may have stopped it on purpose, or its files are being moved. To start the job once all the same: TIMER_IS_OFF=1'
+             else _place if _place | length > 0
+             else 'its timer is off. Somebody may have stopped it on purpose. To start the job once all the same: TIMER_IS_OFF=1'
              if 'ActiveState=active' not in _timer and not pod_job_timer_is_off | default(false) | bool
              else '' }}
 
