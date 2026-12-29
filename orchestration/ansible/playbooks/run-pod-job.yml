@@ -113,7 +113,7 @@
       vars:
         _entries: "{{ pod_job_log.stdout_lines | map('from_json') | list }}"
         _unit: "{{ _entries | rejectattr('CONTAINER_NAME', 'defined') | map(attribute='MESSAGE', default='') | map('string') | list }}"
-        _twice: "{{ _entries | selectattr('CONTAINER_NAME', 'defined') | selectattr('MESSAGE', 'in', _unit + _unit | map('regex_replace', '\\Z', '\n') | list) | list }}"
+        _twice: "{{ _entries | selectattr('CONTAINER_NAME', 'defined') | selectattr('MESSAGE', 'in', [_unit, _unit | map('regex_replace', '\\Z', '\n') | list] | flatten) | list }}"
       ansible.builtin.debug:
         msg: "{{ _entries | reject('in', _twice) | map(attribute='MESSAGE', default='') | map('string') | map('trim')
                  | reject('search', ' (container|image) [a-z]+ [0-9a-f]{64} ') | list }}"
