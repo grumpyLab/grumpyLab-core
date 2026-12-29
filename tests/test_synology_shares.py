@@ -113,7 +113,8 @@ class Case(unittest.TestCase):
         (self.folder / "VERSION").write_text('majorversion="7"\nproductversion="7.4.1"\n')
         (self.folder / "proc/77/stat").write_text("77 (nfsd) S 2" + " 0" * 17 + " 4321 0\n")
         (self.folder / "proc/12/stat").write_text("12 (a (odd) name) S 2" + " 0" * 17 + " 1 0\n")
-        (self.folder / "proc/stat").write_text("cpu 1 2 3\nbtime 1700000000\n")
+        (self.folder / "proc/sys/kernel/random").mkdir(parents=True)
+        (self.folder / "proc/sys/kernel/random/boot_id").write_text("this-start\n")
         (self.folder / "synowebapi").write_text(WEBAPI.format(folder=str(self.folder)))
         (self.folder / "synowebapi").chmod(0o755)
         self.places = {"webapi": str(self.folder / "synowebapi"), "exports": str(self.folder / "exports"), "mounts": str(self.folder / "mounts"),
@@ -208,8 +209,7 @@ class MakeTests(Case):
         self.assertLess([i for i, line in enumerate(said) if "mode" in line], [i for i, line in enumerate(said) if "by NFS" in line])
 
     def test_it_says_what_became_of_nfs(self):
-        for what, settle, why in (("restart", 0, "DSM restarted its NFS server"), ("later", 5, "DSM restarted its NFS server"), ("", 1, "was not restarted within 1 seconds"),
-                                  ("off", 1, "NFS is off, and its clients have no storage")):
+        for what, settle, why in (("restart", 0, "DSM restarted its NFS server"), ("later", 5, "DSM restarted its NFS server"), ("", 1, "was not restarted within 1 seconds")):
             with self.subTest(what=what):
                 self.setUp()
                 self.places["settle"] = settle
@@ -224,15 +224,68 @@ class LastLookTests(Case):
                 self.setUp()
                 self.broken(SharePrivilege_save=what)
                 said = self.refused(self.scratch)
-                self.assertIn("the rules of vms have changed", said)
-                self.assertRegex(said, r"the line of \S+/vms in the table in use has changed")
+                self.assertIn("the rules of vms have changed: node01.lab.example.net was (reads and writes, root keeps its rights, sys) and is (reads and writes, root is guest, sys)", said)
                 self.assertIn("DSM restarted its NFS server", said)
                 # What was there before the first change isn't forgotten: the next run says it again, and changes nothing.
                 self.broken()
                 calls = self.calls()
                 for check in (True, False):
-                    self.assertIn("since before it: the rules of vms have changed", self.refused(self.scratch, check=check))
+                    said = self.refused(self.scratch, check=check)
+                    self.assertRegex(said, r"An earlier run of 20\d\d-\d\d-\d\d \d\d:\d\d broke off")
+                    self.assertIn("Otherwise than before it: the rules of vms have changed: node01.lab.example.net was (", said)
+                    self.assertLess(said.index("Put it right in DSM and run this again"), said.index("delete that file on the NAS"))
                 self.assertEqual(self.calls(), calls)
+                # Put right by hand, the rule is the last one in DSM's list. That is no change, and the file goes by itself.
+                rules = self.state["rules"]["vms"]
+                rules.append({**rules.pop(0), "root_squash": "root"})
+                self.keep()
+                lines = (self.folder / "exports").read_text().splitlines()
+                words = [line.replace(",root_squash", ",no_root_squash").split("\t") if "/vms" in line else [line] for line in lines]
+                (self.folder / "exports").write_text("\n".join("\t".join([line[0], *reversed(line[1:])]) for line in words) + "\n")
+                self.assertIn("broke off, and all other shares are as before it. DSM restarted its NFS server", self.run_it(self.scratch, check=True)[2])
+                self.assertTrue((self.folder / "keep/before.json").exists())
+                self.run_it(self.scratch)
+                self.assertFalse((self.folder / "keep/before.json").exists())
+
+    def test_nfs_that_is_off_is_no_good_end(self):
+        self.broken(SharePrivilege_save="off")
+        said = self.refused(self.scratch)
+        self.assertIn("found all other shares as before, but NFS isn't. Turn it on in DSM", said)
+        self.assertIn("NFS is off, and its clients have no storage", said)
+        self.assertTrue((self.folder / "keep/before.json").exists())
+        self.assertIn("NFS is off", self.refused(self.scratch))
+        (self.folder / "proc/77/stat").write_text("77 (nfsd) S 2" + " 0" * 17 + " 9999 0\n")
+        self.assertIn("DSM restarted its NFS server", self.run_it(self.scratch)[2])
+        self.assertFalse((self.folder / "keep/before.json").exists())
+        # Where it was off before, that is said, and no error.
+        (self.folder / "proc/77/stat").write_text("77 (sh) S 2" + " 0" * 17 + " 9999 0\n")
+        self.assertIn("It was off before, too", self.run_it(self.pods)[2])
+
+    def test_another_start_of_the_nas_and_not_a_clock(self):
+        self.assertEqual(shares.about_nfs(["one", 5], ["two", 5], 0), "The NAS itself was restarted since the first change")
+        self.assertNotIn("btime", MODULE.read_text())
+
+    def test_a_file_from_before_that_is_not_whole(self):
+        self.broken(SharePrivilege_save="others")
+        self.refused(self.scratch)
+        path = self.folder / "keep/before.json"
+        good = json.loads(path.read_text())
+        calls = self.calls()
+        wrong = ["", '{"shares": {', "null", "{}", "[]", "[1]", '"a text"', "7", *(json.dumps({key: value for key, value in good.items() if key != gone}) for gone in good),
+                 *(json.dumps({**good, **change}) for change in ({"shares": {}, "rules": {}}, {"rules": {}}, {"rules": {**good["rules"], "vms": [{}]}}, {"rules": {**good["rules"], "vms": None}},
+                                                                 {"lines": {"/x": None}}, {"touching": None}, {"nfs": 5}, {"nfs": []}, {"shares": {**good["shares"], "vms": 1}}))]
+        for text in wrong + [None]:
+            with self.subTest(text=text):
+                if text is None:
+                    path.unlink()
+                    path.mkdir()
+                else:
+                    path.write_text(text)
+                for check in (True, False):
+                    said = self.refused(self.scratch, check=check)
+                    self.assertIn("can't be read. Check by hand in DSM: the NFS rules of every other share, first of the one with the VMs' disks; that NFS is on; and that the VMs run", said)
+                self.assertTrue(path.exists())
+        self.assertEqual(self.calls(), calls)
 
     def test_a_run_that_was_killed(self):
         for step, what, why in (("SharePrivilege_save", "others+killed", "the rules of vms have changed"), ("Share_create", "settings+killed", "the settings of vms have changed"),
@@ -250,7 +303,7 @@ class LastLookTests(Case):
                 if why:
                     said = self.refused(self.scratch)
                     self.assertIn(why, said)
-                    self.assertIn(f"delete {self.folder}/keep/before.json", said)
+                    self.assertIn(f"{self.folder}/keep/before.json, which remembers it", said)
                     (self.folder / "keep/before.json").unlink()  # a person has looked
                 self.run_it(self.scratch)
                 self.assertFalse((self.folder / "keep/before.json").exists())
@@ -367,7 +420,6 @@ class RefusalTests(Case):
         self.keep()
         said = self.refused(self.scratch)
         self.assertIn("the rules of vms have changed", said)
-        self.assertRegex(said, r"the line of \S+/vms in the table in use has changed")
 
     def test_only_a_described_share(self):
         self.assertIn("no share nobody is described", self.refused(self.scratch, only=["nobody"]))
