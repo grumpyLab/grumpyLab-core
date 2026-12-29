@@ -503,7 +503,8 @@ class Move:
         aside = [path for path in self.record.get("aside", {}) if os.path.lexists(path)]
         halves = [f"{path}.incoming" for pair in self.pairs for path in pair[:2] if os.path.lexists(f"{path}.incoming")]
         if users := sorted(name for name, mounts in self.machine.containers(running=False).items()
-                           if any(below(mount, path) or below(path, mount) for mount in mounts if mount.startswith("/") for path in old + aside)):
+                           if any(below(mount, path) or below(path, mount) and not below(path, self.layout / self.service)
+                                  for mount in mounts if mount.startswith("/") for path in old + aside)):  # what was put aside may lie in a part that it mounts
             raise Refused(f"{', '.join(users)} still uses the old place")
         if found := self.names_the_old_place(self.record["moved"]):
             raise Refused(f"{found} still names the old place")

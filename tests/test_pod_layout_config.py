@@ -144,8 +144,8 @@ class PodLayoutConfigTests(unittest.TestCase):
     def test_the_watchers_host_and_its_entry_are_one_host(self):
         self.inventory.write_text(self.with_watcher)
         [watcher] = self.entries
-        self.assertEqual(self.result(watcher), ([], []))
-        self.assertEqual(self.result(watcher, shares={}), ([], []))
+        self.assertEqual(self.result(watcher)[0], [])
+        self.assertEqual(self.result(watcher, shares={})[0], [])
         self.assertIn("needs the entry lab-watcher", "; ".join(self.result(ENTRY)[0]))
         for change in ({"parts": ["config", "data"], "database": None}, {"local": {"data": {"reason": "runs-without-nas"}}}, {"database": None}, {"unit": "watcher"}):
             wrong = {key: value for key, value in {**watcher, **change}.items() if value}

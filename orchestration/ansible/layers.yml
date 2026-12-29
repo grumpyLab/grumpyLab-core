@@ -109,6 +109,7 @@ outside:
     test-cloud-template.yml: Rehearsal in the sandbox
     test-container-firewall.yml: Rehearsal in the sandbox
     test-certificate-job.yml: Rehearsal in the sandbox
+    test-watcher-move.yml: Rehearsal in the sandbox
     test-mail-provider.yml: Rehearsal in the sandbox
     test-pod-layout.yml: Rehearsal in the sandbox
     test-pod-layout-shares.yml: Rehearsal in the sandbox

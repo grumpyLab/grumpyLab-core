@@ -369,6 +369,22 @@ class RemoveTests(MoveBackTests):
         self.assertEqual(self.run_it("remove", "demo")[0], 0)
         self.assertIn("gone already", self.run_it("remove", "demo")[1])
 
+    def test_what_was_put_aside_in_a_part_that_the_service_mounts_goes_too(self):
+        self.assertEqual(self.run_it("back", "demo")[0], 0)
+        self.assertEqual(self.run_it("in", "demo")[0], 0)
+        self.assertEqual(len(list((self.root / "local/demo/config").glob("demo.yaml.back-*"))), 1)
+        self.machine.states["demo.service"] = "active"
+        (self.root / "quadlets/demo.container").write_text(f"Volume={self.root}/local/demo/data:/data\n")  # as its converge writes it
+        parts = [str(self.root / "local/demo/config"), str(self.root / "local/demo/data")]
+        [aside] = (self.root / "local/demo/config").glob("demo.yaml.back-*")
+        self.machine.mounts = {"demo": parts, "other": [str(aside)]}
+        self.assertIn("other still uses the old place", self.run_it("remove", "demo")[1])
+        self.machine.mounts = {"demo": parts}
+        code, said = self.run_it("remove", "demo")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(list((self.root / "local/demo/config").glob("*.back-*")), [])
+        self.assertEqual(self.files("local/demo/config"), {"demo.yaml": "the settings\n"})
+
     def test_a_job_needs_a_good_run_and_its_own_proof(self):
         self.settings(timer=True)
         self.machine.ended_well = False

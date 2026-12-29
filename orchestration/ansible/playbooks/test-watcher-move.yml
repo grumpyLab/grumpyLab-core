@@ -1,0 +1,35 @@
+---
+# Sandbox rehearsal of the lab watcher's move into the pod layout, one step at a time, between the real playbooks
+# (docs/technical-specification.md#moving-an-installation-into-the-layout). The guest watches itself.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-watcher-move.yml --group podman_hosts --group lab_watcher -e rehearsal_step=old'
+# On a guest that has converge-watcher.yml from before the layout:
+#   old      remembers what is there
+#   stopped  after converge-podman-host.yml, and converge-watcher.yml that stopped: nothing has changed, and it runs
+#   in       moves it; then converge-watcher.yml
+#   new      it shows its results from before, and new ones
+#   back     brings it back with the results since; then `in` and converge-watcher.yml once more
+#   remove   deletes the old files
+# With shares (converge-podman-host.yml and converge-watcher.yml with -e podman_sandbox_shares=..., served by the guest itself):
+#   share    before those two: serves them
+#   copy     makes the copy, breaks and repairs the share, and starts from the copy as a fresh host would
+- name: Rehearse the lab watcher's move
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that:
+          - sandbox_guest | default(false) | bool
+          - rehearsal_step | default('') in ['old', 'stopped', 'in', 'new', 'back', 'remove', 'share', 'copy']
+        fail_msg: Run this only through make sandbox-converge, with -e rehearsal_step=<step>.
+
+    - name: Do the step and look
+      ansible.builtin.script:
+        cmd: "files/test-watcher-move.sh {{ rehearsal_step }}"
+        executable: /bin/bash
+      register: rehearsal_seen
+
+    - name: Show what was seen
+      ansible.builtin.debug:
+        msg: "{{ rehearsal_seen.stdout_lines }}"

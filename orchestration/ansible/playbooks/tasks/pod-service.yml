@@ -37,7 +37,7 @@
   when: not ansible_check_mode
   ansible.builtin.assert:
     that: pod_service_first | length == 0
-    fail_msg: "{{ pod_service_first }}. Nothing was changed."
+    fail_msg: "{{ pod_service_first }}. Nothing of {{ pod_service }} was changed."
     quiet: true
 
 - name: Say what a preview can't show
