@@ -44,10 +44,10 @@
 - name: Load the agents' accounts for a Proxmox node among the targets
   when: groups['cert_get_put_targets'] | default([]) | intersect(groups['proxmox'] | default([])) | length > 0
   ansible.builtin.include_vars:
-    file: "{{ lookup('grumpylab_path', item) }}"
+    file: "{{ item }}"
   loop:
-    - metadata/config/shared/defaults/agent-access.yaml
-    - metadata/config/private/agent-access.yaml
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
 
 - name: Reach the nodes as the agents' read-write account
   when: groups['cert_get_put_targets'] | default([]) | intersect(groups['proxmox'] | default([])) | length > 0
