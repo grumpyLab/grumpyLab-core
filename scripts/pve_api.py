@@ -6,8 +6,10 @@ never includes the token secret in errors, logs, or repr().
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
+import signal
 import ssl
 import time
 from typing import Any, Callable
@@ -28,6 +30,75 @@ class ApiError(RuntimeError):
 
 class TaskError(RuntimeError):
     pass
+
+
+ENDINGS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+class Cut(KeyboardInterrupt):
+    """Somebody ended this program while a task ran on a node, and the task has ended since. done: it did its work."""
+
+    def __init__(self, done: bool):
+        super().__init__("interrupted")
+        self.done = done
+
+
+class Abandoned(KeyboardInterrupt):
+    """Ended a second time, while this waited for the task: the task goes on, and nothing may touch what it works on."""
+
+
+@contextlib.contextmanager
+def endings_as_interrupts():
+    """A closed terminal and a plain kill get the same clean-up as Ctrl-C."""
+    def stop(number, frame):
+        raise KeyboardInterrupt
+    before = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+@contextlib.contextmanager
+def _held():
+    """Ctrl-C and its like wait until here: between the request and its answer nobody would know the task."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, ENDINGS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def run_to_end(api, method: str, node: str, path: str, params: dict | None = None, timeout: float = 900,
+               log: Callable[[str], None] = print) -> Any:
+    """As PveApi.call, for a task that makes or removes something.
+
+    Ctrl-C ends only this program's waiting; the task goes on at the node. What it makes would be there after every
+    clean-up. So this waits for its end all the same, and raises Cut then. A second Ctrl-C raises Abandoned.
+    """
+    started, result = False, None
+    try:
+        with _held():
+            result = api.request(method, path, params)
+            started = True
+        api.wait_task(node, result, timeout=timeout)
+        return result
+    except KeyboardInterrupt:
+        if not started:
+            raise Cut(False) from None
+        log(f"interrupted; the task on {node} goes on, so this waits for its end and cleans up then. Ctrl-C again leaves everything as it is")
+        try:
+            api.wait_task(node, result, timeout=timeout)
+        except TaskError as exc:
+            log(str(exc))
+            raise (Abandoned() if "still running" in str(exc) else Cut(False)) from None
+        except KeyboardInterrupt:
+            raise Abandoned() from None
+        except Exception as exc:  # the node doesn't answer: nobody knows how far it is
+            log(f"the task's end is unknown: {exc}")
+            raise Abandoned() from None
+        raise Cut(True) from None
 
 
 def encode_params(params: dict | None) -> dict[str, str]:

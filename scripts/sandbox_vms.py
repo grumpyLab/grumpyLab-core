@@ -23,7 +23,7 @@ from urllib import parse
 
 import cloud_images as ci
 from checkout_paths import main_checkout
-from proxmox_config import Block, Config, Target
+from proxmox_config import Block, Config, Target, of_a_rehearsal
 from pve_api import ApiError
 from pve_guest import read_host_key
 from pve_templates import disk_size_gib
@@ -142,7 +142,7 @@ class SandboxService:
         current = []
         for vm in self.api.get(f"/nodes/{self.node}/qemu") or []:
             tags = ci.parse_tags(vm.get("tags"))
-            if vm.get("template") and {"template", "current", ci.tag_safe(f"img-{image_id}")} <= tags:
+            if vm.get("template") and not of_a_rehearsal(int(vm["vmid"])) and {"template", "current", ci.tag_safe(f"img-{image_id}")} <= tags:
                 current.append((int(vm["vmid"]), tags))
         if len(current) != 1:
             raise SandboxError(f"expected one current template for {image_id} in the sandbox, found {len(current)}")

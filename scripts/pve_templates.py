@@ -24,7 +24,8 @@ from urllib import parse
 
 import cloud_images as ci
 from checkout_paths import tree
-from proxmox_config import ROOT, Config, Target, ssh_env
+from proxmox_config import REHEARSAL_BLOCK, ROOT, Config, Target, of_a_rehearsal, ssh_env
+from pve_api import Cut, run_to_end
 from pve_guest import read_host_key
 
 # On a VM that --keep or --keep-failed left, so that it doesn't look like a run at work.
@@ -263,7 +264,15 @@ class TemplateService:
         return self.target.node
 
     def _vms(self) -> list[dict]:
-        return self.api.get(f"/nodes/{self.node}/qemu") or []
+        """The node's VMs. In the sandbox a rehearsal sees only its own, and everything else none of them."""
+        found = self.api.get(f"/nodes/{self.node}/qemu") or []
+        if self.target.kind != "sandbox":
+            return found
+        rehearsal = self.target.vmid_block == REHEARSAL_BLOCK
+        return [vm for vm in found if of_a_rehearsal(int(vm["vmid"])) == rehearsal]
+
+    def run_to_end(self, method: str, path: str, params: dict | None = None, timeout: float = 900) -> Any:
+        return run_to_end(self.api, method, self.node, path, params, timeout, self.log)
 
     def templates(self, image_id: str | None = None) -> list[TemplateVm]:
         found = []
@@ -593,13 +602,19 @@ class TemplateService:
             self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {"tags": tags})
 
     def _clone(self, source: int, vmid: int, name: str, pool: str, storage: str | None = None) -> None:
-        self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{source}/clone", {
-            "newid": vmid,
-            "name": name,
-            "pool": pool,
-            "full": True,
-            "storage": storage or self.target.template_storage,
-        }, timeout=1800)
+        try:
+            self.run_to_end("POST", f"/nodes/{self.node}/qemu/{source}/clone", {
+                "newid": vmid,
+                "name": name,
+                "pool": pool,
+                "full": True,
+                "storage": storage or self.target.template_storage,
+            }, timeout=1800)
+        except Cut as cut:
+            if cut.done:
+                self.log(f"removing the clone {vmid}")
+                self.destroy(vmid)
+            raise
 
     def _configure(self, vmid: int, image: dict, address: str, public_key: str, name: str, item: PlanItem) -> None:
         params = {**self._hardware_params(image), **self._cloudinit_params(image, address, public_key, item),
@@ -1006,8 +1021,8 @@ class TemplateService:
         status = self.api.get(f"/nodes/{self.node}/qemu/{vmid}/status/current") or {}
         if status.get("status") == "running":
             self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/status/stop")
-        self.api.call("DELETE", self.node, f"/nodes/{self.node}/qemu/{vmid}",
-                      {"purge": True, "destroy-unreferenced-disks": True})
+        self.run_to_end("DELETE", f"/nodes/{self.node}/qemu/{vmid}",
+                        {"purge": True, "destroy-unreferenced-disks": True})
 
 
 def _created(meta: str | None) -> float | None:

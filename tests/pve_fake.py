@@ -22,6 +22,7 @@ class FakePve:
         self.time = 1765400000  # the node's own clock
         self.calls: list[tuple[str, str, dict]] = []
         self.fail_on: str | None = None
+        self.active_tasks: list[dict] = []
         self.storage_status = {"content": "images,backup,iso", "avail": 200 * 1024 ** 3}
 
     # Helpers for tests -------------------------------------------------------
@@ -99,6 +100,7 @@ class FakePve:
             (r"GET /storage/([\w-]+)/content", self._content),
             (r"GET /storage/([\w-]+)/content/(.+)", self._content_one),
             (r"GET /storage/([\w-]+)/status", lambda p, s: self.storage_status),
+            (r"GET /tasks", lambda p: self.active_tasks),
             (r"GET /time", lambda p: {"time": self.time}),
             (r"DELETE /storage/([\w-]+)/content/(.+)", self._content_delete),
             (r"POST /vzdump", self._vzdump),

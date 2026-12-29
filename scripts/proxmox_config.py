@@ -91,6 +91,15 @@ class Block:
         return iter(range(self.start, self.end + 1))
 
 
+# The numbers of `replicate --rehearse` on the sandbox host, for the copy and its test clone. No target has them: the
+# node digit is 9. Every other command there passes over them, because the copy can look like a current template.
+REHEARSAL_BLOCK, REHEARSAL_TEST_BLOCK = Block(9900, 9999), Block(8900, 8999)
+
+
+def of_a_rehearsal(vmid: int) -> bool:
+    return vmid in REHEARSAL_BLOCK or vmid in REHEARSAL_TEST_BLOCK
+
+
 @dataclass(frozen=True)
 class Identity:
     name: str
@@ -855,7 +864,8 @@ def api_for(target: Target, environ: dict | None = None, **kwargs):
 
 
 def _ignore_interrupt() -> None:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    for number in (signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, signal.SIG_IGN)
 
 
 class ApiTunnel:
@@ -869,7 +879,7 @@ class ApiTunnel:
         self.command = ["ssh", "-F", str(ssh_config), "-N", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes",
                         "-L", f"127.0.0.1:{self.local_port}:{host}:{port}", f"{user}@{jump}"]
         env = ssh_env()
-        # Ctrl-C reaches the whole process group, and the caller's cleanup still needs the
+        # Ctrl-C and a closed terminal reach the whole process group, and the caller's cleanup still needs the
         # tunnel: ssh leaves a signal it finds ignored alone, and close() ends it.
         self._runner = runner or (lambda cmd: subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                                                stderr=subprocess.PIPE, env=env,

@@ -4,8 +4,11 @@ import datetime as dt
 import importlib.machinery
 import importlib.util
 import io
+import os
 from pathlib import Path
+import re
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -18,9 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloud_images as ci  # noqa: E402
 from proxmox_config import PATHS, Config, ConfigError  # noqa: E402
+from pve_api import Abandoned, Cut, TaskError, endings_as_interrupts, run_to_end  # noqa: E402
 from pve_fake import FakePve  # noqa: E402
 from pve_replicate import Rehearsal, Replicator, origin_tag  # noqa: E402
 from pve_templates import TemplateService  # noqa: E402
+from sandbox_vms import SandboxService  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 import configuration  # noqa: E402  (the configuration the tests are given)
@@ -35,6 +40,35 @@ def template_config(image_id, vmid, lifecycle, digest=DIGEST, base=None, built=d
     tags = ci.template_tags(image, "20261201-1", digest, built, lifecycle, base_vmid=base)
     description = ci.provenance({"image": image_id, "digest": digest, "built": built.isoformat()})
     return tags, description
+
+
+class GoesOn:
+    """A node on which one task is still running when Ctrl-C comes: its work is done only later. `cuts` times Ctrl-C."""
+
+    def __init__(self, api, step, cuts=1):
+        self._api, self.step, self.cuts = api, step, cuts
+        self.pending, self.finished = None, False
+
+    def __getattr__(self, name):
+        return getattr(self._api, name)
+
+    def request(self, method, path, params=None):
+        if not self.finished and self.pending is None and re.search(self.step, f"{method} {path}"):
+            self.pending = (method, path, params)
+            return "UPID:goes-on"
+        return self._api.request(method, path, params)
+
+    def wait_task(self, node, upid, timeout=0, poll=0):
+        if upid != "UPID:goes-on":
+            return
+        if self.cuts:
+            self.cuts -= 1
+            raise KeyboardInterrupt
+        self.finish()
+
+    def finish(self):
+        self._api.request(*self.pending)
+        self.finished = True
 
 
 class ReplicateTests(unittest.TestCase):
@@ -97,6 +131,28 @@ class ReplicateTests(unittest.TestCase):
                     self.replicator.copy(item)
                 self.assertEqual([c for c in self.api.calls + self.source_api.calls if c[0] != "GET"], [])
                 del self.api.vms[vmid]
+
+    def test_a_copy_that_is_cut_off_leaves_no_second_current_template(self):
+        """Between two real nodes. The restored copy has its source's tags at first, `current` too."""
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        self.boot()
+        for step in (r"POST .*/vzdump", r"POST .*/qemu$", r"POST .*/clone", r"DELETE .*/content/"):
+            with self.subTest(step=step):
+                self.source.api, self.service.api = slow = GoesOn(self.source_api, step), GoesOn(self.api, step)
+                with self.assertRaises(Cut):
+                    self.replicator.replicate(["debian-13"])
+                self.assertTrue(any(api.finished for api in slow))
+                self.assertEqual(self.shared, {})
+                self.assertFalse([vmid for vmid in self.api.vms if "current" in self.api.tags(vmid) or vmid in self.target.test_vmid_block])
+                self.api.vms.clear()
+
+    def test_a_second_ctrl_c_during_the_restore_says_what_has_to_go(self):
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        self.service.api = GoesOn(self.api, r"POST .*/qemu$", cuts=2)
+        with self.assertRaises(Abandoned):
+            self.replicator.replicate(["debian-13"])
+        self.assertIn(f"a person destroys VM {self.target.vmid_block.start} there", "\n".join(self.logs))
+        self.assertEqual(len(self.shared), 1)  # the restore may still read it
 
     # Configuration -----------------------------------------------------------
 
@@ -483,6 +539,40 @@ class ReplicateTests(unittest.TestCase):
             Replicator(self.service, self.source)
 
 
+class EndingsTests(unittest.TestCase):
+    def test_a_signal_during_the_request_waits_for_the_tasks_name(self):
+        """The task has started then, so it has to be known."""
+        waited = []
+
+        class Api:
+            def request(self, *arguments):
+                os.kill(os.getpid(), signal.SIGTERM)
+                return "UPID:known"
+
+            def wait_task(self, node, upid, timeout=0):
+                waited.append(upid)
+        with endings_as_interrupts(), self.assertRaises(Cut) as cut:
+            run_to_end(Api(), "POST", "node", "/x", log=lambda text: None)
+        self.assertTrue(cut.exception.done)
+        self.assertEqual(waited, ["UPID:known"])
+
+    def test_a_task_that_fails_or_whose_end_is_unknown(self):
+        class Api:
+            def __init__(self, then):
+                self.answers = [KeyboardInterrupt(), then]
+
+            def request(self, *arguments):
+                return "UPID:x"
+
+            def wait_task(self, node, upid, timeout=0):
+                raise self.answers.pop(0)
+        for then, expected in ((TaskError("task ended with 'job errors'"), Cut), (TaskError("task still running after 900s"), Abandoned), (OSError("no way there"), Abandoned)):
+            with self.subTest(then=then), self.assertRaises(expected) as caught:
+                run_to_end(Api(then), "POST", "node", "/x", log=lambda text: None)
+            if expected is Cut:
+                self.assertFalse(caught.exception.done)
+
+
 class RehearsalTests(unittest.TestCase):
     """core#90: the copy inside the sandbox host, beside what other people have there."""
 
@@ -507,7 +597,7 @@ class RehearsalTests(unittest.TestCase):
         self.assertEqual(self.rehearsal.problems("debian-13"), [])
         outcome = self.rehearsal.run("debian-13")
         self.assertEqual((outcome.result, outcome.vmid), ("tested", 9900))
-        self.assertEqual(self.rehearsal.leftovers("debian-13"), [])
+        self.assertEqual(self.rehearsal.leftovers(), [])
         self.assertEqual(self.state(), self.before)
         text = "\n".join(self.logs)
         for part in ("dumping", "restoring", "as clone 8900", "guest agent answered", "deleted dump"):
@@ -534,6 +624,54 @@ class RehearsalTests(unittest.TestCase):
                 self.api.fail_on = None
                 self.assertIn(outcome.result, ("copy failed", "test failed"))
                 self.assertEqual(self.state(), self.before)
+
+    def test_a_task_that_goes_on_after_ctrl_c_is_waited_for_and_leaves_nothing(self):
+        for step in (r"POST .*/vzdump", r"POST .*/qemu$", r"POST .*/clone", r"DELETE .*/8900", r"DELETE .*/content/", r"DELETE .*/9900"):
+            with self.subTest(step=step):
+                self.logs.clear()
+                slow = GoesOn(self.api, step)
+                with self.assertRaises(Cut):
+                    self.with_api(slow).run("debian-13")
+                self.assertTrue(slow.finished, "the task was never cut")
+                self.assertEqual(self.state(), self.before)
+                self.assertEqual(self.rehearsal.leftovers(), [])
+                self.assertIn("goes on, so this waits", "\n".join(self.logs))
+
+    def test_a_second_ctrl_c_leaves_it_and_one_command_removes_it(self):
+        for step, left in ((r"POST .*/vzdump", "dump"), (r"POST .*/qemu$", "VM 9900"), (r"POST .*/clone", "VM 8900")):
+            with self.subTest(step=step):
+                slow = GoesOn(self.api, step, cuts=2)
+                with self.assertRaises(Abandoned):
+                    self.with_api(slow).run("debian-13")
+                slow.finish()  # on the node, after this program has ended
+                self.assertIn(left, ", ".join(self.rehearsal.leftovers()))
+                [problem] = self.rehearsal.problems("debian-13")
+                self.assertIn("make template-replicate TEMPLATE_TARGET=sandbox TEMPLATE_ARGS='--rehearse --remove-left'", problem)
+                self.assertEqual(self.rehearsal.at_work(), "")
+                self.rehearsal.clean()
+                self.assertEqual(self.state(), self.before)
+
+    def test_what_is_left_is_not_removed_while_somebody_may_be_at_work(self):
+        self.api.active_tasks = [{"type": "vzdump", "id": "9005"}]
+        self.assertIn("vzdump 9005", self.rehearsal.at_work())
+        self.api.active_tasks = [{"type": "vncproxy", "id": "9005"}]
+        self.assertEqual(self.rehearsal.at_work(), "")
+        self.api.add_vm(8900, "test-tmpl-debian-13-20261209-cdcdcdcd", ["template-test"], status="running")
+        self.assertIn("(8900) was started less than 15 minutes ago", self.rehearsal.at_work())
+
+    def test_no_other_command_of_the_sandbox_sees_the_copy(self):
+        """Also while it still has its source's tags, right after the restore."""
+        for lifecycle in ("current", "tested"):
+            self.api.add_vm(9900, "tmpl-debian-13-20261209-cdcdcdcd", template_config("debian-13", 9900, lifecycle)[0], template=True)
+            service = self.rehearsal.source
+            self.assertEqual(service.current("debian-13").vmid, 9005)
+            self.assertEqual(service.promotion_plan(["debian-13"]), [])
+            self.assertEqual({t.vmid for t in service.templates()}, {9004, 9005})
+            self.assertEqual(SandboxService(self.api, self.target, service.config).template_for("debian-13")[0], 9005)
+
+    def with_api(self, api):
+        source = TemplateService(api, self.target, self.rehearsal.source.config, log=self.logs.append)
+        return Rehearsal(source, log=self.logs.append, sleep=lambda s: None, now=lambda: 1765400000)
 
     def test_ctrl_c_leaves_nothing(self):
         with mock.patch.object(self.rehearsal.replicator, "boot_check", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -573,6 +711,21 @@ class CliTests(unittest.TestCase):
             code, _, err = self.run_cli([*argv, "--rehearse"])
             self.assertEqual(code, 2)
             self.assertIn("--rehearse goes with replicate", err)
+        for argv, said in ((["replicate", "--target", "sandbox", "--image", "debian-13", "--rehearse", "--remove-left"], "none with --remove-left"),
+                           (["prune", "--target", "sandbox", "--remove-left"], "--remove-left goes with --rehearse")):
+            code, _, err = self.run_cli(argv)
+            self.assertEqual(code, 2)
+            self.assertIn(said, err)
+
+    def test_what_is_left_is_said_after_ctrl_c_too(self):
+        cli = self.cli()
+        rehearsal = mock.Mock(**{"problems.return_value": [], "run.side_effect": KeyboardInterrupt, "leftovers.return_value": ["VM 9900 tmpl"]})
+        cli.Rehearsal = lambda service, log: rehearsal
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(KeyboardInterrupt):
+            cli.rehearse(mock.Mock(image=["debian-13"], remove_left=False, dry_run=False), mock.Mock(pending=[]), None)
+        self.assertIn("left behind: VM 9900 tmpl", out.getvalue())
+        self.assertIn("--rehearse --remove-left", out.getvalue())
 
     def cli(self):
         loader = importlib.machinery.SourceFileLoader("pve_template_cli", str(ROOT / "scripts/pve-template"))
