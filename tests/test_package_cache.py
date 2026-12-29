@@ -194,19 +194,23 @@ class Validation(unittest.TestCase):
 
     PLAY = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-package-cache.yml").read_text())[0]
 
-    def ask(self, podman):
-        """The run's exit code and text, how often it asked, and how long it took; the limits are a second each."""
+    def ask(self, podman, *more):
+        """The run's exit code and text, how often it asked, and how long it took. The limits are one second instead of 30
+        and four instead of 600. It runs the first question's two tasks, and those named in `more`."""
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         program = tmp / "podman"
         program.write_text(f"#!/bin/bash\necho \"$*\" >>{tmp}/asked\n{podman}\n")
         program.chmod(0o755)
         first = [task["name"] for task in self.PLAY["tasks"]].index("Ask the cache whether it is well")
-        tasks = copy.deepcopy(self.PLAY["tasks"][first:first + 2])
+        tasks = copy.deepcopy(self.PLAY["tasks"][first:first + 2] + [task for task in self.PLAY["tasks"] if task["name"] in more])
+        self.assertEqual(len(tasks), 2 + len(more))
         tasks[0]["delay"] = 0
-        words = [{"--kill-after=5": "--kill-after=1", "30": "1"}.get(word, word) for word in self.PLAY["vars"]["in_container"]]
-        self.assertEqual(words[:3], ["timeout", "--kill-after=1", "1"])
+        limits = {}
+        for name, real, short in (("in_container", "30", "1"), ("in_container_long", "600", "4")):
+            limits[name] = [{"--kill-after=5": "--kill-after=1", real: short}.get(word, word) for word in self.PLAY["vars"][name]]
+            self.assertEqual(limits[name][:3], ["timeout", "--kill-after=1", short])
         playbook = tmp / "play.yml"
-        playbook.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {**self.PLAY["vars"], "in_container": words}, "tasks": tasks}], sort_keys=False))
+        playbook.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {**self.PLAY["vars"], **limits}, "tasks": tasks}], sort_keys=False))
         began = time.monotonic()
         done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(playbook)], cwd=ROOT, capture_output=True, text=True, timeout=120,
                               env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"), "ANSIBLE_NOCOLOR": "1"})
@@ -229,9 +233,29 @@ class Validation(unittest.TestCase):
         self.assertIn("The cache is not well: no space", text)
         self.assertGreater(len(asked), 1)
 
+    COUNT = ("Read how full it is", "Require that it said so", "Show it")
+
+    def test_a_long_count_passes_and_one_without_an_end_is_ended(self):
+        """The count goes through the whole cache, so it may take longer than the first question's limit."""
+        count = '[[ "$3" == status ]] || exit 0\n'
+        code, text, asked, _ = self.ask(f"{count}sleep 2; echo size: 3 GB", *self.COUNT)
+        self.assertEqual(code, 0, text)
+        self.assertIn("size: 3 GB", text)
+        self.assertEqual(asked, ["exec package-cache healthcheck", "exec package-cache status"])
+        for end in ("exec sleep 90", "trap '' TERM\nwhile :; do sleep 1; done"):
+            with self.subTest(end=end):
+                code, text, asked, seconds = self.ask(count + end, *self.COUNT)
+                self.assertNotEqual(code, 0)
+                self.assertIn("took longer than 10 minutes and was ended. Its storage is very slow, or has gone silent", text)
+                self.assertEqual(len(asked), 2)
+                self.assertLess(seconds, 60)
+        code, text, _, _ = self.ask(f"{count}echo no folder >&2; exit 1", *self.COUNT)
+        self.assertNotEqual(code, 0)
+        self.assertIn("The cache could not say how full it is: no folder", text)
+
     def test_nothing_is_asked_in_the_container_without_the_limit(self):
         commands = [str(task["ansible.builtin.command"]) for task in self.PLAY["tasks"] if "ansible.builtin.command" in task]
-        self.assertEqual(sum("in_container + " in command for command in commands), 2)
+        self.assertEqual([command.split(" + ")[0].split()[-1] for command in commands if "in_container" in command], ["in_container", "in_container_long"])
         self.assertFalse([command for command in commands if "podman" in command])
 
 

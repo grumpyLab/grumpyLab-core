@@ -16,6 +16,8 @@
     # Nothing in the container can end a program there that waits for silent network storage, nor does Podman's own limit.
     # This ends the call on the host; the program itself stays in the container until the storage answers.
     in_container: [timeout, --kill-after=5, "30", podman, exec, package-cache]
+    # For what goes through the whole cache: on network storage a full one takes its time.
+    in_container_long: [timeout, --kill-after=5, "600", podman, exec, package-cache]
     # How Ansible shows that the limit ended it: by a plain signal, or by a kill, which also ends "timeout" itself.
     ended_by_limit: [124, 137, -9]
   tasks:
@@ -64,9 +66,20 @@
 
     - name: Read how full it is
       ansible.builtin.command:
-        argv: "{{ in_container + ['status'] }}"
+        argv: "{{ in_container_long + ['status'] }}"
       register: package_cache_status
       changed_when: false
+      failed_when: false
+
+    - name: Require that it said so
+      ansible.builtin.assert:
+        that: package_cache_status.rc == 0
+        quiet: true
+        fail_msg: >-
+          {{ 'The cache is well, but counting what is in it took longer than 10 minutes and was ended. Its storage is very slow, or
+          has gone silent since the first question: run this again. If that one gets no answer, look at the mounts of its folders on this host.
+          The count may go on in the container until the storage answers.' if package_cache_status.rc in ended_by_limit
+          else 'The cache could not say how full it is: ' ~ package_cache_status.stdout ~ ' ' ~ package_cache_status.stderr }}
 
     - name: Show it
       ansible.builtin.debug:
