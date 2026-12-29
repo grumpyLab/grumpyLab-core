@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cloud_images as ci  # noqa: E402
 from proxmox_config import PATHS, Config, ConfigError  # noqa: E402
 from pve_fake import FakePve  # noqa: E402
-from pve_replicate import Replicator, origin_tag  # noqa: E402
+from pve_replicate import Rehearsal, Replicator, origin_tag  # noqa: E402
 from pve_templates import TemplateService  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -483,7 +483,97 @@ class ReplicateTests(unittest.TestCase):
             Replicator(self.service, self.source)
 
 
+class RehearsalTests(unittest.TestCase):
+    """core#90: the copy inside the sandbox host, beside what other people have there."""
+
+    def setUp(self):
+        config = Config(ROOT, CONFIG)
+        self.target = config.target("sandbox")
+        self.api = FakePve(self.target.node)
+        tags, description = template_config("debian-13", 9005, "current")
+        self.api.add_vm(9005, "tmpl-debian-13-20261209-cdcdcdcd", tags, template=True, description=description)
+        self.api.add_vm(9004, "tmpl-debian-13-20261201-cdcdcdcd", template_config("debian-13", 9004, "retired")[0], template=True)
+        self.api.add_vm(6000, "sbx-web", ["sandbox", "img-debian-13"], status="running")
+        self.api.backups["local:backup/by-hand.vma.zst"] = {"owner": 9005, "vm": {}, "notes": "mine", "ctime": 1765400000}
+        self.logs: list[str] = []
+        source = TemplateService(self.api, self.target, config, log=self.logs.append)
+        self.rehearsal = Rehearsal(source, log=self.logs.append, sleep=lambda s: None, now=lambda: 1765400000)
+        self.before = self.state()
+
+    def state(self):
+        return ({vmid: (vm["template"], vm["status"], dict(vm["config"])) for vmid, vm in self.api.vms.items()}, set(self.api.backups))
+
+    def test_it_copies_checks_and_leaves_everything_as_it_was(self):
+        self.assertEqual(self.rehearsal.problems("debian-13"), [])
+        outcome = self.rehearsal.run("debian-13")
+        self.assertEqual((outcome.result, outcome.vmid), ("tested", 9900))
+        self.assertEqual(self.rehearsal.leftovers("debian-13"), [])
+        self.assertEqual(self.state(), self.before)
+        text = "\n".join(self.logs)
+        for part in ("dumping", "restoring", "as clone 8900", "guest agent answered", "deleted dump"):
+            self.assertIn(part, text)
+
+    def test_no_second_template_is_ever_current(self):
+        tags_given = []
+        original = self.api._config
+
+        def config(params, vmid):
+            tags_given.append((vmid, params.get("tags", "")))
+            return original(params, vmid)
+        self.api._config = config
+        self.rehearsal.run("debian-13")
+        self.assertTrue(tags_given)
+        self.assertFalse([given for given in tags_given if "current" in given[1].split(";")])
+        self.assertEqual({vmid for vmid, _ in tags_given}, {9900, 8900})
+
+    def test_what_fails_is_removed_too(self):
+        for step in (r"POST .*/qemu$", r"POST .*/9900/config", r"POST .*/8900/status/start"):
+            with self.subTest(step=step):
+                self.api.fail_on = step
+                outcome = self.rehearsal.run("debian-13")
+                self.api.fail_on = None
+                self.assertIn(outcome.result, ("copy failed", "test failed"))
+                self.assertEqual(self.state(), self.before)
+
+    def test_ctrl_c_leaves_nothing(self):
+        with mock.patch.object(self.rehearsal.replicator, "boot_check", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.rehearsal.run("debian-13")
+        self.assertEqual(self.state(), self.before)
+
+    def test_it_does_not_start_beside_another_one_or_without_room(self):
+        self.api.storage_status = {"content": "images,iso", "avail": 1024 ** 3}
+        problems = "; ".join(self.rehearsal.problems("debian-13"))
+        self.assertIn("takes no backups", problems)
+        self.assertIn("has 1 GiB free", problems)
+        self.api.add_vm(9900, "tmpl-debian-13-20261209-cdcdcdcd", template_config("debian-13", 9900, "tested")[0], template=True)
+        self.assertIn("another rehearsal is at work", "; ".join(self.rehearsal.problems("debian-13")))
+        self.assertEqual([call for call in self.api.calls if call[0] != "GET"], [])
+
+    def test_it_does_not_start_while_another_template_command_is_at_work(self):
+        for vmid, name, tags in ((9013, "tmpl-rocky-9-20261210-abababab", ["building"]), (8005, "test-tmpl-debian-13-20261209-cdcdcdcd", ["template-test", "img-debian-13"])):
+            with self.subTest(vmid=vmid):
+                self.api.add_vm(vmid, name, tags, status="running")
+                self.assertIn(f"another run is probably at work: {'build VM' if vmid > 9000 else 'test clone'} {name} ({vmid}", "; ".join(self.rehearsal.problems("debian-13")))
+                del self.api.vms[vmid]
+        self.assertEqual(self.rehearsal.problems("debian-13"), [])
+
+    def test_no_real_target_has_its_numbers_and_none_may_rehearse(self):
+        for folder in (CONFIG, configuration.CONFIG):
+            for name, raw in yaml.safe_load((folder / "metadata/config/private/proxmox-templates.yaml").read_text())["targets"].items():
+                self.assertNotIn(raw["vmid_block"]["start"], self.rehearsal.target.target.vmid_block, name)
+        node = Config(ROOT, CONFIG).target("node01")
+        with self.assertRaisesRegex(ValueError, "in the sandbox only"):
+            Rehearsal(TemplateService(self.api, node, Config(ROOT, CONFIG)))
+
+
 class CliTests(unittest.TestCase):
+    def test_a_rehearsal_is_for_the_sandbox_and_one_image(self):
+        for argv in (["replicate", "--target", "node02", "--image", "debian-13"], ["replicate", "--target", "sandbox"],
+                     ["refresh", "--target", "sandbox", "--image", "debian-13"]):
+            code, _, err = self.run_cli([*argv, "--rehearse"])
+            self.assertEqual(code, 2)
+            self.assertIn("--rehearse goes with replicate", err)
+
     def cli(self):
         loader = importlib.machinery.SourceFileLoader("pve_template_cli", str(ROOT / "scripts/pve-template"))
         spec = importlib.util.spec_from_loader("pve_template_cli", loader)

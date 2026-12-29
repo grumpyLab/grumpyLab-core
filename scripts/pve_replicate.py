@@ -17,18 +17,20 @@ full test suite, which runs only on the source:
 The dump is deleted from the transfer storage whether or not the restore
 worked. It carries a note with the target's name, by which the next run finds
 what a run that broke off left there (remove_leftovers). The unit tests use a fake API, so a change here
-needs a run on a real target too.
+needs a run on a real target too: `Rehearsal` does steps 1 to 3 inside the sandbox host, with a second target
+that is on the same host. It shows the code's own path, not the rights between two nodes.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime as dt
 import ipaddress
 import re
 from typing import Callable
 
 import cloud_images as ci
+from proxmox_config import Block, Target
 from pve_templates import Outcome, TemplateService, TemplateVm
 
 # A dump and its restore take an hour or two at most; stale_vm_hours may be set lower, for VMs.
@@ -371,3 +373,96 @@ class Replicator:
                 if not (address.is_loopback or address.is_link_local):
                     return str(address)
         return None
+
+
+# Rehearsal in the sandbox --------------------------------------------------------
+
+# Numbers that no target has: the node digit 9.
+REHEARSAL_BLOCK, REHEARSAL_TEST_BLOCK = Block(9900, 9999), Block(8900, 8999)
+
+
+class OwnNumbers:
+    """The node's API, whose list of VMs has only the rehearsal's: two real nodes don't see each other's either."""
+
+    def __init__(self, api, node: str):
+        self._api = api
+        self._list = f"/nodes/{node}/qemu"
+
+    def get(self, path, params=None):
+        found = self._api.get(path, params)
+        if path == self._list:
+            return [vm for vm in found or [] if int(vm["vmid"]) in REHEARSAL_BLOCK or int(vm["vmid"]) in REHEARSAL_TEST_BLOCK]
+        return found
+
+    def __getattr__(self, name):
+        return getattr(self._api, name)
+
+
+class Rehearsal:
+    """Copies one of the sandbox host's `current` templates to a second target on the same host, and removes the copy.
+
+    The copy is never promoted: a guest is made from the template with the tag `current`, whatever its number, so a
+    second one would stop everybody's `make sandbox-up`.
+    """
+
+    def __init__(self, source: TemplateService, *, log: Callable[[str], None] = print, **service):
+        if source.target.kind != "sandbox":
+            raise ValueError(f"a rehearsal runs in the sandbox only, not on target {source.target.name}")
+        self.source = source
+        self.log = log
+        self.target = TemplateService(OwnNumbers(source.api, source.node), self.second(source.target), source.config,
+                                      log=log, **service)
+        self.replicator = Replicator(source, self.target, log=log)
+
+    @staticmethod
+    def second(target: Target) -> Target:
+        return replace(target, name=f"{target.name}-rehearsal", source=target.name, transfer_storage=target.template_storage,
+                       login_user=None, vmid_block=REHEARSAL_BLOCK, test_vmid_block=REHEARSAL_TEST_BLOCK)
+
+    def problems(self, image_id: str) -> list[str]:
+        """Why it can't start now. It reads only."""
+        found = [f"{vm.get('name') or 'without a name'} ({vm['vmid']}) is there, in the rehearsal's numbers: another rehearsal is at work, "
+                 "or one was broken off and somebody has to remove this" for vm in self.target._vms()]
+        # A build, test or refresh of any image leaves such a VM while it runs. A lone promote leaves nothing to see.
+        found += sorted({other for other in map(self.source.other_run, self.source.target.images) if other})
+        item = self.replicator.plan([image_id])[0]
+        if item.action != "replicate" or item.source is None:
+            return [*found, f"{image_id}: {item.reason}"] if not found else found
+        storage = self.replicator.storage
+        status = self.source.api.get(f"/nodes/{self.source.node}/storage/{storage}/status") or {}
+        if "backup" not in str(status.get("content") or "").split(","):
+            found.append(f"storage {storage} takes no backups")
+        # The copy and its test clone, each as large as the template's disk, and the dump, which is smaller.
+        needed, free = 2.5 * (self.source.disk_gib(item.source.vmid) or 0), int(status.get("avail") or 0) / 1024 ** 3
+        self.log(f"{free:.0f} GiB free on {storage}, {needed:.0f} needed at most")
+        if free < needed:
+            found.append(f"storage {storage} has {free:.0f} GiB free, and this may need {needed:.0f}")
+        return found
+
+    def run(self, image_id: str) -> Outcome:
+        """Dump, restore and boot check, and then everything goes, whatever happened."""
+        source = self.source.current(image_id)
+        before = self._dumps(source.vmid) if source else set()
+        try:
+            return self.replicator.replicate([image_id], promote=False)[0]
+        finally:
+            if source:
+                for volid in sorted(self._dumps(source.vmid) - before):
+                    self.replicator.delete_dump(volid)
+            self.clean()
+
+    def _dumps(self, vmid: int) -> set[str]:
+        content = self.source.api.get(f"/nodes/{self.source.node}/storage/{self.replicator.storage}/content",
+                                      {"content": "backup", "vmid": vmid}) or []
+        return {entry["volid"] for entry in content if (entry.get("notes") or "").strip() == self.replicator.note}
+
+    def clean(self) -> None:
+        for vm in self.target._vms():
+            if self.target.vm_kind(vm) in ("template", "test", "copy"):
+                self.log(f"removing {vm.get('name')} ({vm['vmid']})")
+                self.target.destroy(int(vm["vmid"]))
+
+    def leftovers(self, image_id: str) -> list[str]:
+        source = self.source.current(image_id)
+        return [f"VM {vm['vmid']} {vm.get('name') or ''}".strip() for vm in self.target._vms()] + (
+            [f"dump {volid}" for volid in sorted(self._dumps(source.vmid))] if source else [])

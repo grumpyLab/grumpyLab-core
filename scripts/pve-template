@@ -22,6 +22,9 @@
       source's current template by dump and restore, boot-check the copy on
       the target, and promote it; `refresh` on such a target does the same,
       `plan` previews it, and `test --vmid N` repeats the boot check
+  pve-template replicate --target sandbox --rehearse --image I [--dry-run]       (Tier 2)
+      the same copy and boot check inside the sandbox host, to a second target
+      of its own; the copy is never promoted, and all of it is removed again
 
 Targets, images, storage, VMID blocks, and networks come from
 metadata/config/private/proxmox-templates.yaml and
@@ -38,7 +41,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from proxmox_config import Config, ConfigError, api_for  # noqa: E402
-from pve_replicate import Replicator  # noqa: E402
+from pve_replicate import Rehearsal, Replicator  # noqa: E402
 from pve_templates import AnsibleProvisioner, TemplateService  # noqa: E402
 from sandbox_host import sandbox_host  # noqa: E402
 from typed_confirmation import ask  # noqa: E402
@@ -60,6 +63,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--no-promote", action="store_true", help="refresh: leave passing templates tested")
     parser.add_argument("--not-kept", action="store_true",
                         help="prune: remove every template of one image that the target no longer keeps; asks first")
+    parser.add_argument("--rehearse", action="store_true",
+                        help="replicate: try it inside the sandbox host with one image, and remove the copy again")
     parser.add_argument("--dry-run", action="store_true", help="show what would change without changing it")
     return parser.parse_args(argv)
 
@@ -94,11 +99,15 @@ def run(args: argparse.Namespace, config: Config, target_name: str) -> int:
         raise ConfigError("promote --vmid needs exactly one --image")
     if args.source and args.source != target.source:
         raise ConfigError(f"target {target.name} replicates from {target.source or 'nowhere'}, not {args.source}")
+    if args.rehearse and (args.command != "replicate" or target.kind != "sandbox" or len(args.image) != 1):
+        raise ConfigError("--rehearse goes with replicate, the sandbox as the target, and exactly one --image")
     if target.kind == "sandbox":
         sandbox_host(config).ensure_running()  # it shuts itself down when nobody uses it
     api = api_for(target)
     service = TemplateService(api, target, config, provisioner=AnsibleProvisioner(target))
     images = args.image or None
+    if args.rehearse:
+        return rehearse(args, target, service)
     if args.command in ("plan", "refresh", "replicate"):
         show_versions(target, service)
     if target.replica and args.command in ("refresh", "replicate", "plan", "build", "test"):
@@ -206,6 +215,24 @@ def run_replica(args: argparse.Namespace, config: Config, target, service: Templ
         print(f"rollback if a promoted template misbehaves: make template-rollback TEMPLATE_TARGET={target.name} "
               f"TEMPLATE_IMAGE=<image>")
     return 1 if any(o.result in ("copy failed", "test failed", "blocked") for o in outcomes) else 0
+
+
+def rehearse(args: argparse.Namespace, target, service: TemplateService) -> int:
+    [image_id] = args.image
+    _require_complete(target)
+    rehearsal = Rehearsal(service)
+    problems = rehearsal.problems(image_id)
+    for problem in problems:
+        print(f"blocked: {problem}")
+    if problems or args.dry_run:
+        return 1 if problems else 0
+    outcome = rehearsal.run(image_id)
+    left = rehearsal.leftovers(image_id)
+    passed = outcome.result == "tested" and not left
+    print(f"rehearsal passed: {image_id} was dumped, restored and boot-checked" if passed
+          else f"rehearsal FAILED: {image_id}: {outcome.result}: {outcome.detail}")
+    print(f"left behind: {', '.join(left) or 'nothing'}")
+    return 0 if passed else 1
 
 
 def show_versions(target, service: TemplateService) -> None:
