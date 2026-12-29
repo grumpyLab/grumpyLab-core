@@ -38,6 +38,9 @@ NO_NOTE = ("its note is missing although the storage answers. Look whether anoth
            "on the host that shall run it: sudo pod-layout take {service}")
 GONE = ("its folder is gone from {pods}, but this host had it there. Look whether the right share is mounted, and whether "
         "its files are somewhere else. Only if they are lost or not needed: sudo pod-layout take {service} --empty, then converge")
+NOT_YET = "it has no folder in {pods}, and this host never had one there. Look whether the right share is mounted, then converge"
+UNREADABLE = ("its note can't be read ({why}). Look on the storage server at the owner and the rights of {pods}/{service}/holder, "
+              "and whether another host runs the service")
 OTHERS = ("this host ran it without the share, and the share has a folder of it already. Look whose files these are. If they are "
           "nobody's any more, move {pods}/{service} away, then converge")
 SECONDS = 5  # for one question to the storage
@@ -46,6 +49,10 @@ DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server befo
 
 class Silent(Exception):
     """No answer in time, or none that says anything."""
+
+
+class Refused(Silent):
+    """It answered, with an error."""
 
 
 def limited(work, seconds=SECONDS):
@@ -82,7 +89,7 @@ def limited(work, seconds=SECONDS):
             pass
     answer = json.loads(text) if text else {"error": "nothing"}
     if "error" in answer:
-        raise Silent(answer["error"])
+        raise Refused(answer["error"])
     return answer["value"]
 
 
@@ -128,6 +135,9 @@ class Host:
         """The host that the note names; None if there is no note."""
         text = limited(lambda: Path(PLACES["pods"], service, "holder").read_text()[:300])
         return text.strip() if text is not None else None
+
+    def has_folder(self, service):
+        return limited(lambda: os.path.lexists(Path(PLACES["pods"], service)))
 
     def points_here(self, name):
         """Whether the service's name leads to an address of this machine."""
@@ -184,6 +194,14 @@ def disk(folder, host=None):
     return 1 if why else 0
 
 
+def why_no_note(host, service):
+    """What a person does about a note that isn't there: the same words as the converge's."""
+    if host.has_folder(service):
+        return NO_NOTE.format(service=service)
+    had = host.held_last(service) and not host.held_without_a_note(service)
+    return (GONE if had else NOT_YET).format(service=service, **PLACES)
+
+
 def decide(host, service):
     """(may it start, is it worth trying again, why). The first rule that fits decides, as in the specification's table."""
     entry = host.services.get(service)
@@ -207,7 +225,10 @@ def decide(host, service):
     on_the_nas = [part for part, place in parts.items() if place != "local" and part != "export"]
     if host.answers("pods"):
         try:
-            holder, problem = host.note(service), NO_NOTE.format(service=service)
+            holder = host.note(service)
+            problem = "" if holder else why_no_note(host, service)
+        except Refused as exc:
+            holder, problem = None, UNREADABLE.format(service=service, why=exc, **PLACES)
         except Silent as exc:
             holder, problem = None, f"its note can't be read ({exc})"
         if holder:
