@@ -198,9 +198,9 @@ class Ldap:
             raise LdapError(f"{tool} as {identity} failed (rc {result.returncode}): {detail[-400:]}{hint}")
         return result.stdout
 
-    def search(self, flt: str, attrs: list[str]) -> list[Entry]:
+    def search(self, flt: str, attrs: list[str], identity: str = "reader") -> list[Entry]:
         base = self.env["LDAP_BASE_DN"].strip()
-        return parse_ldif(self._remote("ldapsearch", "reader", ["-LLL", "-o", "ldif-wrap=no", "-b", base, flt, *attrs]))
+        return parse_ldif(self._remote("ldapsearch", identity, ["-LLL", "-o", "ldif-wrap=no", "-b", base, flt, *attrs]))
 
     def modify(self, ldif: str, identity: str) -> str:
         return self._remote("ldapmodify", identity, [], ldif)

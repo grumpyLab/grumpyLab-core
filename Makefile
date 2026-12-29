@@ -320,6 +320,7 @@ mail_provider_secrets = $(shell awk '$$1 == "user_env:" || $$1 == "password_env:
 ldap-ids-plan: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-ids-apply: private export GRUMPYLAB_SECRETS = LDAP_URI LDAP_BASE_DN LDAP_READER_DN LDAP_READER_PASSWORD \
 	$(if $(findstring admin,$(LDAP_IDS_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD,LDAP_BIND_DN LDAP_BIND_PASSWORD)
+ldap-group: private export GRUMPYLAB_SECRETS = LDAP_BIND_DN LDAP_BIND_PASSWORD $(if $(filter set,$(LDAP_GROUP_ARGS)),LDAP_ADMIN_DN LDAP_ADMIN_PASSWORD)
 ansible-validate-opnsense: private export GRUMPYLAB_SECRETS = OPNSENSE_API_KEY OPNSENSE_API_SECRET
 # The certificates' DNS token, for every run but a preview, which requests nothing.
 certificates-bootstrap: private export GRUMPYLAB_SECRETS = $(if $(ANSIBLE_CHECK),,CERT_GET_PUT_DNS_TOKEN)
@@ -456,6 +457,7 @@ help:
 	@echo "  make sandbox-copy SANDBOX_ARGS='sbx-NAME push FILE GUEST_PATH' | SANDBOX_ARGS='sbx-NAME pull GUEST_PATH'"
 	@echo "  make sandbox-list | sandbox-create SANDBOX_ARGS='NAME [--ttl H]' | sandbox-extend | sandbox-destroy | sandbox-gc"
 	@echo "  make ldap-ids-plan | ldap-ids-apply LDAP_IDS_ARGS='--yes [--as admin]'   (match LDAP placeholder UIDs/GIDs to managed accounts)"
+	@echo "  make ldap-group LDAP_GROUP_ARGS='plan|set NAME --gid N --member LOGIN [--member LOGIN]'   (one directory group with exactly these members; set is the operator's, in a terminal)"
 	@echo "  make pve-host-key HOST_KEY_ARGS='app01.lab.example.net [--write]'   (pin a VM's SSH host key via the guest agent)"
 	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild: pin the new key and open its held PR; an agent runs it on its host)"
 	@echo "  make pve-notes-check [PVE_NOTES_NODES='node01 node02']   (Tier 1: where a secret stands in the notes of VMs; never the value)"
@@ -1053,6 +1055,12 @@ ldap-ids-plan: venv
 
 ldap-ids-apply: venv
 	$(PYTHON) scripts/ldap-ids apply $(LDAP_IDS_TLS) $(LDAP_IDS_ARGS)
+
+# One group of the directory and its members. "plan" reads only; "set" asks at the terminal (Tier 3).
+.PHONY: ldap-group
+ldap-group: venv
+	@[[ -n "$(LDAP_GROUP_ARGS)" ]] || { echo "Usage: make ldap-group LDAP_GROUP_ARGS='plan|set NAME --gid N --member LOGIN [--member LOGIN]'" >&2; exit 1; }
+	@$(PYTHON) scripts/ldap_group.py $(LDAP_GROUP_ARGS)
 
 # After a rebuild: the key is read through the guest agent, then pinned on a branch of the
 # configuration, with a held PR. The operator runs it in the toolbox, an agent on its host.
