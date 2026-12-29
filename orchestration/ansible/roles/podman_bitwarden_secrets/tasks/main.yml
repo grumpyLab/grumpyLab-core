@@ -89,9 +89,9 @@
   when: podman_bitwarden_secrets_enabled | bool
 
 - name: Deliver Podman secrets to host files
-  ansible.builtin.copy:
-    content: "{{ secret_value }}\n"
-    dest: "{{ podman_bitwarden_secrets_dir }}/{{ item.filename }}"
+  secret_file:
+    content: "{{ (secret_value ~ '\n') | b64encode }}"
+    path: "{{ podman_bitwarden_secrets_dir }}/{{ item.filename }}"
     owner: root
     group: root
     mode: "0600"
