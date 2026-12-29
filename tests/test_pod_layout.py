@@ -278,6 +278,78 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(PL.take(self.machine, "demo"), 0)
         self.assertEqual(note.read_text(), "app01\n")
 
+    def said(self, command, *more):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = PL.main([command, "demo", *more], self.machine)
+        return code, out.getvalue()
+
+    def as_on_the_share(self):
+        """The machine sees the note and the folder that are really there."""
+        note = self.top / "pods/demo/holder"
+        self.machine.note = lambda service: note.read_text().strip() if note.exists() else None
+        self.machine.has_folder = lambda service: note.parent.exists()
+        self.enterContext(mock.patch.object(PL, "REFUSED", self.top / "refused"))
+        return note
+
+    def test_an_empty_note_is_called_empty_and_can_be_taken(self):
+        self.folders()
+        note = self.as_on_the_share()
+        for text in ("", "\n", "  \n"):
+            note.write_text(text)
+            wanted = PL.EMPTY.format(service="demo")
+            code, _, err = self.folders()
+            self.assertEqual((code, note.read_text()), (1, text))
+            self.assertIn(wanted, err)
+            code, said = self.said("may-start")
+            self.assertEqual(code, 1)
+            self.assertIn(wanted, said)
+            self.assertEqual(self.said("take"), (0, "pod-layout: the note of demo names app01 now\n"))  # what they say works
+            self.assertEqual((note.read_text(), sorted(path.name for path in note.parent.iterdir())), ("app01\n", ["config", "holder"]))
+            self.assertEqual((self.folders(), self.said("may-start")[0]), ((0, "", ""), 0))
+
+    def test_take_never_loses_a_note_that_names_a_host(self):
+        self.folders()
+        note = self.as_on_the_share()
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work: PL.limited(work)))  # an error comes back as a refusal
+        note.write_text("app02\n")
+        code, said = self.said("take")
+        self.assertEqual((code, note.read_text()), (1, "app02\n"))
+        self.assertIn("nothing was written: the note names app02", said)
+        # Somebody writes it between the look and the change.
+        note.write_text("")
+        real = os.rename
+
+        def rename(source, target):
+            if str(source) == str(note):
+                note.write_text("app02\n")
+            real(source, target)
+        with mock.patch.object(PL.os, "rename", rename):
+            code, said = self.said("take")
+        self.assertEqual((code, note.read_text(), sorted(path.name for path in note.parent.iterdir())), (1, "app02\n", ["config", "holder"]))
+        self.assertIn("the note names app02", said)
+
+    def test_a_folder_that_was_there_before_this_host_had_a_share(self):
+        self.machine.held = "no note"
+        for text in (None, ""):
+            with self.subTest(note=text):
+                folder = self.top / "pods/demo"
+                folder.mkdir(exist_ok=True)
+                (folder / "data").write_text("somebody's")
+                note = self.as_on_the_share()
+                note.unlink(missing_ok=True) if text is None else note.write_text(text)
+                wanted = PL.OTHERS.format(service="demo", **PL.PLACES)
+                self.assertIn(wanted, self.folders()[2])
+                self.assertIn(wanted, self.said("may-start")[1])
+                for more in ((), ("--empty",)):
+                    code, said = self.said("take", *more)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"nothing was written: {wanted}", said)
+                self.assertEqual((note.exists(), (folder / "data").read_text(), self.machine.held), (text is not None, "somebody's", "no note"))
+        folder.rename(self.top / "pods/somebody-elses")  # what they say works
+        self.assertEqual(self.folders()[0], 0)
+        self.assertEqual((note.read_text(), self.said("may-start")[0]), ("app01\n", 0))
+
     def test_a_share_that_came_back_empty_is_no_first_time(self):
         self.folders()
         self.assertEqual(self.machine.remembered[-1], ("demo", True))  # also before its first start
