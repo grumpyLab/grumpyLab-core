@@ -501,6 +501,7 @@ One host, the only one in the inventory group `package_cache`, runs a cache for 
 The lab only sends mail: alerts and reports of its hosts and containers. Each host of the inventory group `mail_relays` hands its mail to the hub ([`mail_relay`](../orchestration/ansible/roles/mail_relay/README.md), `make mail-relay-converge`), and the hub, on the one host of the group `mail_hub`, hands it to an outside provider ([`mail_hub`](../orchestration/ansible/roles/mail_hub/README.md), `make mail-hub-converge`). Both are Tier 3, with their settings in `metadata/config/private/mail.yaml`. `make ansible-validate-mail-hub` changes nothing.
 
 - **Every host sends mail or is left out with a reason** (`left_out`); `make config-validate` refuses any other. Sandbox guests **MUST NOT** get the real hub or provider.
+- **The hub's files** are in the [pod layout](#the-pod-layout), all on the host's own disk, because a message that the network storage is down has to get out: `config/`, `secrets/` with the provider's login, which the hub can read and not change, and `data/` with the waiting mail. Its host is one of the Podman hosts and has the entry `mail-hub`, and `make podman-converge` comes first. An old copy of the waiting mail **MUST NOT** be started again.
 - **The hub sends only over verified TLS,** to the server that `provider` names, and logged in. Otherwise the mail **MUST** wait.
 - **The hub takes mail only from the hosts in `mail_relays`,** and only for the single addresses in `recipients`. That list has no default: without it, nothing goes out.
 - **Inside the lab the mail isn't encrypted,** from the host to the hub, and there is no login: the hub knows a host by its address only. So every program and container on such a host can send to `recipients`.
@@ -1081,7 +1082,7 @@ A converge **MUST NOT** move a service's files. When it finds them in an old pla
 
 ##### What isn't there yet
 
-Still in old places, which the checks know and only name: the mail hub ([#463](https://github.com/grumpyLab/grumpyLab-core/issues/463)), secrets and environment files ([#464](https://github.com/grumpyLab/grumpyLab-core/issues/464)), the package cache, whose folders are still settings ([#488](https://github.com/grumpyLab/grumpyLab-core/issues/488)), and the playbook runner ([#532](https://github.com/grumpyLab/grumpyLab-core/issues/532)). The three commands are there; each service gets its move and its stop with its own ticket. Until its move a service goes on in its old place, a renewed certificate among it. But that place **MUST NOT** get a file of another service, or a kind of file that it doesn't hold already.
+Still in old places, which the checks know and only name: secrets and environment files ([#464](https://github.com/grumpyLab/grumpyLab-core/issues/464)), the package cache, whose folders are still settings ([#488](https://github.com/grumpyLab/grumpyLab-core/issues/488)), and the playbook runner ([#532](https://github.com/grumpyLab/grumpyLab-core/issues/532)). The three commands are there; each service gets its move and its stop with its own ticket. Until its move a service goes on in its old place, a renewed certificate among it. But that place **MUST NOT** get a file of another service, or a kind of file that it doesn't hold already.
 
 ### Kubernetes workflow
 
