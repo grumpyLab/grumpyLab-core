@@ -177,8 +177,8 @@ def pod_layout_errors(services: list, shares: dict, given: dict | None = None, s
             errors.append(f"{where}: {', '.join(far)} belongs on {folders['pods']}, and there is no share for it")
     if "scratch" in shares and "pods" not in shares:
         errors.append(f"the share for {folders['pods']} is missing")
-    if set(shares) - {"pods", "scratch"} or any(set(share) != {"server", "export"} for share in shares.values()):
-        errors.append("the shares are pods and scratch, each with server and export")
+    if set(shares) - {"pods", "scratch"} or any(not {"server", "export"} <= set(share) <= {"server", "export", *(["max_gb"] if place == "scratch" else [])} for place, share in shares.items()):
+        errors.append("the shares are pods and scratch, each with server and export, and scratch with its size, max_gb")
     return errors
 
 

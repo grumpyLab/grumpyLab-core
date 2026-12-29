@@ -30,7 +30,7 @@ It doesn't compare the options of an entry, such as `no_root_squash`.
 synology_shares:
   - name: scratch_01
     volume: /volume1
-    quota_gb: 300          # optional, and only on Btrfs
+    quota_gb: 300          # optional, and only on Btrfs. Or no_quota: the reason why the volume can't have one, refused on Btrfs
     checksums: false       # only on Btrfs. It can't be changed once the share is there
     recycle_bin: false
     mode: "1777"           # of the top folder, set while it is empty
@@ -38,6 +38,7 @@ synology_shares:
       - {client: 198.18.2.80/29, access: rw, root_is: guest}
 ```
 
+- **The two shares of the pod layout** (`podman_pod_shares`) have stricter rules, which `make config-check` holds them to: root is guest, a write is confirmed only when it is stored, and each client is a container host's address at the storage, or a network in which nobody else has one. The disposable one has `quota_gb`, the same as its `max_gb`, or `no_quota`.
 - **The preview** names each share, each rule and each size, and how much room the volume has.
 - **It makes only what is missing.** A share that is there is compared, and a difference ends the run with its name. It deletes nothing.
 - **One thing wrong, and nothing is made:** a quota on a volume that can't have one, too little room, a folder of that name, or a difference in a described share.

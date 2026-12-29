@@ -155,6 +155,19 @@ def one_place_errors(root) -> list[str]:
             for name in (FOLDERS, INTERVAL) if re.search(rf"^\s*(?:{name}|{name.replace('podman_pod', 'pod_layout')})\s*:", path.read_text(), re.M)]
 
 
+def size_errors(services: list, shares: dict) -> list[str]:
+    """The disposable share has a size, and the limits of all services' caches fit into it, also where the storage keeps no quota."""
+    if "scratch" not in shares:
+        return []
+    size = shares["scratch"].get("max_gb")
+    if type(size) is not int or size < 1:
+        return ["podman_pod_shares: scratch needs max_gb, its size in whole GB. The limits of the services' caches have to fit into it"]
+    limits = {entry["name"]: entry["cache_max_gb"] for entry in services if "cache_max_gb" in entry}
+    if sum(limits.values()) > size:
+        return [f"the caches of {', '.join(f'{name} ({limit} GB)' for name, limit in sorted(limits.items()))} may take {sum(limits.values())} GB together, and scratch has max_gb {size}"]
+    return []
+
+
 def validate(root) -> tuple[list[str], list[str]]:
     errors, notes = [], []
     settings = _load(root, SERVICES)
@@ -163,6 +176,7 @@ def validate(root) -> tuple[list[str], list[str]]:
         return ["podman_pod_services is a list of entries, and podman_pod_shares names the shares"], []
     given = settings.get("podman_pod_folders")
     errors += rules.pod_layout_errors(services, shares, given, settings.get(INTERVAL))
+    errors += [] if errors else size_errors(services, shares)
     errors += one_place_errors(root)
     folders = rules.pod_folders(None if errors else given)
     errors += home_errors(root, folders)

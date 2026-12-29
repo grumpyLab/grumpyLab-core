@@ -10,7 +10,7 @@ SYNO.Core.FileServ.NFS.SharePrivilege (load, save). An answer in another form en
         shares:
           - name: pods_01
             volume: /volume1
-            quota_gb: 300        # only on Btrfs; without it there is none
+            quota_gb: 300        # only on Btrfs; without it there is none. Or no_quota: why the volume can't have one, refused on Btrfs
             checksums: false     # only on Btrfs; can't be changed later
             mode: "1777"         # of the top folder
             nfs:
@@ -42,7 +42,7 @@ ACCOUNTS = {"guest": "1025", "admin": "1024"}  # DSM's own, the same on every on
 ERRORS = {"402": "there is no such share", "403": "it refuses a value", "3301": "there is one of that name", "3309": "it has as many shares as it can have",
           "3328": "it is busy with another change of a share; try again later", "2370": "it can't read the rules of that share"}
 OWN = {"@eaDir", "#recycle", "#snapshot"}  # DSM's own folders in a share
-KEYS = {"name", "volume", "description", "quota_gb", "checksums", "recycle_bin", "mode", "nfs"}
+KEYS = {"name", "volume", "description", "quota_gb", "no_quota", "checksums", "recycle_bin", "mode", "nfs"}
 MB_IN_GB = 1024
 BY_HAND = "Check by hand in DSM: the NFS rules of every other share, first of the one with the VMs' disks; that NFS is on; and that the VMs run"
 
@@ -66,6 +66,8 @@ def share_errors(shares):
             errors.append(f"share {name}: volume is the volume's folder, such as /volume1")
         if "quota_gb" in share and (type(share["quota_gb"]) is not int or share["quota_gb"] < 1):
             errors.append(f"share {name}: quota_gb is a whole number of GB")
+        if "no_quota" in share and (not isinstance(share["no_quota"], str) or not share["no_quota"].strip() or "quota_gb" in share):
+            errors.append(f"share {name}: no_quota is the reason why the volume can't have one, in place of quota_gb")
         errors += [f"share {name}: {key} is true or false" for key in ("checksums", "recycle_bin") if not isinstance(share.get(key, False), bool)]
         if not re.fullmatch(r"[01][0-7]{3}", str(share.get("mode"))) or not isinstance(share.get("mode"), str):
             errors.append(f"share {name}: mode is four digits in quotes, such as \"1777\"")
@@ -280,6 +282,8 @@ def plan(nas, wanted, seen):
     for share in wanted:
         name, volume = share["name"], share["volume"]
         folder = f"{volume}/{name}"
+        if "no_quota" in share and volumes.get(volume) == "btrfs":
+            against.append(f"{name}: {volume} is btrfs and can have a quota, so give quota_gb in place of no_quota")
         there = shares.get(name) or next((found for other, found in shares.items() if other.lower() == name.lower()), None)
         if there:
             against += compare(share, there) if there["name"] == name else [f"there is a share {there['name']}, which DSM takes for the same name as {name}"]

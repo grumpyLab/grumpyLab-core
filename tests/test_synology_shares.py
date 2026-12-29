@@ -450,6 +450,50 @@ class DescriptionTests(Case):
                 found = storage_config.validate(checkout_paths.tree(ROOT, config))
                 self.assertIn(why, "; ".join(found)) if why else self.assertEqual(found, [])
 
+    def test_the_two_shares_of_the_pod_layout(self):
+        config = self.folder / "config"
+        shutil.copytree(ROOT / "tests/config", config)
+        (config / storage_config.STORAGE).parent.mkdir(parents=True, exist_ok=True)
+        services = config / storage_config.PODMAN
+        given = yaml.safe_load(services.read_text())
+        services.write_text(yaml.safe_dump({**given, "podman_pod_shares": {"pods": {"server": "nas01", "export": f"{self.fast}/pods_01"},
+                                                                           "scratch": {"server": "nas01", "export": f"{self.fast}/scratch_01", "max_gb": 300}}}))
+        hosts = config / storage_config.HOSTS
+        # app01 comes from another address at the storage. Its neighbour there is no container host.
+        hosts.write_text(yaml.safe_dump({"podman_hosts": [{"name": "app01", "address": "203.0.113.42", "storage_address": "198.18.2.81"}, {"name": "old01", "address": "198.18.2.86"}]}))
+        rule = {"client": "198.18.2.81", "access": "rw", "root_is": "guest"}
+        pods = {**self.pods, "nfs": [rule]}
+        scratch = {**self.scratch, "quota_gb": 300, "nfs": [{**rule, "client": "198.18.2.80/30"}]}
+
+        def found(*wanted):
+            (config / storage_config.STORAGE).write_text(yaml.safe_dump({"synology_shares": list(wanted)}))
+            return "; ".join(storage_config.validate(checkout_paths.tree(ROOT, config)))
+
+        self.assertEqual(found(pods, scratch), "")
+        self.assertEqual(found(pods, {key: value for key, value in {**scratch, "no_quota": "the volume is ext4"}.items() if key != "quota_gb"}), "")
+        for change, why in (({"root_is": "root"}, "root of 198.18.2.81 would keep every right there"), ({"confirms_early": True}, "would be confirmed before it is stored"),
+                            ({"client": "198.18.2.80/29"}, "198.18.2.80/29 has 198.18.2.86 (old01), which is no container host's address at the storage"),
+                            ({"client": "203.0.113.42"}, "203.0.113.42 has 203.0.113.42 (app01), which is no container host's address at the storage"),
+                            ({"client": "198.18.2.88/29"}, "has no container host's address"), ({"client": "app01"}, "app01 has to be the address of a container host")):
+            with self.subTest(change=change):
+                said = found({**pods, "nfs": [{**rule, **change}]}, scratch)
+                self.assertIn("share pods_01, the containers' pods: ", said)
+                self.assertIn(why, said)
+        self.assertIn("it has quota_gb, or no_quota with the reason", found({key: value for key, value in scratch.items() if key != "quota_gb"}))
+        self.assertIn("its quota is 200 GB, and max_gb in metadata/config/private/podman/services.yaml is 300", found({**scratch, "quota_gb": 200}))
+        # Another share may have what these two may not.
+        self.assertEqual(found({**pods, "name": "media", "nfs": [{"client": "old01", "access": "rw", "root_is": "root", "confirms_early": True}]}), "")
+
+    def test_no_quota_only_where_the_volume_has_none(self):
+        without = {key: value for key, value in self.scratch.items() if key != "quota_gb"}
+        said = self.refused({**without, "no_quota": "the volume is ext4"})
+        self.assertIn("is btrfs and can have a quota, so give quota_gb in place of no_quota", said)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(self.run_it({**without, "no_quota": "the volume is ext4", "volume": self.old})[1]), 3)
+        self.assertEqual(self.run_it({**without, "no_quota": "the volume is ext4", "volume": self.old}), (False, [], ""))
+        for wrong in ({"no_quota": True}, {"no_quota": " "}, {"no_quota": "ext4", "quota_gb": 5}):
+            self.assertIn("no_quota is the reason", "; ".join(shares.share_errors([{**without, **wrong}])))
+
     def test_it_is_python_3_9(self):
         """The newest that Synology has a package for. The parser doesn't see a quote used twice in an f-string, which 3.12 allows."""
         ast.parse(MODULE.read_text(), feature_version=(3, 9))
