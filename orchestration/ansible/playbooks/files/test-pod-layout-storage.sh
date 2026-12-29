@@ -1,0 +1,98 @@
+#!/bin/bash
+# The steps of test-pod-layout-storage.yml. On a sandbox guest only.
+set -uo pipefail
+step=$1 client=${2:-}
+ok() { echo "ok: $1"; }
+fail() { echo "FAILED: $1" >&2; exit 1; }
+nas=/srv/nas aside=/srv/nas-aside
+layout=/usr/local/sbin/pod-layout
+services=(files cached harmless named)
+
+active() { systemctl is-active -q "$1.service"; }
+# What the layout has made and set, without what the services write and without anything on the shares.
+fingerprint() {
+    { find /etc/grumpylab /etc/systemd/system /etc/containers /usr/local/sbin /var/lib/grumpylab-pods /local /vol -xdev ! -path '*/data/log' -printf '%p %y %m %u %g %s %T@ %l\n' 2>/dev/null
+      cut -d' ' -f1-3 /proc/mounts; systemctl list-units --all --plain --no-legend 'pod-layout*' 'vol-*' | awk '{print $1, $3}'; dpkg-query -W -f '${Package} ${Version}\n'; } | sort
+}
+# A service writes a line a second. Two looks show whether it goes on. As root of the storage server's client nobody sees the
+# files, so the looks have the service's number.
+size() { local number; number=$(python3 -c 'import json, sys; print(json.load(open("/etc/grumpylab/pod-layout.json"))["services"][sys.argv[1]]["uid"])' "$2"); setpriv --reuid "$number" --regid "$number" --clear-groups stat -c %s "$1" 2>/dev/null || echo 0; }
+writes() { local before service; service=$(cut -d/ -f4 <<<"$1"); before=$(size "$1" "$service"); sleep 3; [ "$(size "$1" "$service")" -gt "$before" ]; }
+says() { local said; said=$($layout status 2>&1); grep -qE "$1" <<<"$said" || fail "status doesn't say '$1': $said"; }
+
+case $step in
+serve)
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q nfs-kernel-server nftables >/dev/null || fail "the server's packages"
+    install -d -m 1777 $nas/pods $nas/scratch
+    printf "$nas/%s $client(rw,sync,root_squash,no_subtree_check)\n" pods scratch > /etc/exports
+    systemctl enable -q --now nfs-server && exportfs -ra && ok "two shares for $client: $(exportfs | tr -s '\t ' ' ' | tr '\n' ' ')" ;;
+silent)
+    nft add table inet rehearsal && nft 'add chain inet rehearsal input { type filter hook input priority -10; }'
+    nft "add rule inet rehearsal input ip saddr $client tcp dport != 22 drop" && nft "add rule inet rehearsal input ip saddr $client meta l4proto udp drop" && ok "silent for $client" ;;
+answers) nft delete table inet rehearsal && ok "it answers again" ;;
+empty)
+    install -d -m 0700 $aside/pods $aside/scratch
+    for share in pods scratch; do find $nas/$share -mindepth 1 -maxdepth 1 -exec mv -t $aside/$share {} + || fail "$share"; done
+    [ -z "$(ls -A $nas/pods $nas/scratch | grep -v :)" ] && ok "both shares are empty" ;;
+full)
+    ls -A $nas/pods $nas/scratch | sed 's/^/there meanwhile: /'
+    for share in pods scratch; do find $aside/$share -mindepth 1 -maxdepth 1 -exec mv -t $nas/$share {} + || fail "$share"; done
+    ok "the files are back: $(ls $nas/pods | tr '\n' ' ')" ;;
+# Deleted, and not moved: a file that still exists somewhere else on the server is shown to a client for up to a minute.
+no-note) for one in $nas/pods/*/holder; do rm "$one" || fail "$one"; done; ok "no service has a note" ;;
+other-note) for one in $nas/pods/*/; do echo another-host > $aside/note && chown --reference="$one" $aside/note && mv $aside/note "$one/holder" || fail "$one"; done; ok "each note names another host" ;;
+unread-note) for one in $nas/pods/*/; do [ -e "$one/holder" ] || install -d -m 0700 "$one/holder"; done; ok "each note is a folder that nobody can read" ;;
+notes-gone) for one in $nas/pods/*/; do [ ! -d "$one/holder" ] || rmdir "$one/holder"; done; ok "each note is missing again" ;;
+
+mark) fingerprint > /root/mark; ok "$(wc -l < /root/mark) lines remembered" ;;
+same) diff /root/mark <(fingerprint) && ok "nothing has changed" || fail "something has changed" ;;
+units)
+    grep -q named.lab.example.net /etc/hosts || echo "$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1) named.lab.example.net" >> /etc/hosts
+    number=70901
+    for one in "${services[@]}"; do
+        case $one in files) at=/vol/pods/files/data ;; cached) at=/vol/scratch/cached/cache ;; *) at=/local/pods/$one/data ;; esac
+        # As a container's unit: root starts it, and it runs with the service's number.
+        printf '[Service]\nExecStart=/usr/bin/setpriv --reuid %s --regid %s --clear-groups /bin/bash -c "while :; do date >> %s/log; sleep 1; done"\n[Install]\nWantedBy=multi-user.target\n' \
+            $number $number $at > /etc/systemd/system/$one.service
+        number=$((number + 1))
+    done
+    systemctl daemon-reload; systemctl enable -q --now "${services[@]}"; sleep 2
+    for one in "${services[@]}"; do active $one || fail "$one doesn't run: $(systemctl status $one --no-pager | tail -3)"; done
+    ok "all four run" ;;
+look-well)
+    for one in "${services[@]}"; do active $one || fail "$one doesn't run: $($layout status)"; done
+    writes /vol/pods/files/data/log && writes /vol/scratch/cached/cache/log && writes /local/pods/harmless/data/log && writes /local/pods/named/data/log || fail "one of them doesn't write"
+    says "/vol/pods: answers"; [ -z "$($layout folders)" ] || fail "there was something to make"
+    ! $layout status | grep -q REPORT || fail "a report is left"
+    ok "all four run and write, and nothing is to be made" ;;
+look-silent)
+    writes /local/pods/harmless/data/log && writes /local/pods/named/data/log && ok "what needs nothing from the storage goes on" || fail "a local service stands still"
+    says "/vol/pods: NOT MOUNTED, OR NO ANSWER" && ok "status says that the share doesn't answer" ;;
+unmount) systemctl stop files cached pod-layout-try-again.timer; systemctl stop vol-pods.mount vol-scratch.mount; ! grep -q ' /vol/' /proc/mounts && ok "both shares are unmounted" || fail "a share is mounted still" ;;
+look-unmounted)
+    [ -z "$(find /vol/pods /vol/scratch -mindepth 1)" ] && ok "nothing was made below the mounts" || fail "below the mounts: $(find /vol -mindepth 2)"
+    active files && fail "files runs without its share"; active cached && fail "cached runs without its share"
+    ok "neither service runs that needs a share"
+    writes /local/pods/harmless/data/log && ok "a local one goes on" || fail "harmless stands still" ;;
+look-empty)
+    systemctl stop files cached; systemctl start files cached 2>/dev/null; sleep 1
+    active files && fail "files started without its files"; active cached && fail "cached started without its folder"
+    [ -z "$(ls -A /vol/pods /vol/scratch | grep -v :)" ] && ok "neither starts, and nothing was made" || fail "something was made: $(ls -A /vol/pods /vol/scratch)"
+    $layout status | sed 's/^/  /' ;;
+look-no-note)
+    for one in files cached; do systemctl stop $one; systemctl start $one; done; systemctl restart harmless named; sleep 1
+    active files && fail "files started without its note"; active cached && fail "cached started without its note"
+    active harmless && active named && ok "what needs nothing from there starts" || fail "a local service doesn't start: $($layout status)"
+    says "^files: .*refused, tries again" ; says "^cached: .*refused"; says "^harmless: .*may start.*REPORT: "; says "^named: .*may start.*REPORT: "
+    journalctl -u harmless --since -2min --output=cat | grep -q "REPORT: " && ok "its log has the report, too" || fail "no report in the log"
+    for round in 1 2 3; do $layout try-again; done; sleep 1
+    active files && fail "files started after three rounds"; active cached && fail "cached started after three rounds"
+    ok "the other two stay refused after three rounds"
+    $layout status | sed 's/^/  /' ;;
+look-other-note)
+    for one in "${services[@]}"; do systemctl stop $one; systemctl start $one; done; sleep 1
+    for one in "${services[@]}"; do active $one && fail "$one started, and its note names another host"; done
+    ok "none starts that belongs to another host" ;;
+take) for one in "${services[@]}"; do $layout take $one || fail "take $one"; done; $layout try-again; sleep 2; ok "taken" ;;
+*) fail "no such step" ;;
+esac

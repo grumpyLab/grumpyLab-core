@@ -113,6 +113,7 @@ outside:
     test-mail-provider.yml: Rehearsal in the sandbox
     test-pod-layout.yml: Rehearsal in the sandbox
     test-pod-layout-shares.yml: Rehearsal in the sandbox
+    test-pod-layout-storage.yml: Rehearsal in the sandbox
     test-service-messages.yml: Rehearsal in the sandbox
 
 # Playbooks that apply base roles themselves, or do not import the base.
