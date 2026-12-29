@@ -85,7 +85,8 @@ class PodLayoutConfigTests(unittest.TestCase):
         self.assertIn("is a list of entries", "; ".join(self.result("demo")[0]))
 
     def test_a_network_drive_never_covers_a_local_part(self):
-        for mountpoint, refused in (("/local", True), ("/local/pods/demo/data", True), ("/vol/media", False), ("/localstuff", False)):
+        for mountpoint, refused in (("/local", True), ("/local/pods/demo/data", True), ("/vol/media", False), ("/localstuff", False),
+                                    ("/local/", True), ("/", True), ("//local//pods/", True), ("/local/./pods", True), ("/localstuff/", False)):
             with self.subTest(mountpoint=mountpoint):
                 self.change(pod_layout_config.MOUNTS, autofs_client_mounts=[{"mountpoint": mountpoint, "server": "nas", "export": "/x"}])
                 self.assertEqual(any("network drive" in error for error in self.result(ENTRY)[0]), refused)
@@ -106,6 +107,21 @@ class PodLayoutConfigTests(unittest.TestCase):
     def test_how_often_a_host_tries_again(self):
         self.assertEqual(self.result(ENTRY, podman_pod_try_again_seconds=300)[0], [])
         self.assertIn("podman_pod_try_again_seconds is a whole number from 60 to 3600", "; ".join(self.result(ENTRY, podman_pod_try_again_seconds=5)[0]))
+
+    def test_no_base_folder_is_among_homes(self):
+        def named(local):
+            return [error for error in self.result(ENTRY, podman_pod_folders={"local": local})[0] if "has homes in" in error]
+        # The role's default, which this configuration doesn't use, and other places beside it.
+        for local, refused in (("/local/home", True), ("/local/home/pods", True), ("/local/homes", False), ("/local/pods", False), ("/srv/people/pods", False)):
+            self.assertEqual(bool(named(local)), refused, local)
+        # What a configuration sets, in either form of a list, for all or for one host.
+        self.change("metadata/config/shared/defaults/agent-access.yaml", agent_access_home_base="/srv/people/")
+        (self.config / "metadata/inventory/private/host_vars").mkdir(parents=True, exist_ok=True)
+        (self.config / "metadata/inventory/private/host_vars/app02.yml").write_text(
+            "# home: /srv/comment/one\nlocal_users_accounts:\n  - {name: one, home: '/data/one/files'}\n  - name: two\n    home: /\n")
+        self.assertEqual(named("/srv/people/pods"), ["podman_pod_folders: local is /srv/people/pods, and agent_access_home_base has homes in /srv/people"])
+        for local, refused in (("/data/one", True), ("/data/two", False), ("/srv/comment", False), ("/srv/pods", False)):
+            self.assertEqual(bool(named(local)), refused, local)
 
     def test_no_host_or_group_has_base_folders_or_an_interval_of_its_own(self):
         for name, setting in (("metadata/inventory/private/host_vars/app01.yml", "podman_pod_folders"), ("metadata/config/shared/defaults/podman.yaml", "podman_pod_folders"),
