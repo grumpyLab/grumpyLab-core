@@ -533,8 +533,16 @@ def make_service(service, uid, name, check, held=False, first=False):
         new = f"{PLACES['pods']}/.{service}.{name}.{secrets.token_hex(8)}"  # two hosts never work in one folder
         os.mkdir(new, 0o711)
         os.chmod(new, 0o711)
-        write_note(new, name)
-        os.rename(new, folder)  # refuses if another host has made it meanwhile, because its note is in it
+        try:
+            write_note(new, name)
+            os.rename(new, folder)  # refuses if another host has made it meanwhile, because its note is in it
+        except OSError as exc:
+            for inside in os.listdir(new):
+                os.unlink(f"{new}/{inside}")
+            os.rmdir(new)
+            if os.path.lexists(folder):
+                raise LookupError("another host has just made its folder") from exc
+            raise
         if (there := name_in(f"{folder}/holder")) != name:
             raise LookupError(f"another host has just made its folder: the note names {there or 'nobody'}")
     return f"made, with the note for {name}"
@@ -591,6 +599,9 @@ def take(host, service, empty=False):
     why = ""
     try:
         folder = f"{PLACES['pods']}/{service}"
+        if limited(lambda: os.path.islink(folder) and not os.path.exists(folder)):
+            print(f"pod-layout: nothing was written: {folder} is a link that leads nowhere. Look who made it, and where its files are", file=sys.stderr)
+            return 1
         if limited(lambda: os.path.lexists(folder)):
             if not host.note(service) and host.held_without_a_note(service):
                 print(f"pod-layout: nothing was written: {OTHERS.format(service=service, **PLACES)}", file=sys.stderr)

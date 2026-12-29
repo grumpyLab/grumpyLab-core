@@ -499,6 +499,7 @@ class FolderTests(unittest.TestCase):
                 self.assertNotIn(0, [code for name, code in codes.items() if name != holder], (text, codes, holder))
                 told.append(codes[holder] == 0)
                 self.assertEqual([path.name for path in note.parent.iterdir()], ["holder"])
+                self.assertEqual([path.name for path in (self.top / "pods").iterdir()], ["demo"])  # the loser's half folder is gone too
             self.assertGreater(sum(told), 140, "the winner is nearly always told so")
 
     def test_a_link_to_nothing_is_no_note_and_no_folder(self):
@@ -515,7 +516,7 @@ class FolderTests(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 self.assertEqual(PL.main(["take", "demo", *more], found), 1)
-            self.assertIn("nothing was written", out.getvalue())
+            self.assertIn("pods/demo is a link that leads nowhere", out.getvalue())
             self.assertEqual(found.remembered, [])  # so a service with local parts doesn't start on it
         self.assertFalse((self.top / "nowhere").exists())
 

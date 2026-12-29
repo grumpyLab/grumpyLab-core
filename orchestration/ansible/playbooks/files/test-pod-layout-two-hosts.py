@@ -103,6 +103,7 @@ def together():
             check(all(code != 0 for name, code in codes.items() if name != holder), f"{words}: the note names {holder}, and the hosts were told {codes}")
             check(99 not in codes.values(), f"{words}: a host ended with an error of Python's")
             check(os.listdir(server / service) == ["holder"], f"{words}: something is left: {os.listdir(server / service)}")
+            check(not list(server.glob(f".{service}.*")), f"{words}: a half folder is left")
             yes += codes[holder] == 0
         print(f"ok: {words}: two hosts at the same moment, {ROUNDS} times: one name each time, and nobody else was told yes ({yes} winners were)")
 
