@@ -41,6 +41,8 @@ MAKE_TIER3_TARGETS = {
     "bws-push-force",
     "ldap-ids-apply",
     "sandbox-host-apply",
+    "pod-run-job",
+    "storage-shares",
 }
 
 # Make targets that log in to a live host, read or change it with the operator's
@@ -60,6 +62,7 @@ MAKE_ASK_TARGETS = {
     "tf-init-private", "tf-plan-private", "dns-plan", "ldap-ids-plan",
     "env-set", "bootstrap-recreate",
     "pins-pr", "host-key-repin", "automation-host-key",
+    "ldap-group",  # `set` is refused (_sets_ldap_group)
 }
 # These targets ask only with one option: its name, and the shortest form that the script takes for it.
 MAKE_ASK_OPTIONS = {"pve-read": ("--notes", "--n"), "sandbox-reset": ("--host-broken", "--ho")}
@@ -140,6 +143,18 @@ REDIRECTING_ENVIRONMENT = re.compile(
     r"(?<![\w$-])(AGENT_SSH_COMMAND(?!=(?:ssh|scp|sftp)(?:\s|$))|GRUMPYLAB_\w+|SANDBOX_ARGV|PYTHON"
     r"|MAKEFLAGS|GNUMAKEFLAGS|MAKEFILES|AGENT_R[OW]_SSH_\w+)\+?="
 )
+
+# The same names, for words that the shell has taken apart already, so that quotes, backslashes and braces are gone.
+SETTING_NAME = re.compile(
+    r"AGENT_SSH_COMMAND|GRUMPYLAB_\w+|SANDBOX_ARGV|PYTHON|MAKEFLAGS|GNUMAKEFLAGS|MAKEFILES|AGENT_R[OW]_SSH_\w+")
+FOLDER_SETTINGS = {"GRUMPYLAB_CONFIG_DIR", "GRUMPYLAB_SECRETS_DIR", "GRUMPYLAB_AGENT_SECRETS"}
+# make's own: its names for the configuration's folder, and what it reads options and further files from.
+MAKE_SETTINGS = {"CONFIG_DIR", "CONFIG_LOOKUP", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEFILES"}
+SHELL_SETTING = re.compile(r"([^\s=]+?)(\+?)=(.*)", re.DOTALL)
+MAKE_SETTING = re.compile(r"\s*([^\s=:?+!]+)\s*(?::{1,3}|[+?!])?=\s*(.*)", re.DOTALL)
+# These run the command behind them, and take settings in front of it.
+WRAPPERS = {"command", "exec", "builtin", "nohup", "time", "nice", "timeout", "stdbuf", "sudo", "xargs", "caffeinate",
+            "noglob", "nocorrect", "setsid"}
 
 # Writing one of these through GitHub's API merges, or moves a branch.
 GITHUB_MERGE_PATH = re.compile(
@@ -258,6 +273,7 @@ class _Run:
         self.directories = [cwd]   # the working directory, then each `cd`
         self.open_ended = False    # arguments come from xargs
         self.branches = []         # branches this text switches to
+        self.settings = []         # (where, name, value) of each setting that the words of a command make
 
 
 _run = _Run()
@@ -960,6 +976,10 @@ def _interpreter_programs(argv):
         index = 0
         while index < len(args):
             token = args[index]
+            module = re.fullmatch(r"-[bBdEiIOPqsSuvx]*m(.*)", token) if first.startswith("python") else None
+            if module:  # a script of this repository, started by its name as a module
+                name, *rest = [module[1], *args[index + 1:]] if module[1] else args[index + 1:] or [""]
+                programs.append((name.rpartition(".")[2] + ".py", rest))
             if token in ("-c", "-e", "-m", "-command"):
                 return programs
             if token == "--":
@@ -1058,6 +1078,100 @@ def _note_assignments(commands):
                 break
             array = not match[3] and separator.startswith("(") and index == len(argv) - 1
             _set_variable(match[1], [None if match[2] or array else match[3]])
+
+
+def _note_settings(commands):
+    """Note each setting as the shell and make see it, but not one that a sandbox guest or agent-ro gets on its own machine."""
+    if _run.quiet or _run.remote:
+        return
+    for argv, _ in commands:
+        for variant in _variants(argv):
+            for found in _settings(variant):
+                if found not in _run.settings:
+                    _run.settings.append(found)
+
+
+def _braces(word):
+    try:
+        return _brace_expand(word) if "{" in word else [word]
+    except _TooManyWords:
+        return ["$" + word]  # unclear, so it asks
+
+
+def _set_by(place, words):
+    """(place, name, value) of each NAME=value among the words. A value given with += has a + in front: it is never a plain path."""
+    for word in (one for word in words for one in _braces(word)):
+        match = SHELL_SETTING.fullmatch(word)
+        if match and not (match[1] == "AGENT_SSH_COMMAND" and re.match(r"(?:ssh|scp|sftp)(?:\s|$)", match[3])):
+            yield place, match[1], match[2] + match[3]
+
+
+def _settings(argv):
+    """Only the places where a word can set something: a name in a text, a pattern or a title is none."""
+    for word in argv:
+        for name in re.findall(r"\$\{(\w+):?=", word):
+            yield "filled", name, ""
+    words = list(argv)
+    while words and words[0] in SHELL_RESERVED_WORDS:
+        words.pop(0)
+    if words[:1] in (["for"], ["select"]):
+        yield from (("filled", name, "") for name in words[1:2])
+        return
+    front = "make" if any(_basename(word) in ("make", "gmake", "toolbox") for word in words) else "front"
+    while words:
+        if SHELL_SETTING.fullmatch(words[0]) and not words[0].startswith("-"):
+            yield from _set_by(front, words[:1])
+            words.pop(0)
+            continue
+        program = _basename(words[0])
+        if program == "env":
+            words.pop(0)
+            while words and (words[0].startswith("-") or any("=" in word for word in _braces(words[0]))):
+                word = words.pop(0)
+                if word.startswith(("-S", "--split-string")):
+                    text = re.sub(r"^(-S|--split-string)=?", "", word) or (words.pop(0) if words else "")
+                    try:
+                        words = shlex.split(text) + words
+                    except ValueError:
+                        words = text.split() + words
+                elif word in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"):
+                    words = words[1:]
+                elif not word.startswith("-"):
+                    yield from _set_by("env make" if front == "make" else "env", [word])
+            continue
+        if program not in WRAPPERS:
+            # A program that isn't known here may run the command behind it, as flock and setpriv do.
+            later = next((index for index, word in enumerate(words) if _basename(word) == "env"), None)
+            if later is None or program in TEXT_ONLY or program in NAMES_ONLY:
+                break
+            words = words[later:]
+            continue
+        option = words.pop(0)
+        while words and _basename(words[0]) not in WRAPPERS | {"env"} and not SHELL_SETTING.fullmatch(words[0]) and (
+                words[0].startswith("-") or option.startswith("-") or re.fullmatch(r"[\d.]+[smhd]?", words[0])):
+            option = words.pop(0)
+    if not words:
+        return
+    program, args = _basename(words[0]), words[1:]
+    if program in ("export", "declare", "local", "typeset", "readonly"):
+        yield from _set_by("export", args)
+        yield from (("export", name, "") for name in args if name in MAKE_SETTINGS)
+        if any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", arg) for arg in args) and program != "export":
+            yield from (("filled", arg.partition("=")[2], "") for arg in args if "=" in arg)
+    elif program in ("read", "mapfile", "readarray", "getopts", "vared") or program == "printf" and args and args[0].startswith("-v"):
+        yield from (("filled", arg.removeprefix("-v").partition("[")[0], "") for arg in args)
+    elif program in ("podman", "docker", "podman-compose", "docker-compose"):
+        for index, arg in enumerate(args):
+            given = re.match(r"-[a-df-z]*e|--env=", arg)  # -e also behind other short options: -ite
+            if arg == "--env" or given and given[0] == arg != "--env=":
+                yield from _set_by("env", args[index + 1:index + 2])
+            elif given:
+                yield from _set_by("env", [arg[given.end():]])
+    elif program in ("make", "gmake"):
+        for word in (one for arg in args for one in _braces(arg)):
+            match = MAKE_SETTING.fullmatch(word)
+            if match and not word.startswith("-"):
+                yield "make line", match[1], match[2]
 
 
 def _note_function_arguments(commands):
@@ -1460,7 +1574,9 @@ def _login_target(args):
 
 
 def _redirected():
-    return REDIRECTING_ENVIRONMENT.search(_run.text)
+    """The name of a setting that sends a command somewhere else, in whatever way it is written, or an empty text."""
+    match = REDIRECTING_ENVIRONMENT.search(_run.text)
+    return match.group(1) if match else next((name for _, name, _ in _run.settings if SETTING_NAME.fullmatch(name)), "")
 
 
 def _is_sandbox_login(argv):
@@ -1490,7 +1606,7 @@ def _question_login(program, args):
         elif kind != "sandbox":
             _ask("live-login", f"agent-ssh {host}".strip())
         elif _redirected():
-            _ask("live-login", f"agent-ssh {host} with {_redirected().group(1)} set")
+            _ask("live-login", f"agent-ssh {host} with {_redirected()} set")
         return
     if program == "rsync":
         remote = next((arg for arg in args if re.match(r"[^/\s:=-][^/\s:=]*:|rsync://", arg)), None)
@@ -1660,7 +1776,7 @@ def _question_tier2_make(options, targets, values):
         hint = _make_argument_hint(_run.text) if extra[0] == "GRUMPYLAB_CONFIG_DIR" else ""
         _ask("make-tier2-extra", f"make {targets[0]} together with {extra[0]}{hint}")
     elif _redirected() and not _own_config_sandbox(_run.text):
-        _ask("make-tier2-extra", f"make {targets[0]} with {_redirected().group(1)} set")
+        _ask("make-tier2-extra", f"make {targets[0]} with {_redirected()} set")
     for name, value in values.items():
         if "sandbox-converge" in targets and re.search(r"\{\{|\{%", value):
             _ask("make-tier2-extra", "Ansible evaluates a template in an extra variable on this machine")
@@ -1701,6 +1817,7 @@ def _question_script(program, args):
         _ask_tier1("pve-read")
     elif (program == "private-tf" and first in ("plan", "init")
           or program == "ldap-ids" and first == "plan"
+          or program == "ldap_group.py" and args
           or program == "sandbox" and first in ("reset", "baseline", "host-key")
           or program == "pve-template" and (first == "rollback" or first == "promote" and "--dry-run" not in args)
           or program == "octodns" and "plan" in args[:2]
@@ -1713,6 +1830,8 @@ def _question_script(program, args):
         _ask("live-script", f"{program} {first}".strip())
     elif program == "octodns-sync":
         _ask("live-script", program)
+    elif program == "toolbox-up" and any(arg == "recreate" or _is_unclear(arg) for arg in args):
+        _ask("make-live", "toolbox-up recreate")  # as make bootstrap-recreate
 
 
 def _question_program(program, args, depth, scanning=False):
@@ -1753,7 +1872,8 @@ def _inspect_script(name, args, depth):
         return
     _run.scripts.add((name, *args))
     text = next((body for target, body in _run.written.items() if name in _expansions(target)), None)
-    if text is None:
+    from_file = text is None
+    if from_file:
         text = _read_file(name)
     if text is None:
         if _run.text.count(_basename(name)) > 1:
@@ -1766,12 +1886,15 @@ def _inspect_script(name, args, depth):
     if simple:
         _run.values.update({str(position + 1): [value] for position, value in enumerate([*args, *[""] * 9][:9])})
     _run.text += "\n" + text
+    settings = list(_run.settings)
     try:
         decision = _inspect_text(text, depth + 1)
     except ValueError:
         _question_text(text)
         decision = _guarded_text(text)
     _run.values.update({position: outer.get(position) for position in "123456789"})
+    if from_file:  # what a script sets for itself is not judged here, as before
+        _run.settings = settings
     if decision:
         _ask("script", f"{_basename(name)} runs {decision.detail}")
 
@@ -1786,6 +1909,13 @@ def _question_text(text):
     match = LIVE_TEXT.search(text)
     if match:
         _ask("guarded-text", match.group())
+
+
+def _sets_ldap_group(args):
+    """Whether make ldap-group gets `set`: on make's line, or from the environment that the command sets before it."""
+    values = [match[2] for match in map(MAKE_SETTING.fullmatch, args) if match and match[1] == "LDAP_GROUP_ARGS"]
+    before = re.findall(r"LDAP_GROUP_ARGS\+?=([^;&|\n]*)", re.sub(r"[\"'\\]", "", _run.text))
+    return any("set" in value.split() for value in (*values, *before))
 
 
 def _check_program(program, args, depth, scanning=False):
@@ -1804,6 +1934,8 @@ def _check_program(program, args, depth, scanning=False):
         for target in targets:
             if target in MAKE_TIER3_TARGETS:
                 return _deny("make-tier3", f"make target {target}")
+            if target == "ldap-group" and _sets_ldap_group(args):
+                return _deny("make-tier3", "make target ldap-group with set")
         for arg in args:
             if arg.startswith("SANDBOX_ARGS="):
                 text = arg.partition("=")[2]
@@ -1820,6 +1952,8 @@ def _check_program(program, args, depth, scanning=False):
                         return decision
     if program == "ldap-ids" and args[:1] == ["apply"]:
         return _deny("ldap-ids-apply", "ldap-ids apply")
+    if program == "ldap_group.py" and "set" in args:
+        return _deny("ldap-group-set", "ldap_group.py set")
     if program == "octodns":
         octodns_args = args[1:] if args and args[0] == "--operator-env-loaded" else args
         if (octodns_args and octodns_args[0] in ("apply", "force", "doit")) or "--doit" in octodns_args:
@@ -2151,6 +2285,13 @@ def _inspect_argv(argv, depth, feeds_shell=False):
         decision = _check_program(candidate, candidate_args, depth)
         if decision:
             return decision
+        if candidate == "whole_tree.py":  # LEASE COMMAND...: it starts the command as it stands there
+            open_ended = _run.open_ended  # xargs adds words behind the command, so they are behind this one too
+            words = [*(["xargs"] if open_ended else []), *candidate_args[1:]]
+            decision = _inspect_text(shlex.join(words), depth + 1) if len(candidate_args) > 1 else None
+            _run.open_ended = open_ended
+            if decision:
+                return decision
     if program in ("podman", "docker") and any("ssh://" in arg for arg in argv):
         _ask("live-login", f"{program} on another host")
 
@@ -2191,6 +2332,7 @@ def _inspect_text(text, depth=0):
     substitutions = _command_substitutions(clean)
     commands = _commands_with_separators(_mask_substitutions(clean, substitutions))
     _note_assignments(commands)
+    _note_settings(commands)
     if depth == 0:
         _note_function_arguments(commands)
     for _, _, substitution in substitutions:
@@ -2238,7 +2380,7 @@ def _question_pipe(producer, reader):
 # These point the tools at another configuration tree, key folder or secret set,
 # and with it at other host keys and inventory (repository-split.md, risk table).
 REDIRECTING_VARIABLES = re.compile(
-    r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)="
+    r"(?<![\w$])(GRUMPYLAB_CONFIG_DIR|GRUMPYLAB_SECRETS_DIR|GRUMPYLAB_AGENT_SECRETS)\+?="
     r"(\"[^\"]*\"[^\s;&|()<>]*|'[^']*'[^\s;&|()<>]*|\S*)")
 
 
@@ -2275,6 +2417,12 @@ def _own_checkouts(own):
     return found
 
 
+def _is_full_plain_path(value):
+    """A folder that exists, by its full path, with nothing that the shell changes, no `..` and no link on the way."""
+    return (value.startswith("/") and ".." not in value.split("/") and OFFLINE_CHECK_PLAIN_PATH.fullmatch(value) is not None
+            and os.path.isdir(value) and os.path.realpath(value) == os.path.normpath(value))
+
+
 def _own_worktree(value, checkouts):
     """True when value resolves to a folder directly under an own checkout's .claude/worktrees."""
     parent = os.path.dirname(os.path.realpath(value))
@@ -2286,12 +2434,11 @@ def _plain_own_worktree(raw, checkouts):
 
     The value may be wrapped in one pair of quotes, and nothing else: a quote inside
     it, a glob, a variable or any other character the shell would change makes it
-    not plain. It must also be a folder that exists."""
+    not plain. It must also be the full path of a folder that exists."""
     value = raw
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
         value = raw[1:-1]
-    return (OFFLINE_CHECK_PLAIN_PATH.fullmatch(value) is not None and os.path.isdir(value)
-            and _own_worktree(value, checkouts))
+    return _is_full_plain_path(value) and _own_worktree(value, checkouts)
 
 
 def _make_argument_hint(command):
@@ -2400,6 +2547,8 @@ def _own_config_sandbox(command):
     checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
     if {match.group(1) for match in REDIRECTING_ENVIRONMENT.finditer(command)} != {"GRUMPYLAB_CONFIG_DIR"}:
         return False
+    if any(SETTING_NAME.fullmatch(name) and name != "GRUMPYLAB_CONFIG_DIR" for _, name, _ in _run.settings):
+        return False
     values = [value for name, value in REDIRECTING_VARIABLES.findall(command)]
     return (len(values) == 1 and _plain_own_worktree(values[0], checkouts)
             and _offline_check(command, checkouts))
@@ -2408,14 +2557,43 @@ def _own_config_sandbox(command):
 def _redirection(command):
     """A variable set to point the tools elsewhere than the session's own checkouts, or None."""
     checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
-    for name, raw in REDIRECTING_VARIABLES.findall(command or ""):
+    for match in REDIRECTING_VARIABLES.finditer(command or ""):
+        name, raw = match.groups()
         value = raw.strip("\"'")
         whole = re.fullmatch(r"\"[^\"']*\"|'[^\"']*'|[^\"']*[\"']?", raw)  # quotes only around all of it
-        if whole and os.path.realpath(value) in checkouts:
+        added = match[0].startswith(name + "+=")
+        if not added and whole and _is_full_plain_path(value) and os.path.realpath(value) in checkouts:
             continue
-        if name == "GRUMPYLAB_CONFIG_DIR" and _plain_own_worktree(raw, checkouts) and _offline_check(command, checkouts):
+        if (not added and name == "GRUMPYLAB_CONFIG_DIR" and _plain_own_worktree(raw, checkouts)
+                and _offline_check(command, checkouts)):
             continue
-        return f"{name}={value}"
+        return f"{name}{'+' if added else ''}={value}"
+    return None
+
+
+def _other_setting(command):
+    """The same question for each setting as the shell and make see it, or None.
+
+    A value is judged as a plain one is. A name that the raw text has too is no news, except where its value counts."""
+    checkouts = _own_checkouts(os.environ.get("CLAUDE_PROJECT_DIR", ""))
+    plain = {match.group(1) for match in REDIRECTING_ENVIRONMENT.finditer(command or "")}
+    makes = re.search(r"\bg?make\b", command or "")
+    for place, name, value in _run.settings:
+        if place not in ("front", "make", "filled") and _is_unclear(name):
+            return "a setting whose name is computed"
+        if name in MAKE_SETTINGS and (makes or place in ("make", "make line", "env make")):
+            return f"{name}, which make reads,"
+        if not SETTING_NAME.fullmatch(name):
+            continue
+        if place == "filled":
+            return f"{name}, filled in another way,"
+        if name in FOLDER_SETTINGS:
+            own = _is_full_plain_path(value) and os.path.realpath(value) in checkouts
+            if not own and not (name == "GRUMPYLAB_CONFIG_DIR" and _plain_own_worktree(value, checkouts)
+                                and _offline_check(command, checkouts)):
+                return f"{name}={value}, written in another way,"
+        elif name not in plain:
+            return f"{name}, written in another way,"
     return None
 
 
@@ -2424,7 +2602,7 @@ def decide(command, cwd=None):
     _run = _Run(command, cwd or os.getcwd())
     try:
         decision = _inspect_text(command)
-        redirected = _redirection(command)
+        redirected = _redirection(command) or _other_setting(command)
         if redirected:  # asked last: a more specific question comes first
             _ask("config-redirect", f"{redirected} points the tools at another configuration, host keys or secrets"
                                     f"{_make_argument_hint(command)}")

@@ -161,6 +161,8 @@ DENY_CASES = [
 
 
 REVIEWED_SAFE = set()
+# Tier 3 targets whose names say nothing of it.
+NAMED_TIER3 = {"pod-run-job", "storage-shares"}
 
 
 # Live hosts are example names; the guard allows only sbx-* guests, whatever the host is called.
@@ -898,7 +900,7 @@ class AgentGuardTests(unittest.TestCase):
         sensitive = {target for target in declared if re.search(r"(apply|force|push)", target)}
         self.assertEqual(
             sensitive,
-            agent_guard.MAKE_TIER3_TARGETS | REVIEWED_SAFE,
+            agent_guard.MAKE_TIER3_TARGETS - NAMED_TIER3 | REVIEWED_SAFE,
             f"Review newly sensitive Make targets: {sorted(sensitive - agent_guard.MAKE_TIER3_TARGETS - REVIEWED_SAFE)}",
         )
 
@@ -1730,3 +1732,132 @@ class MessageTests(unittest.TestCase):
         text = (ROOT / "docs/ai-pdlc-specification.md").read_text()
         for heading in ("### A file edit after a refusal", "### One retry of a harmless step"):
             self.assertIn(f"\n{heading}\n", text)
+
+
+class EveryWrittenFormTests(unittest.TestCase):
+    """A setting that points the tools elsewhere is found however the shell and make let it be written (#366)."""
+
+    NAME = "GRUMPYLAB_CONFIG_DIR"
+
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for name in ("home/config/.git", "home/config/.claude/worktrees/wt", "theirs"):
+            (base / name).mkdir(parents=True)
+        self.own, self.other = base / "home/config", base / "theirs"
+        self.worktree = self.own / ".claude/worktrees/wt"
+        (self.own / ".claude/worktrees/link").symlink_to(self.other)
+        self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(base / "home")}))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.own)  # as the hook runs
+
+    def answer(self, form):
+        command = form.format(N=self.NAME, own=self.own, wt=self.worktree, other=self.other)
+        decision = agent_guard.decide(command, str(self.own))
+        return decision.permission if decision else None
+
+    def each(self, wanted, *forms):
+        for form in forms:
+            with self.subTest(form=form):
+                self.assertEqual(self.answer(form), wanted)
+
+    def test_a_name_in_quotes_with_a_backslash_or_in_braces(self):
+        self.each("ask", "env '{N}'={other} make secrets-check", "env GRUMPYLAB_\"CONFIG\"_DIR={other} make secrets-check", "env GRUMPYLAB_\\CONFIG_DIR={other} make secrets-check",
+                  "env GRUMPYLAB_{{CONFIG,X}}_DIR={other} make secrets-check", "export '{N}'={other}; make secrets-check", "declare -x '{N}'={other}; make secrets-check",
+                  "env -S \"'{N}'={other} make secrets-check\"", "env -i '{N}'={other} make secrets-check", "timeout 60 env '{N}'={other} make secrets-check",
+                  "sudo -u agent env '{N}'={other} make secrets-check", "scripts/toolbox env '{N}'={other} make secrets-check", "make tb CMD=\"env '{N}'={other} make secrets-check\"",
+                  "bash -c \"env '{N}'={other} make secrets-check\"", "env 'GRUMPYLAB_ENV_FILE'=/x make secrets-check", "env '{N}'={other} scripts/toolbox make config-check",
+                  "podman exec -e '{N}'={other} box make secrets-check", "podman exec --env='{N}'={other} box make secrets-check",
+                  "env 'GRUMPYLAB_ENV_FILE'=/x make sandbox-list", "env '{N}'={other} scripts/agent-ssh agent-ro@host id", "env 'AGENT_RO_SSH_KEY'=/x scripts/agent-ssh agent-ro@host id")
+
+    def test_behind_other_options_and_programs(self):
+        self.each("ask", "env -a x '{N}'={other} make secrets-check", "env --argv0 x '{N}'={other} make secrets-check", "podman exec -ite '{N}'={other} box make secrets-check",
+                  "podman exec -it -e'{N}'={other} box make secrets-check", *(f"{program} env '{{N}}'={{other}} make secrets-check" for program in (
+                      "flock /tmp/l", "ionice -c 3", "setpriv --reuid 5", "coproc", "arch", "doas")))
+        self.each(None, "flock /tmp/l env LANG=C sort f", "podman exec -it box ls -e", "grep env x")
+
+    def test_a_second_one_beside_an_own_path(self):
+        self.each("ask", "{N}={own} env '{N}'={other} make secrets-check", "{N}={own} make secrets-check {N}:={other}", "{N}={own} make secrets-check '{N}'={other}",
+                  "{N}={own} make secrets-check {N}:::={other}", "{N}={own} make secrets-check '{N} = {other}'")
+
+    def test_a_name_that_is_computed(self):
+        self.each("ask", "n={N}; export $n={other}; make secrets-check", "n={N}; env $n={other} make secrets-check", "env $(echo {N})={other} make secrets-check",
+                  "make secrets-check $n={other}", "export $(echo X)={other}; make secrets-check", "env ${{n}}_DIR={other} make secrets-check")
+
+    def test_adding_to_it_is_never_a_plain_path(self):
+        self.each("ask", "{N}+={other} make secrets-check", "{N}+={own} make secrets-check", "export {N}+={other}; make secrets-check", "{N}+={wt} scripts/toolbox make config-check")
+
+    def test_makes_own_names_with_each_of_its_signs(self):
+        self.each("ask", *(f"make secrets-check CONFIG_DIR{sign}{{other}}" for sign in ("=", ":=", "::=", ":::=", "+=", "?=", "!=")), "make secrets-check 'CONFIG_DIR := {other}'",
+                  "make secrets-check CONFIG_LOOKUP={other}", "CONFIG_DIR={other} make secrets-check", "export CONFIG_DIR={other}; make secrets-check",
+                  "CONFIG_DIR={other}; export CONFIG_DIR; make secrets-check", "env CONFIG_DIR={other} make secrets-check", "scripts/toolbox make secrets-check CONFIG_DIR={other}",
+                  "make tb CMD='make secrets-check CONFIG_DIR={other}'", "CONFIG_DIR={other} scripts/toolbox make secrets-check", "MAKEFLAGS='CONFIG_DIR={other}' make secrets-check",
+                  "MAKEFLAGS='CONFIG_DIR={other}' bash -c 'make secrets-check'", "MAKEFLAGS='CONFIG_DIR={other}' sh -c 'make secrets-check'", "env MAKEFLAGS='CONFIG_DIR={other}' bash -c 'make secrets-check'",
+                  "MAKEFLAGS='CONFIG_DIR={other}' eval 'make secrets-check'", "podman exec -e MAKEFLAGS=CONFIG_DIR={other} box make secrets-check", "podman exec -e CONFIG_DIR={other} box make secrets-check",
+                  "GNUMAKEFLAGS='CONFIG_DIR={other}' make secrets-check", "export MAKEFLAGS='CONFIG_DIR={other}'; make secrets-check", "MAKEFILES={other}/x.mk make secrets-check")
+
+    def test_a_setting_that_is_filled_another_way(self):
+        self.each("ask", "read {N} < f; export {N}; make secrets-check", "IFS= read -r {N} < f; export {N}; make secrets-check", "printf -v {N} %s {other}; export {N}; make secrets-check", "printf -v{N} %s {other}; export {N}; make secrets-check",
+                  "mapfile {N} < f; make secrets-check", "readarray -t {N} < f; make secrets-check", "for {N} in {other}; do export {N}; make secrets-check; done",
+                  "select {N} in {other}; do make secrets-check; done", ": ${{{N}:={other}}}; export {N}; make secrets-check", ": ${{{N}={other}}}; make secrets-check",
+                  "declare -n x={N}; x={other}; export {N}; make secrets-check", "typeset -n x={N}; x={other}; make secrets-check", "read CONFIG_DIR < f; export CONFIG_DIR; make secrets-check")
+
+    def test_an_own_path_is_full_and_plain_and_no_link(self):
+        self.each("ask", "X=../theirs; {N}={own}/$X/.. make secrets-check", "{N}={own}/gone/.. make secrets-check", "{N}={own}/.claude/worktrees/../../../config make secrets-check",
+                  "cd {other} && {N}=. make secrets-check", "cd {other} && {N}=../home/config make secrets-check", "{N}= make secrets-check", "{N}=config make secrets-check",
+                  "{N}={own}/.claude/worktrees/link scripts/toolbox make config-check", "ln -sfn {other} {own}/.claude/worktrees/link; {N}={own}/.claude/worktrees/link make secrets-check")
+
+    def test_what_starts_another_command_is_judged_by_that(self):
+        self.each("ask", "python3 scripts/whole_tree.py - make dns-plan", "python3 scripts/whole_tree.py lease ansible all -m ping", "scripts/whole_tree.py - ssh root@host",
+                  "scripts/toolbox python3 scripts/whole_tree.py - ansible all -m ping", "python3 -I scripts/whole_tree.py - scripts/agent-ssh agent-rw@host id",
+                  "python3 scripts/whole_tree.py - bash -c 'ansible all -m ping'", "python3 scripts/whole_tree.py - $CMD", "python3 scripts/whole_tree.py - env X=1 make dns-plan")
+        # xargs adds words behind the command, and a script can be started by its name as a module.
+        self.each("ask", "echo dns-plan | xargs scripts/whole_tree.py - make check", "echo dns-plan | xargs python3 scripts/whole_tree.py - make", "python3 -m whole_tree - make dns-plan",
+                  "python3 -m scripts.whole_tree - make dns-plan", "python3 -Im whole_tree - make dns-plan", "python3 -mwhole_tree - make dns-plan", "python3 -m automation_host_key")
+        # The value of another option may hold an m too: what follows is still found.
+        self.each("ask", "python3 -Ximporttime scripts/agent-ssh agent-rw@host id", "python3 -Wmodule scripts/octodns-sync", "python3 -Ximporttime make dns-plan",
+                  "python3 -Ximporttime -m whole_tree - make dns-plan")
+        self.each("deny", "python3 -m whole_tree - make dns-apply", "python3 -m ldap_group set admins")
+        self.each(None, "python3 -m unittest tests.test_x", "python3 -m whole_tree - make check", "python3 -m http.server")
+        self.each("deny", "python3 scripts/whole_tree.py - make dns-apply", "scripts/toolbox python3 scripts/whole_tree.py - terraform apply")
+        self.each(None, "python3 scripts/whole_tree.py - make check", "python3 scripts/whole_tree.py lease python3 tests/run.py", "scripts/toolbox make check", "python3 scripts/whole_tree.py")
+
+    def test_recreating_the_toolbox_asks_as_its_target_does(self):
+        self.each("ask", "scripts/toolbox-up recreate", "sh scripts/toolbox-up recreate", "dash scripts/toolbox-up recreate", "/bin/sh /x/scripts/toolbox-up recreate", "scripts/toolbox-up $step",
+                  "bash -c 'scripts/toolbox-up recreate'", "make bootstrap-recreate")
+        self.each(None, "scripts/toolbox-up", "sh scripts/toolbox-up", "scripts/toolbox-up preflight")
+
+    def test_a_directory_group_is_set_by_the_operator_only(self):
+        self.each("deny", "make ldap-group LDAP_GROUP_ARGS='set admins --gid 70010'", "scripts/toolbox make ldap-group LDAP_GROUP_ARGS='set admins'", "LDAP_GROUP_ARGS='set admins' make ldap-group",
+                  "export LDAP_GROUP_ARGS=\"set admins\"; make ldap-group", "make ldap-group 'LDAP_GROUP_ARGS := set admins'", "python3 scripts/ldap_group.py set admins", "scripts/ldap_group.py set admins",
+                  "scripts/toolbox python3 scripts/ldap_group.py set admins")
+        self.each("ask", "make ldap-group", "make ldap-group LDAP_GROUP_ARGS='plan admins'", "make ldap-group LDAP_GROUP_ARGS=$x", "python3 scripts/ldap_group.py plan admins")
+        self.each(None, "python3 scripts/ldap_group.py --help")
+
+    def test_a_text_a_pattern_and_the_daily_work_pass(self):
+        self.each(None, "git commit -m 'the check reads GRUMPYLAB_ENV_FILE=/dev/null'", "grep '^PYTHON=' Makefile", "gh issue create --title 'PYTHON= is read twice'", "CONFIG_DIR=/tmp/x some-program",
+                  'for dir in a b; do ls "$dir"; done', "read answer", 'export NAME="$(date)"', "env LANG=C sort f", "podman exec -e TERM=xterm box ls", "grep -n 'CONFIG_DIR' Makefile",
+                  "scripts/agent-ssh agent-rw@sbx-x 'CONFIG_DIR=/x make y'", "scripts/agent-ssh agent-ro@host 'read PYTHON'",
+                  "{N}={wt} scripts/toolbox make config-check", "{N}='{wt}' scripts/toolbox make config-check", "cd {own} && {N}={wt} scripts/toolbox make config-check",
+                  "{N}={wt} scripts/toolbox make sandbox-converge SANDBOX_ARGS='sbx-x play.yml'", "{N}={own} make secrets-check", 'export {N}="{own}"; make secrets-check')
+
+    def test_what_a_script_sets_for_itself_is_not_judged(self):
+        (self.own / "x.sh").write_text(f"export '{self.NAME}'=/x\nread PYTHON\ntrue\n")
+        self.each(None, "bash x.sh", "./x.sh")
+
+
+class CheckedTargetTests(unittest.TestCase):
+    """Each target that needs the installation's core commit reaches a live system, however its recipe is written."""
+
+    # A target that may pass, with the reason. None does.
+    PASSES = {}
+
+    def test_each_one_asks_or_is_refused(self):
+        makefile = (ROOT / "Makefile").read_text()
+        targets = re.search(r"^override CORE_CHECKED_TARGETS := ((?:.*\\\n)*.*)", makefile, re.M)[1].replace("\\", " ").split()
+        self.assertGreater(len(targets), 20)
+        for target in targets:
+            for form in ("make {}", "scripts/toolbox make {}", "make tb CMD='make {}'"):
+                with self.subTest(target=target, form=form):
+                    decision = agent_guard.decide(form.format(target), str(ROOT))
+                    self.assertEqual(decision is None, target in self.PASSES)
+        self.assertLessEqual(set(self.PASSES), set(targets))
