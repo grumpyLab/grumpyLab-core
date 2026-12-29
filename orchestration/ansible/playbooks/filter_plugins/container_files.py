@@ -6,15 +6,26 @@ One judgment for three places: the core's own quadlets (tests/test_container_fil
 
 from __future__ import annotations
 
+import importlib.util
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 from typing import NamedTuple
 
-LOCAL, PODS, SCRATCH = "/local/pods", "/vol/pods", "/vol/scratch"
-# Each part, and where it may be. export/ isn't here: a service's own container never mounts it.
-PLACES = {"config": (LOCAL, PODS), "secrets": (LOCAL,), "data": (LOCAL, PODS), "cache": (SCRATCH,), "tmp": (LOCAL,)}
+
+def _rules():
+    """The role's own rules: they know the base folders."""
+    path = Path(__file__).resolve().parents[2] / "roles/pod_layout/filter_plugins/pod_layout.py"
+    spec = importlib.util.spec_from_file_location("pod_layout_rules", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+pod_folders = _rules().pod_folders
+# Each part, and in which base folder it may be. export/ isn't here: a service's own container never mounts it.
+PLACES = {"config": ("local", "pods"), "secrets": ("local",), "data": ("local", "pods"), "cache": ("scratch",), "tmp": ("local",)}
 # What the core's own containers need besides their parts, with the reason. A service's entry names the same.
 NEEDS = {
     "cert-get-put": {"makes_secrets": "certbot makes the private keys"},
@@ -72,8 +83,9 @@ def inside(path: str, folder: str) -> bool:
     return PurePosixPath(path) == PurePosixPath(folder) or PurePosixPath(folder) in PurePosixPath(path).parents
 
 
-def problem(service: str, mount: Mount, needs: dict | None = None) -> str:
-    """Why this place isn't one for a file of this service's container; empty when it is."""
+def problem(service: str, mount: Mount, needs: dict | None = None, given: dict | None = None) -> str:
+    """Why this place isn't one for a file of this service's container; empty when it is. `given` are the installation's base folders."""
+    folders = pod_folders(given)
     needs = NEEDS.get(service, {}) if needs is None else needs
     source = mount.source
     if mount.unknown:
@@ -85,18 +97,18 @@ def problem(service: str, mount: Mount, needs: dict | None = None) -> str:
         return f"{source} isn't a plain path"
     if source in (needs.get("host_files") or {}):
         return "" if mount.read_only else f"{source} is the host's, and the container may write there"
-    root = next((place for place in (LOCAL, PODS, SCRATCH) if inside(source, place)), None)
-    parts = path.relative_to(root).parts if root else ()
-    if not root or not parts or parts[0] != service:
+    place = next((place for place, folder in folders.items() if inside(source, folder)), "")
+    parts = path.relative_to(folders[place]).parts if place else ()
+    if not place or not parts or parts[0] != service:
         return f"{source} is outside this service's folders"
     if len(parts) == 1:
         return f"{source} is the service's whole folder"
     part = parts[1]
-    if root not in PLACES.get(part, ()):
-        return f"{source}: {part} has no place in {root}/{service}" if part != "export" else f"{source}: a service's own container doesn't get export/"
+    if place not in PLACES.get(part, ()):
+        return f"{source}: {part} has no place in {folders[place]}/{service}" if part != "export" else f"{source}: a service's own container doesn't get export/"
     if mount.environment:
         return "" if part == "secrets" else f"{source}: an environment file is in secrets/"
-    if root != LOCAL and "Z" in mount.options:
+    if place != "local" and "Z" in mount.options:
         return f"{source}: the option Z doesn't work on network storage"
     if part in ("config", "secrets") and not mount.read_only:
         store = part == "secrets" and len(parts) > 2 and parts[2] == "store"
@@ -226,7 +238,7 @@ def container_sources(lines: list[str]) -> list[str]:
     return sorted({mount["Source"] for line in lines for mount in json.loads(line).get("Mounts") or [] if mount.get("Type") == "bind"})
 
 
-def container_files(lines: list[str], services: list | None = None, resolved: list | None = None) -> dict:
+def container_files(lines: list[str], services: list | None = None, resolved: list | None = None, given: dict | None = None) -> dict:
     """What `podman inspect` says of each container, one JSON object with Name and Mounts in a line, judged.
 
     `resolved` is where container_sources really lead, in the same order. A path has to be right as it is written and where it
@@ -244,8 +256,8 @@ def container_files(lines: list[str], services: list | None = None, resolved: li
         for found in container.get("Mounts") or []:
             source = found.get("Source", "") if found.get("Type") == "bind" else ""
             mount = Mount(source, found.get("Destination", ""), not found.get("RW", True))
-            why = problem(service, mount, needs)
-            if not why and (end := leads.get(source, source)) != source and (further := problem(service, mount._replace(source=end), needs)):
+            why = problem(service, mount, needs, given)
+            if not why and (end := leads.get(source, source)) != source and (further := problem(service, mount._replace(source=end), needs, given)):
                 why = f"{source} is a link, and {further}"
             if why and (ticket := old_place(service, source)):
                 old.append(f"{service}: {source} moves with {ticket}")
@@ -263,4 +275,5 @@ def old_folders(_=None) -> list[str]:
 
 class FilterModule:
     def filters(self):
-        return {"container_files": container_files, "container_sources": container_sources, "container_old_folders": old_folders}
+        return {"container_files": container_files, "container_sources": container_sources, "container_old_folders": old_folders,
+                "pod_folders": pod_folders}

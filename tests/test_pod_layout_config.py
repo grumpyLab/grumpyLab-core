@@ -82,6 +82,29 @@ class PodLayoutConfigTests(unittest.TestCase):
                 self.change(pod_layout_config.MOUNTS, autofs_client_mounts=[{"mountpoint": mountpoint, "server": "nas", "export": "/x"}])
                 self.assertEqual(any("network drive" in error for error in self.result(ENTRY)[0]), refused)
 
+    def test_other_base_folders(self):
+        folders = {"local": "/srv/lab/pods"}
+        self.assertEqual(self.result(ENTRY, podman_pod_folders=folders)[0], [])
+        self.assertIn("/etc is the system's own", "; ".join(self.result(ENTRY, podman_pod_folders={"local": "/etc/pods"})[0]))
+        # What the other checks refuse follows them.
+        for mountpoint, refused in (("/srv/lab", True), ("/srv/lab/pods/demo", True), ("/local/pods", False)):
+            self.change(pod_layout_config.MOUNTS, autofs_client_mounts=[{"mountpoint": mountpoint, "server": "nas", "export": "/x"}])
+            self.assertEqual(any("network drive" in error for error in self.result(ENTRY, podman_pod_folders=folders)[0]), refused, mountpoint)
+        self.change(pod_layout_config.MOUNTS, autofs_client_mounts=[])
+        for value, refused in (("/srv/lab/pods/cert-get-put/secrets/route53.ini", False), ("/local/pods/cert-get-put/secrets/route53.ini", True)):
+            self.change(pod_layout_config.CERTIFICATES, cert_get_put_dns_environment_file=value)
+            self.assertEqual(any("the certificate job's files are in" in error for error in self.result(ENTRY, podman_pod_folders=folders)[0]), refused, value)
+
+    def test_no_host_or_group_has_base_folders_of_its_own(self):
+        for name, setting in (("metadata/inventory/private/host_vars/app01.yml", "podman_pod_folders"), ("metadata/config/shared/defaults/podman.yaml", "podman_pod_folders"),
+                              ("metadata/inventory/private/group_vars/podman_hosts.yml", "pod_layout_folders")):
+            with self.subTest(name=name):
+                path = self.config / name
+                before = path.read_text() if path.is_file() else None
+                self.change(name, **{setting: {"local": "/srv/x/y"}})
+                self.assertIn(f"podman_pod_folders is set once for all Podman hosts, in {pod_layout_config.SERVICES}, and not in {name}", "; ".join(self.result(ENTRY)[0]))
+                path.write_text(before) if before is not None else path.unlink()
+
     def test_a_setting_that_names_a_place(self):
         self.change(pod_layout_config.DEFAULTS, podman_runtime_env_dir="/etc/grumpylab/podman/env")
         errors, notes = self.result(ENTRY)

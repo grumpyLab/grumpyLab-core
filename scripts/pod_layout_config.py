@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import ipaddress
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -22,6 +23,7 @@ from operators_config import inventory
 CORE = Path(__file__).resolve().parents[1]
 SERVICES = "metadata/config/private/podman/services.yaml"
 DEFAULTS = "metadata/config/shared/defaults/podman.yaml"
+FOLDERS = "podman_pod_folders"
 CERTIFICATES = "metadata/config/private/certificates.yaml"
 PACKAGE_CACHE = "metadata/config/private/package-cache.yaml"
 DNS = "metadata/config/private/dns-server.yaml"
@@ -39,7 +41,6 @@ SETTLED = ((CERTIFICATES, ("cert_get_put_state_dir",)), (CERTIFICATES, ("cert_ge
 # A plugin whose file the core doesn't write: its place is still the job's own folder.
 JOB = "cert-get-put"
 JOB_FILES = ("cert_get_put_dns_credentials_file", "cert_get_put_dns_environment_file")
-JOB_SECRETS = f"/local/pods/{JOB}/secrets/"
 
 
 def _module(path: str, name: str):
@@ -104,13 +105,23 @@ def certificate_job_errors(root, services: list) -> list[str]:
     return errors
 
 
+def one_place_errors(root) -> list[str]:
+    """The base folders are the same on every Podman host, so no host or group has its own."""
+    found = [path for folder in ("metadata", "hosts") for path in sorted((root.config / folder).rglob("*.y*ml"))]
+    return [f"{FOLDERS} is set once for all Podman hosts, in {SERVICES}, and not in {path.relative_to(root.config)}"
+            for path in found if path != root.config / SERVICES and re.search(rf"^\s*(?:pod_layout_folders|{FOLDERS})\s*:", path.read_text(), re.M)]
+
+
 def validate(root) -> tuple[list[str], list[str]]:
     errors, notes = [], []
     settings = _load(root, SERVICES)
     services, shares = settings.get("podman_pod_services") or [], settings.get("podman_pod_shares") or {}
     if not isinstance(services, list) or not all(isinstance(entry, dict) for entry in services) or not isinstance(shares, dict):
         return ["podman_pod_services is a list of entries, and podman_pod_shares names the shares"], []
-    errors += rules.pod_layout_errors(services, shares)
+    given = settings.get("podman_pod_folders")
+    errors += rules.pod_layout_errors(services, shares, given)
+    errors += one_place_errors(root)
+    folders = rules.pod_folders(None if errors else given)
     if not errors and services:
         hosts, records = inventory(root).get("podman_hosts", set()), zones(root)
         gone = settings.get("podman_pod_numbers_gone") or []
@@ -124,8 +135,8 @@ def validate(root) -> tuple[list[str], list[str]]:
     errors += certificate_job_errors(root, services)
     for mount in _load(root, MOUNTS).get("autofs_client_mounts") or []:
         for path in [str(value) for value in (mount.values() if isinstance(mount, dict) else [mount])]:
-            if path == "/local" or path.startswith("/local/"):
-                errors.append(f"{path} is a network drive on or in /local, where only a disk of the host may be")
+            if path.startswith("/") and any(rules.within(*pair) for pair in ((path, folders["local"]), (folders["local"], path))):
+                errors.append(f"{path} is a network drive on or in {folders['local']}, or above it, where only a disk of the host may be")
     for name, keys, ticket in OLD_SETTINGS:
         if (value := _setting(_load(root, name), keys)) not in (None, ""):
             notes.append(f"{'.'.join(keys)} in {Path(name).name} names a place itself; it goes with {ticket}")
@@ -134,8 +145,9 @@ def validate(root) -> tuple[list[str], list[str]]:
             errors.append(f"{'.'.join(keys)} in {Path(name).name}: the layout says where this lies, not a setting")
     for name in JOB_FILES:
         value = str(_load(root, CERTIFICATES).get(name) or "")
-        if value and (not value.startswith(JOB_SECRETS) or "/.." in value):
-            errors.append(f"{name} in {Path(CERTIFICATES).name}: the certificate job's files are in {JOB_SECRETS}")
+        secrets = f"{folders['local']}/{JOB}/secrets/"
+        if value and (not value.startswith(secrets) or "/.." in value):
+            errors.append(f"{name} in {Path(CERTIFICATES).name}: the certificate job's files are in {secrets}")
     return errors, notes
 
 

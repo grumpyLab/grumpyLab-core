@@ -978,6 +978,22 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 | `/etc/grumpylab/pod-layout.json`, `/usr/local/sbin/pod-layout`, `/var/lib/grumpylab-pods`, `/run/grumpylab-pods` | The layout's own settings, program and memory: the host's, because it decides before a container starts |
 | `/var/lib/containers` | Podman's images and the containers themselves. No file of a service |
 
+**The base folders are settings.** `/vol/pods`, `/vol/scratch` and `/local/pods` are the defaults. An installation that has its storage elsewhere names its own in `podman_pod_folders`, beside the shares, and this section then means those.
+
+- They are the same on every Podman host, because a service moves between them. `make config-check` **MUST** refuse one for a single host or group.
+- Each is a full path of at least two folders, none lies in another one, and none in a place of the system's own, such as `/etc`, `/usr`, `/home` or `/var`.
+- **A host remembers its base folders.** While files of a service are in the old one, a converge **MUST** refuse another one before it changes anything, and name both. Otherwise the service would start without its data. Nothing moves them yet ([#547](https://github.com/grumpyLab/grumpyLab-core/issues/547)).
+- **Local is what the file system says, not what the path says.** The converge and each start **MUST** follow the links of every local part, `tmp/` among them, and refuse one that isn't on a disk of the host.
+- The defaults are written out in the role's rules alone. The role, its programs, the checks and the validation read them there, or from the host's own settings.
+
+**A container takes its places from the configuration,** so that it can be used on any host, also by others:
+
+- An image, a role and an example **MUST NOT** name a folder of a host as fixed. Which folder or volume goes to which place in the container is an entry of the configuration.
+- Each image of the project **MUST** say in its README which places in the container it uses, what each is for, whether it may be read-only, and whether it can be lost. All of its settings **MUST** be able to come from its mounted settings folder.
+- Such an image **MUST** also work with a volume in place of a folder. On a host of the pod layout a volume of Podman's own stays refused.
+
+**What lies where:**
+
 - A container's files **MUST NOT** lie anywhere else on the host. The host's own web server is no container; its settings and certificates stay in `/etc`. The previous files that the installation of a certificate keeps on each target, in `/var/lib/cert_get_put/installed`, belong to no container either.
 - **No volume of Podman's own,** named or unnamed: it lies in `/var/lib/containers`. A quadlet **MUST NOT** use one, and each folder that an image declares as a volume **MUST** be covered by a part or by memory.
 - **A file of the host** **MAY** be in a container, read-only, if the service's entry names it with the reason, as the host's CA certificates for a program that checks others. It gets the whole folder, so that an update reaches it. A folder with private keys **MUST NOT** be used so.

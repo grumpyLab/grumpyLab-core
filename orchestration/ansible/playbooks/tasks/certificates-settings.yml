@@ -15,6 +15,12 @@
     fail_msg: metadata/config/private/certificates.yaml must set cert_get_put_certificates, a list.
     quiet: true
 
+- name: Load the base folders of the pod layout
+  when: cert_get_put_runner | default('podman') == 'podman'
+  ansible.builtin.include_vars:
+    file: "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+    name: certificates_podman
+
 # Where the job's files lie on the get host: the pod layout says it, not a setting
 # (docs/technical-specification.md#the-pod-layout). The toolbox's bootstrap has a store of its own and runs certbot
 # itself: its extra variables win over these, and none of this is for it, on no host.
@@ -28,7 +34,7 @@
       {{ certificates_job_folder ~ '/secrets/credentials' if cert_get_put_dns_plugin | default('') == 'dns-cloudflare' or certificates_dns_token_field | default('') | length > 0
          else cert_get_put_dns_credentials_file | default('') }}
   vars: &job
-    certificates_job_folder: /local/pods/cert-get-put
+    certificates_job_folder: "{{ (certificates_podman.podman_pod_folders | default({}, true) | pod_folders).local }}/cert-get-put"
     certificates_move_program: /usr/local/sbin/pod-layout-move
 
 - name: Look at the store on the get host

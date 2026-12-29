@@ -1,7 +1,9 @@
 #!/bin/bash
 # One step of test-certificate-job.yml, on the guest. Each line "ok:" is something that was seen.
 set -uo pipefail
-state=/var/lib/cert_get_put new=/local/pods/cert-get-put store=/local/pods/cert-get-put/secrets/store/production
+state=/var/lib/cert_get_put
+new=$(python3 -c 'import json; print(json.load(open("/etc/grumpylab/pod-layout.json"))["folders"]["local"])' 2>/dev/null)/cert-get-put
+store=$new/secrets/store/production
 move=/usr/local/sbin/pod-layout-move quadlet=/etc/containers/systemd/cert-get-put.container
 
 ok() { echo "ok: $1"; }

@@ -43,7 +43,6 @@ import time
 SETTINGS = Path("/etc/grumpylab/pod-layout.json")
 RECORDS = Path("/var/lib/grumpylab-pods/moved")
 LOCK = Path("/run/pod-layout-move.lock")
-LAYOUT = Path("/local/pods")
 QUADLETS, UNITS = Path("/etc/containers/systemd"), Path("/etc/systemd/system")
 NEEDED = 3  # the exit code of `needed` when the files are still in the old place
 
@@ -183,9 +182,10 @@ class Move:
         if service not in found["services"] or service not in found.get("moves", {}):
             raise Refused(f"no entry gives {service} to this host" if service not in found["services"] else f"{service} never had files in another place")
         self.service, self.check, self.machine = service, check, machine or Machine()
+        self.layout = Path(found["folders"]["local"])
         self.entry, move = found["services"][service], found["moves"][service]
         self.unit, self.timer = self.entry["unit"], self.entry["timer"]
-        self.pairs = [(pair["from"], str(LAYOUT / service / pair["to"]), pair["to"].split("/")) for pair in move["files"]]
+        self.pairs = [(pair["from"], str(self.layout / service / pair["to"]), pair["to"].split("/")) for pair in move["files"]]
         self.account, self.parents, self.proof = move.get("account"), move.get("parents", []), move.get("proof")
         self.path = RECORDS / f"{service}.json"
         self.record = json.loads(self.path.read_text()) if self.path.exists() else {}
@@ -268,7 +268,7 @@ class Move:
     def movable(self, old, part):
         """Refuses what a copy would get wrong."""
         if self.entry["parts"].get(part[0]) != "local":
-            raise Refused(f"{part[0]}/ of {self.service} belongs on network storage, and this command moves into {LAYOUT} only")
+            raise Refused(f"{part[0]}/ of {self.service} belongs on network storage, and this command moves into {self.layout} only")
         if os.path.realpath(old) != os.path.normpath(old):
             raise Refused(f"{old} is a link, or in one, and leads to {os.path.realpath(old)}. Look what else uses that before it moves")
         for name, info in tree(old).items():
@@ -326,7 +326,7 @@ class Move:
                     erase(new)
                 raise
             if self.account:
-                self.machine.set_home(self.account, str(LAYOUT / self.service / "data"))
+                self.machine.set_home(self.account, str(self.layout / self.service / "data"))
             for old, _, _ in there:
                 set_as(old, 0, 0, 0o700 if os.path.isdir(old) else 0o600)
             self.save(phase="done", sums=sums, moved=[old for old, _, _ in there], moved_at=int(time.time()), proven=None)
@@ -335,7 +335,7 @@ class Move:
 
     def folder_for(self, target, part):
         """The folders between the service's part and the target, closed from the first moment."""
-        path = LAYOUT / self.service
+        path = self.layout / self.service
         for number, name in enumerate(part[:-1]):
             path = path / name
             if not path.exists():
@@ -448,7 +448,7 @@ class Move:
         if self.record.get("proven"):
             raise Refused(f"that is noted already, on {self.record['proven']}")
         known = {name for old in self.record["moved"] for name in self.record["sums"][old]}
-        within = str(LAYOUT / self.service / self.proof["new_file_in"])
+        within = str(self.layout / self.service / self.proof["new_file_in"])
         made = [name for old, new, _ in self.pairs if old in self.record["moved"] for name, info in tree(new).items()
                 if stat.S_ISREG(info.st_mode) and name not in known and fnmatch.fnmatch(str(at(new, name)), f"{within}/*")]
         if not made:

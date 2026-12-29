@@ -7,10 +7,17 @@
   become: true
   gather_facts: true
   vars:
+    # Other base folders: -e '{"rehearsal_folders": {"local": "/srv/lab-pods/local"}}'
+    pod_layout_folders: "{{ rehearsal_folders | default({}) }}"
+    rehearsal_at: "{{ rehearsal_folders | default({}) | pod_folders }}"
     rehearsal_image: docker.io/library/python:3.13-slim
     rehearsal_shares: {pods: {server: 127.0.0.1, export: /srv/pods}, scratch: {server: 127.0.0.1, export: /srv/scratch}}
-    rehearsal_places: {job: {config: /local/pods/job/config/timer, token: /local/pods/job/secrets/credentials, store: /local/pods/job/secrets/store/production},
-                       watch: {config: /local/pods/watch/config/config.txt, data: /local/pods/watch/data, user: 70511}}
+    rehearsal_places:
+      job:
+        config: "{{ rehearsal_at.local }}/job/config/timer"
+        token: "{{ rehearsal_at.local }}/job/secrets/credentials"
+        store: "{{ rehearsal_at.local }}/job/secrets/store/production"
+      watch: {config: "{{ rehearsal_at.local }}/watch/config/config.txt", data: "{{ rehearsal_at.local }}/watch/data", user: 70511}
     rehearsal_services:
       - {name: job, host: "{{ inventory_hostname }}", runs_as_root: a rehearsal, parts: [config, secrets], started_by: timer, makes_secrets: it makes a file in its store}
       - name: watch
@@ -43,13 +50,13 @@
       ansible.builtin.shell:
         cmd: |
           set -eu
-          install -d -m 0700 /local/pods/job/config/timer /local/pods/job/secrets/store /local/pods/job/secrets/store/production /local/pods/job/secrets/store/production/live
-          : > /local/pods/job/config/timer/list
-          echo "an invented token" > /local/pods/job/secrets/credentials
-          echo "the settings" > /local/pods/watch/config/config.txt
-          echo "a result without a share" > /local/pods/watch/data/results
-          chown 70511:70511 /local/pods/watch/data/results
-        creates: /local/pods/watch/config/config.txt
+          install -d -m 0700 {{ rehearsal_at.local }}/job/config/timer {{ rehearsal_at.local }}/job/secrets/store {{ rehearsal_at.local }}/job/secrets/store/production {{ rehearsal_at.local }}/job/secrets/store/production/live
+          : > {{ rehearsal_at.local }}/job/config/timer/list
+          echo "an invented token" > {{ rehearsal_at.local }}/job/secrets/credentials
+          echo "the settings" > {{ rehearsal_at.local }}/watch/config/config.txt
+          echo "a result without a share" > {{ rehearsal_at.local }}/watch/data/results
+          chown 70511:70511 {{ rehearsal_at.local }}/watch/data/results
+        creates: "{{ rehearsal_at.local }}/watch/config/config.txt"
 
     - name: Run both
       ansible.builtin.include_tasks: tasks/test-pod-layout-units.yml

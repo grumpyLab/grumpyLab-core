@@ -1,0 +1,20 @@
+---
+# This host has no service, or the converge had stopped: so nothing uses it.
+- name: Look for its unit
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ pod_layout_was[item] | pod_layout_mount_unit }}"
+    get_checksum: false
+  register: pod_layout_old_mount
+
+- name: Unmount it
+  when: pod_layout_old_mount.stat.exists
+  ansible.builtin.systemd_service:
+    name: "{{ pod_layout_was[item] | pod_layout_mount_unit }}"
+    state: stopped
+    enabled: false
+
+- name: Take the unit away
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ pod_layout_was[item] | pod_layout_mount_unit }}"
+    state: absent
+  notify: Reload systemd for the pod layout

@@ -4,6 +4,7 @@ import base64
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -49,7 +50,7 @@ def tracked() -> list[str]:
     return [name for name in done.stdout.split("\0") if name]
 
 
-def certificate_job() -> str:
+def certificate_job(folders: dict | None = None) -> str:
     """The quadlet of the certificates' collection, rendered by Ansible with the paths that the core's own task sets."""
     roles = ANSIBLE / "collections/ansible_collections/grumpylab/cert_get_put/roles"
     [paths] = [task for task in yaml.safe_load((ANSIBLE / "playbooks/tasks/certificates-settings.yml").read_text()) if task["name"] == "Take the paths of the pod layout"]
@@ -58,11 +59,12 @@ def certificate_job() -> str:
         {"ansible.builtin.set_fact": {"cert_get_put_secrets": {"credentials": "{{ cert_get_put_dns_credentials_file }}", "environment": ""}}},
         {"ansible.builtin.debug": {"msg": "QUADLET{{ lookup('ansible.builtin.template', job) | b64encode }}QUADLET"}}],
         "vars_files": [str(roles / name) for name in ("common/defaults/main.yml", "common/vars/main.yml", "get/defaults/main.yml", "get/vars/main.yml")],
-        "vars": {"job": str(roles / "get/templates/cert-get-put.container.j2"), "cert_get_put_image": "image", "cert_get_put_dns_plugin": "dns-cloudflare"}}]
+        "vars": {"certificates_podman": {"podman_pod_folders": folders or {}}, "job": str(roles / "get/templates/cert-get-put.container.j2"), "cert_get_put_image": "image", "cert_get_put_dns_plugin": "dns-cloudflare"}}]
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder, "play.yml")
         path.write_text(yaml.safe_dump(play))
-        done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(path)], cwd=ANSIBLE, capture_output=True, text=True, check=False)
+        done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(path)], cwd=ANSIBLE, capture_output=True, text=True, check=False,
+                              env={**os.environ, "ANSIBLE_FILTER_PLUGINS": str(ANSIBLE / "playbooks/filter_plugins")})
     found = re.search(r"QUADLET([\w+/=]+)QUADLET", done.stdout)
     if not found:
         raise AssertionError(done.stdout + done.stderr)
@@ -123,6 +125,14 @@ class CoreTests(unittest.TestCase):
         wrong = [f"{service}: {why}" for service, mounts in self.mounts.items() for mount in mounts
                  if (why := FILES.problem(service, mount)) and not FILES.old_place(service, mount.source)]
         self.assertEqual(wrong, [])
+
+    def test_another_base_folder_is_the_only_thing_that_changes(self):
+        """The certificate job follows the setting. The others come with their tickets, and are in OLD_PLACES until then."""
+        folders = {"local": "/srv/of-this-lab/pods"}
+        mounts = FILES.quadlet(certificate_job(folders))[1]
+        self.assertGreater(len(mounts), 1)
+        self.assertEqual({FILES.problem("cert-get-put", mount, given=folders) for mount in mounts}, {""})
+        self.assertEqual({"outside this service" in FILES.problem("cert-get-put", mount) for mount in mounts}, {True})
 
     def test_the_list_of_old_places_only_gets_shorter(self):
         used = {(service, folder) for service, mounts in self.mounts.items() for mount in mounts if FILES.problem(service, mount)

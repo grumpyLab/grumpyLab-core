@@ -1,7 +1,7 @@
 ---
 - name: Stop on wrong entries
   vars:
-    _errors: "{{ pod_layout_services | pod_layout_errors(pod_layout_shares) }}"
+    _errors: "{{ pod_layout_services | pod_layout_errors(pod_layout_shares, pod_layout_folders) }}"
   ansible.builtin.assert:
     that: _errors | length == 0
     fail_msg: "podman/services.yaml: {{ _errors | join('; ') }}"
@@ -13,24 +13,6 @@
     name: "{{ 'nfs-common' if ansible_facts.os_family == 'Debian' else 'nfs-utils' }}"
     state: present
 
-- name: Create the folders of the settings and of the local parts
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-  loop: [/etc/grumpylab, /local, /local/pods]
-
-- name: Install the programs that decide, make the folders and move an installation
-  ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "/usr/local/sbin/{{ item }}"
-    owner: root
-    group: root
-    mode: "0755"
-  loop: [pod-layout, pod-layout-move]
-
 - name: Read which services this host had
   ansible.builtin.slurp:
     path: /etc/grumpylab/pod-layout.json
@@ -39,8 +21,37 @@
 
 - name: Compare with what it has now
   ansible.builtin.set_fact:
-    pod_layout_now: "{{ pod_layout_services | pod_layout_settings(pod_layout_shares, inventory_hostname, pod_layout_moves) }}"
+    pod_layout_now: "{{ pod_layout_services | pod_layout_settings(pod_layout_shares, inventory_hostname, pod_layout_moves, pod_layout_folders) }}"
     pod_layout_had: "{{ pod_layout_before.content | default('e30=') | b64decode | from_json }}"
+
+- name: Name the base folders, and those that this host remembers
+  ansible.builtin.set_fact:
+    pod_layout_at: "{{ pod_layout_now.folders }}"
+    pod_layout_was: "{{ ([] | pod_layout_settings({}, '', {}, pod_layout_had.folders | default({}))).folders }}"
+
+- name: Look what is left in another local base folder than today's
+  when: pod_layout_had.host is defined and pod_layout_was.local != pod_layout_at.local
+  ansible.builtin.find:
+    paths: "{{ pod_layout_was.local }}"
+    file_type: any
+    hidden: true
+  register: pod_layout_left
+
+# Before anything is changed: a service would find its new folder empty, and start without its files.
+- name: Stop when a base folder has changed and files are in the old one
+  vars:
+    _changed: "{{ pod_layout_had | pod_layout_changed_folders(pod_layout_now, pod_layout_left.files | default([]) | map(attribute='path') | list) }}"
+  ansible.builtin.assert:
+    that: _changed | length == 0
+    fail_msg: "{{ _changed | join('; ') }}"
+    quiet: true
+
+- name: Stop when the local base folder isn't on a disk of this host
+  ansible.builtin.script:
+    cmd: "pod-layout disk {{ pod_layout_at.local }}"
+    executable: python3
+  check_mode: false
+  changed_when: false
 
 # First what goes, then the question for what comes: two hosts that swap services would wait for each other otherwise.
 - name: Stop what this host has no more
@@ -57,6 +68,20 @@
     loop_var: pod_layout_new
     label: "{{ pod_layout_new.key }}"
 
+- name: Unmount a share whose base folder is another one now
+  when: pod_layout_was[item] != pod_layout_at[item]
+  ansible.builtin.include_tasks: old-mount.yml
+  loop: "{{ pod_layout_had.shares | default([]) }}"
+
+- name: Create the folders of the settings and of the local parts
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/etc/grumpylab, "{{ pod_layout_at.local }}"]
+
 - name: Write which services this host has
   ansible.builtin.copy:
     content: "{{ pod_layout_now | to_nice_json(sort_keys=true) }}\n"
@@ -65,10 +90,19 @@
     group: root
     mode: "0644"
 
+- name: Install the programs that decide, make the folders and move an installation
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [pod-layout, pod-layout-move]
+
 - name: Define the mounts of the shares
   ansible.builtin.template:
     src: share.mount.j2
-    dest: "/etc/systemd/system/vol-{{ item }}.mount"
+    dest: "/etc/systemd/system/{{ pod_layout_at[item] | pod_layout_mount_unit }}"
     owner: root
     group: root
     mode: "0644"
@@ -120,7 +154,7 @@
 - name: Mount the shares, now and at each start of the host
   when: not ansible_check_mode
   ansible.builtin.systemd_service:
-    name: "vol-{{ item }}.mount"
+    name: "{{ pod_layout_at[item] | pod_layout_mount_unit }}"
     state: started
     enabled: true
   loop: "{{ pod_layout_shares | list | sort }}"
@@ -130,8 +164,8 @@
   when: not ansible_check_mode
   ansible.builtin.command:
     cmd: /usr/local/sbin/pod-layout folders
-  register: pod_layout_folders
-  changed_when: pod_layout_folders.stdout | length > 0
+  register: pod_layout_made
+  changed_when: pod_layout_made.stdout | length > 0
 
 - name: Start what tries again
   when: not ansible_check_mode

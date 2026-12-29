@@ -71,7 +71,7 @@
 
     - name: Say what still lies in a place from before the pod layout
       vars:
-        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([])) }}"
+        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([]), podman_pod_folders | default({}, true)) }}"
         _folders: "{{ podman_old_folders.results | selectattr('stat.exists') | map(attribute='item') | list }}"
       when: _files.old | length + _folders | length > 0
       ansible.builtin.debug:
@@ -96,7 +96,7 @@
 
     - name: Stop when a container has files outside the pod layout
       vars:
-        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([])) }}"
+        _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([]), podman_pod_folders | default({}, true)) }}"
       ansible.builtin.assert:
         that: _files.wrong | length == 0
         fail_msg: "Outside the pod layout (docs/technical-specification.md#the-pod-layout): {{ _files.wrong | join('; ') }}"
