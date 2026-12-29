@@ -1,0 +1,73 @@
+---
+# Environment files and secrets of containers lay together in /etc/grumpylab/podman before the pod layout. After the converge of
+# the services: what an entry has written to its new place goes, when nothing names the old one any more; an empty folder goes;
+# and everything else is named, by its path only, never by its content. A preview names the same and changes nothing.
+#   vars: {podman_runtime_old_known: [the names of files in secrets/ that are in the new place],
+#          podman_runtime_old_waiting: [those that make podman-deploy will write there]}
+- name: Look for the folder from before the pod layout
+  ansible.builtin.find:
+    paths: "{{ podman_runtime_old_folder }}"
+    file_type: any
+    hidden: true
+    recurse: true
+  register: podman_runtime_old
+
+- name: Look for the folder itself
+  ansible.builtin.stat:
+    path: "{{ podman_runtime_old_folder }}"
+    get_checksum: false
+  register: podman_runtime_old_itself
+
+- name: Look which units still name it
+  when: podman_runtime_old_itself.stat.exists
+  ansible.builtin.command:
+    argv: [grep, --recursive, --files-with-matches, --fixed-strings, --no-messages, --, "{{ podman_runtime_old_folder }}", /etc/containers/systemd, /etc/systemd/system]
+  register: podman_runtime_old_units
+  changed_when: false
+  failed_when: podman_runtime_old_units.rc not in [0, 1, 2]  # 1: none; 2: one of the folders isn't there
+  check_mode: false
+
+- name: Sort what is there
+  vars:
+    _files: "{{ podman_runtime_old.files | rejectattr('isdir') | map(attribute='path') | list }}"
+    _units: "{{ podman_runtime_old_units.stdout_lines | default([]) }}"
+    _known: "{{ podman_runtime_old_known | default([]) | map('regex_replace', '^', podman_runtime_old_folder ~ '/secrets/') | list }}"
+    _waiting: "{{ podman_runtime_old_waiting | default([]) | map('regex_replace', '^', podman_runtime_old_folder ~ '/secrets/') | list }}"
+  ansible.builtin.set_fact:
+    podman_runtime_old_naming: "{{ _units }}"
+    podman_runtime_old_done: "{{ _files | select('in', _known) | list if _units | length == 0 else [] }}"
+    podman_runtime_old_left: "{{ _files | reject('in', _known + _waiting) | sort }}"
+    podman_runtime_old_later: "{{ _files | select('in', _waiting) | sort }}"
+
+- name: Delete what is in the new place
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ podman_runtime_old_done }}"
+
+- name: Say what is left there
+  when: podman_runtime_old_left | length + podman_runtime_old_later | length + podman_runtime_old_naming | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      {{ podman_runtime_old_folder }} is from before the pod layout.
+      {{ 'No entry knows ' ~ podman_runtime_old_left | join(', ') ~ '. Nothing deletes that: look whose it is.' if podman_runtime_old_left else '' }}
+      {{ podman_runtime_old_later | join(', ') ~ ' goes with make podman-deploy, which writes it to its new place first.' if podman_runtime_old_later else '' }}
+      {{ podman_runtime_old_naming | join(', ') ~ ' still names the folder, so nothing in it is deleted.' if podman_runtime_old_naming else '' }}
+
+# rmdir refuses a folder that holds anything, whatever the list above said.
+- name: Remove the empty folders, the inner ones first
+  when: podman_runtime_old_itself.stat.exists and podman_runtime_old_left | length + podman_runtime_old_later | length + podman_runtime_old_naming | length == 0
+  vars:
+    _folders: "{{ (podman_runtime_old.files | selectattr('isdir') | map(attribute='path') | sort(reverse=true)) + [podman_runtime_old_folder] }}"
+  block:
+    - name: Say that a run would remove them
+      when: ansible_check_mode
+      ansible.builtin.debug:
+        msg: "Nothing else is in {{ podman_runtime_old_folder }}, from before the pod layout: a run removes {{ _folders | join(', ') }}."
+
+    - name: Remove them
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [rmdir, --, "{{ item }}"]
+      loop: "{{ _folders }}"
+      changed_when: true

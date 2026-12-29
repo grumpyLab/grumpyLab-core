@@ -1,4 +1,7 @@
 ---
 podman_bitwarden_secrets_enabled: false
-podman_bitwarden_secrets_dir: /etc/grumpylab/podman/secrets
+# Each one {key, service, filename}: a key in Secrets Manager, and the file in that service's secrets/. Of all hosts; the role takes
+# those whose service this host has.
 podman_bitwarden_secrets_entries: []
+# This host's pod layout, as the role pod_layout wrote it (/etc/grumpylab/pod-layout.json): its folders and services.
+podman_bitwarden_secrets_layout: {}

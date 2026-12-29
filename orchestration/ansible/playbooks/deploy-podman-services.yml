@@ -15,7 +15,22 @@
     - name: Refuse settings by their old names
       ansible.builtin.include_tasks: tasks/refuse-old-names.yml
 
+    - name: Read this host's pod layout
+      ansible.builtin.slurp:
+        path: /etc/grumpylab/pod-layout.json
+      register: podman_deploy_layout
+      failed_when: false
+
   roles:
-    - podman_bitwarden_secrets
+    - role: podman_bitwarden_secrets
+      podman_bitwarden_secrets_layout: "{{ podman_deploy_layout.content | default('e30=') | b64decode | from_json }}"
     - role: podman_quadlet_deploy
       podman_quadlet_deploy_source_dir: "{{ lookup('grumpylab_path', 'services/containers/podman/quadlets') }}"
+
+  post_tasks:
+    - name: Clear the folder from before the pod layout
+      ansible.builtin.include_role:
+        name: podman_runtime
+        tasks_from: old-folder
+      vars:
+        podman_runtime_old_known: "{{ podman_bitwarden_secrets_here | map(attribute='filename') | list }}"

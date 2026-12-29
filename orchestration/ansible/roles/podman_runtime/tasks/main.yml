@@ -13,22 +13,6 @@
     group: root
     mode: "0755"
 
-- name: Ensure Podman environment directory exists
-  ansible.builtin.file:
-    path: "{{ podman_runtime_env_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0750"
-
-- name: Ensure Podman secret directory exists
-  ansible.builtin.file:
-    path: "{{ podman_runtime_secret_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0700"
-
 # Check mode only pretends to install Podman, so there is no socket unit yet.
 - name: Ensure Podman socket is enabled
   ansible.builtin.service:
