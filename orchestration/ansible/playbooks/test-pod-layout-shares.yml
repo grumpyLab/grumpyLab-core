@@ -61,6 +61,37 @@
     - name: Run both
       ansible.builtin.include_tasks: tasks/test-pod-layout-units.yml
 
+    - name: Remember the host's settings before the first converge with shares
+      ansible.builtin.shell:
+        cmd: sha256sum /etc/grumpylab/pod-layout.json /usr/local/sbin/pod-layout; ls /etc/systemd/system; systemctl is-active watch.service job.timer; find /run -maxdepth 1 -name 'pod-layout-*'; grep -c ' nfs ' /proc/mounts || true
+      register: rehearsal_before
+      changed_when: false
+
+    - name: Converge with shares that nobody serves
+      block:
+        - name: Set the layout up with the shares
+          ansible.builtin.include_role: {name: pod_layout}
+          vars: {pod_layout_shares: "{{ rehearsal_shares }}", pod_layout_services: "{{ rehearsal_services }}"}
+
+        - name: Remember that it wasn't refused
+          ansible.builtin.set_fact: {rehearsal_unserved: ""}
+      rescue:
+        - name: Remember the refusal
+          ansible.builtin.set_fact: {rehearsal_unserved: "{{ ansible_failed_result.results | default([ansible_failed_result]) | map(attribute='stdout', default='') | join(' ') }}"}
+
+    - name: Look at the host's settings again
+      ansible.builtin.shell:
+        cmd: sha256sum /etc/grumpylab/pod-layout.json /usr/local/sbin/pod-layout; ls /etc/systemd/system; systemctl is-active watch.service job.timer; find /run -maxdepth 1 -name 'pod-layout-*'; grep -c ' nfs ' /proc/mounts || true
+      register: rehearsal_after
+      changed_when: false
+
+    - name: Nothing has changed, and the refusal names the share
+      ansible.builtin.assert:
+        that:
+          - rehearsal_after.stdout == rehearsal_before.stdout
+          - "'127.0.0.1:/srv/pods, the share for' in rehearsal_unserved"
+        fail_msg: "not refused as expected: {{ rehearsal_unserved }}, or changed: {{ rehearsal_before.stdout }} / {{ rehearsal_after.stdout }}"
+
     - name: Serve two shares, one with a folder of a service that somebody else ran
       ansible.builtin.shell:
         cmd: |

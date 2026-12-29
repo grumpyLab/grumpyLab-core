@@ -11,6 +11,8 @@ Written by Ansible (role pod_layout). The rules are in the core's docs/technical
   pod-layout try-again            starts what was refused or never started; for the timer (podman_pod_try_again_seconds)
   pod-layout export-ready SERVICE 0 if a copy may be written to its export/ now; for the job that writes it
   pod-layout status               what it finds for each service; changes nothing
+  pod-layout share FOLDER SERVER EXPORT   0 if this share is mounted there, or can be: it is mounted for a moment somewhere else, only to read.
+                                  4 if this host can't mount NFS yet; before the settings are there
   pod-layout disk FOLDER          0 if this folder is, or would be, on a disk of this host, and no link; before the settings are there
 
 It reads /etc/grumpylab/pod-layout.json. Nothing here waits for a silent storage server longer than 5 seconds.
@@ -25,13 +27,16 @@ import os
 from pathlib import Path
 import secrets
 import select
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 
 SETTINGS = Path("/etc/grumpylab/pod-layout.json")
 MOUNTS = Path("/proc/self/mountinfo")
+TRIALS = "/run"  # where a share is mounted for a moment
 PLACES = {}  # the three base folders, from the settings: pods, scratch and local
 LOCAL_TYPES = {"ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs"}
 # On this host only: which services it held last, and which were refused since the last start of the machine.
@@ -50,6 +55,8 @@ OTHERS = ("this host ran it without the share, and the share has a folder of it 
           "nobody's any more, move {pods}/{service} away, then converge")
 MOVE = "/usr/local/sbin/pod-layout-move"
 SECONDS = 5  # for one question to the storage
+MOUNT_SECONDS = 20  # for one try to mount a share that is new
+NO_NFS = 4  # the exit code of `share` when the programs for it aren't installed
 DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server before it asks the next one
 
 
@@ -102,6 +109,20 @@ def limited(work, seconds=SECONDS, missing_is_none=True):
     return answer["value"]
 
 
+def ended_in(seconds, *command):
+    """(exit code, its errors) of a program that may wait for a silent server. Everything that it started ends with it."""
+    run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        return run.wait(seconds), run.stderr.read()
+    except subprocess.TimeoutExpired:
+        os.killpg(run.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):  # the kernel may let it end later
+            run.wait(1)
+        raise Silent(f"no answer within {seconds} seconds") from None
+    finally:
+        run.stderr.close()
+
+
 class Host:
     """What this machine and the storage say. The tests replace it."""
 
@@ -118,6 +139,28 @@ class Host:
             before, after = line.split(" - ", 1)
             found.append((before.split()[4].encode().decode("unicode_escape"), after.split()[0]))
         return found
+
+    def mounted_from(self, folder):
+        """What is mounted there, as server:/export, or an empty text."""
+        found = ""
+        for line in MOUNTS.read_text().splitlines():
+            before, after = line.split(" - ", 1)
+            if before.split()[4].encode().decode("unicode_escape") == folder:
+                found = after.split()[1]
+        return found
+
+    def try_to_mount(self, what):
+        """Mounts a share for a moment, only to read, reads its top folder and takes it away. Raises Silent with the reason."""
+        folder = tempfile.mkdtemp(prefix="pod-layout-", dir=TRIALS)
+        try:
+            code, said = ended_in(MOUNT_SECONDS, "mount", "-t", "nfs", "-o", "ro,vers=3,nolock,soft,timeo=50,retrans=1,retry=0", what, folder)
+            if code:
+                raise Refused(" ".join(said.split())[-300:] or f"mount ended with {code}")
+            limited(lambda: bool(os.listdir(folder)))
+        finally:
+            if folder in [mounted for mounted, _ in self.mounts()]:
+                ended_in(MOUNT_SECONDS, "umount", "--lazy", folder)  # it waits for no server
+            os.rmdir(folder)
 
     def type_of(self, path):
         """The type of the file system that a path is on, by the list of mounts."""
@@ -211,6 +254,22 @@ def disk(folder, host=None):
     if why:
         print(f"pod-layout: {folder} can't be the local base folder: {why}", file=sys.stderr)
     return 1 if why else 0
+
+
+def share(folder, server, export, host=None):
+    """For the converge and its preview, before anything is changed: whether a share that is new here can be mounted."""
+    host, what = host or Host.__new__(Host), f"{server}:{export}"
+    if host.mounted_from(folder) == what:
+        return 0  # storage that is silent for a moment stops no converge
+    if not shutil.which("mount.nfs", path="/sbin:/usr/sbin:/bin:/usr/bin"):
+        print(f"pod-layout: nobody has looked whether {what} can be mounted: this host has no programs for NFS yet", file=sys.stderr)
+        return NO_NFS
+    try:
+        host.try_to_mount(what)
+    except Silent as exc:
+        print(f"pod-layout: {what}, the share for {folder}, can't be mounted or read: {exc}. Nothing of the pod layout was changed", file=sys.stderr)
+        return 1
+    return 0
 
 
 def why_no_note(host, service, empty=False):
@@ -604,9 +663,14 @@ def main(argv=None, host=None):
     commands.add_parser("try-again")
     commands.add_parser("status")
     commands.add_parser("disk").add_argument("folder")
+    trying = commands.add_parser("share")
+    for name in ("folder", "server", "export"):
+        trying.add_argument(name)
     args = parser.parse_args(argv)
     if args.command == "disk":
         return disk(args.folder, host)
+    if args.command == "share":
+        return share(args.folder, args.server, args.export, host)
     host = host or Host()
     if args.command == "folders":
         return folders(host, args.check)

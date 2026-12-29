@@ -655,6 +655,101 @@ class LimitTests(unittest.TestCase):
                 self.assertEqual(host.type_of(path), kind, path)
 
 
+class NewShareTests(unittest.TestCase):
+    """Whether a share can be mounted is asked before the converge changes anything."""
+
+    def setUp(self):
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(PL, "TRIALS", str(self.top)))
+        self.enterContext(mock.patch.object(PL.shutil, "which", lambda name, path=None: f"/sbin/{name}"))
+        self.mountinfo = self.top / "mountinfo"
+        self.mountinfo.write_text("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+        self.enterContext(mock.patch.object(PL, "MOUNTS", self.mountinfo))
+        self.calls = []
+
+    def look(self, code=0, said="", mounts=True):
+        """(exit code, what it said) with a `mount` that answers so."""
+        def ended_in(seconds, *command):
+            self.calls.append(command)
+            if isinstance(said, Exception):
+                raise said
+            if command[0] == "mount" and not code and mounts:
+                self.mountinfo.write_text(self.mountinfo.read_text() + f"30 22 0:50 / {command[-1]} ro - nfs {command[-2]} ro\n")
+            return (code, said) if command[0] == "mount" else (0, "")
+        err = io.StringIO()
+        with mock.patch.object(PL, "ended_in", ended_in), contextlib.redirect_stderr(err):
+            result = PL.main(["share", "/vol/pods", "nas", "/volume1/pods"])
+        self.assertEqual([path.name for path in self.top.iterdir()], ["mountinfo"])  # no folder is left
+        return result, err.getvalue()
+
+    def test_one_that_can_be_mounted_and_leaves_nothing_behind(self):
+        self.assertEqual(self.look(), (0, ""))
+        (mount, umount) = self.calls
+        self.assertEqual((mount[0], mount[-2], umount[:2], umount[-1]), ("mount", "nas:/volume1/pods", ("umount", "--lazy"), mount[-1]))
+        self.assertIn("ro,vers=3", " ".join(mount))
+
+    def test_one_that_is_not_there_refuses_or_is_silent(self):
+        for code, said, why in ((32, "mount.nfs: access denied by server while mounting nas:/volume1/pods\n", "access denied by server"), (32, "", "mount ended with 32"),
+                                (0, PL.Silent("no answer within 20 seconds"), "no answer within 20 seconds")):
+            with self.subTest(why=why):
+                result, err = self.look(code, said)
+                self.assertEqual(result, 1)
+                self.assertIn("nas:/volume1/pods, the share for /vol/pods, can't be mounted or read: ", err)
+                self.assertIn(why, err)
+                self.assertIn("Nothing of the pod layout was changed", err)
+
+    def test_one_that_can_not_be_read(self):
+        with mock.patch.object(PL, "limited", side_effect=PL.Refused("PermissionError: denied")):
+            self.assertIn("PermissionError: denied", self.look()[1])
+        self.assertEqual(self.calls[-1][0], "umount")
+
+    def test_one_that_is_mounted_already_is_not_asked(self):
+        self.mountinfo.write_text(self.mountinfo.read_text() + "31 22 0:51 / /vol/pods rw - nfs nas:/volume1/pods rw\n")
+        self.assertEqual((self.look(1, "silent"), self.calls), ((0, ""), []))
+        self.mountinfo.write_text(self.mountinfo.read_text().replace("nas:/volume1/pods", "nas:/volume1/other"))  # another one is described now
+        self.assertEqual(self.look(1, "no such export")[0], 1)
+
+    def test_a_host_without_the_programs(self):
+        with mock.patch.object(PL.shutil, "which", lambda name, path=None: None):
+            result, err = self.look()
+        self.assertEqual((result, self.calls), (PL.NO_NFS, []))
+        self.assertIn("no programs for NFS yet", err)
+
+    def test_a_program_that_waits_ends_with_all_that_it_started(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(PL.Silent, "no answer within 1 seconds"):
+            PL.ended_in(1, "sh", "-c", f"sleep 30 & echo $! > {self.top}/child; wait")
+        self.assertLess(time.monotonic() - started, 5)
+        child = (self.top / "child").read_text().strip()
+        for _ in range(50):
+            state = Path(f"/proc/{child}/stat")
+            if not state.exists() or state.read_text().rpartition(")")[2].split()[0] == "Z":
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the child of the program runs on")
+        self.assertEqual(PL.ended_in(5, "sh", "-c", "echo why >&2; exit 3"), (3, "why\n"))
+
+    def test_the_role_asks_before_it_changes_anything(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [task["name"] for task in tasks]
+        look = names.index("Stop when a share can't be mounted")
+        self.assertIs(tasks[look]["check_mode"], False)  # the preview asks too
+        changing = [task["name"] for task in tasks[:look] if not {"ansible.builtin.assert", "ansible.builtin.slurp", "ansible.builtin.set_fact", "ansible.builtin.find"} & set(task)
+                    and task.get("changed_when") is not False]
+        self.assertEqual(changing, ["Install what the mounts need"])
+
+    def test_a_share_that_is_described_no_more_goes(self):
+        [task] = [task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()) if "names no more" in task["name"]]
+        goes = jinja2.Environment().compile_expression(task["when"])
+        now = lambda *shares: {"shares": list(shares)}  # noqa: E731
+        for item, current, wanted in (("pods", now("pods"), False), ("pods", now(), True), ("scratch", now("pods"), True)):
+            self.assertIs(goes(item=item, pod_layout_was=FILTERS.FOLDERS, pod_layout_at=FILTERS.FOLDERS, pod_layout_now=current), wanted)
+        self.assertIs(goes(item="pods", pod_layout_was=FILTERS.FOLDERS, pod_layout_at={**FILTERS.FOLDERS, "pods": "/srv/x/pods"}, pod_layout_now=now("pods")), True)
+        # And a service that still has a part there is refused before.
+        self.assertIn("there is no share for it", "; ".join(FILTERS.pod_layout_errors([entry()], {})))
+
+
 class NameTests(unittest.TestCase):
     """Where a service's name leads. The resolver waits 5 seconds for a silent server before it asks the next one."""
 

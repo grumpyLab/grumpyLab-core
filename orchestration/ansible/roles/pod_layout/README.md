@@ -9,6 +9,7 @@ Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-lay
 ## What it does
 
 - **Mounts** `/vol/pods` and `/vol/scratch`, each by a systemd unit that waits for the storage (`hard`) and keeps file locks on the host.
+- **Looks before its first change whether each new share can be mounted and read,** also in a preview, and stops with the server's answer if not. For that it mounts the share for a moment below `/run`, only to read. A share that is mounted already isn't asked, so storage that is silent for a moment stops no converge. A share that the configuration names no more is unmounted, and its unit goes.
 - **Makes each service's folders** with the owners and modes of the layout. On a share it works as the service's account, because root has no rights there. It never makes anything below a share that isn't mounted, and never takes over a folder that belongs to somebody else.
 - **Gives `tmp/` a limit:** it is a file system of its own, in a file of the size `tmp_max_gb`. Its content may be lost at any time.
 - **Has each container ask before it starts:** `pod-layout may-start SERVICE`, as `ExecCondition=` of its unit. A refusal is no failure; the unit stays inactive, and its log says why.

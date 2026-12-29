@@ -1,5 +1,6 @@
 ---
-# This host has no service, or the converge had stopped: so nothing uses it.
+# For another base folder this host has no service, or the converge had stopped. For a share that the configuration names no more
+# no service has a part there. So nothing uses it; if something does all the same, it can't be unmounted, and the run ends here.
 - name: Look for its unit
   ansible.builtin.stat:
     path: "/etc/systemd/system/{{ pod_layout_was[item] | pod_layout_mount_unit }}"
