@@ -1,0 +1,20 @@
+---
+# One share or all of those that are described. It looks at everything before the first change, and once more afterwards.
+- name: Make what is missing, and compare what is there
+  synology_shares:
+    shares: "{{ synology_shares }}"
+    only: "{{ [] if synology_share == 'all' else [synology_share] }}"
+    versions: "{{ synology_dsm_versions }}"
+    places: "{{ synology_places }}"
+  register: synology_shares_made
+
+- name: Say what was done
+  ansible.builtin.debug:
+    msg: "{{ synology_shares_made.said or ['Every share is there as described. Nothing was changed.'] }}"
+
+- name: Say whether NFS was restarted
+  when: synology_shares_made is changed and not ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'DSM restarted its NFS server for this. The clients waited meanwhile: look at the VMs whose disks are there.' if synology_shares_made.nfs_restarted
+         else 'The NFS server was not restarted.' }}

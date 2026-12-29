@@ -3,3 +3,11 @@ synology_exports_file: /etc/exports
 synology_nfs_exports: []
 synology_nfs_required_clients: []
 synology_nfs_trusted_networks: []
+# The shares that make storage-shares makes (tasks/shares.yml); the README has an entry.
+synology_shares: []
+# Which one of them: its name, or all.
+synology_share: ""
+# The versions of DSM whose functions were tried. With another one nothing is made: look at a preview first, then add it.
+synology_dsm_versions: ["7.4"]
+# Where DSM has its program and files; only the tests name others.
+synology_places: {}

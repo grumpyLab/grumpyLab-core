@@ -1,0 +1,346 @@
+#!/usr/bin/python
+"""Make the shares that a Synology NAS lacks, with their NFS rules, and change nothing that is there.
+
+It calls DSM's own functions with DSM's program `synowebapi`, as root on the NAS. Synology describes them nowhere, but its own
+published storage driver (github.com/SynologyOpenSource/synology-csi) uses the same: SYNO.Core.Share (list, create) and
+SYNO.Core.FileServ.NFS.SharePrivilege (load, save). An answer in another form ends the run before a change.
+
+    - name: Make the shares
+      synology_shares:
+        shares:
+          - name: pods_01
+            volume: /volume1
+            quota_gb: 300        # only on Btrfs; without it there is none
+            checksums: false     # only on Btrfs; can't be changed later
+            mode: "1777"         # of the top folder
+            nfs:
+              - {client: 192.0.2.0/29, access: rw, root_is: guest}   # root_is: guest, admin, or root for root's own rights
+        only: [pods_01]          # these alone; empty: all of them
+
+- Everything is looked at and compared before the first change. One thing that isn't as it has to be, and nothing is made.
+- A share that is there is only compared. One that has no rule and is described with some gets them; that is also how a run
+  goes on that broke off. DSM saves all rules of a share at once, so one that has a rule is never saved.
+- It deletes nothing: no share, no rule, no file.
+- Python 3.9, the newest that Synology has a package for.
+"""
+
+import json
+import os
+import re
+import subprocess
+
+from ansible.module_utils.basic import AnsibleModule
+
+SHARE, RULES = "SYNO.Core.Share", "SYNO.Core.FileServ.NFS.SharePrivilege"
+FLAVORS = (("sys", "sys"), ("kerberos", "krb5"), ("kerberos_integrity", "krb5i"), ("kerberos_privacy", "krb5p"))
+# What root of a client becomes: DSM's word, and exports(5)'s.
+SQUASH = {"root": "no_root_squash", "guest": "root_squash", "admin": "root_squash", "all_guest": "all_squash", "all_admin": "all_squash"}
+ACCOUNTS = {"guest": "1025", "admin": "1024"}  # DSM's own, the same on every one
+ERRORS = {"402": "there is no such share", "403": "it refuses a value", "3301": "there is one of that name", "3309": "it has as many shares as it can have",
+          "3328": "it is busy with another change of a share; try again later", "2370": "it can't read the rules of that share"}
+OWN = {"@eaDir", "#recycle", "#snapshot"}  # DSM's own folders in a share
+KEYS = {"name", "volume", "description", "quota_gb", "checksums", "recycle_bin", "mode", "nfs"}
+MB_IN_GB = 1024
+
+
+class Refused(Exception):
+    """Nothing was changed, or nothing more, and why."""
+
+
+def share_errors(shares):
+    """What is wrong with the description. make config-check asks the same (scripts/storage_config.py)."""
+    if not isinstance(shares, list) or not all(isinstance(share, dict) for share in shares):
+        return ["synology_shares is a list of shares"]
+    errors, names = [], set()
+    for share in shares:
+        name = str(share.get("name"))
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", name) or name.lower() in ("true", "false", "null", "global", "homes", "home", "printers") or name.lower() in names:
+            errors.append(f"share {name}: its name is there once, begins with a letter, and has at most 32 letters, digits, hyphens and underscores")
+        names.add(name.lower())
+        errors += [f"share {name}: unknown {key}" for key in sorted(set(share) - KEYS)]
+        if not re.fullmatch(r"(/[\w.-]+)+", str(share.get("volume"))) or ".." in str(share.get("volume")):
+            errors.append(f"share {name}: volume is the volume's folder, such as /volume1")
+        if "quota_gb" in share and (type(share["quota_gb"]) is not int or share["quota_gb"] < 1):
+            errors.append(f"share {name}: quota_gb is a whole number of GB")
+        errors += [f"share {name}: {key} is true or false" for key in ("checksums", "recycle_bin") if not isinstance(share.get(key, False), bool)]
+        if not re.fullmatch(r"[01][0-7]{3}", str(share.get("mode"))) or not isinstance(share.get("mode"), str):
+            errors.append(f"share {name}: mode is four digits in quotes, such as \"1777\"")
+        rules = share.get("nfs", [])
+        if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+            errors.append(f"share {name}: nfs is a list of rules")
+            continue
+        clients = [str(rule.get("client")) for rule in rules]
+        for rule in rules:
+            if not {"client", "access", "root_is"} <= set(rule) <= {"client", "access", "root_is", "confirms_early"} or not re.fullmatch(r"[A-Za-z0-9.:/-]+", str(rule["client"])):
+                errors.append(f"share {name}: a rule has client (a name, an address or a network), access and root_is, and confirms_early if it has to be")
+            elif rule["access"] not in ("rw", "ro") or rule["root_is"] not in ("guest", "admin", "root") or not isinstance(rule.get("confirms_early", False), bool):
+                errors.append(f"share {name}, {rule['client']}: access is rw or ro, root_is is guest, admin or root, and confirms_early is true or false")
+        if len(set(clients)) != len(clients):
+            errors.append(f"share {name}: a client has two rules")
+    return errors
+
+
+def rule_for_dsm(rule):
+    return {"client": rule["client"], "privilege": rule["access"], "root_squash": rule["root_is"], "async": rule.get("confirms_early", False), "crossmnt": False,
+            "insecure": False, "security_flavor": {"kerberos": False, "kerberos_integrity": False, "kerberos_privacy": False, "sys": True}}
+
+
+def meaning(rule):
+    """What the export table has to say for a rule of DSM."""
+    if rule["root_squash"] not in SQUASH or rule["privilege"] not in ("rw", "ro"):
+        raise Refused(f"DSM has a rule for {rule['client']} in a form that isn't known here, so it can't be compared with the table in use")
+    account = ACCOUNTS[rule["root_squash"].replace("all_", "")] if rule["root_squash"] != "root" else ""
+    return (rule["privilege"], "async" if rule["async"] else "sync", SQUASH[rule["root_squash"]], account, bool(rule["insecure"]), bool(rule["crossmnt"]),
+            ":".join(sorted(word for key, word in FLAVORS if rule["security_flavor"].get(key))))
+
+
+def read_table(text):
+    """{path: ({client: meaning}, the line itself)} of an export table as DSM writes it."""
+    found = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        path, *clients = line.split()
+        rules = {}
+        for client in clients:
+            match = re.fullmatch(r"([^\s()]+)\(([^()]*)\)", client)
+            if not path.startswith("/") or not match:
+                raise Refused("the export table has a line in a form that isn't known here")
+            words = match[2].split(",")
+            values = dict(word.split("=", 1) for word in words if "=" in word)
+            squash = next((word for word in ("no_root_squash", "all_squash") if word in words), "root_squash")
+            rules[match[1]] = ("rw" if "rw" in words else "ro", "async" if "async" in words else "sync", squash,
+                               "" if squash == "no_root_squash" else values.get("anonuid", ""), "insecure" in words, "crossmnt" in words,
+                               ":".join(sorted(values.get("sec", "sys").split(":"))))
+        found[path.replace("\\040", " ")] = (rules, line)
+    return found
+
+
+class Nas:
+    def __init__(self, webapi="/usr/syno/bin/synowebapi", exports="/etc/exports", mounts="/proc/mounts", version="/etc.defaults/VERSION", proc="/proc"):
+        self.webapi, self.exports, self.mounts, self.version_file, self.proc = webapi, exports, mounts, version, proc
+
+    def ask(self, api, method, **values):
+        """DSM's answer. Its words about the call are on the error output, and only a code is passed on."""
+        call = [self.webapi, "--exec", f"api={api}", f"method={method}", "version=1"]
+        call += [f"{key}={value if isinstance(value, str) else json.dumps(value)}" for key, value in values.items()]
+        run = subprocess.run(call, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=300, check=False)
+        about = f"{method} of {values.get('name') or values.get('share_name') or 'all shares'}"
+        try:
+            answer = json.loads(run.stdout)
+            if answer["success"] is True:
+                return answer.get("data") or {}
+            code = str(answer["error"]["code"])
+        except (ValueError, KeyError, TypeError):
+            raise Refused(f"DSM's answer to {about} has a form that isn't known here") from None
+        raise Refused(f"DSM refuses {about}: {ERRORS.get(code, 'without a reason that is known here')} (error {code})")
+
+    def version(self):
+        with open(self.version_file) as file:
+            return re.search(r'^productversion="?([0-9.]+)', file.read(), re.M)[1]
+
+    def shares(self):
+        found = self.ask(SHARE, "list", additional=["share_quota", "enable_share_cow", "recyclebin", "hidden"]).get("shares")
+        if not isinstance(found, list) or not all(isinstance(share, dict) and isinstance(share.get("name"), str) and isinstance(share.get("vol_path"), str) for share in found):
+            raise Refused("DSM's list of the shares has a form that isn't known here")
+        return {share["name"]: share for share in found}
+
+    def rules(self, name):
+        found = self.ask(RULES, "load", share_name=name).get("rule")
+        needed = {"client", "privilege", "root_squash", "async", "insecure", "crossmnt", "security_flavor"}
+        if not isinstance(found, list) or not all(isinstance(rule, dict) and needed <= set(rule) and isinstance(rule["security_flavor"], dict) for rule in found):
+            raise Refused(f"DSM's rules of {name} have a form that isn't known here")
+        return found
+
+    def table(self):
+        with open(self.exports) as file:
+            return read_table(file.read())
+
+    def volumes(self):
+        """{folder: its file system}."""
+        with open(self.mounts) as file:
+            return {line.split()[1]: line.split()[2] for line in file if len(line.split()) > 2}
+
+    def nfs_started(self):
+        """When the oldest thread of the NFS server started, in ticks since the start of the machine; None if there is none."""
+        ticks = []
+        for number in os.listdir(self.proc):
+            try:
+                if number.isdigit():
+                    with open(f"{self.proc}/{number}/stat") as file:
+                        name, _, rest = file.read().partition("(")[2].rpartition(")")
+                        if name == "nfsd":
+                            ticks.append(int(rest.split()[19]))
+            except OSError:
+                continue  # it has ended meanwhile
+        return min(ticks, default=None)
+
+    def look(self):
+        """Everything as it is: the shares, each one's rules, and the table in use, which has to say the same."""
+        shares, table = self.shares(), self.table()
+        rules = {name: self.rules(name) for name in shares}
+        differ, known = [], set()
+        for name, share in shares.items():
+            path = f"{share['vol_path']}/{name}"
+            known.add(path)
+            if {rule["client"]: meaning(rule) for rule in rules[name]} != table.get(path, ({}, ""))[0]:
+                differ.append(f"the table in use says something else about {name} than DSM's own rules")
+        differ += [f"the table in use has {path}, which no share of DSM is" for path in sorted(set(table) - known)]
+        return shares, rules, table, differ
+
+
+def empty(folder):
+    return not [name for name in os.listdir(folder) if name not in OWN]
+
+
+def mode_of(folder):
+    return f"{os.stat(folder).st_mode & 0o7777:04o}"
+
+
+def in_words(rule):
+    return (f"{rule['client']} {'reads and writes' if rule['access'] == 'rw' else 'only reads'}, its root "
+            f"{'keeps its rights' if rule['root_is'] == 'root' else 'is ' + rule['root_is']}{', and writes are confirmed early' if rule.get('confirms_early') else ''}")
+
+
+def compare(share, there):
+    """What differs in a share that is there. That is said, and never changed."""
+    name, quota = share["name"], there.get("quota_value") or 0
+    differ = []
+    if there["vol_path"] != share["volume"]:
+        differ.append(f"{name} is on {there['vol_path']}, and not on {share['volume']}")
+    if quota != share.get("quota_gb", 0) * MB_IN_GB:
+        differ.append(f"{name} has {f'a quota of {quota / MB_IN_GB:g} GB' if quota else 'no quota'}, and not {share['quota_gb']} GB" if "quota_gb" in share
+                      else f"{name} has a quota of {quota / MB_IN_GB:g} GB, and is described without one")
+    for key, field, words in (("checksums", "enable_share_cow", "checksums"), ("recycle_bin", "enable_recycle_bin", "a recycle bin")):
+        if bool(there.get(field)) != share.get(key, False):
+            differ.append(f"{name} is {'with' if there.get(field) else 'without'} {words}, and is described {'with' if share.get(key) else 'without'}")
+    return differ
+
+
+def plan(nas, wanted, seen):
+    """(what is to be done, what stands against it). Asked for all shares before the first change."""
+    shares, rules, _, against = seen
+    volumes, todo, room, against = nas.volumes(), [], {}, list(against)
+    for share in wanted:
+        name, volume = share["name"], share["volume"]
+        folder = f"{volume}/{name}"
+        there = shares.get(name) or next((found for other, found in shares.items() if other.lower() == name.lower()), None)
+        if there:
+            against += compare(share, there) if there["name"] == name else [f"there is a share {there['name']}, which DSM takes for the same name as {name}"]
+            if against:
+                continue
+            if mode_of(folder) != share["mode"]:
+                if empty(folder):
+                    todo.append(("mode", share, f"give {folder}, which is empty, the mode {share['mode']}"))
+                else:
+                    against.append(f"{folder} has the mode {mode_of(folder)}, and not {share['mode']}, and isn't empty")
+        else:
+            if volume not in volumes:
+                against.append(f"{name}: there is no volume {volume}")
+                continue
+            if volumes[volume] != "btrfs" and ("quota_gb" in share or share.get("checksums")):
+                against.append(f"{name}: {volume} is {volumes[volume]}, and DSM has quotas and checksums only on Btrfs")
+            if os.path.lexists(folder):
+                against.append(f"{folder} is there, and is no share")
+            space = os.statvfs(volume)
+            free = room.setdefault(volume, space.f_bavail * space.f_frsize // 2**30)
+            room[volume] = free - share.get("quota_gb", 0)
+            if room[volume] < 0:
+                against.append(f"{name}: {volume} has {free} GB free for it, which is less than its quota of {share['quota_gb']} GB")
+            quota = f"a quota of {share['quota_gb']} GB" if "quota_gb" in share else "no quota"
+            todo.append(("share", share, f"make the share {name} on {volume}, which has {free} GB free, with {quota}, {'' if share.get('checksums') else 'no '}checksums and "
+                         f"{'a' if share.get('recycle_bin') else 'no'} recycle bin"))
+            todo.append(("mode", share, f"give {folder} the mode {share['mode']}"))
+        has = {rule["client"]: meaning(rule) for rule in rules.get(name, [])}
+        described = {rule["client"]: meaning(rule_for_dsm(rule)) for rule in share.get("nfs", [])}
+        if not has and described:
+            todo.append(("rules", share, f"open {name} by NFS: {'; '.join(in_words(rule) for rule in share['nfs'])}"))
+        elif has != described:
+            against += [f"{name}: its rule for {client} isn't as described" for client in sorted(set(has) & set(described)) if has[client] != described[client]]
+            against += [f"{name}: it has a rule for {client}, which isn't described" for client in sorted(set(has) - set(described))]
+            against += [f"{name}: it has no rule for {client}. It has others, so nothing is added here" for client in sorted(set(described) - set(has))]
+    return todo, against
+
+
+def do(nas, what, share):
+    """One step, and a look whether it is so. DSM can answer with success and change nothing."""
+    name, folder = share["name"], f"{share['volume']}/{share['name']}"
+    if what == "share":
+        info = {"name": name, "vol_path": share["volume"], "desc": share.get("description", ""), "enable_share_cow": share.get("checksums", False),
+                "enable_recycle_bin": share.get("recycle_bin", False), "recycle_bin_admin_only": True, "encryption": 0}
+        if "quota_gb" in share:
+            info["share_quota"] = share["quota_gb"] * MB_IN_GB
+        nas.ask(SHARE, "create", name=name, shareinfo=info)
+        there = nas.shares().get(name)
+        if wrong := compare(share, there) if there else [f"{name} isn't there"]:
+            raise Refused(f"DSM says that it made {name}, but {'; '.join(wrong)}. Look at it in DSM")
+        if not os.path.isdir(folder):
+            raise Refused(f"DSM says that it made {name}, but there is no {folder}")
+    elif what == "mode":
+        if not empty(folder):
+            raise Refused(f"{folder} isn't empty any more, so its mode stays as it is")
+        os.chmod(folder, int(share["mode"], 8))
+        if mode_of(folder) != share["mode"]:
+            raise Refused(f"{folder} has the mode {mode_of(folder)} after the change to {share['mode']}")
+    else:
+        if nas.rules(name):
+            raise Refused(f"{name} has got a rule meanwhile, so nothing is saved over it")
+        nas.ask(RULES, "save", share_name=name, rule=[rule_for_dsm(rule) for rule in share["nfs"]])
+        if {rule["client"]: meaning(rule) for rule in nas.rules(name)} != {rule["client"]: meaning(rule_for_dsm(rule)) for rule in share["nfs"]}:
+            raise Refused(f"DSM says that it saved the rules of {name}, but they aren't so. Run it again")
+
+
+def run(nas, shares, only, versions, check):
+    """(changed, what was or would be done, whether the NFS server was restarted)."""
+    if errors := share_errors(shares):
+        raise Refused("; ".join(errors))
+    if unknown := sorted(set(only) - {share["name"] for share in shares}):
+        raise Refused(f"no share {', '.join(unknown)} is described")
+    version = nas.version()
+    if not any(version == known or version.startswith(f"{known}.") for known in versions):
+        raise Refused(f"DSM is {version} here, and this was tried with {', '.join(versions)}. DSM's functions may have changed; try it with a preview first (synology_dsm_versions)")
+    wanted = [share for share in shares if not only or share["name"] in only]
+    before, started = nas.look(), nas.nfs_started()
+    todo, against = plan(nas, wanted, before)
+    if against:
+        raise Refused("nothing was changed, because " + "; ".join(against))
+    if check or not todo:
+        return bool(todo), [f"would {words}" for _, _, words in todo], False
+    done = []
+    for what, share, words in todo:
+        try:
+            do(nas, what, share)
+        except (Refused, OSError, subprocess.TimeoutExpired) as error:
+            raise Refused(f"{error}. Done before that: {'; '.join(done) or 'nothing'}. Another run goes on from here") from None
+        done.append(f"did {words}")
+    shares_now, rules_now, table, against = nas.look()
+    ours = {f"{share['volume']}/{share['name']}" for share in wanted}
+    against += [f"the line of {path} in the table in use has changed" for path, (_, line) in before[2].items() if path not in ours and table.get(path, ("", ""))[1] != line]
+    against += [f"the rules of {name} have changed" for name, rules in before[1].items() if f"{before[0][name]['vol_path']}/{name}" not in ours and rules_now.get(name) != rules]
+    against += [f"{name} isn't there any more" for name in before[0] if name not in shares_now]
+    if against:
+        raise Refused(f"it is made, but {'; '.join(against)}. Look at it in DSM. Done: {'; '.join(done)}")
+    return True, done, nas.nfs_started() != started
+
+
+def main():
+    module = AnsibleModule(supports_check_mode=True, argument_spec={
+        "shares": {"type": "list", "elements": "dict", "required": True},
+        "only": {"type": "list", "elements": "str", "default": []},
+        "versions": {"type": "list", "elements": "str", "required": True},
+        # Where DSM has its own; the tests give others.
+        "places": {"type": "dict", "default": {}},
+    })
+    try:
+        changed, said, restarted = run(Nas(**module.params["places"]), module.params["shares"], module.params["only"], module.params["versions"], module.check_mode)
+    except Refused as refused:
+        module.fail_json(msg=str(refused))
+    except OSError as error:
+        module.fail_json(msg=f"{error.filename}: {error.strerror}")
+    except subprocess.TimeoutExpired:
+        module.fail_json(msg="DSM hasn't answered for five minutes")
+    module.exit_json(changed=changed, said=said, nfs_restarted=restarted)
+
+
+if __name__ == "__main__":
+    main()
