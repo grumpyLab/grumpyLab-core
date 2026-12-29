@@ -19,7 +19,11 @@
     five: {name: opfive, uid: 2005, group: opfive, group_id: 2005, groups: [adm], shell: /bin/bash, home: /home/opfive,
            public_keys: ["{{ rehearsal_public.results[1].stdout | default('') }}"], state: present}
     operators_file: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
-    kept_file: /etc/grumpylab/operators-sshd.earlier
+    kept_file: /var/lib/grumpylab/operators-sshd.earlier
+    record: /var/lib/grumpylab/operators
+    # Where a run before core#556 kept the two.
+    old_kept_file: /etc/grumpylab/operators-sshd.earlier
+    old_record: /etc/grumpylab/operators
     sshd_unit: "{{ 'sshd' if ansible_facts.os_family == 'RedHat' else 'ssh' }}"
   pre_tasks:
     - name: Refuse anything but a sandbox guest
@@ -155,7 +159,7 @@
         cmd: >-
           set -o pipefail; for u in opone optwo; do id -nG $u; getent shadow $u | cut -d: -f2,8 | sed 's/^!!:/!:/'; done;
           ls -d /home/opone /home/optwo; ls /etc/ssh/authorized_keys.d | grep -c '^op' || true;
-          ls /etc/ssh/sshd_config.d | grep -c operators || true; wc -c < /etc/grumpylab/operators
+          ls /etc/ssh/sshd_config.d | grep -c operators || true; wc -c < {{ record }}
         executable: /bin/bash
       register: rehearsal_left
       changed_when: false
@@ -416,3 +420,128 @@
       register: rehearsal_roots
       changed_when: false
       failed_when: rehearsal_roots.stdout != 'root root 644'
+
+    # --- a host whose last run was before core#556: both files are in /etc/grumpylab
+    - name: Put the record where it was before, with the two who are listed
+      ansible.builtin.shell:
+        cmd: >-
+          install -d /etc/grumpylab && mv {{ record }} {{ old_record }} && rmdir /var/lib/grumpylab &&
+          test "$(paste -sd ' ' {{ old_record }})" = "opfive opone"
+      changed_when: true
+
+    - name: No list at all, with the record in its old place only
+      ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+      vars:
+        refusal: {round: The old record and no list, why: has operators, list: null}
+
+    - name: A record that is there and can't be read, a folder here
+      block:
+        - name: Put a folder in the new place
+          ansible.builtin.file:
+            path: "{{ record }}"
+            state: directory
+            mode: "0755"
+
+        - name: A list with one less
+          ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+          vars:
+            refusal: {round: A record that can't be read, why: Source is a directory, list: ["{{ one }}"]}
+      always:
+        - name: Take the folder away
+          ansible.builtin.file:
+            path: /var/lib/grumpylab
+            state: absent
+
+    - name: One leaves the list in the run that moves the record
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: One leaves in the run that moves the record
+        rehearsal_operators: ["{{ one }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+          - {user: opfive, key: b, works: false}
+
+    - name: Require the record in its new place, and the one who left without a way in
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail; cat {{ record }}; stat -c '%U %G %a' {{ record }} /var/lib/grumpylab;
+          getent shadow opfive | cut -d: -f2,8 | sed 's/^!!:/!:/'; ls {{ old_record }} {{ old_kept_file }} {{ kept_file }} 2>/dev/null | wc -l
+        executable: /bin/bash
+      register: rehearsal_moved
+      changed_when: false
+      failed_when: rehearsal_moved.stdout_lines != ['opone', 'root root 644', 'root root 755', '!:1', '0']
+
+    # Cut off after the new record was written, before the old one went: it still names somebody who has left.
+    - name: Both records, the old one with more names
+      ansible.builtin.copy:
+        dest: "{{ old_record }}"
+        content: "opfive\nopone\n"
+        mode: "0644"
+
+    # Cut off, or a failed reload, in a run before core#556: what the file held is in the old place.
+    - name: Kept sshd settings in their old place, and a file that nobody has tested
+      ansible.builtin.shell:
+        cmd: install -m 600 {{ operators_file }} {{ old_kept_file }} && echo 'NoSuchSetting untested' > {{ operators_file }}
+      changed_when: true
+
+    - name: The next run, with a fault elsewhere in sshd's settings, and the kept file in its old place
+      block:
+        - name: Break sshd's settings a third time, without a reload
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            content: "NoSuchSetting elsewhere\n"
+            mode: "0644"
+
+        - name: The same list
+          ansible.builtin.include_tasks: tasks/test-operators-stop.yml
+          vars:
+            round: Kept settings in their old place
+            rehearsal_operators: ["{{ one }}"]
+            rehearsal_reasons: [refuses its settings, NoSuchSetting, The earlier file for the operators is back]
+
+        - name: Require the kept file in its new place only, and back in use
+          ansible.builtin.shell:
+            cmd: test ! -e {{ old_kept_file }} && cmp {{ kept_file }} {{ operators_file }} && grep -c 'Match User opone$' {{ operators_file }}
+          changed_when: false
+      always:
+        - name: Repair sshd's settings a third time
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/99-rehearsal.conf
+            state: absent
+
+    - name: The same list once sshd is well again
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The same list once sshd is well again
+        rehearsal_operators: ["{{ one }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+          - {user: opfive, key: b, works: false}
+
+    - name: Read the state of every file, with its time and number
+      ansible.builtin.shell: &files
+        cmd: >-
+          ls {{ old_record }} {{ old_kept_file }} {{ kept_file }} 2>/dev/null;
+          stat -c '%n %i %Y %U %a' {{ record }} /var/lib/grumpylab {{ operators_file }} /etc/passwd /etc/shadow /etc/group
+      register: rehearsal_files
+      changed_when: false
+
+    - name: A second time
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: A second time
+        rehearsal_operators: ["{{ one }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+
+    - name: Read the state again
+      ansible.builtin.shell: *files
+      register: rehearsal_files_after
+      changed_when: false
+
+    - name: Require that the second run changed nothing, and that nothing is in the old place
+      ansible.builtin.assert:
+        that:
+          - rehearsal_files.stdout == rehearsal_files_after.stdout
+          - "'/etc/grumpylab' not in rehearsal_files_after.stdout"
+        fail_msg: "{{ rehearsal_files.stdout }} then {{ rehearsal_files_after.stdout }}"

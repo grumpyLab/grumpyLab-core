@@ -27,7 +27,8 @@
     owner: root
     group: root
     mode: "0755"
-  when: local_users_operators_present | length > 0
+  register: local_users_record_folder
+  when: local_users_operators_present | length > 0 or local_users_has_record | bool
 
 - name: Record the operators on this host
   ansible.builtin.copy:
@@ -36,4 +37,12 @@
     owner: root
     group: root
     mode: "0644"
-  when: local_users_operators_present | length > 0 or local_users_record.content is defined
+  when:
+    - local_users_operators_present | length > 0 or local_users_has_record | bool
+    - not (ansible_check_mode and local_users_record_folder is changed)  # a preview has no folder to look into
+
+# Last: whoever was in it and is no longer listed has lost the account by now, and the others are in the new one.
+- name: Remove the record from its old place
+  ansible.builtin.file:
+    path: "{{ local_users_operators_record_old }}"
+    state: absent

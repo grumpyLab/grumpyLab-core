@@ -158,7 +158,8 @@ class RoleTests(unittest.TestCase):
                              ["Require a supported OS family"] if name == "main.yml" else [])
 
     def test_the_record_comes_before_any_account(self):
-        self.assertEqual(self.tasks("operators-removed.yml")[-1]["name"], "Record the operators on this host")
+        # And the old record goes last, when the new one has the names (core#556).
+        self.assertEqual([t["name"] for t in self.tasks("operators-removed.yml")][-2:], ["Record the operators on this host", "Remove the record from its old place"])
 
     def test_a_removed_operator_keeps_nothing_that_lets_them_in(self):
         task = next(t for t in self.tasks("operators-removed.yml") if t["name"].startswith("Take their groups"))
@@ -196,7 +197,7 @@ class SshdFileTests(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.file, self.kept = self.root / "11-operators.conf", self.root / "state/earlier"
+        self.file, self.kept, self.old_kept = self.root / "11-operators.conf", self.root / "state/earlier", self.root / "earlier-old"
         (self.root / "bin").mkdir()
         self.program("sshd", 'echo "sshd $*" >> LOG; if [ "$2" = -f ]; then [ ! -e ROOT/alone-bad ] || { echo "NoSuch" >&2; exit 255; }; exit 0; fi\n'
                              '[ ! -e ROOT/whole-bad ] || { echo "line 1: Bad configuration option: NoSuch" >&2; exit 255; }')
@@ -223,7 +224,8 @@ class SshdFileTests(unittest.TestCase):
         play.write_text(yaml.safe_dump([{
             "hosts": "all", "gather_facts": False, "connection": "local",
             "vars": {"local_users_sshd_file": str(self.file), "local_users_sshd_program": str(self.root / "bin/sshd"),
-                     "local_users_sshd_earlier": str(self.kept), "local_users_operators_present": list(present)},
+                     "local_users_sshd_earlier": str(self.kept), "local_users_sshd_earlier_old": str(self.old_kept),
+                     "local_users_operators_present": list(present)},
             "tasks": [{"ansible.builtin.include_tasks": str(ANSIBLE / "roles/local_users/tasks/operators-sshd.yml")}]}]))
         run = subprocess.run(["ansible-playbook", "-i", "app01,", str(play)], cwd=ANSIBLE, capture_output=True, text=True,
                              env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"})
@@ -280,6 +282,22 @@ class SshdFileTests(unittest.TestCase):
         self.state()
         code, said, reloaded = self.run_role("opone")  # the file is right already, the running sshd isn't
         self.assertEqual((code, reloaded, self.kept.exists()), (0, True, False), said)
+
+    def test_what_was_kept_in_the_old_place_counts_and_moves(self):
+        self.old_kept.write_text(self.EARLIER)
+        self.file.write_text("# new, and nobody has tested it\n")
+        self.state("whole-bad")
+        self.assertNotEqual(self.run_role("opone", "optwo")[0], 0)
+        self.assertEqual((self.file.read_text(), self.kept.read_text(), self.old_kept.exists()), (self.EARLIER, self.EARLIER, False))
+        self.state()
+        self.assertEqual(self.run_role("opone", "optwo")[::2], (0, True))
+        self.assertFalse(self.kept.exists() or self.old_kept.exists())
+
+    def test_a_kept_file_that_cannot_be_read_is_not_taken_for_none(self):
+        self.old_kept.mkdir()
+        code, said, reloaded = self.run_role("opone")
+        self.assertNotEqual(code, 0)
+        self.assertEqual((self.file.exists(), reloaded), (False, False), said)
 
     def assert_roots(self):
         now = self.file.stat()

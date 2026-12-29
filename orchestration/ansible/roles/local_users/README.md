@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-28
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
@@ -24,9 +24,10 @@ Part of the [base](../../../../docs/technical-specification.md#base-configuratio
 - for the operators, also:
   - installs their keys, exactly as listed, in root-owned files under `/etc/ssh/authorized_keys.d`, and has sshd read them only there and take no password (`/etc/ssh/sshd_config.d/11-grumpylab-operators.conf`, root's in every run)
   - when sshd refuses its settings, wherever the fault is: puts that file back as it was, reloads nothing and stops. Accounts and keys may be changed by then; the message says so
-  - after a reload that failed, or a run that was broken off: the next run tests and reloads sshd also when it has nothing to change. Until a reload has worked, `/etc/grumpylab/operators-sshd.earlier` keeps what the file held before, and that is what comes back, not a file nobody has tested
+  - after a reload that failed, or a run that was broken off: the next run tests and reloads sshd also when it has nothing to change. Until a reload has worked, `/var/lib/grumpylab/operators-sshd.earlier` keeps what the file held before, and that is what comes back, not a file nobody has tested
   - gives them exactly the listed groups
-  - removes one who is `absent` or no longer listed: key, groups and password go and the account expires; the account and its home stay. `/etc/grumpylab/operators` on the host records whom it made
+  - removes one who is `absent` or no longer listed: key, groups and password go and the account expires; the account and its home stay. `/var/lib/grumpylab/operators` on the host records whom it made
+  - takes over these two files from `/etc/grumpylab`, where they were before: a name in either record counts, and the old file goes only after the new one is written. A record that is there and can't be read stops the run before any change
   - never touches a password that is set. The operator sets it with `make operator-password`
 - skips supplementary groups the host does not have, and reports them (`local_users_skip_missing_groups`, default `true`; set `false` to fail instead)
 
