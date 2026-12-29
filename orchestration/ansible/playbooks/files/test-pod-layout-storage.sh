@@ -37,12 +37,13 @@ empty)
     for share in pods scratch; do find $nas/$share -mindepth 1 -maxdepth 1 -exec mv -t $aside/$share {} + || fail "$share"; done
     [ -z "$(ls -A $nas/pods $nas/scratch | grep -v :)" ] && ok "both shares are empty" ;;
 full)
-    [ -n "$(ls -A $aside/pods 2>/dev/null)" ] || fail "nothing is aside: empty comes first"
+    [ -n "$(ls -A $aside/pods $aside/scratch 2>/dev/null | grep -v :)" ] || fail "nothing is aside: empty comes first"
     ls -A $nas/pods $nas/scratch | sed 's/^/there meanwhile: /'
     for share in pods scratch; do find $aside/$share -mindepth 1 -maxdepth 1 -exec mv -t $nas/$share {} + || fail "$share"; done
     ok "the files are back: $(ls $nas/pods | tr '\n' ' ')" ;;
 # Deleted, and not moved: a file that still exists somewhere else on the server is shown to a client for up to a minute.
 no-note | unread-note | other-note)
+    for one in "${services[@]}"; do [ -d "$nas/pods/$one" ] || fail "$one has no folder there"; done
     for one in $nas/pods/*/; do
         note=${one}holder
         if [ -d "$note" ]; then rmdir "$note" || fail "$note"; else rm -f "$note" || fail "$note"; fi
@@ -53,7 +54,6 @@ no-note | unread-note | other-note)
     done
     for one in "${services[@]}"; do
         note=$nas/pods/$one/holder
-        [ -d "$nas/pods/$one" ] || fail "$one has no folder there"
         case $step in
         no-note) [ ! -e "$note" ] ;;
         unread-note) [ -d "$note" ] ;;
