@@ -90,7 +90,8 @@
 
 - name: Deliver Podman secrets to host files
   secret_file:
-    content: "{{ (secret_value ~ '\n') | b64encode }}"
+    # One line break at the end, and no second one for a value that has it already, such as a PEM key.
+    content: "{{ (secret_value if secret_value[-1:] == '\n' else secret_value ~ '\n') | b64encode }}"
     path: "{{ podman_bitwarden_secrets_dir }}/{{ item.filename }}"
     owner: root
     group: root

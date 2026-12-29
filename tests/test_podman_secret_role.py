@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ import tempfile
 import unittest
 
 import yaml
+
+from ansible_play import AVAILABLE, templar_render
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +35,14 @@ class PodmanSecretRoleTests(unittest.TestCase):
         self.assertEqual((file["mode"], file["owner"], file["group"]), ("0600", "root", "root"))
         self.assertTrue(task["no_log"])
         self.assertNotIn("BWS_ACCESS_TOKEN", str(task))
+
+    @unittest.skipUnless(AVAILABLE, "needs Ansible")
+    def test_a_value_ends_with_one_line_break_and_gets_no_second_one(self):
+        content = self.by_name["Deliver Podman secrets to host files"]["secret_file"]["content"]
+        for value, written in (("synthetic", "synthetic\n"), ("a key\nin lines\n", "a key\nin lines\n"), ("two breaks\n\n", "two breaks\n\n"),
+                               ("0123", "0123\n"), ('{"a": 1}', '{"a": 1}\n'), ("ä b ", "ä b \n")):
+            with self.subTest(value=value):
+                self.assertEqual(base64.b64decode(templar_render({"secret_value": value}, content)).decode(), written)
 
     def test_checks_missing_and_ambiguous_values_before_delivery(self):
         names = [task["name"] for task in self.tasks]
@@ -107,7 +118,7 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 self.assertTrue((root / "bws-called").exists())
                 delivered = root / "secrets" / entries[0]["filename"]
-                self.assertEqual(delivered.read_text(), project_secrets[0]["value"] + "\n")
+                self.assertEqual(delivered.read_text(), project_secrets[0]["value"].rstrip("\n") + "\n")
                 self.assertEqual(delivered.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(delivered.stat().st_uid, 0)
                 self.assertEqual([path.name for path in delivered.parent.iterdir()], [entries[0]["filename"]])
@@ -158,11 +169,13 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
 
     @unittest.skipUnless(os.geteuid() == 0, "Actual delivery requires a root-owned test host")
     def test_controller_retrieval_delivers_restricted_file(self):
-        self.run_role(
-            [{"key": "EXAMPLE_TOKEN", "filename": "token"}],
-            [{"key": "EXAMPLE_TOKEN", "value": "synthetic-value"}],
-            verify_delivery=True,
-        )
+        for value in ("synthetic-value", "synthetic\nkey\n"):
+            with self.subTest(value=value):
+                self.run_role(
+                    [{"key": "EXAMPLE_TOKEN", "filename": "token"}],
+                    [{"key": "EXAMPLE_TOKEN", "value": value}],
+                    verify_delivery=True,
+                )
 
 
 if __name__ == "__main__":
