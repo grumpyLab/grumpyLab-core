@@ -2,7 +2,8 @@
 # One share or all of those that are described. It looks at everything before the first change, and once more afterwards.
 - name: Make what is missing, and compare what is there
   synology_shares:
-    shares: "{{ synology_shares }}"
+    shares: "{{ synology_shares_wanted }}"
+    follow: "{{ synology_shares | pod_shares(synology_pod_shares) }}"
     only: "{{ [] if synology_share == 'all' else [synology_share] }}"
     versions: "{{ synology_dsm_versions }}"
     places: "{{ synology_places }}"

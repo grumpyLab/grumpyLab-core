@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import checkout_paths  # noqa: E402
 import pod_layout_config  # noqa: E402
 
-SHARES = {"pods": {"server": "nas", "export": "/a"}, "scratch": {"server": "nas", "export": "/b"}}
+SHARES = {"pods": {"server": "nas", "export": "/a"}, "scratch": {"server": "nas", "export": "/b", "max_gb": 300}}
 ENTRY = {"name": "demo", "host": "app01", "uid": 70501, "dns_name": "demo.lab.example.net", "parts": ["config", "data", "export"],
          "local": {"data": {"reason": "cannot-run-from-nas", "proof": "https://example.org/why"}},
          "database": {"part": "data", "copied_with": "sqlite3 .backup"}}
@@ -83,6 +83,17 @@ class PodLayoutConfigTests(unittest.TestCase):
                 self.assertIn(why, "; ".join(errors))
         self.assertIn("no other service has", "; ".join(self.result(ENTRY, {**ENTRY, "name": "other"})[0]))
         self.assertIn("is a list of entries", "; ".join(self.result("demo")[0]))
+
+    def test_the_caches_fit_into_the_disposable_share(self):
+        def cached(number, limit):
+            return {"name": f"cached{number}", "host": "app01", "uid": 70600 + number, "dns_name": "demo.lab.example.net", "parts": ["cache"], "cache_max_gb": limit}
+        self.assertEqual(self.result(cached(1, 200), cached(2, 100))[0], [])
+        self.assertIn("the caches of cached1 (200 GB), cached2 (101 GB) may take 301 GB together, and scratch has max_gb 300", self.result(cached(1, 200), cached(2, 101))[0])
+        for size in (None, 0, "300", True):
+            scratch = {"server": "nas", "export": "/b", **({} if size is None else {"max_gb": size})}
+            with self.subTest(size=size):
+                self.assertIn("scratch needs max_gb", "; ".join(self.result(cached(1, 1), shares={**SHARES, "scratch": scratch})[0]))
+        self.assertIn("each with server and export, and scratch with its size", "; ".join(self.result(ENTRY, shares={**SHARES, "pods": {**SHARES["pods"], "max_gb": 5}})[0]))
 
     def test_a_network_drive_never_covers_a_local_part(self):
         for mountpoint, refused in (("/local", True), ("/local/pods/demo/data", True), ("/vol/media", False), ("/localstuff", False),

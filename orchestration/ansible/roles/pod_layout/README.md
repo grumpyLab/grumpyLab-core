@@ -24,7 +24,7 @@ podman_pod_folders:            # only where they aren't these, the default ones;
 podman_pod_try_again_seconds: 600   # how often a host tries again after a failure of the storage; 60 to 3600, this is the default
 podman_pod_shares:
   pods: {server: nas.lab.example.net, export: /volume1/pods}         # kept; in the storage's own backup
-  scratch: {server: nas.lab.example.net, export: /volume2/scratch}   # can be lost; a quota, no backup
+  scratch: {server: nas.lab.example.net, export: /volume2/scratch, max_gb: 300}   # can be lost, no backup; its size, and its quota where the volume can have one
 podman_pod_services:
   - name: demo                  # its folders' name, and its unit's unless `unit` names another
     host: app01                 # as in the inventory
@@ -33,7 +33,7 @@ podman_pod_services:
     parts: [config, data, cache, tmp]
     local:                      # only what can't be on the share, with the reason
       data: {reason: cannot-run-from-nas, proof: https://example.org/why}
-    cache_max_gb: 20            # the program's own limit; this role only wants it to be there
+    cache_max_gb: 20            # the program's own limit; all of them together fit into scratch's max_gb
     tmp_max_gb: 2
     database: {part: data, copied_with: sqlite3 .backup}   # one that has to be kept; it needs export/ for the copy
     own_address: {address: 192.0.2.99, reason: something-points-to-the-number}   # only with one of the reasons below
