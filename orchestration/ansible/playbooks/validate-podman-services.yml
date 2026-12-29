@@ -6,6 +6,12 @@
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  vars:
+    # The containers' folders can lie on network storage, and a program waits there for as long as it is silent.
+    within_30_seconds: [timeout, --kill-after=5, "30"]
+    within_10_minutes: [timeout, --kill-after=5, "600"]  # for what reads whole folders
+    # How Ansible shows that the limit ended it: by a plain signal, or by a kill, which also ends "timeout" itself.
+    ended_by_limit: [124, 137, -9]
   tasks:
     - name: Refuse settings by their old names
       ansible.builtin.include_tasks: tasks/refuse-old-names.yml
@@ -58,9 +64,20 @@
         _sources: "{{ podman_container_mounts.stdout_lines | default([]) | container_sources }}"
       when: _sources | length > 0
       ansible.builtin.command:
-        argv: "{{ ['realpath', '--canonicalize-missing', '--'] + _sources }}"
+        argv: "{{ within_30_seconds + ['realpath', '--canonicalize-missing', '--'] + _sources }}"
       register: podman_container_links
       changed_when: false
+      failed_when: false
+
+    - name: Require an answer from every folder
+      when: podman_container_links is not skipped  # no container mounts a folder
+      ansible.builtin.assert:
+        that: podman_container_links.rc == 0
+        quiet: true
+        fail_msg: >-
+          {{ 'A folder that a container uses gave no answer in 30 seconds. Its storage is probably silent: look at the mounts on this host.'
+          if podman_container_links.rc in ended_by_limit
+          else 'The links in what the containers mount could not be followed: ' ~ podman_container_links.stderr }}
 
     - name: Look for the folders from before the pod layout
       ansible.builtin.stat:
@@ -86,13 +103,22 @@
 
     - name: Look for private keys in the folders of the host that containers read
       ansible.builtin.command:
-        argv: "{{ ['grep', '--dereference-recursive', '--files-with-matches', '--max-count=1', '--no-messages', '--regexp=PRIVATE KEY-----', '--'] + _folders }}"
+        argv: "{{ within_10_minutes + ['grep', '--dereference-recursive', '--files-with-matches', '--max-count=1', '--no-messages', '--regexp=PRIVATE KEY-----', '--'] + _folders }}"
       vars:
         _folders: "{{ podman_pod_services | default([], true) | selectattr('host', 'equalto', inventory_hostname) | selectattr('host_files', 'defined') | map(attribute='host_files') | map('list') | flatten | unique }}"
       when: _folders | length > 0
       register: podman_host_keys
       changed_when: false
       failed_when: podman_host_keys.rc == 0  # 0: it found one. It prints the file's name only
+
+    - name: Require that the search came to its end
+      ansible.builtin.assert:
+        that: podman_host_keys.rc | default(1) not in ended_by_limit
+        quiet: true
+        fail_msg: >-
+          The search for private keys took longer than 10 minutes and was ended, so nobody knows whether there is one. The folders that the
+          containers read (host_files in podman/services.yaml) are very large, or their storage is very slow or has gone silent: look at the
+          mounts on this host, then run this again.
 
     - name: Stop when a container has files outside the pod layout
       vars:
