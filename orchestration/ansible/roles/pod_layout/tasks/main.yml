@@ -97,7 +97,7 @@
     owner: root
     group: root
     mode: "0755"
-  loop: [pod-layout, pod-layout-move]
+  loop: [pod-layout-move, pod-layout]  # in this order: the second asks the first before each start, and an older one doesn't know the question
 
 - name: Define the mounts of the shares
   ansible.builtin.template:

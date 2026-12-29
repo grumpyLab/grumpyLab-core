@@ -233,6 +233,11 @@ class TryAgainTests(unittest.TestCase):
             machine.moved = ""
             self.assertEqual(self.started(machine, ExecMainStartTimestampMonotonic="0")[-1:], ["demo.service"])
 
+    def test_an_update_that_is_cut_off_refuses_nothing(self):
+        """The program that asks comes after the one that answers, so an older one is never asked what it doesn't know."""
+        [task] = [task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()) if task["name"].startswith("Install the programs")]
+        self.assertEqual(task["loop"], ["pod-layout-move", "pod-layout"])
+
     def test_only_a_service_with_a_move_is_asked_about(self):
         program = Path(self.enterContext(tempfile.TemporaryDirectory())) / "move"
         host = PL.Host.__new__(PL.Host)

@@ -461,6 +461,44 @@ class MayStartTests(WayBackNeedsTests):
         self.assertFalse(may)
         self.assertIn("make pod-move-back SERVICE=demo", said)
 
+    def test_a_second_command_beside_a_move_changes_nothing_of_the_answer(self):
+        for command in ("in", "back"):
+            for beside in (("in",), ("in", "--check"), ("back",), ("back", "--check"), ("proven",), ("remove",), ("remove", "--check"), ("needed",)):
+                with self.subTest(command=command, beside=beside):
+                    PM.erase(self.root)
+                    self.root.mkdir()
+                    self.make()
+                    self.moves["proof"] = {"is": "a new file", "new_file_in": "data"}
+                    self.settings()
+                    if command == "back":
+                        self.moved()
+                    seen, real = [], PM.copy
+
+                    def copy(source, target):
+                        if not seen:
+                            seen.append(self.asks()[0])
+                            code, said = self.run_it(beside[0], "demo", *beside[1:])
+                            if beside[0] != "needed":
+                                self.assertEqual((code, "another move is going on" in said), (1, True), said)
+                            seen.append(self.asks()[0])
+                        real(source, target)
+                    with mock.patch.object(PM, "copy", copy):
+                        code, said = self.run_it(command, "demo")
+                    self.assertEqual(code, 0, said)
+                    self.assertEqual(seen, [False, False])
+                    self.assertEqual((self.root / "lock").read_text(), "")
+
+    def test_the_name_that_a_killed_move_left_goes_with_the_next_command(self):
+        (self.root / "lock").write_text("demo")
+        real, seen = PM.Move.move_in, []
+
+        def move_in(move):
+            seen.append(self.asks()[0])  # a preview holds the lock, and moves nothing
+            return real(move)
+        with mock.patch.object(PM.Move, "move_in", move_in):
+            self.assertEqual(self.run_it("in", "demo", "--check")[0], 0, self.said)
+        self.assertEqual(seen, [True])
+
     def test_a_name_in_the_lock_alone_is_no_move(self):
         for text in ("demo", "other", ""):  # left by one that was killed
             (self.root / "lock").write_text(text)

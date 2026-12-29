@@ -676,11 +676,12 @@ def main(argv=None, machine=None):
                 print(why)
                 return NEEDED
             return 0
-        with open(LOCK, "w") as lock:
+        with open(LOCK, "a") as lock:  # not "w": that would take the name out of it that a move beside this one wrote
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Refused("another move is going on") from None
+            lock.truncate(0)  # the name that a killed one left
             move = Move(args.service, args.check, machine)
             {"in": move.move_in, "back": move.move_back, "proven": move.proven, "remove": move.remove}[args.command]()
         return 0
