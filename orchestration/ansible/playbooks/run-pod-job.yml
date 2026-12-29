@@ -60,38 +60,63 @@
       ansible.builtin.debug:
         msg: "Would start {{ pod_job_unit }}.service on {{ inventory_hostname }} once{{ ', although its timer is off' if pod_job_timer_is_off | default(false) | bool else '' }}. Nothing was started."
 
-    # A refusal by the pod layout is no failure for systemd, so what became of the run is asked afterwards.
-    - name: Start it and wait until it has ended
+    # A refusal by the pod layout is no failure for systemd, so what became of the run is asked afterwards. With its timer off
+    # nothing else refers to the job, and systemd would forget the run at its end: another unit that names it keeps it known.
+    - name: Start it and see what becomes of it
       when: not ansible_check_mode
-      ansible.builtin.command:
-        argv: [systemctl, start, --wait, "{{ pod_job_unit }}.service"]
-      async: "{{ pod_job_seconds }}"
-      poll: 5
-      register: pod_job_run
-      changed_when: true
-      failed_when: false
+      vars:
+        _keeper: "pod-run-job-{{ pod_job_unit }}"
+      block:
+        - name: Let systemd remember the run
+          ansible.builtin.command:
+            argv: [systemd-run, --quiet, --collect, "--unit={{ _keeper }}", --property=Type=oneshot, --property=RemainAfterExit=yes, "--property=After={{ pod_job_unit }}.service", "true"]
+          register: pod_job_keeper
+          changed_when: false  # it goes again below
+          failed_when: pod_job_keeper.rc != 0 and 'already' not in pod_job_keeper.stderr  # left by a run that broke off
 
-    - name: Ask what became of it
-      when: not ansible_check_mode
-      ansible.builtin.command:
-        argv: [systemctl, show, "{{ pod_job_unit }}.service", --property=Result, --property=InvocationID, --property=ActiveState]
-      register: pod_job_after
-      changed_when: false
+        - name: Start it and wait until it has ended
+          ansible.builtin.command:
+            argv: [systemctl, start, --wait, "{{ pod_job_unit }}.service"]
+          async: "{{ pod_job_seconds }}"
+          poll: 5
+          register: pod_job_run
+          changed_when: true
+          failed_when: false
 
-    # Both fields: systemd's own lines about the run, and what the job wrote. Podman's lines about the container are left out.
+        - name: Ask what became of it
+          ansible.builtin.command:
+            argv: [systemctl, show, "{{ pod_job_unit }}.service", --property=Result, --property=InvocationID, --property=ActiveState]
+          register: pod_job_after
+          changed_when: false
+          failed_when: "'InvocationID=' in pod_job_after.stdout_lines"  # it knows of no run, and would call that a success
+      always:
+        - name: Let it forget the run
+          ansible.builtin.command:
+            argv: [systemctl, stop, "{{ _keeper }}.service"]
+          changed_when: false
+          failed_when: false
+
+    # Both fields: systemd's own lines about the run, and what the job wrote.
     - name: Read the log of this run
       when: not ansible_check_mode
       vars:
         _id: "{{ pod_job_after.stdout_lines | select('match', 'InvocationID=') | first | regex_replace('^InvocationID=', '') }}"
       ansible.builtin.command:
-        argv: [journalctl, --no-pager, --output=cat, "_SYSTEMD_INVOCATION_ID={{ _id }}", +, "INVOCATION_ID={{ _id }}"]
+        argv: [journalctl, --no-pager, --output=json, "--output-fields=MESSAGE,CONTAINER_NAME", "_SYSTEMD_INVOCATION_ID={{ _id }}", +, "INVOCATION_ID={{ _id }}"]
       register: pod_job_log
       changed_when: false
 
+    # Podman's lines about the container are left out. What the container writes is there twice, from the unit and from Podman's
+    # own log, with a line break at its end: Podman's is shown only where the unit has none.
     - name: Show it
       when: not ansible_check_mode
+      vars:
+        _entries: "{{ pod_job_log.stdout_lines | map('from_json') | list }}"
+        _unit: "{{ _entries | rejectattr('CONTAINER_NAME', 'defined') | map(attribute='MESSAGE', default='') | map('string') | list }}"
+        _twice: "{{ _entries | selectattr('CONTAINER_NAME', 'defined') | selectattr('MESSAGE', 'in', _unit + _unit | map('regex_replace', '\\Z', '\n') | list) | list }}"
       ansible.builtin.debug:
-        msg: "{{ pod_job_log.stdout_lines | reject('search', ' (container|image) [a-z]+ [0-9a-f]{64} ') | list }}"
+        msg: "{{ _entries | reject('in', _twice) | map(attribute='MESSAGE', default='') | map('string') | map('trim')
+                 | reject('search', ' (container|image) [a-z]+ [0-9a-f]{64} ') | list }}"
 
     - name: Fail when the job did
       when: not ansible_check_mode

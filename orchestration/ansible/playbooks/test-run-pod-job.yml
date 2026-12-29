@@ -68,10 +68,15 @@
             [Install]
             WantedBy=timers.target
 
+    - name: End the job of an earlier case
+      ansible.builtin.systemd_service:
+        name: job.service
+        daemon_reload: true
+        state: stopped
+
     - name: Set its timer
       ansible.builtin.systemd_service:
         name: job.timer
-        daemon_reload: true
         state: "{{ 'stopped' if rehearsal_case == 'off' else 'started' }}"
 
     - name: Let it run already

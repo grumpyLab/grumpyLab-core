@@ -25,16 +25,23 @@ if sys.argv[1] == "start":
     state["job.service"].update(state["after"])
     (here / "state.json").write_text(json.dumps(state))
     sys.exit(state["code"])
+if sys.argv[1] == "stop":
+    (here / "keeper").unlink()
+    sys.exit()
+if (here / "started").exists() and state["job.timer"]["ActiveState"] != "active" and not (here / "keeper").exists() and state["after"]["ActiveState"] == "inactive":
+    state["job.service"].update(Result="success", InvocationID="")  # nothing refers to it: forgotten
 unit = state.get(sys.argv[2], {{"LoadState": "not-found", "ActiveState": "inactive"}})
 for name in [word.split("=")[1] for word in sys.argv[3:]]:
     print(name + "=" + unit.get(name, ""))
 """
 JOURNALCTL = """#!/usr/bin/env python3
-import sys
-print("asked for " + " ".join(sys.argv[3:]))
-print("web: not due")
-print({podman!r})
+import json, sys
+# As on a guest: what the container writes is there from Podman's own log, with a line break, and from the unit.
+for entry in ({{"MESSAGE": "asked for " + " ".join(sys.argv[4:])}}, {{"MESSAGE": {podman!r}}}, {{"MESSAGE": "web: not due\\n", "CONTAINER_NAME": "job"}},
+              {{"MESSAGE": "web: not due"}}, {{"MESSAGE": "only in Podman's log\\n", "CONTAINER_NAME": "job"}}, {{"MESSAGE": None}}):
+    print(json.dumps(entry))
 """
+SYSTEMD_RUN = "#!/bin/sh\ncase \"$*\" in *--property=After=job.service*) touch {folder}/keeper ;; esac\n"
 SUDO = '#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n'
 
 
@@ -42,7 +49,8 @@ SUDO = '#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n'
 class RunTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name, text in (("systemctl", SYSTEMCTL.format(folder=str(self.folder))), ("journalctl", JOURNALCTL.format(podman=PODMAN_LINE)), ("sudo", SUDO)):
+        for name, text in (("systemctl", SYSTEMCTL.format(folder=str(self.folder))), ("journalctl", JOURNALCTL.format(podman=PODMAN_LINE)), ("sudo", SUDO),
+                           ("systemd-run", SYSTEMD_RUN.format(folder=self.folder))):
             (self.folder / name).write_text(text)
             (self.folder / name).chmod(0o755)
         services = self.folder / "config/metadata/config/private/podman/services.yaml"
@@ -76,7 +84,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 0, said)
         self.assertEqual(self.started(), ["--wait job.service"])
         self.assertIn("asked for _SYSTEMD_INVOCATION_ID=f00d + INVOCATION_ID=f00d", said)
-        self.assertIn("web: not due", said)
+        self.assertEqual((said.count("web: not due"), said.count("only in Podman's log")), (1, 1))
         self.assertNotIn("container create", said)
         self.assertIn("job.service on app01 ended well", said)
         self.assertNotRegex(said, r"app02 : ok=\d+ changed=[1-9]")
@@ -113,6 +121,12 @@ class RunTests(unittest.TestCase):
         code, said = self.run_it(pod_job_timer_is_off=True)
         self.assertEqual(code, 0, said)
         self.assertEqual(self.started(), ["--wait job.service"])
+        self.assertIn("web: not due", said)
+        self.assertFalse((self.folder / "keeper").exists())
+        # systemd forgets a run that nothing refers to, and a refused one would look like a success.
+        (self.folder / "started").unlink()
+        self.state(timer="inactive", result="exec-condition")
+        self.assertIn("was refused by the pod layout", self.run_it(pod_job_timer_is_off=True)[1])
         # It never starts one that runs or is masked, whatever a person says.
         for state in ({"ActiveState": "active"}, {"LoadState": "masked"}):
             self.state(timer="inactive", **state)
