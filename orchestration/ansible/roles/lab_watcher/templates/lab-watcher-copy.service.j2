@@ -1,0 +1,17 @@
+# Written by Ansible (role lab_watcher).
+[Unit]
+Description=A copy of the lab watcher's database on network storage
+
+[Service]
+Type=oneshot
+User=lab-watcher
+Group=lab-watcher
+UMask=0077
+# Without the share, or with a note that names another host, there is no copy, and the failure is reported.
+ExecStartPre=/usr/local/sbin/pod-layout export-ready lab-watcher
+ExecStart=/usr/local/sbin/lab-watcher-copy {{ lab_watcher_folder }}/data/gatus.db {{ lab_watcher_copy }}/gatus.db
+TimeoutStartSec=600
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths={{ lab_watcher_folder }}/data -{{ lab_watcher_copy }}

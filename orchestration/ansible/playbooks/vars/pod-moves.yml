@@ -14,6 +14,12 @@ pod_moves:
       - {from: /var/lib/cert_get_put/production, to: secrets/store/production}
     # certificates-put.yml notes it. Until then the old store stays. Only a certificate counts, not what a failed request leaves.
     proof: {is: the first certificate that was renewed in the new place is installed on its targets, new_file_in: "secrets/store/*/archive"}
+  lab-watcher:
+    account: lab-watcher
+    parents: [/etc/lab-watcher]
+    files:
+      - {from: /etc/lab-watcher/config.yaml, to: config/config.yaml}
+      - {from: /var/lib/lab-watcher, to: data}
 # The certificate job's entry on a sandbox guest. An installation has its own in podman/services.yaml; make config-check compares it.
 certificate_job_entry:
   name: cert-get-put
@@ -21,3 +27,11 @@ certificate_job_entry:
   started_by: timer
   makes_secrets: certbot makes the private keys
   parts: [config, secrets]
+# The same for the lab watcher. Its number is an installation's own choice; make config-check compares its entry too.
+lab_watcher_entry:
+  name: lab-watcher
+  uid: 70500
+  dns_name: watcher.sandbox.test
+  parts: [config, data, export]
+  local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
+  database: {part: data, copied_with: Python's sqlite3 backup}

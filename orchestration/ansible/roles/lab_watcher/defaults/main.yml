@@ -1,6 +1,9 @@
 ---
 # Gatus, pinned to one build of one version. A new version is a change here, after reading its release notes.
 lab_watcher_image: ghcr.io/twin/gatus@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415  # v5.38.0
+lab_watcher_uid: 0            # its account's number, from its entry in podman_pod_services
+lab_watcher_folder: ""        # its folder in the pod layout, which the role pod_layout makes
+lab_watcher_copy: ""          # where its database is copied every hour; empty: there is no share for it
 lab_watcher_settings: {}      # Gatus' settings (watcher_gatus)
 lab_watcher_hosts: {}         # name -> address, for checks that look at a certificate (watcher_names)
 lab_watcher_name: ""          # the page's full name

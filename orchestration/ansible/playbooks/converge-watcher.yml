@@ -2,6 +2,8 @@
 # Service layer: the lab watcher (Gatus) on the one host of the inventory group lab_watcher, from
 # metadata/config/private/watcher.yaml. Tier 3 in production.
 #   make watcher-converge [ANSIBLE_CHECK=1]
+# The host's converge comes first: it makes the folders (make podman-converge). On a guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-watcher converge-podman-host.yml --group podman_hosts --group lab_watcher'
 #   make sandbox-converge SANDBOX_ARGS='sbx-watcher converge-watcher.yml --group lab_watcher'
 #
 # In the sandbox the guest makes its own throwaway certificate and watches itself, because it reaches
@@ -20,6 +22,10 @@
       ansible.builtin.import_tasks: tasks/watcher-settings.yml
       tags: [always]
 
+    - name: Look at its place in the pod layout
+      ansible.builtin.include_tasks: tasks/pod-service.yml
+      vars: {pod_service: lab-watcher}
+
     - name: Make the sandbox's throwaway certificate
       when: sandbox_guest | default(false) | bool
       ansible.builtin.command:
@@ -37,8 +43,10 @@
     - name: Let the page's networks through the host's firewall
       ansible.builtin.include_tasks: tasks/watcher-firewall.yml
   roles:
-    - podman_runtime
     - role: lab_watcher
+      lab_watcher_uid: "{{ pod_service_uid }}"
+      lab_watcher_folder: "{{ pod_service_folder }}"
+      lab_watcher_copy: "{{ pod_service_export }}"
       lab_watcher_settings: "{{ watcher | watcher_gatus(watcher_all_checks) }}"
       lab_watcher_hosts: "{{ watcher_all_checks | watcher_names }}"
       lab_watcher_name: "{{ watcher.name }}"
@@ -46,3 +54,7 @@
       lab_watcher_certificate: "{{ watcher.certificate }}"
       lab_watcher_page_from: "{{ watcher.page_from }}"
       lab_watcher_metrics_from: "{{ watcher.metrics['from'] if (watcher.metrics | default({})).enabled | default(false) else [] }}"
+    # The copy fails without the share, and nobody would see that on the page.
+    - role: service_messages
+      when: pod_service_export | length > 0
+      service_messages_units: [lab-watcher-copy]

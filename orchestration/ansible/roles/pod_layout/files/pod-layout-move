@@ -28,6 +28,7 @@ import argparse
 import contextlib
 import fcntl
 import fnmatch
+import grp
 import hashlib
 import json
 import os
@@ -75,14 +76,29 @@ class Machine:
         text = run("podman", "container", "inspect", "--format", '{"Name": {{json .Name}}, "Mounts": {{json .Mounts}}}', *listed)
         return {found["Name"]: [mount.get("Source", "") for mount in found["Mounts"] or []] for found in map(json.loads, text.splitlines())}
 
-    def home(self, account):
+    def account(self, name):
+        """Its home and its numbers, or None."""
         try:
-            return pwd.getpwnam(account).pw_dir
+            found = pwd.getpwnam(name)
         except KeyError:
             return None
+        return {"home": found.pw_dir, "uid": found.pw_uid, "gid": found.pw_gid}
 
-    def set_home(self, account, home):
-        run("usermod", "--home", home, account)
+    def taken(self, name, uid, gid):
+        """Who has one of these numbers already, and isn't this account or its group."""
+        found = []
+        for ask, number, whose in ((pwd.getpwuid, uid, "pw_name"), (grp.getgrgid, gid, "gr_name")):
+            with contextlib.suppress(KeyError):
+                if (other := getattr(ask(number), whose)) != name:
+                    found.append(other)
+        return found
+
+    def set_account(self, name, wanted):
+        now = self.account(name)
+        if now["gid"] != wanted["gid"]:
+            run("groupmod", "--gid", str(wanted["gid"]), name)
+        if now != wanted:
+            run("usermod", "--uid", str(wanted["uid"]), "--gid", str(wanted["gid"]), "--home", wanted["home"], name)
 
     def succeeded_since(self, unit, moment):
         """Whether the last run of a job ended well, and after this moment."""
@@ -301,6 +317,9 @@ class Move:
         with self.held([old for old, _, _ in there]):
             if self.check:
                 return None
+            wanted = {"home": str(self.layout / self.service / "data"), "uid": self.entry["uid"], "gid": self.entry["uid"]}
+            if self.account and (others := self.machine.taken(self.account, wanted["uid"], wanted["gid"])):
+                raise Refused(f"{', '.join(sorted(set(others)))} has the number {wanted['uid']} already, which the entry gives to {self.service}")
             files = {old: {name: [info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)] for name, info in tree(old).items()} for old, _, _ in there}
             if self.phase == "copying":  # a run that was cut off: nobody has started with what it copied, and it may have closed an old folder
                 for _, new, _ in there:
@@ -308,7 +327,7 @@ class Move:
                 for old, noted in self.record["files"].items():
                     files[old]["."] = noted["."]
             else:
-                self.save(quadlet=self.unit_files(), home=self.machine.home(self.account) if self.account else None)
+                self.save(quadlet=self.unit_files(), account=self.machine.account(self.account) if self.account else None)
             self.save(phase="copying", files=files, time=time.strftime("%Y-%m-%d %H:%M:%S %z"))
             try:
                 for old, new, part in there:
@@ -325,8 +344,8 @@ class Move:
                     erase(f"{new}.incoming")
                     erase(new)
                 raise
-            if self.account:
-                self.machine.set_home(self.account, str(self.layout / self.service / "data"))
+            if self.record["account"]:
+                self.machine.set_account(self.account, wanted)
             for old, _, _ in there:
                 set_as(old, 0, 0, 0o700 if os.path.isdir(old) else 0o600)
             self.save(phase="done", sums=sums, moved=[old for old, _, _ in there], moved_at=int(time.time()), proven=None)
@@ -401,8 +420,8 @@ class Move:
                 self.save(phase="returning", stamp=stamp, aside=aside)
             if self.phase == "returning":
                 self.names_back(moved, self.record["stamp"])
-                if self.account and self.record.get("home"):
-                    self.machine.set_home(self.account, self.record["home"])
+                if self.record["account"]:
+                    self.machine.set_account(self.account, self.record["account"])
                 for path, text in self.record["quadlet"].items():
                     write_whole(Path(path), text, 0o644)
                 os.sync()

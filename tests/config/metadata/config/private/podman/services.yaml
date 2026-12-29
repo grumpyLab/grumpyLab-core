@@ -5,6 +5,16 @@ podman_image_sources: {}
 podman_bitwarden_secrets_enabled: false
 podman_bitwarden_secrets_entries: []
 
+podman_pod_services:
+  # The lab watcher (watcher.yaml). Local, because it runs while the storage is down.
+  - name: lab-watcher
+    host: app01
+    uid: 70500
+    dns_name: watcher.lab.example.net
+    parts: [config, data, export]
+    local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
+    database: {part: data, copied_with: Python's sqlite3 backup}
+
 podman_container_networks:
   - {name: podman, interface: podman0, subnet: 10.88.0.0/16}
 

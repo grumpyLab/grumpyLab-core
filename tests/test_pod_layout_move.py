@@ -30,8 +30,9 @@ UMASK = os.umask
 
 
 class Machine:
+    others = []
     def __init__(self, **states):
-        self.states, self.mounts, self.done, self.homes, self.ended_well = states, {}, [], {"demo": "/var/lib/demo"}, True
+        self.states, self.mounts, self.done, self.homes, self.ended_well = states, {}, [], {"demo": {"home": "/var/lib/demo", "uid": 987, "gid": 986}}, True
 
     def state(self, unit):
         return self.states.get(unit, "inactive")
@@ -44,11 +45,14 @@ class Machine:
     def containers(self, running):
         return self.mounts
 
-    def home(self, account):
-        return self.homes.get(account)
+    def account(self, name):
+        return self.homes.get(name)
 
-    def set_home(self, account, home):
-        self.homes[account] = home
+    def taken(self, name, uid, gid):
+        return self.others
+
+    def set_account(self, name, wanted):
+        self.homes[name] = dict(wanted)
 
     def succeeded_since(self, unit, moment):
         return self.ended_well
@@ -108,6 +112,15 @@ class MoveCase(unittest.TestCase):
 
 
 class MoveInTests(MoveCase):
+    def test_a_number_that_somebody_else_has_is_refused(self):
+        before = self.everything()
+        self.machine.others = ["postgres"]
+        code, said = self.run_it("in", "demo")
+        self.assertEqual(code, 1)
+        self.assertIn(f"postgres has the number {self.entry['uid']} already", said)
+        self.assertEqual({name: value for name, value in self.everything().items() if not name.startswith("records")}, before)
+        self.assertEqual(self.machine.states["demo.service"], "active")
+
     def test_it_copies_compares_and_closes_the_old_files(self):
         self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
         before = self.files("old")
@@ -120,7 +133,7 @@ class MoveInTests(MoveCase):
         self.assertEqual(self.owners["local/demo/data.incoming/results.db"], (os.getuid(), os.getuid()))
         self.assertEqual(self.files("old"), before)
         self.assertEqual((self.mode("old/var"), self.mode("old/etc/demo.yaml"), self.owners["old/var"]), (0o700, 0o600, (0, 0)))
-        self.assertEqual(self.machine.homes["demo"], str(self.root / "local/demo/data"))
+        self.assertEqual(self.machine.homes["demo"], {"home": str(self.root / "local/demo/data"), "uid": self.entry["uid"], "gid": self.entry["uid"]})
         self.assertEqual(self.machine.done, ["stop demo.service"])  # its converge starts it, with the new quadlet
         self.assertEqual(self.run_it("needed", "demo")[0], 0)
         self.assertEqual(self.run_it("in", "demo"), (0, "demo has moved already\n"))
@@ -293,7 +306,7 @@ class MoveBackTests(MoveCase):
         self.assertEqual((self.mode("old/var"), self.mode("old/var/results.db"), self.mode("old/var/sub/new.pem"), self.mode("old/etc/demo.yaml")), (0o755, 0o640, 0o600, 0o644))
         self.assertEqual(self.owners["old/var.incoming/sub/new.pem"], (os.getuid(), os.getgid()))
         self.assertIn("/old/var:/data", (self.root / "quadlets/demo.container").read_text())
-        self.assertEqual(self.machine.homes["demo"], "/var/lib/demo")
+        self.assertEqual(self.machine.homes["demo"], {"home": "/var/lib/demo", "uid": 987, "gid": 986})
         self.assertEqual(self.machine.done, ["stop demo.service", "daemon-reload", "start demo.service"])
         # What lay in the old place is aside, so that nobody starts with it, and the new one is aside, so that the next converge stops.
         self.assertEqual([path.name.split("-")[0] for path in sorted((self.root / "old").glob("var.*"))], ["var.before"])

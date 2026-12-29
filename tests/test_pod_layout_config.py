@@ -36,6 +36,14 @@ class PodLayoutConfigTests(unittest.TestCase):
         shutil.copytree(ROOT / "tests/config", self.config)
         zone = self.config / "services/dns/zones/lab.example.net.yaml"
         zone.write_text(zone.read_text() + RECORDS)
+        # Without the tests' own watcher: these tests give their own entries.
+        self.inventory = self.config / "metadata/inventory/private/hosts.yml"
+        self.with_watcher = self.inventory.read_text()
+        data = yaml.safe_load(self.with_watcher)
+        del data["all"]["children"]["lab_watcher"]
+        self.inventory.write_text(yaml.safe_dump(data))
+        self.entries = yaml.safe_load((self.config / pod_layout_config.SERVICES).read_text())["podman_pod_services"]
+        self.change(pod_layout_config.SERVICES, podman_pod_services=[])
 
     def change(self, name, **values):
         path = self.config / name
@@ -131,6 +139,21 @@ class PodLayoutConfigTests(unittest.TestCase):
         for change in ({"started_by": None}, {"makes_secrets": None}, {"parts": ["secrets"]}):
             wrong = {key: value for key, value in {**job, **change}.items() if value}
             self.assertIn("it runs_as_root, is started_by timer", "; ".join(self.result(wrong)[0]))
+
+
+    def test_the_watchers_host_and_its_entry_are_one_host(self):
+        self.inventory.write_text(self.with_watcher)
+        [watcher] = self.entries
+        self.assertEqual(self.result(watcher), ([], []))
+        self.assertEqual(self.result(watcher, shares={}), ([], []))
+        self.assertIn("needs the entry lab-watcher", "; ".join(self.result(ENTRY)[0]))
+        for change in ({"parts": ["config", "data"], "database": None}, {"local": {"data": {"reason": "runs-without-nas"}}}, {"database": None}, {"unit": "watcher"}):
+            wrong = {key: value for key, value in {**watcher, **change}.items() if value}
+            self.assertIn("it has the parts config, data and export", "; ".join(self.result(wrong)[0]), change)
+        data = yaml.safe_load(self.with_watcher)
+        data["all"]["children"]["lab_watcher"] = {"hosts": {"infra01": None}}
+        self.inventory.write_text(yaml.safe_dump(data))
+        self.assertIn("its host is app01, and the inventory group lab_watcher has infra01", "; ".join(self.result(watcher)[0]))
 
 
 if __name__ == "__main__":
