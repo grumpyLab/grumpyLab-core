@@ -386,8 +386,11 @@ def run(nas, shares, only, versions, check, follow=()):
         nfs = about_nfs(kept["nfs"], now, 0)
         problems = changes(kept, seen, shares) + ([nfs] if kept["nfs"] and not now else [])
         if problems:
+            other = [share["name"] for share in shares if share["follows"] and any(problem.startswith(f"the rules of {share['name']} aren't as described") for problem in problems)]
+            first = (f"If podman_hosts has changed since that run, go back to the list that it had, run this, and change the list after that: {', '.join(other)} may have the "
+                     "rules of that list already. Otherwise: " if other else "")
             raise Refused(f"nothing was changed now. An earlier run of {nas.kept_since()} broke off, or its last look wasn't well. Otherwise than before it: "
-                          f"{'; '.join(problems)}. Put it right in DSM and run this again; {nas.keep}, which remembers it, then goes by itself. Only if somebody made "
+                          f"{'; '.join(problems)}. {first}Put it right in DSM and run this again; {nas.keep}, which remembers it, then goes by itself. Only if somebody made "
                           f"the change on purpose, delete that file on the NAS" + ("" if nfs in problems else f". {nfs}"))
         earlier = f"An earlier run of {nas.kept_since()} broke off, and all other shares are as before it. {nfs}"
     todo, against = plan(nas, wanted, seen)
@@ -395,7 +398,7 @@ def run(nas, shares, only, versions, check, follow=()):
         raise Refused("nothing was changed, because " + "; ".join(against) + (f". {earlier}" if earlier else ""))
     if check:
         said = [f"{earlier}. A run goes on from there."] if earlier else []
-        if any(what == "follow" for what, _, _ in todo):
+        if any(what in ("rules", "follow") for what, _, _ in todo):  # the first rules are saved by the same call
             said.append("DSM may restart its NFS server when it saves rules: Synology says nothing about it. Then every host with a share of this NAS waits "
                         "until it is back. A run says what happened")
         return bool(todo), [f"would {words}" for _, _, words in todo], " ".join(said)

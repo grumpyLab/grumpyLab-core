@@ -44,7 +44,7 @@ synology_shares:
   - {name: scratch_01, volume: /volume1, no_quota: the volume is ext4, mode: "1777"}
   ```
 
-  **Before a host is taken out,** its services are stopped and its shares unmounted: it loses what it still has mounted. Take it out of `podman_hosts`, then run `make storage-shares`. Whether DSM restarts its NFS server when it saves rules is described nowhere; the run says what happened.
+  **Before a host is taken out,** its services are stopped and its shares unmounted: it loses what it still has mounted. Take it out of `podman_hosts` and out of `hosts/podman/hosts.yaml`, then run `make storage-shares`. While only one of the two lists has it, `make config-check` and the run refuse, so that a slip in one list closes the shares to nobody. Whether DSM restarts its NFS server when it saves rules is described nowhere; the run says what happened.
 - **The preview** names each share, each rule and each size, and how much room the volume has.
 - **It makes only what is missing.** A share that is there is compared, and a difference ends the run with its name. It deletes no share and no file.
 - **One thing wrong, and nothing is made:** a quota on a volume that can't have one, too little room, a folder of that name, or a difference in a described share.

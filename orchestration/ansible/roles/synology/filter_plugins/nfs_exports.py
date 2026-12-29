@@ -118,13 +118,24 @@ def pod_shares(shares, named):
 def pod_share_problems(shares, named, hosts, group):
     """Why the clients of these shares can't follow from the Podman hosts. `hosts` describes them, `group` is podman_hosts of the inventory."""
     ours = pod_shares(shares, named)
+    # Written in another way it would count as any other share, or as none that is described, and a mount wouldn't find it.
+    paths = {f"{share['volume']}/{share['name']}".lower(): f"{share['volume']}/{share['name']}" for share in shares or []}
+    problems = []
+    for place, share in sorted((named or {}).items()):
+        export = str(share.get("export")) if isinstance(share, dict) else ""
+        path = paths.get(re.sub(r"/+", "/", export).rstrip("/").lower())
+        if path and path != export:
+            problems.append(f"podman_pod_shares: the export of {place} is {export}, and the described share is {path}. Write it in the same way")
     if not ours:
-        return []
-    problems = [f"share {share['name']}: podman_pod_shares names it, so its clients follow from the Podman hosts. Take nfs out of its entry"
+        return problems
+    problems += [f"share {share['name']}: podman_pod_shares names it, so its clients follow from the Podman hosts. Take nfs out of its entry"
                 for share in shares if share["name"] in ours and "nfs" in share]
     if not group:
         problems.append(f"no host is in podman_hosts, so {' and '.join(ours)} would be open to nobody")
     known = {host.get("name"): host.get("storage_address") for host in hosts or []}
+    # One that is only missing in the group by mistake would lose its storage while its services run.
+    problems += [f"{name} is described in hosts/podman/hosts.yaml and isn't in podman_hosts of the inventory, so {' and '.join(ours)} would be closed to it. Add it there, "
+                 "or take its description out when the host is gone" for name in sorted(str(name) for name in set(known) - set(group or []))]
     for name in sorted(group or []):
         try:
             ipaddress.IPv4Address(known.get(name))

@@ -160,8 +160,10 @@ class Case(unittest.TestCase):
 class MakeTests(Case):
     def test_a_preview_names_everything_and_changes_nothing(self):
         before = self.now()
-        changed, said, _ = self.run_it(self.pods, self.scratch, check=True)
+        changed, said, nfs = self.run_it(self.pods, self.scratch, check=True)
         self.assertTrue(changed)
+        self.assertIn("DSM may restart its NFS server when it saves rules", nfs)  # also for a share's first ones
+        self.assertEqual(self.run_it({**self.pods, "nfs": []}, check=True)[2], "")
         self.assertEqual([re.sub(r"\d+ GB free", "N GB free", line).replace(str(self.folder), "") for line in said], [
             "would make the share pods_01 on /volume2, which has N GB free, with no quota, checksums and no recycle bin",
             "would give /volume2/pods_01 the mode 1777",
@@ -413,6 +415,22 @@ class FollowTests(Case):
             self.assertIn("the rules of scratch_01 have changed meanwhile, so nothing is saved over them", self.refused(self.pods, self.for_hosts(81), follow=["scratch_01"]))
         self.assertEqual(self.calls(), [])
 
+    def test_the_list_changed_after_a_run_that_was_killed(self):
+        self.broken(SharePrivilege_save="killed")
+        pid = os.fork()
+        if not pid:
+            with contextlib.suppress(BaseException):
+                self.keeps(81)
+            os._exit(1)
+        os.waitpid(pid, 0)
+        self.broken()
+        said = self.refused(self.pods, self.for_hosts(82, 83), follow=["scratch_01"])
+        self.assertIn("If podman_hosts has changed since that run, go back to the list that it had, run this, and change the list after that: scratch_01 may have", said)
+        self.assertLess(said.index("go back to the list"), said.index("delete that file"))
+        self.keeps(81)  # as it says
+        self.keeps(82, 83)
+        self.assertEqual(self.clients(), ["192.0.2.82", "192.0.2.83"])
+
     def test_a_run_that_broke_off_goes_on(self):
         for what in ("nothing", 2370, "garbage"):  # nothing was saved
             with self.subTest(what=what):
@@ -447,7 +465,7 @@ class PodmanHostTests(unittest.TestCase):
     """Who may use the pod layout's shares follows from podman_hosts."""
 
     named = {"pods": {"server": "nas01", "export": "/volume1/pods_01"}, "scratch": {"server": "nas01", "export": "/volume1/other"}}
-    hosts = [{"name": "app02", "storage_address": "198.18.2.100"}, {"name": "app01", "storage_address": "198.18.2.81"}, {"name": "gone01", "storage_address": "198.18.2.83"}, {"name": "app03", "address": "192.0.2.3"}]
+    hosts = [{"name": "app02", "storage_address": "198.18.2.100"}, {"name": "app01", "storage_address": "198.18.2.81"}]
     given = [{"name": "pods_01", "volume": "/volume1", "mode": "1777"}, {"name": "media", "volume": "/volume1", "mode": "0755", "nfs": [{"client": "old01", "access": "rw", "root_is": "root"}]}]
 
     def test_each_of_them_and_nobody_else(self):
@@ -458,10 +476,21 @@ class PodmanHostTests(unittest.TestCase):
         self.assertEqual(exports.with_podman_hosts(self.given, {}, [], []), self.given)  # none of them is described
 
     def test_what_is_refused(self):
-        for given, group, why in ((self.given, ["app03"], "app03 is in podman_hosts and has no storage_address"), (self.given, ["app09"], "app09 is in podman_hosts and has no storage_address"),
-                                  (self.given, [], "pods_01 would be open to nobody"), ([{**self.given[0], "nfs": []}], ["app01"], "Take nfs out of its entry")):
+        both = ["app01", "app02"]
+        for given, group, why in ((self.given, [*both, "app09"], "app09 is in podman_hosts and has no storage_address"), (self.given, [], "pods_01 would be open to nobody"),
+                                  ([{**self.given[0], "nfs": []}], both, "Take nfs out of its entry"),
+                                  (self.given, ["app01"], "app02 is described in hosts/podman/hosts.yaml and isn't in podman_hosts of the inventory, so pods_01 would be closed to it")):
             with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
                 exports.with_podman_hosts(given, self.named, self.hosts, group)
+        with self.assertRaisesRegex(ValueError, "app01 is in podman_hosts and has no storage_address"):
+            exports.with_podman_hosts(self.given, self.named, [{"name": "app01", "address": "192.0.2.3"}], ["app01"])
+
+    def test_an_export_that_is_written_in_another_way(self):
+        for export in ("/volume1/pods_01/", "/volume1//pods_01", "/volume1/Pods_01", "/Volume1/pods_01"):
+            with self.subTest(export=export):
+                self.assertEqual(exports.pod_share_problems(self.given, {"pods": {"server": "nas01", "export": export}}, self.hosts, ["app01", "app02"]),
+                                 [f"podman_pod_shares: the export of pods is {export}, and the described share is /volume1/pods_01. Write it in the same way"])
+        self.assertEqual(exports.pod_share_problems(self.given, {"pods": {"server": "nas01", "export": "/volume1/by-hand"}}, [], []), [])
 
 
 class RefusalTests(Case):
@@ -594,6 +623,8 @@ class DescriptionTests(Case):
         hosts.write_text(yaml.safe_dump({"podman_hosts": [{"name": "app01", "address": "203.0.113.42"}]}))
         self.assertIn("app01 is in podman_hosts and has no storage_address in hosts/podman/hosts.yaml, by which it may use pods_01 and scratch_01", found(pods, scratch))
         self.assertEqual(found({**self.pods, "name": "media"}), "")
+        hosts.write_text(yaml.safe_dump({"podman_hosts": [{"name": "app01", "storage_address": "198.18.2.81"}, {"name": "app02", "storage_address": "198.18.2.82"}]}))
+        self.assertIn("app02 is described in hosts/podman/hosts.yaml and isn't in podman_hosts of the inventory", found(pods, scratch))
 
     def test_no_quota_only_where_the_volume_has_none(self):
         without = {key: value for key, value in self.scratch.items() if key != "quota_gb"}
@@ -623,7 +654,7 @@ class DescriptionTests(Case):
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible")
 class PlaybookTests(Case):
-    def play(self, share, *options, playbook="make-storage-shares.yml", podman=None):
+    def play(self, share, *options, playbook="make-storage-shares.yml", podman=None, group=None):
         config = self.folder / "config"
         path = config / storage_config.STORAGE
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -638,7 +669,7 @@ class PlaybookTests(Case):
                                (storage_config.HOSTS, {"podman_hosts": [{"name": host, "storage_address": address} for host, address in podman.items()]})):
                 (config / name).parent.mkdir(parents=True, exist_ok=True)
                 (config / name).write_text(yaml.safe_dump(data))
-            groups = {"podman_hosts": {"hosts": dict.fromkeys(podman)}}
+            groups = {"podman_hosts": {"hosts": dict.fromkeys(group or podman)}}
         sudo = self.folder / "sudo"
         sudo.write_text('#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n')
         sudo.chmod(0o755)
@@ -680,6 +711,10 @@ class PlaybookTests(Case):
         self.assertEqual(self.play("all", podman=two)[0], 0)
         self.assertEqual(self.play("all", podman=two, playbook="configure-synology.yml")[0], 0)
         self.assertIn("Every share is there as described", self.play("all", podman=two)[1])
+        code, said = self.play("all", podman=two, group=["app01"])  # a slip in the inventory
+        self.assertNotEqual(code, 0)
+        self.assertIn("app02 is described in hosts/podman/hosts.yaml and isn't in podman_hosts", said)
+        self.assertEqual(len(self.now()["rules"]["scratch_01"]), 2)
         self.assertEqual(self.play("all", podman=one)[0], 0)
         self.assertEqual(self.now()["rules"]["scratch_01"], [rule("198.18.2.81", squash="guest")])
 
