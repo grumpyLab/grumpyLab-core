@@ -120,9 +120,9 @@ class DecideTests(unittest.TestCase):
         """`status` and the refusal say the same as the converge."""
         said = PL.decide(Machine(entry(), note=PL.Refused("PermissionError: denied")), "demo")
         self.assertEqual(said[:2], (False, True))
-        self.assertIn("(PermissionError: denied). Look on the storage server at the owner and the rights of /vol/pods/demo/holder, and whether another host runs", said[2])
+        self.assertIn("(PermissionError: denied). In the share's folder on the storage server, look at the owner and the rights of demo/ and demo/holder, and whether another host runs", said[2])
         self.assertNotIn("rights", PL.decide(Machine(entry(), note=PL.Silent("no answer within 5 seconds")), "demo")[2])
-        for held, folder, wanted in ((True, True, PL.NO_NOTE), (True, False, PL.GONE), (False, False, PL.NOT_YET), ("no note", False, PL.NOT_YET)):
+        for held, folder, wanted in ((True, True, PL.NO_NOTE), (True, False, PL.GONE), (False, False, PL.NO_RECORD), ("no note", False, PL.NO_RECORD)):
             with self.subTest(held=held, folder=folder):
                 machine = Machine(entry(), note=None, held=held)
                 machine.folder = folder
@@ -471,6 +471,27 @@ class IntervalTests(unittest.TestCase):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         restarted = [task for task in tasks if "restarted" in str(task)]
         self.assertEqual([task["ansible.builtin.systemd_service"]["name"] for task in restarted], ["pod-layout-try-again.timer"])
+
+
+class StorageRehearsalTests(unittest.TestCase):
+    def test_it_serves_one_address_only(self):
+        """Its value goes through a shell, and without one the server would export to everybody."""
+        from ansible.plugins.test import core
+        [play] = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/test-pod-layout-storage.yml").read_text())
+        [task] = [task for task in play["tasks"] if task["name"] == "Require the other guest's address"]
+        env = jinja2.Environment()
+        env.tests.update(core.TestModule().tests())
+
+        def passes(step, **given):
+            asked = env.compile_expression(task["when"])(rehearsal_step=step, **given)
+            return not asked or env.compile_expression(task["ansible.builtin.assert"]["that"])(rehearsal_step=step, **given)
+        for step in ("serve", "silent"):
+            self.assertTrue(passes(step, rehearsal_client="192.0.2.7"))
+            for wrong in ("", "192.0.2", "192.0.2.256", "192.0.2.0/24", "guest", "192.0.2.7 *", "192.0.2.7;id", "192.0.2.7\n", "$(id)", None):
+                self.assertFalse(passes(step, rehearsal_client=wrong), wrong)
+            self.assertFalse(passes(step))
+        self.assertTrue(passes("empty"))
+        self.assertFalse(passes("empty", rehearsal_client="1;id"))
 
 
 class EntryTests(unittest.TestCase):

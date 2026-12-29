@@ -5,11 +5,13 @@
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAS test-pod-layout-storage.yml --group sandbox_guests -e rehearsal_step=serve -e rehearsal_client=<address>'
 #   make sandbox-converge SANDBOX_ARGS='sbx-POD test-pod-layout-storage.yml --group sandbox_guests -e rehearsal_step=units'
 # On the storage server:
-#   serve       two shares for the other guest; the later steps want them there
+#   serve       two shares for the other guest; the later steps want them there. This one and `silent` need its address
 #   silent      packets of the other guest are dropped, as from a machine that is gone; `answers` ends that
 #   empty       the shares are there, and nothing is in them; `full` brings the files back
-#   no-note     the notes of all services are gone; `unread-note` makes each a folder, and `notes-gone` takes that away again
+#   no-note     the notes of all services are gone
+#   unread-note each note is a folder, which nobody can read as a note
 #   other-note  each note names another host
+#               These three replace whatever is there, so they come in any order
 # On the Podman host:
 #   mark        remembers every file of the layout, and `same` compares with it: a preview changes nothing
 #   units       four small services, as the layout's entries say: `files` has files on the share, `cached` a cache there, and
@@ -24,8 +26,15 @@
       ansible.builtin.assert:
         that:
           - sandbox_guest | default(false) | bool
-          - rehearsal_step | default('') is match('[a-z-]+$')
+          - rehearsal_step | default('') is regex('\\A[a-z-]+\\Z')
         fail_msg: Run this only through make sandbox-converge, with -e rehearsal_step=<step>.
+
+    # Without an address the server would serve everybody. It also goes through a shell.
+    - name: Require the other guest's address
+      when: rehearsal_step in ['serve', 'silent'] or rehearsal_client | default('') | string | length > 0
+      ansible.builtin.assert:
+        that: rehearsal_client | default('') | string is regex('\\A(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}\\Z')
+        fail_msg: "Give the other guest's IPv4 address: -e rehearsal_client=<address>"
 
     - name: Do the step and look
       ansible.builtin.script:

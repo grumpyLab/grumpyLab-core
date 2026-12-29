@@ -38,9 +38,10 @@ NO_NOTE = ("its note is missing although the storage answers. Look whether anoth
            "on the host that shall run it: sudo pod-layout take {service}")
 GONE = ("its folder is gone from {pods}, but this host had it there. Look whether the right share is mounted, and whether "
         "its files are somewhere else. Only if they are lost or not needed: sudo pod-layout take {service} --empty, then converge")
-NOT_YET = "it has no folder in {pods}, and this host never had one there. Look whether the right share is mounted, then converge"
-UNREADABLE = ("its note can't be read ({why}). Look on the storage server at the owner and the rights of {pods}/{service}/holder, "
-              "and whether another host runs the service")
+NO_RECORD = ("it has no folder in {pods}, and this host has no record of one there. Look whether the right share is mounted, and whether "
+             "another host ran it or its files are somewhere else; only then converge")
+UNREADABLE = ("its note can't be read ({why}). In the share's folder on the storage server, look at the owner and the rights of {service}/ and "
+              "{service}/holder, and whether another host runs the service")
 OTHERS = ("this host ran it without the share, and the share has a folder of it already. Look whose files these are. If they are "
           "nobody's any more, move {pods}/{service} away, then converge")
 SECONDS = 5  # for one question to the storage
@@ -199,7 +200,7 @@ def why_no_note(host, service):
     if host.has_folder(service):
         return NO_NOTE.format(service=service)
     had = host.held_last(service) and not host.held_without_a_note(service)
-    return (GONE if had else NOT_YET).format(service=service, **PLACES)
+    return (GONE if had else NO_RECORD).format(service=service, **PLACES)
 
 
 def decide(host, service):
@@ -228,7 +229,7 @@ def decide(host, service):
             holder = host.note(service)
             problem = "" if holder else why_no_note(host, service)
         except Refused as exc:
-            holder, problem = None, UNREADABLE.format(service=service, why=exc, **PLACES)
+            holder, problem = None, UNREADABLE.format(service=service, why=exc)
         except Silent as exc:
             holder, problem = None, f"its note can't be read ({exc})"
         if holder:

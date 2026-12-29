@@ -99,7 +99,9 @@ A job that is running is never stopped: the command refuses, and leaves everythi
 
 **To test a missing note,** delete it on the storage server or write another one over it; never move it aside there. A host may still show a file for up to a minute that exists somewhere else on the server ([rehearsal](../../playbooks/test-pod-layout-storage.yml)).
 
-**A note that can't be read:** look on the storage server at the owner and the rights of `holder`, and whether another host runs the service. Nothing is written over it.
+**A note that can't be read:** in the share's folder on the storage server, look at the owner and the rights of `SERVICE/` and `SERVICE/holder`, and whether another host runs the service. Nothing is written over it.
+
+**No folder, and no record of one on this host:** that is a new service, or a host that was rebuilt, or one whose service went to another host. Only the first one is right to converge: the converge makes empty folders and a note for this host.
 
 A service that needs nothing from the storage still starts without its note, by the same rules as when the storage is down. `status`, its log and every converge name the missing note until somebody has looked.
 

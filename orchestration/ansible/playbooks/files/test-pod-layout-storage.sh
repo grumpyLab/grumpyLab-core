@@ -2,6 +2,7 @@
 # The steps of test-pod-layout-storage.yml. On a sandbox guest only.
 set -uo pipefail
 step=$1 client=${2:-}
+[[ "$step" != serve && "$step" != silent || -n "$client" ]] || { echo "FAILED: $step needs the other guest's address" >&2; exit 1; }
 ok() { echo "ok: $1"; }
 fail() { echo "FAILED: $1" >&2; exit 1; }
 nas=/srv/nas aside=/srv/nas-aside
@@ -29,20 +30,37 @@ serve)
 silent)
     nft add table inet rehearsal && nft 'add chain inet rehearsal input { type filter hook input priority -10; }'
     nft "add rule inet rehearsal input ip saddr $client tcp dport != 22 drop" && nft "add rule inet rehearsal input ip saddr $client meta l4proto udp drop" && ok "silent for $client" ;;
-answers) nft delete table inet rehearsal && ok "it answers again" ;;
+answers) nft delete table inet rehearsal && ok "it answers again" || fail "it wasn't silent" ;;
 empty)
+    [ -z "$(ls -A $aside/pods $aside/scratch 2>/dev/null | grep -v :)" ] || fail "files are aside already: full comes first"
     install -d -m 0700 $aside/pods $aside/scratch
     for share in pods scratch; do find $nas/$share -mindepth 1 -maxdepth 1 -exec mv -t $aside/$share {} + || fail "$share"; done
     [ -z "$(ls -A $nas/pods $nas/scratch | grep -v :)" ] && ok "both shares are empty" ;;
 full)
+    [ -n "$(ls -A $aside/pods 2>/dev/null)" ] || fail "nothing is aside: empty comes first"
     ls -A $nas/pods $nas/scratch | sed 's/^/there meanwhile: /'
     for share in pods scratch; do find $aside/$share -mindepth 1 -maxdepth 1 -exec mv -t $nas/$share {} + || fail "$share"; done
     ok "the files are back: $(ls $nas/pods | tr '\n' ' ')" ;;
 # Deleted, and not moved: a file that still exists somewhere else on the server is shown to a client for up to a minute.
-no-note) for one in $nas/pods/*/holder; do rm "$one" || fail "$one"; done; ok "no service has a note" ;;
-other-note) for one in $nas/pods/*/; do echo another-host > $aside/note && chown --reference="$one" $aside/note && mv $aside/note "$one/holder" || fail "$one"; done; ok "each note names another host" ;;
-unread-note) for one in $nas/pods/*/; do [ -e "$one/holder" ] || install -d -m 0700 "$one/holder"; done; ok "each note is a folder that nobody can read" ;;
-notes-gone) for one in $nas/pods/*/; do [ ! -d "$one/holder" ] || rmdir "$one/holder"; done; ok "each note is missing again" ;;
+no-note | unread-note | other-note)
+    for one in $nas/pods/*/; do
+        note=${one}holder
+        if [ -d "$note" ]; then rmdir "$note" || fail "$note"; else rm -f "$note" || fail "$note"; fi
+        case $step in
+        unread-note) install -d -m 0700 "$note" || fail "$note" ;;
+        other-note) echo another-host > "$note" && chown --reference="$one" "$note" || fail "$note" ;;
+        esac
+    done
+    for one in "${services[@]}"; do
+        note=$nas/pods/$one/holder
+        [ -d "$nas/pods/$one" ] || fail "$one has no folder there"
+        case $step in
+        no-note) [ ! -e "$note" ] ;;
+        unread-note) [ -d "$note" ] ;;
+        other-note) [ -f "$note" ] && [ "$(cat "$note")" = another-host ] ;;
+        esac || fail "$note isn't as it should be"
+    done
+    ok "$step: each of ${services[*]}" ;;
 
 mark) fingerprint > /root/mark; ok "$(wc -l < /root/mark) lines remembered" ;;
 same) diff /root/mark <(fingerprint) && ok "nothing has changed" || fail "something has changed" ;;
@@ -78,11 +96,13 @@ look-empty)
     systemctl stop files cached; systemctl start files cached 2>/dev/null; sleep 1
     active files && fail "files started without its files"; active cached && fail "cached started without its folder"
     [ -z "$(ls -A /vol/pods /vol/scratch | grep -v :)" ] && ok "neither starts, and nothing was made" || fail "something was made: $(ls -A /vol/pods /vol/scratch)"
+    says "^files: .*its folder is gone from /vol/pods"; ok "and status says that its folder is gone"
     $layout status | sed 's/^/  /' ;;
-look-no-note)
+look-no-note | look-unread-note)
     for one in files cached; do systemctl stop $one; systemctl start $one; done; systemctl restart harmless named; sleep 1
     active files && fail "files started without its note"; active cached && fail "cached started without its note"
     active harmless && active named && ok "what needs nothing from there starts" || fail "a local service doesn't start: $($layout status)"
+    if [ "$step" = look-no-note ]; then says "^files: .*its note is missing"; else says "^files: .*its note can't be read.*files/holder"; fi
     says "^files: .*refused, tries again" ; says "^cached: .*refused"; says "^harmless: .*may start.*REPORT: "; says "^named: .*may start.*REPORT: "
     journalctl -u harmless --since -2min --output=cat | grep -q "REPORT: " && ok "its log has the report, too" || fail "no report in the log"
     for round in 1 2 3; do $layout try-again; done; sleep 1
@@ -92,6 +112,7 @@ look-no-note)
 look-other-note)
     for one in "${services[@]}"; do systemctl stop $one; systemctl start $one; done; sleep 1
     for one in "${services[@]}"; do active $one && fail "$one started, and its note names another host"; done
+    for one in "${services[@]}"; do says "^$one: .*refused: the note names another-host"; done
     ok "none starts that belongs to another host" ;;
 take) for one in "${services[@]}"; do $layout take $one || fail "take $one"; done; $layout try-again; sleep 2; ok "taken" ;;
 *) fail "no such step" ;;
