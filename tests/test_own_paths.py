@@ -47,6 +47,12 @@ def problem(path: str) -> str:
 
 
 class OwnPathTests(unittest.TestCase):
+    def test_the_specification_names_the_same_places(self):
+        text = (ROOT / "docs/technical-specification.md").read_text()
+        section = text.split("#### Our own files on a host\n")[1].split("\n#### ")[0]
+        named = {path for row in re.findall(r"^\| (`/.*?) \|", section, re.M) for path in re.findall(r"`([^`]+)`", row)}
+        self.assertEqual(named, {place.rstrip("/").replace("grumpylab-", "grumpylab-<tool>").replace("sbin/grumpylab-<tool>", "sbin") for place in PLACES})
+
     def test_every_path_of_ours_is_in_its_place(self):
         found = {}
         for name in subprocess.run(["git", "ls-files", "--", *FOLDERS], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines():

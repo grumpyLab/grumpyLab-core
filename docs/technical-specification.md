@@ -307,6 +307,24 @@ A host is **finished** when the base is applied, a second run reports `changed=0
 
 Every **MUST** about Ansible in the specifications **MUST** name the check that enforces it, or say that it is unchecked. **Unchecked** itself: reviewers look for it.
 
+#### Our own files on a host
+
+What our own tools have on a host **MUST** lie in these places, on every host. They follow the Filesystem Hierarchy Standard: `/etc` for a host's settings, `/var/lib` for what programs change.
+
+| Path | What belongs there |
+|---|---|
+| `/etc/grumpylab` | Fixed settings of the host's own tools, written by Ansible, and the keys that those tools need. No program, no file of a container, and nothing that a tool writes while it runs |
+| `/usr/local/sbin`, `/usr/local/lib/grumpylab`, `/usr/local/libexec/grumpylab` | Our programs: those that a person may call in `sbin`, with `grumpylab-` or their tool's name in front, and those that only other programs call in the other two |
+| `/var/lib/grumpylab`, `/var/lib/grumpylab-<tool>` | What our tools remember. A tool has a folder of its own when others may not read it, or when it holds many files |
+| `/var/cache/grumpylab` | Downloads that can be fetched again |
+| `/run/grumpylab-<tool>` | Temporary data, gone after a restart |
+
+- **A tool with a role and a name of its own,** such as the playbook runner or the certificates' collection, **MAY** have folders of that name in the same places (`/etc/playbook-runner`, `/var/lib/playbook-runner`).
+- **A drop-in for another program** lies in that program's folder, for example `/etc/sudoers.d`.
+- **The files of a container** follow the [pod layout](#the-pod-layout).
+
+`tests/test_own_paths.py` refuses another place in the core, and a new file in `/etc/grumpylab` that isn't in its list of settings and keys. That the listed ones are only written by Ansible is unchecked.
+
 #### Agent hosts
 
 The VMs that Claude Code sessions run on (in the [example lab](./example-lab.yaml), `workbench01` and `workbench02`) are configured by the [`agent_host`](../orchestration/ansible/roles/agent_host/README.md) role from the configuration's `metadata/config/private/agent-hosts.yaml`. The operator's steps are in the runbook [Converge the agent hosts](./runbooks/converge-agent-host.md).
@@ -977,7 +995,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 | `/vol/scratch/<service>` | What can be fetched or made again, such as a package cache or thumbnails, on network storage without a backup |
 | `/local/pods/<service>` | Only what has to be local, on a disk of the host. This is the exception |
 | `/etc/containers`, `/etc/systemd/system` | Podman's own settings and the quadlets; systemd's units, timers and mounts. No secret, and no other file of a service |
-| `/etc/grumpylab/pod-layout.json`, `/usr/local/sbin/pod-layout`, `/var/lib/grumpylab-pods`, `/run/grumpylab-pods` | The layout's own settings, program and memory: the host's, because it decides before a container starts |
+| `/etc/grumpylab/pod-layout.json`, `/usr/local/sbin/pod-layout`, `/var/lib/grumpylab-pods`, `/run/grumpylab-pods` | The layout's own settings, program and memory: the [host's own files](#our-own-files-on-a-host), because it decides before a container starts |
 | `/var/lib/containers` | Podman's images and the containers themselves. No file of a service |
 
 **The base folders are settings.** `/vol/pods`, `/vol/scratch` and `/local/pods` are the defaults. An installation that has its storage elsewhere names its own in `podman_pod_folders`, beside the shares, and this section then means those.
