@@ -568,6 +568,22 @@ class RemoveTests(MoveBackTests):
         self.settings(timer=True)
         self.assertEqual(self.run_it("proven", "demo", "--check")[0], 0)  # only says it
         self.assertIn("not yet: a renewal", self.run_it("remove", "demo")[1])
+        # A new folder with its file, as for the first certificate of a new name, shows nothing about what was moved.
+        self.moves["proof"]["new_file_in"] = "data"
+        self.settings(timer=True)
+        (self.root / "local/demo/data/sub/new.pem").rename(self.root / "local/demo/data/kept.pem")
+        for folder in ("other", "sub/deeper"):
+            (self.root / "local/demo/data" / folder).mkdir()
+            (self.root / "local/demo/data" / folder / "first.pem").write_text("the first of a new name\n")
+        (self.root / "local/demo/data/kept.pem").rename(self.root / "local/demo/data/other/second.pem")
+        self.assertIn("not yet: a renewal", self.run_it("proven", "demo")[1])
+        # An older program took that for a proof. Its note opens nothing, and doesn't keep the right one out.
+        path = self.root / "records/demo.json"
+        record = {key: value for key, value in json.loads(path.read_text()).items() if key != "proven_by"}
+        path.write_text(json.dumps({**record, "proven": "2026-12-29 09:00:00 +0000"}))
+        self.assertIn("not yet: a renewal", self.run_it("remove", "demo")[1])
+        self.assertIn("not yet: a renewal", self.run_it("proven", "demo")[1])
+        (self.root / "local/demo/data/other/second.pem").rename(self.root / "local/demo/data/sub/new.pem")
         self.assertEqual(self.run_it("proven", "demo")[0], 0)
         self.assertIn("noted already", self.run_it("proven", "demo", "--check")[1])
         self.assertEqual(self.run_it("remove", "demo")[0], 0)

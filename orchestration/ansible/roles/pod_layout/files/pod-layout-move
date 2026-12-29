@@ -350,7 +350,7 @@ class Move:
                 self.machine.set_account(self.account, wanted)
             for old, _, _ in there:
                 set_as(old, 0, 0, 0o700 if os.path.isdir(old) else 0o600)
-            self.save(phase="done", sums=sums, moved=[old for old, _, _ in there], moved_at=int(time.time()), proven=None)
+            self.save(phase="done", sums=sums, moved=[old for old, _, _ in there], moved_at=int(time.time()), proven=None, proven_by=None)
         print(f"{self.service} has moved. Its converge starts it in the new place; the old files stay, for root alone")
         return None
 
@@ -507,24 +507,27 @@ class Move:
             set_as(at(top, name), uid, gid, mode if folder == name else stat.S_IMODE(info.st_mode))
 
     def proven(self):
-        """For a service whose move has a proof of its own: something new, made by it in the new place, that is in use."""
+        """For a service whose move has a proof of its own: a new file that it made beside a moved one, and that is in use. A file in a
+        folder that is new itself shows only that the service runs, not that it goes on with what was moved: a certificate for a new name."""
         if not self.proof:
             raise Refused(f"{self.service} needs no proof of its own")
         if self.phase in ("removing", "removed"):
             raise Refused("its old files are deleted, or partly so")
         if self.phase != "done":
             raise Refused(f"{self.service} hasn't moved")
-        if self.record.get("proven"):
+        if self.record.get("proven_by"):
             raise Refused(f"that is noted already, on {self.record['proven']}")
-        known = {name for old in self.record["moved"] for name in self.record["sums"][old]}
-        within = str(self.layout / self.service / self.proof["new_file_in"])
-        made = [name for old, new, _ in self.pairs if old in self.record["moved"] for name, info in tree(new).items()
-                if stat.S_ISREG(info.st_mode) and name not in known and fnmatch.fnmatch(str(at(new, name)), f"{within}/*")]
+        within, made = str(self.layout / self.service / self.proof["new_file_in"]), []
+        for old, new, _ in self.pairs:
+            known = self.record["sums"][old] if old in self.record["moved"] else {}
+            beside = {os.path.dirname(name) for name, what in known.items() if what.startswith("file ") and name != "."}
+            made += [str(at(new, name)) for name, info in tree(new).items() if known and stat.S_ISREG(info.st_mode) and name not in known
+                     and os.path.dirname(name) in beside and fnmatch.fnmatch(str(at(new, name)), f"{within}/*")]
         if not made:
             raise Refused(f"not yet: {self.proof['is']}")
         if self.check:
             return self.say(f"note for {self.service}: {self.proof['is']}")
-        self.save(proven=time.strftime("%Y-%m-%d %H:%M:%S %z"))
+        self.save(proven=time.strftime("%Y-%m-%d %H:%M:%S %z"), proven_by=sorted(made)[0])
         print(f"noted for {self.service}: {self.proof['is']}")
 
     def names_the_old_place(self, old):
@@ -558,7 +561,7 @@ class Move:
             raise Refused(f"{', '.join(users)} still uses the old place")
         if found := self.names_the_old_place(self.record["moved"]):
             raise Refused(f"{found} still names the old place")
-        if self.proof and not self.record.get("proven"):
+        if self.proof and not self.record.get("proven_by"):  # a note without it is an older program's, which any new file satisfied
             raise Refused(f"not yet: {self.proof['is']}")
         if not self.timer and self.machine.state(f"{self.unit}.service") != "active":
             raise Refused(f"{self.service} doesn't run, so the new place isn't proven")
