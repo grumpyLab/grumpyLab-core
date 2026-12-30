@@ -499,6 +499,19 @@ class MayStartTests(WayBackNeedsTests):
             self.assertEqual(self.run_it("in", "demo", "--check")[0], 0, self.said)
         self.assertEqual(seen, [True])
 
+    def test_a_record_that_cannot_be_read_is_named(self):
+        self.moved()
+        path, before = self.root / "records/demo.json", self.files("old")
+        for text in ("", "{", "[]", "null", '{"phase": "done"}', "\udcff".encode(errors="surrogateescape").decode("latin-1")):
+            with self.subTest(text=text):
+                path.write_text(text)
+                for command in ("may-start", "needed", "in", "back", "remove"):
+                    code, said = self.run_it(command, "demo")
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"{path}, the record of its move, can't be read", said)
+                    self.assertNotIn("Traceback", said)
+                self.assertEqual((path.read_text(), self.files("old")), (text, before))
+
     def test_a_name_in_the_lock_alone_is_no_move(self):
         for text in ("demo", "other", ""):  # left by one that was killed
             (self.root / "lock").write_text(text)
