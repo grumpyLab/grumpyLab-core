@@ -10,7 +10,8 @@ Written by Ansible (role pod_layout). The rules are in the core's docs/technical
   pod-layout-move proven SERVICE          notes that the new place has done what its proof asks, such as a certificate's renewal
   pod-layout-move remove SERVICE [--check]  deletes the old files; never by itself
 
-It reads /etc/grumpylab/pod-layout.json, and keeps what it needs for the way back in /var/lib/grumpylab-pods/moved/. It
+It reads /etc/grumpylab/pod-layout.json, or for what has no entry there, as the playbook runner, /etc/grumpylab/pod-moves/SERVICE.json, which
+its own role writes in the same form. It keeps what it needs for the way back in /var/lib/grumpylab-pods/moved/. It
 never prints what a file holds.
 
 The record's phase says where a service stands. It is written before the step that it names, so a run that is cut off, or that
@@ -43,6 +44,7 @@ import sys
 import time
 
 SETTINGS = Path("/etc/grumpylab/pod-layout.json")
+OWN = Path("/etc/grumpylab/pod-moves")  # one file for each service that follows the layout's paths and has no entry
 RECORDS = Path("/var/lib/grumpylab-pods/moved")
 LOCK = Path("/run/pod-layout-move.lock")
 QUADLETS, UNITS = Path("/etc/containers/systemd"), Path("/etc/systemd/system")
@@ -180,14 +182,23 @@ def contents(top):
     return {name: content(at(top, name), info) for name, info in tree(top).items()}
 
 
-def give(top, part, uid):
-    """The owners and modes of the layout: what only root changes, for the service to read; the rest is the service's."""
+def described(service):
+    """This host's settings that say something of the service."""
+    found = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {"services": {}}
+    if service not in found["services"] and re.fullmatch(r"[a-z0-9][a-z0-9-]*", service) and (own := OWN / f"{service}.json").exists():
+        return json.loads(own.read_text())
+    return found
+
+
+def give(top, part, uid, kept=False):
+    """The owners and modes of the layout: what only root changes, for the service to read; the rest is the service's. `kept`: a file stays
+    executable, because Git would call a checkout changed otherwise."""
     for name, info in tree(top).items():
         path, mode = at(top, name), stat.S_IMODE(info.st_mode)
         if part[0] == "secrets" and (part[-1] if name == "." else name).endswith(".env"):
             set_as(path, 0, 0, 0o600)  # Podman reads it, not the service
         elif part[0] == "config" or (part[0] == "secrets" and part[1:2] != ["store"]):
-            closed = 0o750 if stat.S_ISDIR(info.st_mode) else 0o640
+            closed = 0o750 if stat.S_ISDIR(info.st_mode) else mode & 0o750 if kept else 0o640
             set_as(path, 0, uid, closed if uid else closed & 0o700)
         else:
             set_as(path, uid, uid, mode)
@@ -195,7 +206,7 @@ def give(top, part, uid):
 
 class Move:
     def __init__(self, service, check=False, machine=None):
-        found = json.loads(SETTINGS.read_text())
+        found = described(service)
         if service not in found["services"] or service not in found.get("moves", {}):
             raise Refused(f"no entry gives {service} to this host" if service not in found["services"] else f"{service} never had files in another place")
         self.service, self.check, self.machine = service, check, machine or Machine()
@@ -205,6 +216,10 @@ class Move:
         self.pairs = [(pair["from"], str(self.layout / service / pair["to"]), pair["to"].split("/")) for pair in move["files"]]
         # Settings that a converge writes for one place, such as the number of its account. Going back, the old ones count again.
         self.settings = {pair["from"] for pair in move["files"] if pair.get("settings")}
+        self.kept = {pair["from"] for pair in move["files"] if pair.get("modes") == "kept"}
+        # How its own program lets nothing start: {hold: [command], release: [command], mark: what `hold` leaves}. And the programs that know the
+        # old place, which the way back brings back too.
+        self.pause, self.programs = move.get("pause"), move.get("programs", [])
         self.account, self.parents, self.proof = move.get("account"), move.get("parents", []), move.get("proof")
         self.converge = move.get("converge", "the one that writes its unit")
         self.helpers = move.get("helpers", [])  # units with a timer that work on its files in the new place, such as its copy
@@ -302,6 +317,7 @@ class Move:
             yield
             return
         started, phase = f"{self.unit}.timer" if self.timer else f"{self.unit}.service", self.phase
+        paused = bool(self.pause) and os.path.exists(self.pause["mark"])
         was = self.machine.state(started) in ("active", "activating")
         LOCK.write_text(self.service)  # from here on `may-start` says no, whoever asks
         try:
@@ -309,15 +325,24 @@ class Move:
                 self.machine.systemctl("stop", started)
             if self.timer and self.machine.state(f"{self.unit}.service") in ("active", "activating", "deactivating"):
                 raise Refused(f"{self.service} is running; wait until it has ended")
+            if self.pause:
+                run(*self.pause["hold"])
             self.nobody_uses(folders)
             yield
         except BaseException:
             LOCK.write_text("")
+            if self.pause and "returning" not in (phase, self.phase) and (not paused or phase == "copying"):
+                run(*self.pause["release"], check=False)
             # Only while its own place still counts. In between, nothing may start.
             if was and "returning" not in (phase, self.phase):
                 self.machine.systemctl("start", started)
             raise
         LOCK.write_text("")
+
+    def no_broken_converge(self):
+        """What holds the service before a move isn't this program's: a converge that goes on, or that broke off and left half of its work."""
+        if self.pause and self.phase in (None, "back") and os.path.exists(self.pause["mark"]):
+            raise Refused(f"{self.pause['mark']} is there: a converge is going on, or one broke off. End that first, with the version that it began with: {self.converge}")
 
     def nobody_uses(self, folders):
         if users := self.users(folders):
@@ -350,6 +375,7 @@ class Move:
             return self.say(f"{self.service} has moved already")
         if self.phase == "returning":
             raise Refused(self.needed())
+        self.no_broken_converge()
         there = self.there()
         if not there:
             raise Refused(f"there is nothing of {self.service} in the old place")
@@ -372,11 +398,11 @@ class Move:
                     files[old]["."] = noted["."]
                 self.save(account=self.noted_account())
             else:
-                self.save(quadlet=self.unit_files(), account=self.machine.account(self.account) if self.account else None)
+                self.save(quadlet=self.unit_files(), programs={name: [Path(name).read_text(), stat.S_IMODE(os.stat(name).st_mode)] for name in self.programs}, account=self.machine.account(self.account) if self.account else None)
             self.save(phase="copying", files=files, time=time.strftime("%Y-%m-%d %H:%M:%S %z"))
             try:
                 for old, new, part in there:
-                    self.bring(old, new, lambda incoming, part=part: give(incoming, part, self.entry["uid"]), part)
+                    self.bring(old, new, lambda incoming, part=part, kept=old in self.kept: give(incoming, part, self.entry["uid"], kept), part)
                 os.sync()
                 # Somebody may have begun to use or to write the old files while they were copied.
                 self.nobody_uses([old for old, _, _ in there])
@@ -433,7 +459,7 @@ class Move:
 
     def can_go_back(self, moved):
         """Everything that the way back will read and need, before anything moves. The preview asks the same."""
-        wants = [("quadlet", self.record), *((old, self.record.get(name) or {}) for old, _ in moved for name in ("files", "sums")),
+        wants = [("quadlet", self.record), *([("programs", self.record)] if self.programs else []), *((old, self.record.get(name) or {}) for old, _ in moved for name in ("files", "sums")),
                  *([("stamp", self.record)] if self.phase == "returning" else [])]
         if missing := sorted({name for name, where in wants if name not in where}):
             raise Refused(f"{self.path} says nothing of {', '.join(missing)}, so this program can't bring {self.service} back. Nothing was changed")
@@ -486,6 +512,8 @@ class Move:
                 return None
             with self.without_helpers():
                 self.bring_back(moved)
+        if self.pause:
+            run(*self.pause["release"])
         self.machine.systemctl("daemon-reload")
         self.machine.systemctl("start", f"{self.unit}.timer" if self.timer else f"{self.unit}.service")
         print(f"{self.service} runs in the old place again. The next converge stops until it is moved in once more")
@@ -523,6 +551,8 @@ class Move:
                 self.machine.set_account(self.account, account)
             for path, text in self.record["quadlet"].items():
                 write_whole(Path(path), text, 0o644)
+            for path, (text, mode) in self.record.get("programs", {}).items():
+                write_whole(Path(path), text, mode)
             os.sync()
             self.save(phase="back")
 

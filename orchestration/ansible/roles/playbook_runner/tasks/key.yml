@@ -3,7 +3,7 @@
 # know it. No task reads or prints it.
 - name: Look for the key
   ansible.builtin.stat:
-    path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}"
+    path: "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}"
   register: playbook_runner_there
 
 - name: Say what a preview can't show
@@ -17,23 +17,23 @@
   block:
     - name: Remove what a broken run left
       ansible.builtin.file:
-        path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new{{ item }}"
+        path: "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}.new{{ item }}"
         state: absent
       loop: ["", .pub]
 
     - name: Make a new one
       ansible.builtin.command:
-        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ inventory_hostname }}", -f, "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new"]
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ inventory_hostname }}", -f, "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}.new"]
       changed_when: true
 
     - name: Put it in its place
       ansible.builtin.command:
-        argv: [mv, --no-clobber, "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new", "/etc/playbook-runner/{{ playbook_runner_pair.file }}"]
+        argv: [mv, --no-clobber, "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}.new", "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}"]
       changed_when: true
 
     - name: Remove the public half beside it, which is derived below
       ansible.builtin.file:
-        path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}.new.pub"
+        path: "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}.new.pub"
         state: absent
 
 - name: Keep the key and show its public half
@@ -41,7 +41,7 @@
   block:
     - name: Keep the key for root only
       ansible.builtin.file:
-        path: "/etc/playbook-runner/{{ playbook_runner_pair.file }}"
+        path: "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}"
         state: file
         owner: root
         group: root
@@ -49,7 +49,7 @@
 
     - name: Derive the public half
       ansible.builtin.command:
-        argv: [ssh-keygen, -y, -P, "", -f, "/etc/playbook-runner/{{ playbook_runner_pair.file }}"]
+        argv: [ssh-keygen, -y, -P, "", -f, "{{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }}"]
       register: playbook_runner_derived
       changed_when: false
       failed_when: false
@@ -59,7 +59,7 @@
       ansible.builtin.assert:
         that: playbook_runner_derived.rc == 0 and playbook_runner_derived.stdout is match('^ssh-ed25519 [A-Za-z0-9+/]+=*( .*)?$')
         fail_msg: >-
-          /etc/playbook-runner/{{ playbook_runner_pair.file }} is no ed25519 key without a passphrase. It was left as it is, because a host may
+          {{ playbook_runner_pair.folder }}/{{ playbook_runner_pair.file }} is no ed25519 key without a passphrase. It was left as it is, because a host may
           know it. Move it away by hand, and the next converge makes a new one.
         quiet: true
 

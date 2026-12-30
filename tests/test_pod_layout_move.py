@@ -11,8 +11,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "orchestration/ansible/roles/pod_layout/files/pod-layout-move"
@@ -899,6 +902,121 @@ class SettingsCutTests(CutTests):
         super().make()
         self.moves["files"][0]["settings"] = True
         self.settings()
+
+
+class RunnerTests(unittest.TestCase):
+    """The playbook runner: no entry in the layout, two Git checkouts, a key, and a program that lets no run start meanwhile."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, path in (("SETTINGS", "pod-layout.json"), ("OWN", "own"), ("RECORDS", "records"), ("LOCK", "lock"), ("QUADLETS", "quadlets"), ("UNITS", "units")):
+            self.enterContext(mock.patch.object(PM, name, self.root / path))
+        self.enterContext(mock.patch.object(PM.os, "chown", lambda *_, **__: None))
+        self.enterContext(mock.patch.object(PM.os, "umask", lambda mask: None))
+        for folder in ("own", "units", "old/etc", "old/var", "bin", "local/playbook-runner/config", "local/playbook-runner/secrets"):
+            (self.root / folder).mkdir(parents=True)
+        for name in ("core", "config"):
+            checkout = self.root / "old/var" / name
+            checkout.mkdir()
+            (checkout / "tool").write_text("#!/bin/sh\n")
+            (checkout / "tool").chmod(0o755)
+            (checkout / "text").write_text("text\n")
+            for command in (("init", "-q"), ("add", "-A"), ("-c", "user.name=x", "-c", "user.email=x@example.net", "commit", "-qm", "x")):
+                subprocess.run(["git", "-C", checkout, *command], check=True)
+        (self.root / "old/etc/key").write_text("an invented key\n")
+        (self.root / "old/etc/key").chmod(0o600)
+        self.program = self.root / "bin/run-playbook"
+        self.program.write_text(f'#!/bin/sh\n# the old one\n[ ! -e {self.root}/busy ] || {{ echo "another run is going on; one at a time" >&2; exit 64; }}\n'
+                                f'case $1 in --hold) touch {self.root}/converging ;; --release) rm -f {self.root}/converging ;; esac\n')
+        self.program.chmod(0o755)
+        (self.root / "units/playbook-runner-image.timer").write_text("the timer\n")
+        task = next(task for task in yaml.safe_load((ROOT / "orchestration/ansible/roles/playbook_runner/tasks/moved.yml").read_text()) if "vars" in task)
+        text = json.dumps(task["vars"]["_described"]).replace("{{ inventory_hostname }}", "runner01").replace("{{ playbook_runner_local }}", str(self.root / "local"))
+        for old, there in (("/var/lib/playbook-runner/converging", "converging"), ("/var/lib/playbook-runner", "old/var"), ("/etc/playbook-runner", "old/etc"), ("/usr/local/sbin", "bin")):
+            text = text.replace(old, str(self.root / there))
+        (self.root / "own/playbook-runner.json").write_text(text)
+        self.machine = Machine(**{"playbook-runner-image.timer": "active"})
+
+    def run_it(self, command, *more):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = PM.main([command, "playbook-runner", *more], self.machine)
+        self.assertNotIn("invented key", out.getvalue())
+        return code, out.getvalue()
+
+    def clean(self, folder):
+        return subprocess.run(["git", "-C", self.root / folder, "status", "--porcelain", "--ignored"], capture_output=True, text=True, check=True).stdout
+
+    def test_there_and_back_and_there_again(self):
+        new = self.root / "local/playbook-runner"
+        code, said = self.run_it("needed")
+        self.assertEqual(code, PM.NEEDED)
+        self.assertIn("move them first: make pod-move-in SERVICE=playbook-runner", said)
+        self.assertEqual(self.run_it("in", "--check")[0], 0)
+        self.assertFalse((new / "secrets/key").exists() or (self.root / "converging").exists())
+        for today in ("today's\n", "tomorrow's\n"):
+            time.sleep(1.1)  # what is put aside has the second in its name
+            code, said = self.run_it("in")
+            self.assertEqual(code, 0, said)
+            self.assertEqual((new / "secrets/key").read_text(), "an invented key\n")
+            self.assertEqual([self.clean(f"local/playbook-runner/config/{name}") for name in ("core", "config")], ["", ""])  # a file is still executable
+            self.assertEqual([stat.S_IMODE((new / name).stat().st_mode) for name in ("secrets/key", "config/core/tool", "config/core/text", "config/core")], [0o600, 0o700, 0o600, 0o700])
+            self.assertTrue((self.root / "converging").exists())  # no run starts before the converge, which ends it
+            self.assertEqual((self.run_it("needed")[0], self.machine.states["playbook-runner-image.timer"]), (0, "inactive"))
+            (self.root / "converging").unlink()
+            self.program.write_text("#!/bin/sh\n# the new one\n" + self.program.read_text().split("\n", 2)[2])
+            (new / "config/core/text").write_text(today)
+            subprocess.run(["git", "-C", new / "config/core", "-c", "user.name=x", "-c", "user.email=x@example.net", "commit", "-qam", "y"], check=True)
+            code, said = self.run_it("back")
+            self.assertEqual(code, 0, said)
+            self.assertEqual(((self.root / "old/etc/key").read_text(), (self.root / "old/var/core/text").read_text(), self.clean("old/var/core")), ("an invented key\n", today, ""))
+            self.assertIn("# the old one", self.program.read_text())
+            self.assertEqual((stat.S_IMODE(self.program.stat().st_mode), stat.S_IMODE((self.root / "old/var/core/tool").stat().st_mode)), (0o755, 0o755))
+            self.assertFalse((self.root / "converging").exists())
+            self.assertEqual((self.run_it("needed")[0], self.machine.states["playbook-runner-image.timer"]), (PM.NEEDED, "active"))
+
+    def test_a_run_that_goes_on_or_a_broken_converge_stops_it(self):
+        (self.root / "busy").touch()
+        code, said = self.run_it("in")
+        self.assertEqual(code, 1)
+        self.assertIn("another run is going on", said)
+        self.assertEqual(self.machine.states["playbook-runner-image.timer"], "active")
+        (self.root / "busy").unlink()
+        self.machine.mounts = {"playbook-runner": [str(self.root / "old/var/core")]}
+        self.assertIn("playbook-runner uses its files", self.run_it("in")[1])
+        self.assertFalse((self.root / "converging").exists())  # runs may start again
+        self.machine.mounts = {}
+        (self.root / "converging").touch()
+        for more in ((), ("--check",)):
+            self.assertIn("a converge is going on, or one broke off", self.run_it("in", *more)[1])
+        self.assertTrue((self.root / "converging").exists())
+        self.assertFalse((self.root / "local/playbook-runner/secrets/key").exists())
+
+    def test_one_that_was_cut_off_goes_on(self):
+        with mock.patch.object(PM, "compare", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_it("in")
+        self.assertFalse((self.root / "converging").exists())
+        (self.root / "converging").touch()  # as after a kill
+        self.assertEqual(self.run_it("in")[0], 0)
+        self.assertTrue((self.root / "converging").exists())
+
+    def test_a_key_that_is_lost_after_the_move_is_named_and_not_made_anew(self):
+        self.assertEqual(self.run_it("in")[0], 0)
+        (self.root / "local/playbook-runner/secrets/key").unlink()
+        code, said = self.run_it("needed")
+        self.assertEqual(code, PM.NEEDED)
+        self.assertIn("secrets/key is empty or gone, and playbook-runner had moved there", said)
+
+    def test_a_new_host_and_one_with_a_layout_too(self):
+        for name in ("old/etc/key", "old/var/core", "old/var/config"):
+            PM.erase(self.root / name)
+        self.assertEqual(self.run_it("needed"), (0, ""))
+        (self.root / "pod-layout.json").write_text(json.dumps({"host": "runner01", "folders": {"local": "/x"}, "services": {"demo": {}}, "moves": {}}))
+        self.assertEqual(self.run_it("needed"), (0, ""))
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertEqual(PM.main(["needed", "../own/playbook-runner"], self.machine), 1)
+        self.assertIn("no entry gives", out.getvalue())
 
 
 if __name__ == "__main__":

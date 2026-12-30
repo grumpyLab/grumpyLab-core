@@ -244,8 +244,19 @@ class RunPlaybook(unittest.TestCase):
         self.assertIn(f"argv: [flock, --nonblock, {fresh.LOCK}, \"true\"]", (role / "checkouts.yml").read_text())
         self.assertEqual({fresh.CONVERGING.parent, fresh.REBUILDING.parent}, {fresh.LOCK.parent})
         folders = next(task for task in yaml.safe_load((role / "main.yml").read_text()) if task["name"] == "Create the runner's folders")
-        self.assertIn(str(fresh.LOCK.parent), folders["loop"])
-        self.assertEqual((folders["ansible.builtin.file"]["mode"], folders["ansible.builtin.file"]["owner"]), ("0700", "root"))
+        modes = {item["path"]: item["mode"] for item in folders["loop"]}
+        self.assertEqual((modes[str(fresh.LOCK.parent)], folders["ansible.builtin.file"]["owner"]), ("0700", "root"))
+        # What its container gets is where the layout has a container's files, closed to all but root.
+        place = "{{ playbook_runner_local }}/playbook-runner"
+        self.assertEqual([modes[f"{place}/{part}"] for part in ("config", "secrets")], ["0700", "0700"])
+        self.assertEqual([str(path).replace("@LOCAL@", "{{ playbook_runner_local }}") for path in (fresh.CORE, fresh.CONFIG, fresh.KEY)],
+                         [f"{place}/config/core", f"{place}/config/config", f"{place}/secrets/key"])
+
+    def test_the_role_stops_for_the_move_after_its_folders_and_before_a_key(self):
+        names = [task["name"] for task in yaml.safe_load((COMMAND.parents[1] / "tasks/main.yml").read_text())]
+        order = [names.index(name) for name in ("Create the runner's folders", "Stop while its files are in the place from before the pod layout",
+                                                "Install the command", "Make the host's two keys, or keep the ones it has")]
+        self.assertEqual(order, sorted(order))
 
     def test_a_preview_on_a_new_host_skips_what_needs_git_or_the_folder(self):
         """It only pretends to make both, and then can't open the lock: that would look like a run going on."""

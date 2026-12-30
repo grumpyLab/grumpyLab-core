@@ -33,10 +33,7 @@ NEEDS = {
 }
 # Where files of the core's containers still lie, and the ticket that moves them. This list only gets shorter: a test
 # fails for a line that nothing uses any more. "/" stands for any path, where a setting chooses it.
-OLD_PLACES = (
-    ("playbook-runner", "/etc/playbook-runner", "#532"),
-    ("playbook-runner", "/var/lib/playbook-runner", "#532"),
-)
+OLD_PLACES = ()
 
 # Whose own ticket is done, but whose files may still be there on a host where nobody has moved them (make pod-move-in).
 MOVED = (
@@ -46,6 +43,8 @@ MOVED = (
     ("lab-watcher", "/var/lib/lab-watcher"),
     ("mail-hub", "/etc/mail-hub"),
     ("mail-hub", "/var/lib/mail-hub"),
+    # Only what its container gets: the folders themselves hold files of its program on the host, too.
+    *(("playbook-runner", path) for path in ("/etc/playbook-runner/key", "/var/lib/playbook-runner/core", "/var/lib/playbook-runner/config")),
 )
 # What podman's options and a quadlet's keys do to files. One that isn't here is refused, because nobody has looked at it.
 HARMLESS_VALUES = set("""name network net user workdir entrypoint env hostname label cap-add cap-drop security-opt pull log-driver log-opt memory

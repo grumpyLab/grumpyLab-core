@@ -58,12 +58,12 @@
     - name: Update the configuration
       ansible.builtin.git:
         repo: "{{ playbook_runner_config_repository }}"
-        dest: /var/lib/playbook-runner/config
+        dest: "{{ playbook_runner_local }}/playbook-runner/config/config"
         version: "{{ playbook_runner_config_branch }}"
 
 - name: Look for the configuration
   ansible.builtin.stat:
-    path: /var/lib/playbook-runner/config/core.ref
+    path: "{{ playbook_runner_local }}/playbook-runner/config/config/core.ref"
   register: playbook_runner_core_ref
 
 - name: Stop without a configuration
@@ -71,7 +71,7 @@
   ansible.builtin.assert:
     that: playbook_runner_core_ref.stat.exists
     fail_msg: >-
-      /var/lib/playbook-runner/config/core.ref is missing. Name the configuration's repository
+      {{ playbook_runner_local }}/playbook-runner/config/config/core.ref is missing. Name the configuration's repository
       (metadata/config/private/playbook-runner.yaml), or put a configuration there in the sandbox.
     quiet: true
 
@@ -80,7 +80,7 @@
   block:
     - name: Read which core the configuration uses
       ansible.builtin.slurp:
-        src: /var/lib/playbook-runner/config/core.ref
+        src: "{{ playbook_runner_local }}/playbook-runner/config/config/core.ref"
       register: playbook_runner_wanted
 
     - name: Take a full commit only, never a branch
@@ -92,7 +92,7 @@
     - name: Check out the core at that commit
       ansible.builtin.git:
         repo: "{{ playbook_runner_core_repository }}"
-        dest: /var/lib/playbook-runner/core
+        dest: "{{ playbook_runner_local }}/playbook-runner/config/core"
         version: "{{ playbook_runner_wanted.content | b64decode | trim }}"
 
     - name: Build the runner's image
