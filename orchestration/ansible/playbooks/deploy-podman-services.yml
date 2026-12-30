@@ -33,4 +33,7 @@
         name: podman_runtime
         tasks_from: old-folder
       vars:
-        podman_runtime_old_known: "{{ podman_bitwarden_secrets_here | map(attribute='filename') | list }}"
+        podman_runtime_old_entries: "{{ podman_bitwarden_secrets_entries | default([], true) }}"
+        podman_runtime_old_enabled: "{{ podman_bitwarden_secrets_enabled | default(false) }}"
+        podman_runtime_old_services: "{{ (podman_deploy_layout.content | default('e30=') | b64decode | from_json).services | default({}) | list }}"
+        podman_runtime_old_written: true
