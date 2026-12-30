@@ -1056,6 +1056,13 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 
 **SELinux.** The option `:Z` **MUST NOT** be used under `/vol/pods` and `/vol/scratch`, because NFS version 3 carries no labels.
 
+**Health checks.** While network storage is silent, a program that asks it waits until it is back. Only a kill from the host ends it sooner.
+
+1. A health check of a container with a folder on network storage **MUST NOT** wait for that storage itself. It asks in the background and fails when no answer comes within its limit.
+2. It **MUST NOT** count on `timeout`, or on Podman's `HealthTimeout=`, to end it.
+3. Whoever calls such a check from outside, a validation or a monitor, sets a limit of its own on the host, where a kill works.
+4. A container whose image can't do that has no health check on its storage. Its service is asked over the network instead, as the lab watcher does.
+
 **One host at a time.** A service **MUST NOT** run on two hosts at once. Its entry names its host, and the note `/vol/pods/<service>/holder` names the one that may run it now. Before each start of a container the note **MUST** be read, and that **MUST NOT** wait for a silent storage server. The first row that fits decides:
 
 | It finds | It does |
