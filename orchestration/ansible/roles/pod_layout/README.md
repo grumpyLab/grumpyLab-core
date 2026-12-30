@@ -93,9 +93,11 @@ A job that is running is never stopped: the command refuses, and leaves everythi
 |---|---|
 | `sudo pod-layout status` | what it finds for each service, and why one is refused |
 | `sudo pod-layout export-ready SERVICE` | for the job that writes a copy to `export/`: ends with an error and says `NO COPY` when the share isn't there or the service belongs to another host |
-| `sudo pod-layout take SERVICE` | writes a note that is missing, for this host. With `--empty` also the service's folder, when that is gone |
+| `sudo pod-layout take SERVICE` | writes a note that is missing or empty, for this host. It never writes over one that names a host, nor into a folder that may be somebody else's. With `--empty` also the service's folder, when that is gone |
 
-**A note that is missing:** the role writes a service's folder and its note in one step, the first time only. A folder without a note is therefore one that lost it. A service with files on the storage doesn't start, and the note isn't written again by itself: another host may be running the service. Look there first. If none does, run `take` on the host that shall run it.
+**A note that is missing:** the role writes a service's folder and its note in one step, the first time only. A folder without a note is therefore one that lost it. A service with files on the storage doesn't start, and the note isn't written again by itself: another host may be running the service. Look there first. If none does, run `take` on the host that shall run it. An empty note is the same case, and is called empty.
+
+**A folder that was there before:** this host ran the service while there was no share, and the share has a folder of it without a note for this host. Nobody knows whose files these are, so `take` refuses, as the converge does. Look whose they are; if they are nobody's any more, move the folder away and converge.
 
 **To test a missing note,** delete it on the storage server or write another one over it; never move it aside there. A host may still show a file for up to a minute that exists somewhere else on the server ([rehearsal](../../playbooks/test-pod-layout-storage.yml)).
 

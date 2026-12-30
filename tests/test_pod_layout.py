@@ -238,7 +238,7 @@ class FolderTests(unittest.TestCase):
         for place in ("pods", "scratch", "local"):
             (self.top / place).mkdir()
         self.enterContext(mock.patch.object(PL, "PLACES", {place: str(self.top / place) for place in PL.PLACES}))
-        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work: work()))
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work: PL.limited(work, 20, missing_is_none=False)))
         self.machine = Machine(entry(parts=["config", "cache"], cache_max_gb=5))
         self.machine.services["demo"]["uid"] = os.getuid()
 
@@ -277,6 +277,264 @@ class FolderTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(PL.take(self.machine, "demo"), 0)
         self.assertEqual(note.read_text(), "app01\n")
+
+    def said(self, command, *more):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = PL.main([command, "demo", *more], self.machine)
+        return code, out.getvalue()
+
+    def as_on_the_share(self):
+        """The machine sees the note and the folder that are really there."""
+        note = self.top / "pods/demo/holder"
+        self.machine.note = lambda service: note.read_text().strip() if note.exists() else None
+        self.machine.has_folder = lambda service: note.parent.exists()
+        self.enterContext(mock.patch.object(PL, "REFUSED", self.top / "refused"))
+        return note
+
+    def test_an_empty_note_is_called_empty_and_can_be_taken(self):
+        self.folders()
+        note = self.as_on_the_share()
+        for text in ("", "\n", "  \n"):
+            note.write_text(text)
+            wanted = PL.EMPTY.format(service="demo")
+            code, _, err = self.folders()
+            self.assertEqual((code, note.read_text()), (1, text))
+            self.assertIn(wanted, err)
+            code, said = self.said("may-start")
+            self.assertEqual(code, 1)
+            self.assertIn(wanted, said)
+            self.assertEqual(self.said("take"), (0, "pod-layout: the note of demo names app01 now\n"))  # what they say works
+            self.assertEqual((note.read_text(), sorted(path.name for path in note.parent.iterdir())), ("app01\n", ["config", "holder"]))
+            self.assertEqual((self.folders(), self.said("may-start")[0]), ((0, "", ""), 0))
+
+    def test_take_never_loses_a_note_that_names_a_host(self):
+        self.folders()
+        note = self.as_on_the_share()
+        note.write_text("app02\n")
+        code, said = self.said("take")
+        self.assertEqual((code, note.read_text()), (1, "app02\n"))
+        self.assertIn("nothing was written: the note names app02", said)
+        # Somebody writes it between the look and the change.
+        note.write_text("")
+        real = os.rename
+
+        def rename(source, target):
+            if str(source) == str(note):
+                note.write_text("app02\n")
+            real(source, target)
+        with mock.patch.object(PL.os, "rename", rename):
+            code, said = self.said("take")
+        self.assertEqual((code, note.read_text(), sorted(path.name for path in note.parent.iterdir())), (1, "app02\n", ["config", "holder"]))
+        self.assertIn("the note names app02", said)
+
+    # Two hosts, and what the note says in the end. A host that was told yes, or whose program was cut off after the note was there, may
+    # start the service. So a name that is in the note once must never go again.
+
+    def host(self, name):
+        """Another machine that sees the same share."""
+        found = Machine(entry(parts=["config", "cache"], cache_max_gb=5))
+        found.services["demo"]["uid"], found.name = os.getuid(), name
+        note = self.top / "pods/demo/holder"
+        found.note = lambda service: PL.limited(lambda: PL.name_in(note))
+        found.has_folder = lambda service: os.path.lexists(note.parent)
+        return found
+
+    def takes(self, name, *more):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return PL.main(["take", "demo", *more], self.host(name)), out.getvalue()
+
+    def fresh(self, text):
+        """The service's folder with this note; None: without one."""
+        folder = self.top / "pods/demo"
+        for path in folder.iterdir() if folder.exists() else []:
+            path.unlink() if path.is_file() or path.is_symlink() else None
+        folder.mkdir(exist_ok=True)
+        note = folder / "holder"
+        if text is not None:
+            note.write_text(text)
+        return note
+
+    def cut(self, step, after, work, beside=None):
+        """work() in a process that is killed at this step; whether there was one. `beside` happens just before the step."""
+        count = [0]
+
+        def wrap(real):
+            def wrapped(*arguments, **options):
+                count[0] += 1
+                mine = count[0] == step
+                if mine and beside:
+                    beside()
+                if mine and not after:
+                    os._exit(9)
+                done = real(*arguments, **options)
+                if mine:
+                    os._exit(9)
+                return done
+            return wrapped
+        child = os.fork()
+        if child == 0:
+            for name in ("open", "fsync", "link", "unlink", "rename", "listdir", "mkdir"):
+                mock.patch.object(PL.os, name, wrap(getattr(os, name))).start()
+            with contextlib.suppress(BaseException):
+                work()
+            os._exit(0)
+        return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 9
+
+    def test_a_take_that_is_cut_off_at_any_step_leaves_a_note_that_stays(self):
+        def by_hand():  # somebody writes the empty note at this very moment
+            (self.top / "pods/demo/holder").write_text("app03\n")
+        for text, beside in ((None, None), ("", None), ("", by_hand)):
+            for after in (False, True):
+                step = 0
+                while True:
+                    step += 1
+                    note = self.fresh(text)
+
+                    def work():
+                        PL.clear_empty_note(str(note.parent))
+                        PL.write_note(str(note.parent), "app01")
+                    if not self.cut(step, after, work, beside):
+                        break
+                    with self.subTest(text=text, by_hand=bool(beside), after=after, step=step):
+                        named = note.read_text().strip() if note.exists() else ""
+                        aside = [path.read_text().strip() for path in note.parent.glob(".holder-aside.*")]
+                        named = named or next(filter(None, aside), "")  # the smaller one: only the file that was moved aside has it
+                        code, said = self.takes("app02")
+                        self.assertEqual(note.read_text().strip(), named or "app02", said)
+                        self.assertEqual(code, 1 if named else 0, said)
+                        self.assertEqual(self.takes("app01")[0], 0 if named == "app01" else 1)
+                        self.assertEqual(note.read_text().strip(), named or "app02")
+                        self.takes(note.read_text().strip())  # its own host cleans up
+                        self.assertEqual(note.read_text().strip(), named or "app02")
+                self.assertGreater(step, 5, "that was not every step")
+
+    def test_the_first_folder_too(self):
+        folder = self.top / "pods/demo"
+        for after in (False, True):
+            step = 0
+            while True:
+                step += 1
+                for left in list((self.top / "pods").iterdir()):
+                    for inside in left.iterdir():
+                        inside.unlink()
+                    left.rmdir()
+                if not self.cut(step, after, lambda: PL.make_service("demo", os.getuid(), "app01", False)):
+                    break
+                with self.subTest(after=after, step=step):
+                    was = PL.name_in(folder / "holder") if folder.exists() else ""
+                    self.assertIn(was, ("", "app01"))
+                    code, _ = self.takes("app02", "--empty")
+                    self.assertEqual((code, PL.name_in(folder / "holder")), (1, "app01") if was else (0, "app02"))
+            self.assertGreater(step, 5, "that was not every step")
+
+    def test_yes_is_said_only_for_what_the_note_says(self):
+        for there, words in (("app02", "the note names app02"), (None, "the note is not there"), (PL.Silent("no answer within 5 seconds"), "nobody can say whether the note was written")):
+            with self.subTest(there=there):
+                self.fresh(None)
+                found, answers = self.host("app01"), iter((None, there))
+
+                def note(service, answers=answers):
+                    answer = next(answers)
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+                found.note = note
+                out = io.StringIO()
+                with mock.patch.object(PL, "write_note", lambda *_: None), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    self.assertEqual(PL.main(["take", "demo"], found), 1)
+                self.assertIn(words, out.getvalue())
+                self.assertEqual(found.remembered, [])
+
+    def test_two_hosts_at_the_same_moment(self):
+        for text, more in ((None, ()), ("", ()), ("no folder", ("--empty",))):
+            told = []
+            for _ in range(150):
+                note = self.fresh(None if text == "no folder" else text)
+                if more:
+                    note.parent.rmdir()
+                ready, go = os.pipe()
+                children = {}
+                for name in ("app01", "app02"):
+                    child = os.fork()
+                    if child == 0:
+                        os.close(go)
+                        os.read(ready, 1)  # until the other end is closed
+                        os._exit(self.takes(name, *more)[0])
+                    children[name] = child
+                os.close(ready)
+                os.close(go)
+                codes = {name: os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) for name, child in children.items()}
+                holder = PL.name_in(note)
+                self.assertIn(holder, children)
+                self.assertNotIn(0, [code for name, code in codes.items() if name != holder], (text, codes, holder))
+                told.append(codes[holder] == 0)
+                self.assertEqual([path.name for path in note.parent.iterdir()], ["holder"])
+            self.assertGreater(sum(told), 140, "the winner is nearly always told so")
+
+    def test_a_link_to_nothing_is_no_note_and_no_folder(self):
+        note = self.fresh(None)
+        note.symlink_to(self.top / "nowhere")
+        code, said = self.takes("app01")
+        self.assertEqual(code, 1)
+        self.assertIn("is a link, and no note of this program", said)
+        note.unlink()
+        note.parent.rmdir()
+        note.parent.symlink_to(self.top / "nowhere")
+        for more in ((), ("--empty",)):
+            found = self.host("app01")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                self.assertEqual(PL.main(["take", "demo", *more], found), 1)
+            self.assertIn("nothing was written", out.getvalue())
+            self.assertEqual(found.remembered, [])  # so a service with local parts doesn't start on it
+        self.assertFalse((self.top / "nowhere").exists())
+
+    def test_what_an_older_program_left_is_never_written_into(self):
+        note = self.fresh("app01\n")
+        os.link(note, note.parent / ".holder.new")  # both names are one file
+        self.assertEqual(self.takes("app02")[0], 1)
+        self.assertEqual(note.read_text(), "app01\n")
+        note.unlink()
+        self.assertEqual(self.takes("app02")[0], 0)
+        self.assertEqual([path.name for path in note.parent.iterdir()], ["holder"])
+
+    def test_nfs_that_denies_a_link_which_it_made(self):
+        note, real = self.fresh(None), os.link
+
+        def link(source, target):
+            real(source, target)
+            raise FileExistsError(17, "File exists")
+        with mock.patch.object(PL.os, "link", link):
+            self.assertEqual(self.takes("app01")[0], 0)
+        self.assertEqual((note.read_text(), [path.name for path in note.parent.iterdir()]), ("app01\n", ["holder"]))
+
+    def test_a_missing_file_is_an_answer_only_for_a_read(self):
+        self.assertIsNone(PL.limited(lambda: open("/nowhere/x")))
+        with self.assertRaisesRegex(PL.Refused, "FileNotFoundError"):
+            PL.limited(lambda: open("/nowhere/x"), missing_is_none=False)
+
+    def test_a_folder_that_was_there_before_this_host_had_a_share(self):
+        self.machine.held = "no note"
+        for text in (None, ""):
+            with self.subTest(note=text):
+                folder = self.top / "pods/demo"
+                folder.mkdir(exist_ok=True)
+                (folder / "data").write_text("somebody's")
+                note = self.as_on_the_share()
+                note.unlink(missing_ok=True) if text is None else note.write_text(text)
+                wanted = PL.OTHERS.format(service="demo", **PL.PLACES)
+                self.assertIn(wanted, self.folders()[2])
+                self.assertIn(wanted, self.said("may-start")[1])
+                for more in ((), ("--empty",)):
+                    code, said = self.said("take", *more)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"nothing was written: {wanted}", said)
+                self.assertEqual((note.exists(), (folder / "data").read_text(), self.machine.held), (text is not None, "somebody's", "no note"))
+        folder.rename(self.top / "pods/somebody-elses")  # what they say works
+        self.assertEqual(self.folders()[0], 0)
+        self.assertEqual((note.read_text(), self.said("may-start")[0]), ("app01\n", 0))
 
     def test_a_share_that_came_back_empty_is_no_first_time(self):
         self.folders()
@@ -338,6 +596,17 @@ class LimitTests(unittest.TestCase):
         with self.assertRaises(PL.Silent):
             PL.limited(lambda: time.sleep(30), 0.3)
         self.assertLess(time.monotonic() - start, 5)
+
+    def test_a_process_that_has_answered_is_gone(self):
+        with contextlib.suppress(ChildProcessError):  # what other tests left hanging, and was killed
+            while os.waitpid(-1, 0):
+                pass
+        for work in (lambda: 1, lambda: open("/nowhere/x"), lambda: 1 / 0, lambda: os._exit(0)):
+            for _ in range(20):
+                with contextlib.suppress(PL.Silent):
+                    PL.limited(work)
+        with self.assertRaises(ChildProcessError):  # else each one stays until the program ends, and takes a place in the process table
+            os.waitpid(-1, os.WNOHANG)
 
     def test_answers(self):
         def fail():
