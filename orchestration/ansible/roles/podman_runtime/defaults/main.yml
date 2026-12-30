@@ -7,3 +7,12 @@ podman_runtime_enable_linger: false
 podman_runtime_service_user: root
 podman_runtime_quadlet_dir: /etc/containers/systemd
 podman_runtime_old_folder: /etc/grumpylab/podman  # from before the pod layout; tasks/old-folder.yml empties it
+# Where Podman and systemd read the system's units, enabled or not: a unit there that names the old folder keeps the files in it.
+podman_runtime_old_units_in:
+  - /etc/containers/systemd
+  - /run/containers/systemd
+  - /usr/share/containers/systemd
+  - /etc/systemd  # its folders system, system.control and system.attached
+  - /run/systemd  # these too, and what systemd has made of the quadlets
+  - /usr/local/lib/systemd/system
+  - /usr/lib/systemd/system
