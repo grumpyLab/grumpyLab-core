@@ -234,8 +234,8 @@ class ToolboxTests(FamilyCase):
         self.log = self.tmp / "log"
         self.path = f"{self.tmp / 'bin'}:{os.environ['PATH']}"
 
-    def toolbox(self, *words, stdin=subprocess.DEVNULL):
-        run = subprocess.Popen([str(self.tmp / "scripts/toolbox"), *words], cwd=self.tmp, stdin=stdin, stdout=subprocess.DEVNULL,
+    def toolbox(self, *words, stdin=subprocess.DEVNULL, before=()):
+        run = subprocess.Popen([*before, str(self.tmp / "scripts/toolbox"), *words], cwd=self.tmp, stdin=stdin, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, start_new_session=True,
                                env={"PATH": self.path, "FAKE_MOUNT": str(self.tmp.resolve()), "FAKE_LOG": str(self.log),
                                     "GRUMPYLAB_TOOLBOX_SKIP_CLOCK": "1", "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "none")})
@@ -269,6 +269,12 @@ class ToolboxTests(FamilyCase):
         os.close(write)
         run = self.toolbox("make", "check", stdin=read)
         os.close(read)
+        self.assertEqual(run.wait(timeout=30), 7)
+        self.no_file()
+
+    def test_a_check_runs_with_its_input_closed(self):
+        (self.tmp / "family.sh").write_text("read -r word || exit 7\n")
+        run = self.toolbox("make", "check", before=("bash", "-c", 'exec "$0" "$@" <&-'))
         self.assertEqual(run.wait(timeout=30), 7)
         self.no_file()
 

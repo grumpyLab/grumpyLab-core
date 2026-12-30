@@ -48,13 +48,12 @@ Start from two clones ([step 3](#path-1-build-from-scratch)): the core, and the 
 ```bash
 git -C <core> checkout "$(cat <configuration>/core.ref)"
 export GRUMPYLAB_CONFIG_DIR=<absolute path of the configuration>
-(umask 077; cp .env.example .env)   # first time only; fill from an approved secret source
-make bootstrap-quickstart
+scripts/toolbox-up                  # needs only Podman with a compose provider
 scripts/toolbox make check
 scripts/toolbox make config-check
 ```
 
-The root `.env` is the only operator environment file. Host preparation (Podman machine on macOS, compose provider, troubleshooting) is in the runbook [Set up the toolbox](./runbooks/set-up-the-toolbox.md); Secrets Manager setup is in [Store and change secrets](./runbooks/manage-secrets.md#1-set-up-bitwarden).
+`scripts/toolbox-up` makes the settings file `.env` from `.env.example`, beside the configuration, when there is none; it is the only operator environment file. Host preparation (Podman machine on macOS, compose provider, troubleshooting) is in the runbook [Set up the toolbox](./runbooks/set-up-the-toolbox.md); Secrets Manager setup is in [Store and change secrets](./runbooks/manage-secrets.md#1-set-up-bitwarden).
 
 <a id="path-1-build-from-scratch"></a>
 ## Build from scratch

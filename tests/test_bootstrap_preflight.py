@@ -29,8 +29,10 @@ case "$*" in
   "machine start")
     [[ -z "$FAKE_START_FAILS" ]] || exit 125
     : > "$FAKE_MACHINE_STOPPED" ;;
-  "inspect --format"*) echo true ;;
   info) [[ ! -s "$FAKE_MACHINE_STOPPED" ]] || exit 125 ;;
+  "inspect --format {{.State.Status}}"*) echo running ;;
+  "inspect --format"*) cat "$FAKE_MOUNTED" ;;
+  "compose up"*) echo "$GRUMPYLAB_CONFIG_HOST_DIR" > "$FAKE_MOUNTED" ;;
   "compose version") [[ ! -s "$FAKE_MACHINE_STOPPED" && -z "$FAKE_NO_PROVIDER" ]] || exit 125 ;;
 esac
 """
@@ -57,6 +59,8 @@ class BootstrapPreflightTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
         shutil.copyfile(ROOT / "Makefile.venv", self.root / "Makefile.venv")
+        (self.root / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts/toolbox-up", self.root / "scripts/toolbox-up")
         (self.root / ".env.example").write_text("")
         (self.root / COMPOSE).parent.mkdir(parents=True)
         (self.root / COMPOSE).write_text("")
@@ -76,7 +80,7 @@ class BootstrapPreflightTests(unittest.TestCase):
             env={**configuration.child_env(), "PATH": f"{self.bin}:{os.environ['PATH']}",
                  "TMPDIR": os.environ.get("TMPDIR", str(self.root)),
                  "FAKE_PODMAN_LOG": str(self.log), "FAKE_MACHINE_MEMORY": memory,
-                 "FAKE_MACHINE_STOPPED": str(self.stopped), **env},
+                 "FAKE_MACHINE_STOPPED": str(self.stopped), "FAKE_MOUNTED": str(self.root / "mounted"), **env},
             capture_output=True,
             text=True,
             check=False,
@@ -115,10 +119,9 @@ class BootstrapPreflightTests(unittest.TestCase):
         self.stopped.write_text("yes")
         result = self.run_make("bootstrap-recreate", "Darwin", "4096")
         self.assertEqual(result.returncode, 0, result.stderr)
-        calls = [line for line in self.log.read_text().splitlines() if not line.startswith("machine inspect")]
+        calls = [line for line in self.log.read_text().splitlines() if not line.startswith(("machine inspect", "inspect", "container exists"))]
         self.assertEqual(calls, ["machine start", "info", "compose version",
-                                 "compose build", "compose up -d --force-recreate",
-                                 "inspect --format {{.State.Running}} grumpylab-bootstrap-toolbox"])
+                                 "compose build", "compose up -d --force-recreate"])
 
     def test_missing_provider_is_named_once_the_machine_runs(self):
         self.stopped.write_text("yes")
@@ -144,9 +147,12 @@ class BootstrapPreflightTests(unittest.TestCase):
 
 COMPOSE_PODMAN = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_PODMAN_LOG"
+[[ "$1 $2" != "compose up" ]] || echo "$GRUMPYLAB_CONFIG_HOST_DIR" > "$FAKE_MOUNTED"
+[[ "$*" != "inspect --format {{range"* ]] || { cat "$FAKE_MOUNTED"; exit 0; }
 case "$1 $2" in
   "compose build") echo "building"; exit "${FAKE_BUILD_EXIT:-0}" ;;
-  "inspect --format") echo "${FAKE_RUNNING:-true}" ;;
+  "container exists") [[ -s "$FAKE_MOUNTED" ]]; exit ;;
+  "inspect --format") echo "${FAKE_STATE:-running}" ;;
 esac
 exit 0
 """
@@ -168,12 +174,14 @@ class QuickstartTests(unittest.TestCase):
             cwd=self.root,
             env={**configuration.child_env(), "PATH": f"{self.bin}:{os.environ['PATH']}",
                  "TMPDIR": os.environ.get("TMPDIR", str(self.root)),
-                 "FAKE_PODMAN_LOG": str(self.log), **env},
+                 "FAKE_PODMAN_LOG": str(self.log), "FAKE_MOUNTED": str(self.root / "mounted"), **env},
             capture_output=True, text=True, check=False)
 
     def calls(self):
-        return [line for line in self.log.read_text().splitlines()
-                if line.startswith(("compose", "inspect")) and line != "compose version"]
+        """From the build on. Before it, a plain start asks whether a toolbox runs already (tests/test_toolbox_up.py)."""
+        lines = [line for line in self.log.read_text().splitlines()
+                 if line.startswith(("compose", "inspect")) and line != "compose version"]
+        return lines[lines.index("compose build"):]
 
     def test_a_failed_build_fails_and_starts_nothing(self):
         result = self.quickstart(FAKE_BUILD_EXIT="3")
@@ -182,7 +190,7 @@ class QuickstartTests(unittest.TestCase):
         self.assertEqual(self.calls(), ["compose build"])
 
     def test_a_toolbox_that_does_not_run_fails(self):
-        result = self.quickstart(FAKE_RUNNING="false")
+        result = self.quickstart(FAKE_STATE="exited")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not running", result.stderr)
         self.assertNotIn(self.DONE, result.stdout)
@@ -191,8 +199,8 @@ class QuickstartTests(unittest.TestCase):
         result = self.quickstart()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.DONE, result.stdout)
-        self.assertEqual(self.calls(), ["compose build", self.UP,
-                                        "inspect --format {{.State.Running}} grumpylab-bootstrap-toolbox"])
+        self.assertEqual(self.calls()[:3], ["compose build", self.UP,
+                                            "inspect --format {{.State.Status}} grumpylab-bootstrap-toolbox"])
 
 
 class RecreateTests(QuickstartTests):
@@ -206,7 +214,7 @@ class ToolboxSizeTests(unittest.TestCase):
         toolbox = yaml.safe_load((ROOT / COMPOSE).read_text())["services"]["toolbox"]
         agents = yaml.safe_load((configuration.path("hosts/agents/agent-vms.yaml")).read_text())["agent_vms"]
         guaranteed = {vm["size_overrides"]["memory_min_mb"]["value"] for vm in agents}
-        minimum = re.search(r"^PODMAN_MACHINE_MEMORY_MIB := (\d+)$", (ROOT / "Makefile").read_text(), re.M)
+        minimum = re.search(r"^MEMORY_MIB=(\d+)$", (ROOT / "scripts/toolbox-up").read_text(), re.M)
         # Every agent VM guarantees at least the Podman machine's memory.
         self.assertGreaterEqual(min(guaranteed), int(minimum[1]))
         self.assertIs(toolbox["init"], True)

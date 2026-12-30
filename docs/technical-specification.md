@@ -1130,7 +1130,7 @@ Bootstrap ordering has one home: the dependency layers (L0 toolbox through L9 da
 
 ### Operator toolbox prerequisites
 
-**Bootstrap runs from the toolbox.** In the operator's words: "all bootstrap must run from toolbox to ensure portability". Every command of a bootstrap step **MUST** run in the toolbox, and a bootstrap step **MUST NOT** depend on a tool or a file outside it, except Podman (below), the checkouts it mounts, and Git for their **first clone**: the toolbox comes from that clone, so the workstation makes it. Everything else on GitHub runs in the toolbox ([how it gets its token](./access-specification.md#github-from-the-toolbox)). What only a person can do (accounts at a provider, hardware, a console) runs no command and is outside the rule. The steps that still run outside it each have a ticket until they move: [core#156](https://github.com/grumpyLab/grumpyLab-core/issues/156), [core#305](https://github.com/grumpyLab/grumpyLab-core/issues/305), [core#309](https://github.com/grumpyLab/grumpyLab-core/issues/309) and [core#475](https://github.com/grumpyLab/grumpyLab-core/issues/475). A step that is found later **MUST** get one too, and its number here. Where each thing lives in the toolbox is in the [toolbox structure](./toolbox-structure.md).
+**Bootstrap runs from the toolbox.** In the operator's words: "all bootstrap must run from toolbox to ensure portability". Every command of a bootstrap step **MUST** run in the toolbox, and a bootstrap step **MUST NOT** depend on a tool or a file outside it, except Podman (below), the checkouts it mounts, and Git for their **first clone**: the toolbox comes from that clone, so the workstation makes it. Everything else on GitHub runs in the toolbox ([how it gets its token](./access-specification.md#github-from-the-toolbox)). What only a person can do (accounts at a provider, hardware, a console) runs no command and is outside the rule. The steps that still run outside it each have a ticket until they move: [core#156](https://github.com/grumpyLab/grumpyLab-core/issues/156), [core#309](https://github.com/grumpyLab/grumpyLab-core/issues/309) and [core#475](https://github.com/grumpyLab/grumpyLab-core/issues/475). A step that is found later **MUST** get one too, and its number here. Where each thing lives in the toolbox is in the [toolbox structure](./toolbox-structure.md).
 
 <a id="only-in-the-toolbox"></a>
 **What reaches the lab or handles a secret runs only in the toolbox.** On the host `make` refuses such a target before it does anything, and names the command that works: `scripts/toolbox make <target>`. So where a document says `make <target>`, that is what it means. `HOST_TARGETS` in the `Makefile` lists what also runs on the host: what makes the toolbox, the tickets, the offline checks, what asks GitHub or a registry and not the lab, and the few commands that choose their place themselves (`agent-access-sudo-*`, `sandbox-host-rebuild`, `host-key-repin`). A new target is refused on the host until it is listed there, and a target with a secret or a login by Ansible **MUST NOT** be listed (`tests/test_toolbox_only.py`). `scripts/octodns` and `scripts/dns-migrate.sh` refuse in the same way. It prevents mistakes and is no security barrier: whoever runs `make` can say that it is the toolbox.
@@ -1148,17 +1148,17 @@ Bootstrap ordering has one home: the dependency layers (L0 toolbox through L9 da
 | Workstation | Needs | Tried |
 |---|---|---|
 | macOS | Podman with a Podman machine, a compose provider, Git | Yes, in daily use, on Apple silicon |
-| Linux | Rootless Podman, a compose provider, Git | Yes, Debian 13 (the agent hosts). Other distributions: not tried |
+| Linux | Rootless Podman, a compose provider, Git, bash | Yes, Debian 13 (the agent hosts). Other distributions: not tried |
 | Windows | WSL 2 with a Linux distribution, and in it the same as on Linux. The checkouts **MUST** lie in WSL's own file system, not on a Windows drive: there a key file doesn't show by default who may read it, and the tools refuse it | **No, by nobody yet.** Expected to work, because it is Linux inside |
 | Another Unix | Podman that runs Linux containers, a compose provider, Git, bash | No |
 
 Some code is for one system only, and does nothing on the others: `scripts/toolbox` sets the clock of the Podman machine on macOS, and `make bootstrap-preflight` looks for a Podman machine there.
 
-The bootstrap toolbox **MUST** stay workstation-agnostic; its only host dependency, after the first clone, is Podman:
+The bootstrap toolbox **MUST** stay workstation-agnostic. A workstation needs Podman with a compose provider, a shell, and Git for the first clone. [`scripts/toolbox-up`](../scripts/toolbox-up) builds, starts and recreates the toolbox with a POSIX shell and Podman alone (`tests/test_toolbox_up.py`); `scripts/toolbox`, which runs a command in it, needs bash. The `make bootstrap-…` targets call `toolbox-up`, for a workstation that has `make` and `python3`. For Podman:
 
 1. Podman must be installed and running (on macOS, an initialized and started `podman machine`).
 2. `podman compose` must have a discoverable compose provider on `PATH` (for example `podman-compose` or a Docker Compose plugin).
-3. Operators should run preflight verification before bootstrap execution.
+3. Operators should run preflight verification before bootstrap execution (`scripts/toolbox-up preflight`).
 4. Once AI-PDLC enablement completes, the toolbox also runs on a platform VM for scheduled and agent work; the workstation toolbox remains the break-glass entry point ([`bootstrap-order.md`](./bootstrap-order.md#operator-toolbox)).
 
 Operator environment bias:

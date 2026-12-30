@@ -22,9 +22,9 @@ services:
       GRUMPYLAB_AGENT_SECRETS: ${GRUMPYLAB_AGENT_SECRETS:-/run/grumpylab-agent/secrets}
     volumes:
       - ../../../../:/workspace/grumpyLab
-      # The configuration tree beside the core: GRUMPYLAB_CONFIG_HOST_DIR, its
-      # main checkout, when the toolbox is created. Without it, the core checkout
-      # again, so nothing changes (docs/technical-specification.md#the-core-and-a-configuration).
+      # The configuration tree beside the core: its main checkout, which
+      # scripts/toolbox-up finds, passes here and checks. Called without it, compose
+      # mounts the core checkout again (docs/technical-specification.md#the-core-and-a-configuration).
       - ${GRUMPYLAB_CONFIG_HOST_DIR:-../../../../}:/workspace/config
       - grumpylab-bootstrap-home:/root
       # An agent host's fetched secrets (scripts/agent_secrets.py): the folder
