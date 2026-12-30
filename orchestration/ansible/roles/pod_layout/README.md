@@ -63,7 +63,7 @@ Without `own_address` the service's name is a CNAME to its host, and `make confi
     makes_secrets: it makes private keys         # it may write in secrets/store/, and only there
 ```
 
-`host_files: {/etc/ssl/certs: it checks other certificates}` lets any service read a folder of the host. A folder where keys or other secrets lie is refused, and so is one above it; `make podman-validate` also looks for private keys in it.
+`host_files: {/etc/ssl/certs: it checks other certificates}` lets any service read a folder of the host. A folder where keys or other secrets lie is refused, and so is one above it; `make podman-validate` also looks for private keys in it, and fails when it finds one or can't read everything there. A link that leads nowhere is no reason to fail.
 
 ## Moving an installation in
 

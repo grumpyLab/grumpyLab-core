@@ -59,17 +59,56 @@ class LimitTests(unittest.TestCase):
             code, text, _ = self.run_tasks("validate-podman-services.yml", tasks, programs, **variables)
             self.assertEqual(code, 0, text)
 
+    SEARCH = ("Look for private keys in the folders of the host that containers read", "Require that it found none", "Require that the search came to its end",
+              "Find the links that lead nowhere", "Require that everything else was read")
+
+    def search(self, *folders, programs=()):
+        services = [{"name": "app", "host": "localhost", "host_files": {str(folder): "why" for folder in folders}}] if folders else []
+        return "validate-podman-services.yml", self.SEARCH, dict(programs), {"podman_pod_services": services}
+
     def test_the_search_for_private_keys(self):
-        """Ended by its limit it has found nothing, and that must not count as "there is none"."""
-        tasks = ("Look for private keys in the folders of the host that containers read", "Require that the search came to its end")
-        services = {"podman_pod_services": [{"name": "app", "host": "localhost", "host_files": {"/srv/certificates": "why"}}]}
-        for hang in HANGS:
-            with self.subTest(hang=hang):
-                self.ends("took longer than 10 minutes and was ended, so nobody knows", "validate-podman-services.yml", tasks, {"grep": hang}, **services)
-        self.ends("/srv/certificates/key", "validate-podman-services.yml", tasks, {"grep": "echo /srv/certificates/key"}, **services)
-        for variables in (services, {"podman_pod_services": []}):
-            code, text, _ = self.run_tasks("validate-podman-services.yml", tasks, {"grep": "exit 1"}, **variables)
-            self.assertEqual(code, 0, text)
+        """With the real grep and find. It passes only when it has read everything and found none."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("clean", "key", "dead", "unread", "behind"):
+            (folder / name).mkdir()
+            (folder / name / "ca.pem").write_text("-----BEGIN CERTIFICATE-----\n")
+        (folder / "clean/again").symlink_to("../clean")  # a folder in itself, which grep only warns of
+        os.mkfifo(folder / "clean/pipe")  # reading it would never end
+        (folder / "key/server.pem").write_text("-----BEGIN " + "PRIVATE KEY-----\n")  # in two parts, or the publication check takes it for one
+        (folder / "dead/gone.pem").symlink_to("/nowhere/gone.pem")
+        (folder / "unread/ca.key").symlink_to("/proc/self/mem")  # a file that nobody can read from its start, root neither
+        (folder / "behind/further").symlink_to("../dead")
+        (folder / "top").symlink_to("/nowhere")
+        for names in (["clean"], ["dead"], ["behind", "clean"], []):
+            with self.subTest(passes=names):
+                name, tasks, programs, variables = self.search(*(folder / name for name in names))
+                code, text, _ = self.run_tasks(name, tasks, programs, **variables)
+                self.assertEqual(code, 0, text)
+        found, unread = f"that a container reads: {folder}/key/server.pem", "couldn't read everything in the folders"
+        for names, said in ((["key"], [found]), (["key", "missing"], [found]), (["dead", "key"], [found]), (["unread", "key"], [found]),
+                            (["clean", "missing"], [unread, f"grep: {folder}/missing: No such file or directory"]), (["top"], [unread, f"grep: {folder}/top: No such file or directory"]),
+                            (["unread", "dead"], [unread, f"nobody knows whether there is one: grep: {folder}/unread/ca.key: Input/output error"])):
+            with self.subTest(fails=names):
+                name, tasks, programs, variables = self.search(*(folder / name for name in names))
+                code, text, _ = self.run_tasks(name, tasks, programs, **variables)
+                self.assertNotEqual(code, 0, text)
+                for part in said:
+                    self.assertIn(part, text)
+
+    def test_a_search_that_did_not_come_to_its_end(self):
+        """That must never count as "there is none". What it found before counts all the same."""
+        ends = [(hang, "took longer than 10 minutes and was ended, so nobody knows") for hang in HANGS]
+        ends += [(f"kill -{signal} $$", "The search for private keys broke off (it ended with ") for signal in ("SEGV", "TERM")]
+        ends += [(f"exit {code}", f"broke off (it ended with {code}), so nobody knows") for code in (0, 3, 126, 127)]
+        ends += [("exit 2", "so nobody knows whether there is one: it gave no reason"), ("echo /srv/certificates/key; exit 3", "that a container reads: /srv/certificates/key"),
+                 ("echo /srv/certificates/key; exit 2", "that a container reads: /srv/certificates/key")]
+        for program, said in ends:
+            with self.subTest(program=program):
+                name, tasks, programs, variables = self.search("/srv/certificates", programs={"grep": program})
+                self.ends(said, name, tasks, programs, **variables)
+        # The look for the links breaks off: then nothing explains what wasn't read.
+        name, tasks, programs, variables = self.search("/srv/certificates", programs={"grep": "echo 'grep: /srv/certificates/x: No such file or directory' >&2; exit 2", "find": "exit 1"})
+        self.ends("/srv/certificates/x: No such file or directory", name, tasks, programs, **variables)
 
     def test_the_mail_hub(self):
         tasks = ("Read where it listens, its firewall and its waiting mail", "Require an answer about the waiting mail")
