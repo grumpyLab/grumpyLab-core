@@ -53,6 +53,42 @@
   check_mode: false
   changed_when: false
 
+# Also in a preview, as the two that follow: it mounts each share that isn't mounted, only to read and for the look alone.
+- name: Stop when a share can't be mounted
+  ansible.builtin.script:
+    cmd: "pod-layout share {{ pod_layout_at[item] | quote }} {{ pod_layout_shares[item].server | quote }} {{ pod_layout_shares[item].export | quote }}"
+    executable: python3
+  loop: "{{ pod_layout_shares | list | sort }}"
+  register: pod_layout_share_looks
+  check_mode: false
+  changed_when: false
+  failed_when: pod_layout_share_looks.rc not in ([0, 4] if ansible_check_mode else [0])
+
+- name: Say what a preview can't show
+  when: ansible_check_mode and pod_layout_share_looks.results | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 4) | length > 0
+  ansible.builtin.debug:
+    msg: "NOT PREVIEWED: whether the shares can be mounted, because this host has no programs for NFS yet. The run looks before it changes anything of the pod layout."
+
+# By the settings of the last converge, which are still there: nothing moves a part's files, and the service would start without them.
+- name: Stop when a part gets another place and its files are in the old one
+  ansible.builtin.script:
+    cmd: "pod-layout left {{ item.service | quote }} {{ item.part | quote }} {{ item.to | quote }}"
+    executable: python3
+  loop: "{{ pod_layout_had | pod_layout_moved_parts(pod_layout_now) }}"
+  loop_control:
+    label: "{{ item.service }}: {{ item.part }}"
+  check_mode: false
+  changed_when: false
+
+- name: Stop when a share is described no more and something that runs needs it
+  when: item not in pod_layout_now.shares
+  ansible.builtin.script:
+    cmd: "pod-layout unused {{ pod_layout_was[item] | quote }} {{ pod_layout_had | pod_layout_gone(pod_layout_now) | map('quote') | join(' ') }}"
+    executable: python3
+  loop: "{{ pod_layout_had.shares | default([]) }}"
+  check_mode: false
+  changed_when: false
+
 # First what goes, then the question for what comes: two hosts that swap services would wait for each other otherwise.
 - name: Stop what this host has no more
   ansible.builtin.include_tasks: gone.yml
@@ -68,8 +104,10 @@
     loop_var: pod_layout_new
     label: "{{ pod_layout_new.key }}"
 
-- name: Unmount a share whose base folder is another one now
-  when: pod_layout_was[item] != pod_layout_at[item]
+# No service has a part on a share that the configuration names no more: such an entry, files that are still there, and a unit that needs
+# the mount were refused above.
+- name: Unmount a share whose base folder is another one now, or that the configuration names no more
+  when: pod_layout_was[item] != pod_layout_at[item] or item not in pod_layout_now.shares
   ansible.builtin.include_tasks: old-mount.yml
   loop: "{{ pod_layout_had.shares | default([]) }}"
 

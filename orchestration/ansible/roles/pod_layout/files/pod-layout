@@ -11,6 +11,12 @@ Written by Ansible (role pod_layout). The rules are in the core's docs/technical
   pod-layout try-again            starts what was refused or never started; for the timer (podman_pod_try_again_seconds)
   pod-layout export-ready SERVICE 0 if a copy may be written to its export/ now; for the job that writes it
   pod-layout status               what it finds for each service; changes nothing
+  pod-layout share FOLDER SERVER EXPORT   0 if this share is mounted there, or can be: it is mounted for a moment, only to read and for this look alone.
+                                  4 if this host can't mount NFS yet; before the settings are there
+  pod-layout left SERVICE PART TO  0 if nothing lies in the place that this part has by the settings of the last converge; the converge
+                                  asks before it gives the part another one, TO
+  pod-layout unused FOLDER [UNIT ...]  0 if no unit that runs needs this mount; systemd would stop it together with the mount. The units
+                                  that are named stop anyway
   pod-layout disk FOLDER          0 if this folder is, or would be, on a disk of this host, and no link; before the settings are there
 
 It reads /etc/grumpylab/pod-layout.json. Nothing here waits for a silent storage server longer than 5 seconds.
@@ -25,6 +31,7 @@ import os
 from pathlib import Path
 import secrets
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -50,6 +57,12 @@ OTHERS = ("this host ran it without the share, and the share has a folder of it 
           "nobody's any more, move {pods}/{service} away, then converge")
 MOVE = "/usr/local/sbin/pod-layout-move"
 SECONDS = 5  # for one question to the storage
+MOUNT_SECONDS = 20  # for one try to mount and read a share that isn't mounted
+# The look has a mount namespace of its own: what it mounts is there for its processes only, and gone with the last of them, however they
+# end. /mnt is only the place inside, and what it is on the host stays as it is.
+LOOK = ("unshare", "--mount", "--propagation", "private", "--", "sh", "-c",
+        'mount -t nfs -o ro,vers=3,nolock,soft,timeo=50,retrans=1,retry=0 "$1" /mnt && ls -A /mnt >/dev/null', "sh")
+NO_NFS = 4  # the exit code of `share` when the programs for it aren't installed
 DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server before it asks the next one
 
 
@@ -102,6 +115,20 @@ def limited(work, seconds=SECONDS, missing_is_none=True):
     return answer["value"]
 
 
+def ended_in(seconds, *command):
+    """(exit code, its errors) of a program that may wait for a silent server. Everything that it started ends with it."""
+    run = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        return run.wait(seconds), run.stderr.read()
+    except subprocess.TimeoutExpired:
+        os.killpg(run.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):  # the kernel may let it end later
+            run.wait(1)
+        raise Silent(f"no answer within {seconds} seconds") from None
+    finally:
+        run.stderr.close()
+
+
 class Host:
     """What this machine and the storage say. The tests replace it."""
 
@@ -118,6 +145,26 @@ class Host:
             before, after = line.split(" - ", 1)
             found.append((before.split()[4].encode().decode("unicode_escape"), after.split()[0]))
         return found
+
+    def mounted_from(self, folder):
+        """What is mounted there, as server:/export, or an empty text."""
+        found = ""
+        for line in MOUNTS.read_text().splitlines():
+            before, after = line.split(" - ", 1)
+            if before.split()[4].encode().decode("unicode_escape") == folder:
+                found = after.split()[1]
+        return found
+
+    def try_to_mount(self, what):
+        """Mounts a share for this look alone, only to read, and reads its top folder. Raises Silent with the reason."""
+        code, said = ended_in(MOUNT_SECONDS, *LOOK, what)
+        if code:
+            raise Refused(" ".join(said.split())[-300:] or f"the look ended with {code}")
+
+    def needs(self, folder):
+        """The units that run and need this mount."""
+        named = subprocess.run(["systemctl", "show", mount_unit(folder), "--property=RequiredBy,BoundBy", "--value"], capture_output=True, text=True, check=True).stdout
+        return sorted(unit for unit in set(named.split()) if unit_state(unit).get("ActiveState") in ("active", "activating", "reloading"))
 
     def type_of(self, path):
         """The type of the file system that a path is on, by the list of mounts."""
@@ -211,6 +258,51 @@ def disk(folder, host=None):
     if why:
         print(f"pod-layout: {folder} can't be the local base folder: {why}", file=sys.stderr)
     return 1 if why else 0
+
+
+def share(folder, server, export, host=None):
+    """For the converge and its preview, before anything is changed: whether a share that is new here can be mounted."""
+    host, what = host or Host.__new__(Host), f"{server}:{export}"
+    if host.mounted_from(folder) == what:
+        return 0  # storage that is silent for a moment stops no converge
+    if not shutil.which("mount.nfs", path="/sbin:/usr/sbin:/bin:/usr/bin"):
+        print(f"pod-layout: nobody has looked whether {what} can be mounted: this host has no programs for NFS yet", file=sys.stderr)
+        return NO_NFS
+    try:
+        host.try_to_mount(what)
+    except Silent as exc:
+        print(f"pod-layout: {what}, the share for {folder}, can't be mounted or read: {exc}. Nothing of the pod layout was changed", file=sys.stderr)
+        return 1
+    return 0
+
+
+def left(host, service, part, to):
+    """For the converge, before a part gets another place: nothing moves its files, and the service would start without them."""
+    entry = host.services[service]
+    place = entry["parts"][part]
+    path = f"{PLACES[place]}/{service}/{part}"
+    why = ""
+    if place != "local" and not host.answers(place):
+        why = f"nobody can say whether files are in {path}, because {PLACES[place]} isn't mounted or doesn't answer"
+    else:
+        try:
+            if as_account(entry["uid"], lambda: bool(os.path.lexists(path) and os.listdir(path))):
+                why = f"its files are in {path}, and nothing moves them"
+        except Silent as exc:
+            why = f"nobody can say whether files are in {path} ({exc})"
+    if why:
+        print(f"pod-layout: {service}: {part}/ would be {to} now, but {why}. Set its entry back; or stop the service, bring the files to the new place with "
+              f"their owners, and leave nothing in the old one. Nothing of the pod layout was changed", file=sys.stderr)
+    return 1 if why else 0
+
+
+def unused(host, folder, but):
+    """For the converge, before a share is unmounted: a container that mounts a folder of it would be stopped with it, without a word."""
+    if running := [unit for unit in host.needs(folder) if unit.removesuffix(".service") not in but]:
+        print(f"pod-layout: {folder} would be unmounted, but {', '.join(running)} runs and needs it: systemd would stop it with the mount. "
+              "Nothing of the pod layout was changed", file=sys.stderr)
+        return 1
+    return 0
 
 
 def why_no_note(host, service, empty=False):
@@ -474,8 +566,16 @@ def make_service(service, uid, name, check, held=False, first=False):
         new = f"{PLACES['pods']}/.{service}.{name}.{secrets.token_hex(8)}"  # two hosts never work in one folder
         os.mkdir(new, 0o711)
         os.chmod(new, 0o711)
-        write_note(new, name)
-        os.rename(new, folder)  # refuses if another host has made it meanwhile, because its note is in it
+        try:
+            write_note(new, name)
+            os.rename(new, folder)  # refuses if another host has made it meanwhile, because its note is in it
+        except OSError as exc:
+            for inside in os.listdir(new):
+                os.unlink(f"{new}/{inside}")
+            os.rmdir(new)
+            if os.path.lexists(folder):
+                raise LookupError("another host has just made its folder") from exc
+            raise
         if (there := name_in(f"{folder}/holder")) != name:
             raise LookupError(f"another host has just made its folder: the note names {there or 'nobody'}")
     return f"made, with the note for {name}"
@@ -532,6 +632,9 @@ def take(host, service, empty=False):
     why = ""
     try:
         folder = f"{PLACES['pods']}/{service}"
+        if limited(lambda: os.path.islink(folder) and not os.path.exists(folder)):
+            print(f"pod-layout: nothing was written: {folder} is a link that leads nowhere. Look who made it, and where its files are", file=sys.stderr)
+            return 1
         if limited(lambda: os.path.lexists(folder)):
             if not host.note(service) and host.held_without_a_note(service):
                 print(f"pod-layout: nothing was written: {OTHERS.format(service=service, **PLACES)}", file=sys.stderr)
@@ -604,10 +707,25 @@ def main(argv=None, host=None):
     commands.add_parser("try-again")
     commands.add_parser("status")
     commands.add_parser("disk").add_argument("folder")
+    leaving = commands.add_parser("left")
+    for name in ("service", "part", "to"):
+        leaving.add_argument(name)
+    going = commands.add_parser("unused")
+    going.add_argument("folder")
+    going.add_argument("but", nargs="*")
+    trying = commands.add_parser("share")
+    for name in ("folder", "server", "export"):
+        trying.add_argument(name)
     args = parser.parse_args(argv)
     if args.command == "disk":
         return disk(args.folder, host)
+    if args.command == "share":
+        return share(args.folder, args.server, args.export, host)
     host = host or Host()
+    if args.command == "left":
+        return left(host, args.service, args.part, args.to)
+    if args.command == "unused":
+        return unused(host, args.folder, args.but)
     if args.command == "folders":
         return folders(host, args.check)
     if args.command == "may-start":

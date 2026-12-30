@@ -201,6 +201,13 @@ def pod_layout_settings(services: list, shares: dict, host: str, moves: dict | N
     } for entry in services if entry["host"] == host}}
 
 
+def moved_parts(before: dict, now: dict) -> list[dict]:
+    """The parts that get another place than this host's last converge gave them. export/ is only a copy, and tmp/ may be lost."""
+    return [{"service": name, "part": part, "to": f"{now['folders'][entry['parts'][part]]}/{name}/{part}"}
+            for name, entry in sorted(now["services"].items()) for part, place in sorted((before.get("services") or {}).get(name, {}).get("parts", {}).items())
+            if part not in ("export", "tmp") and entry["parts"].get(part, place) != place]
+
+
 def gone(before: dict, now: dict) -> list[str]:
     """The units of the services that this host had and has no more."""
     return sorted(entry["unit"] for name, entry in (before.get("services") or {}).items() if name not in now["services"])
@@ -214,4 +221,4 @@ def mount_unit(path: str) -> str:
 class FilterModule:
     def filters(self):
         return {"pod_layout_errors": pod_layout_errors, "pod_layout_settings": pod_layout_settings, "pod_layout_mount_unit": mount_unit, "pod_layout_gone": gone,
-                "pod_layout_changed_folders": changed_folders, "pod_layout_try_again_times": try_again_times}
+                "pod_layout_changed_folders": changed_folders, "pod_layout_moved_parts": moved_parts, "pod_layout_try_again_times": try_again_times}
