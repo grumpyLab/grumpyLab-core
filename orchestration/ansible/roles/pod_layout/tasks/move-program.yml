@@ -1,0 +1,9 @@
+---
+# For the role playbook_runner: its host may have no layout, and its files move all the same.
+- name: Install the program that moves an installation
+  ansible.builtin.copy:
+    src: pod-layout-move
+    dest: /usr/local/sbin/pod-layout-move
+    owner: root
+    group: root
+    mode: "0755"

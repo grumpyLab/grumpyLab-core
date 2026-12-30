@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ROLES = ROOT / "orchestration/ansible/roles"
 # Roles that end after the package step, and the package they need to go on.
 ENDS_EARLY = {"bind9_server": "bind9", "firewalld_firewall": "firewalld", "openldap_server": "slapd", "ufw_firewall": "ufw"}
+# The one role that ends its preview for another reason, and the file: its files are still in their old place.
+ENDS_BEFORE_A_MOVE = ("playbook_runner", "moved.yml")
 ANSIBLE = shutil.which("ansible-playbook")
 
 
@@ -104,8 +106,13 @@ class FreshHostCheckModeTests(unittest.TestCase):
         for path in ROLES.glob("*/tasks/*.yml"):
             text = path.read_text()
             if "end_role" in text:
-                self.assertIn(path.parents[1].name, ENDS_EARLY)
                 self.assertEqual(text.count("end_role"), 1)
+                if (path.parents[1].name, path.name) == ENDS_BEFORE_A_MOVE:
+                    ending = next(task for task in yaml.safe_load(text) if "end_role" in str(task))
+                    self.assertTrue(ending["when"].startswith("ansible_check_mode and "), ending["when"])
+                    self.assertIn("NOT PREVIEWED", str(ending))
+                    continue
+                self.assertIn(path.parents[1].name, ENDS_EARLY)
 
 
 if __name__ == "__main__":

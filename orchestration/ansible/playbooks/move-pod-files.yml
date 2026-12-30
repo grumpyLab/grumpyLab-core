@@ -24,10 +24,10 @@
         quiet: true
 
 - name: Move a service's files
-  hosts: "{{ 'automation_hosts' if pod_service == 'playbook-runner' else 'podman_hosts' }}"
+  hosts: "{{ 'automation_hosts' if pod_service | default('') == 'playbook-runner' else 'podman_hosts' }}"
   become: true
   gather_facts: false
-  serial: "{{ 1 if pod_service == 'playbook-runner' else '100%' }}"  # one automation host keeps working
+  serial: "{{ 1 if pod_service | default('') == 'playbook-runner' else '100%' }}"  # one automation host keeps working
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   tasks:

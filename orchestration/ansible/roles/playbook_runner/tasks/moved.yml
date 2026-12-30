@@ -35,12 +35,9 @@
             - {from: /etc/playbook-runner/key, to: secrets/key}
 
 - name: Install the program that moves them
-  ansible.builtin.copy:
-    src: "{{ role_path }}/../pod_layout/files/pod-layout-move"
-    dest: /usr/local/sbin/pod-layout-move
-    owner: root
-    group: root
-    mode: "0755"
+  ansible.builtin.include_role:
+    name: pod_layout
+    tasks_from: move-program
 
 - name: Ask whether they are still in the old place
   when: not ansible_check_mode
