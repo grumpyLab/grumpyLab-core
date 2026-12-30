@@ -143,6 +143,9 @@ exceptions:
   converge-playbook-runner.yml:
     roles: [podman_runtime, ufw_firewall]
     reason: The automation hosts are not general Podman hosts, so they needn't be in podman_hosts; the base has no host firewall yet
+  remove-package-cache.yml:
+    roles: [pod_layout, ufw_firewall]
+    reason: It takes one service off its host, with the tasks that take its units and its firewall rules away
   deploy-podman-services.yml:
     roles: [podman_runtime]
     reason: Only its task that clears the folder from before the pod layout, once each secret is in its new place
