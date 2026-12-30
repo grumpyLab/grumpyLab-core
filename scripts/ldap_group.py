@@ -15,6 +15,7 @@ writes with the directory's admin (LDAP_ADMIN_*). Both passwords go the way that
 from __future__ import annotations
 
 import argparse
+import difflib
 import os
 from pathlib import Path
 import re
@@ -46,6 +47,11 @@ SYSTEM = re.compile(r"systemd-.*|" + "|".join("""
     www-data backup operator list irc src shadow utmp video sasl plugdev staff games users nogroup nobody input kvm render sgx
     crontab netdev ssh sshd ssh-keys docker podman libvirt lxd ceph admin admins administrators http postfix messagebus polkitd
     """.split()))
+
+
+# With these the directory has changed nothing: a wrong password, no right to write, and a jump host that can't check the
+# server's certificate, so that nothing was sent (scripts/ldap_ids.py).
+WRONG_PASSWORD, NO_RIGHT, NOTHING_SENT = 49, 50, 78
 
 
 def ansible_login(root) -> str | None:
@@ -88,6 +94,15 @@ class Group:
         except LdapError as exc:
             raise LdapError(f"{self.uri}: {exc}") from None
 
+    def try_admin(self) -> None:
+        """Whether the directory lets its admin in, before a person is asked anything. It reads, and changes nothing."""
+        try:
+            self.ldap.search(f"(cn={self.name})", ["1.1"], "admin")
+        except LdapError as exc:
+            if exc.code == WRONG_PASSWORD:
+                raise LdapError(f"{self.uri} refuses the login of its admin: LDAP_ADMIN_DN or LDAP_ADMIN_PASSWORD is wrong") from None
+            raise LdapError(f"{self.uri}: {exc}") from None
+
     def _here(self, entry: Entry) -> bool:
         return entry.dn.replace(", ", ",").lower() == self.dn.lower()
 
@@ -98,7 +113,19 @@ class Group:
             return None
         if len(found) > 1 or not self._here(found[0]):
             raise LdapError(f"the directory has a group {self.name} in another place, or more than one: {'; '.join(e.dn for e in found)}")
+        # The directory finds a name in any spelling, and the hosts compare it as it is written.
+        if self.name not in found[0].attrs.get("cn", []):
+            raise LdapError(f"the directory spells this group {', '.join(found[0].attrs.get('cn', []))}, and hosts that look for {self.name} don't find it. "
+                            "Rename it in the directory, or take another name")
         return int(found[0].attrs["gidnumber"][0]), sorted(found[0].attrs.get("memberuid", []))
+
+    def similar(self) -> list[str]:
+        """Groups whose name is close to this one, which may be misspelt. Only a hint, so what can't be read is no reason to stop."""
+        try:
+            names = {name for entry in self._ask("(objectClass=posixGroup)", "cn") for name in entry.attrs.get("cn", [])}
+        except LdapError:
+            return []
+        return difflib.get_close_matches(self.name, sorted(names), cutoff=0.8)
 
     def problems(self, gid: int, members: list[str], new: bool) -> list[str]:
         errors = []
@@ -106,7 +133,13 @@ class Group:
         # By the exact spelling: the directory finds a name in any, and the hosts compare it as it is written.
         found = [uid for entry in people for uid in entry.attrs.get("uid", []) if uid in members]
         errors += [f"the directory has {'no' if name not in found else 'more than one'} person with the login {name}" for name in members if found.count(name) != 1]
+        # Files that belong to a person's own group would be open to its members.
+        if self._ask(f"(&(objectClass=posixAccount)(uid={self.name}))", "uid"):
+            errors.append(f"{self.name} is a person's login in the directory, so a group of that name is theirs; take another one")
         if new:
+            close = self.similar()
+            if close:
+                print(f"Note: {self.name} would be a new group. Groups with a similar name are there: {', '.join(close)}.")
             for entry in self._ask(f"(|(cn={self.name})(ou={self.name})(uid={self.name}))", "objectClass"):
                 kind = ", ".join(entry.attrs.get("objectclass", []))
                 if self._here(entry):
@@ -140,6 +173,8 @@ def write(servers: list[Group], ldif: str, wanted: tuple[int, list[str]], leaver
     try:
         first.ldap.modify(ldif, "admin")
     except (LdapError, OSError, KeyboardInterrupt) as exc:
+        if getattr(exc, "code", None) in (WRONG_PASSWORD, NO_RIGHT, NOTHING_SENT):
+            raise LdapError(f"{first.uri} refused the change: {exc}\nNothing was changed.") from None
         failure = str(exc) or "stopped"
     if leavers:  # before the look, which can fail; a second run no longer knows that somebody left
         print("Somebody left the group. Hosts and nodes that copied the members keep them until their next run: "
@@ -172,6 +207,8 @@ def run(args: argparse.Namespace, environ: dict | None = None, runner=None, aski
         servers, ldif, leavers = prepare(args, dict(os.environ if environ is None else environ), runner, asking)
     except LdapError as exc:
         raise LdapError(f"{exc}\nNothing was changed.") from None
+    except KeyboardInterrupt:
+        raise LdapError("stopped. Nothing was changed.") from None
     if ldif:
         write(servers, ldif, (args.gid, sorted(set(args.member))), leavers, wait)
     return 0
@@ -213,6 +250,7 @@ def prepare(args: argparse.Namespace, environ: dict, runner, asking) -> tuple[li
     if args.command == "plan":
         print(f"\n{ldif}\nOnly a preview; nothing was changed.")
         return servers, "", False
+    first.try_admin()
     if (asking(f"\nType '{args.name}' to write this to the directory: ") or "").strip() != args.name:
         raise LdapError("not confirmed by a person at a terminal")
     return servers, ldif, bool(now and set(now[1]) - set(members))

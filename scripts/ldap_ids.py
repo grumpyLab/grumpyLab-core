@@ -42,7 +42,7 @@ CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
 
 
 class LdapError(Exception):
-    pass
+    code: int | None = None  # what the LDAP tool ended with, when it ran
 
 
 @dataclass(frozen=True)
@@ -198,7 +198,9 @@ class Ldap:
             hint = (f"\nThe server can't be reached from {self.jump.rsplit('@', 1)[-1]}, or its certificate isn't valid for the "
                     f"name in LDAP_URI with the CAs in {CA_FILE} there" if self.verify_tls and "Can't contact LDAP server" in detail
                     else "")
-            raise LdapError(f"{tool} as {identity} failed (rc {result.returncode}): {detail[-400:]}{hint}")
+            error = LdapError(f"{tool} as {identity} failed (rc {result.returncode}): {detail[-400:]}{hint}")
+            error.code = result.returncode
+            raise error
         return result.stdout
 
     def search(self, flt: str, attrs: list[str], identity: str = "reader") -> list[Entry]:

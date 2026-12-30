@@ -34,6 +34,8 @@ class Directory:
         self.others = []  # (dn, objectClass) of entries of another kind with the group's name
         self.silent = lambda uri, writes: False  # no answer within the time
         self.lost = False  # the change is made, but its answer doesn't come
+        self.refuses = {}  # {"search" or "modify" as the admin: the LDAP tool's end}
+        self.spelled = {}  # {name: as the directory has it}
 
     def __call__(self, argv, stdin):
         script = argv[-1]
@@ -42,6 +44,9 @@ class Directory:
         writes = "ldapmodify" in script
         if self.silent(uri, writes):
             raise subprocess.TimeoutExpired(argv, 120)
+        code = self.refuses.get("modify" if writes else "search") if stdin.startswith("adm1n-secret") else None
+        if code:
+            return subprocess.CompletedProcess(argv, code, "", f"ldap_bind: refused ({code})")
         if writes:
             self.write(uri, stdin.split("\n", 1)[1])
             if self.lost:
@@ -59,11 +64,13 @@ class Directory:
             number = int(re.search(r"uidNumber=(\d+)", script)[1])
             used = self.numbers | {gid for groups in self.groups.values() for gid, _ in groups.values()}
             out = f"dn: uid=somebody,ou=People,{BASE}\nobjectClass: posixAccount\n" if number in used else ""
+        elif "(cn=" not in script:
+            out = "\n".join(f"dn: cn={name},ou=Groups,{BASE}\ncn: {name}\n" for name in self.groups[uri])
         else:
             name = re.search(r"\(cn=([^)]+)\)", script)[1]
             if name in self.groups[uri]:
                 gid, members = self.groups[uri][name]
-                out = f"dn: cn={name},ou=Groups,{BASE}\ncn: {name}\ngidNumber: {gid}\n" + "".join(f"memberUid: {m}\n" for m in members)
+                out = f"dn: cn={name},ou=Groups,{BASE}\ncn: {self.spelled.get(name, name)}\ngidNumber: {gid}\n" + "".join(f"memberUid: {m}\n" for m in members)
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     def write(self, uri, ldif):
@@ -135,6 +142,57 @@ class GroupTests(unittest.TestCase):
             for name in ("agent", "agent-ro"):
                 self.refused(f"no person's account, so no member: {name}\n", "set", "one", name)
                 self.refused("of their own", "set", "one", name=name)
+
+    def test_the_admins_login_is_tried_before_the_question(self):
+        self.run_it("set", "one", "two")
+        self.directory.calls.clear()
+        self.directory.refuses = {"search": 49}
+        self.refused("refuses the login of its admin: LDAP_ADMIN_DN or LDAP_ADMIN_PASSWORD is wrong", "set", "one")
+        self.assertEqual(self.asked, [])
+        self.assertNotIn("Somebody left", self.said.getvalue())
+        self.assertEqual(self.run_it("plan", "one")[0], 0)  # a preview needs no admin
+        self.directory.refuses = {}
+        with mock.patch.dict(ENV, {"LDAP_ADMIN_PASSWORD": ""}):
+            self.refused("LDAP_ADMIN_DN and LDAP_ADMIN_PASSWORD must be set", "set", "one")
+        self.assertEqual(self.asked, [])
+
+    def test_a_write_that_was_surely_refused_says_so(self):
+        self.run_it("set", "one", "two")
+        for code in (49, 50, 78):
+            with self.subTest(code=code):
+                self.directory.refuses = {"modify": code}
+                with self.assertRaisesRegex(LdapError, "refused the change(.|\n)*Nothing was changed") as caught:
+                    self.run_it("set", "one")
+                self.assertNotIn("may have been made", str(caught.exception))
+                self.assertNotIn("Somebody left", self.said.getvalue())
+        self.directory.refuses = {"modify": 255}  # the way there broke off: nobody knows
+        with self.assertRaisesRegex(LdapError, "may have been made"):
+            self.run_it("set", "one")
+        self.assertIn("Somebody left", self.said.getvalue())
+
+    def test_ctrl_c_at_the_question(self):
+        args = ldap_group.argparse.Namespace(command="set", name="lab-admins", gid=70010, member=["one"])
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(LdapError, r"^stopped\. Nothing was changed\.$"):
+            ldap_group.run(args, environ=ENV, runner=self.directory, asking=mock.Mock(side_effect=KeyboardInterrupt))
+        self.assertEqual(self.writes(), [])
+
+    def test_another_spelling_and_a_persons_own_group(self):
+        self.run_it("set", "one")
+        self.directory.calls.clear()
+        self.directory.spelled = {"lab-admins": "Lab-Admins"}
+        self.refused("spells this group Lab-Admins, and hosts that look for lab-admins don't find it", "set", "one")
+        self.directory.spelled = {}
+        for groups in self.directory.groups.values():
+            groups["two"] = (70022, ["two"])
+        for name, gid in (("two", 70022), ("three", 70030)):  # one that is there, and a new one
+            self.refused(f"{name} is a person's login in the directory, so a group of that name is theirs", "set", "one", name=name, gid=gid)
+
+    def test_a_name_that_may_be_misspelt(self):
+        self.run_it("set", "one")
+        said = self.run_it("plan", "one", name="lab-admin", gid=70011)[1]
+        self.assertIn("lab-admin would be a new group. Groups with a similar name are there: lab-admins.", said)
+        self.assertNotIn("similar", self.run_it("plan", "one", name="printers", gid=70011)[1])
+        self.assertNotIn("similar", self.run_it("plan", "one", "two")[1])
 
     def test_ansibles_login_is_named_and_not_refused(self):
         login = ldap_group.ansible_login(TREE)
@@ -217,8 +275,9 @@ class GroupTests(unittest.TestCase):
         self.run_it("set", "one")
         for script, stdin in self.directory.calls:
             self.assertNotIn("secret", script)
-            writes = "ldapmodify" in script
-            self.assertEqual(stdin.split("\n")[0], "adm1n-secret" if writes else "b1nd-secret")
+            admin = f"cn=admin,{BASE}" in script  # for the write, and for one look whether its login works
+            self.assertEqual(stdin.split("\n")[0], "adm1n-secret" if admin else "b1nd-secret")
+            self.assertTrue(admin or "ldapmodify" not in script)
             self.assertIn("LDAPTLS_REQCERT=demand", script)
         self.assertNotIn("userPassword", str(self.directory.calls))
 

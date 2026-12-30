@@ -80,6 +80,11 @@ gidNumber: {number}
 homeDirectory: /home/{name}
 userPassword: x
 """ for name, number in (("one", 70020), ("two", 70022), ("three", 70024))) + """
+dn: cn=Lab-Printers,ou=Groups,dc=example,dc=com
+objectClass: posixGroup
+cn: Lab-Printers
+gidNumber: 70016
+
 dn: cn=lab-readers,ou=Groups,dc=example,dc=com
 objectClass: groupOfNames
 cn: lab-readers
@@ -146,7 +151,11 @@ def main():
                 refused("no person with the login ONE", "set", "ONE")
                 refused("with the number 70010", "set", "one", gid=70012)
                 refused("not confirmed", "set", "two", answer="no")
-                refused("ldapmodify as admin failed", "set", "two", environ={**ENV, "LDAP_ADMIN_DN": ENV["LDAP_BIND_DN"], "LDAP_ADMIN_PASSWORD": "l00kup"})
+                refused("refused the change: ldapmodify as admin failed (rc 50)", "set", "two", environ={**ENV, "LDAP_ADMIN_DN": ENV["LDAP_BIND_DN"], "LDAP_ADMIN_PASSWORD": "l00kup"})
+                refused("refuses the login of its admin", "set", "two", environ={**ENV, "LDAP_ADMIN_PASSWORD": "wrong"})
+                refused("must be set", "set", "two", environ={**ENV, "LDAP_ADMIN_PASSWORD": ""})
+                refused("one is a person's login", "set", "two", name="one", gid=70014)
+                refused("spells this group Lab-Printers", "set", "two", name="lab-printers", gid=70016)
                 refused("ldapsearch as bind failed", "set", "two", environ={**ENV, "LDAP_BIND_PASSWORD": "wrong"})
                 refused("another kind of entry (groupOfNames)", "plan", "one", name="lab-readers", gid=70012)
                 try:
