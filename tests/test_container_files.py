@@ -37,7 +37,7 @@ TEMPLATES = {  # what each quadlet of a role needs to be rendered; its folders a
     "mail_hub": {"mail_hub_uid": 70501, "mail_hub_folder": "/local/pods/mail-hub"},
     "package_cache": {"package_cache_config_folder": "/local/pods/package-cache/config", "package_cache_cache_folder": "/local/pods/package-cache/cache"},
 }
-STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook",       # core_mounts asks the program itself
+STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook",       # core_containers asks the program itself
           "orchestration/ansible/playbooks/validate-podman-firewall.yml"}      # started_in reads it: a look from inside a container's network
 TESTS_OWN = re.compile(r"orchestration/ansible/playbooks/(?:files/)?test-[\w-]+\.(?:yml|sh)")  # rehearsals on sandbox guests start throwaway containers
 TOOLBOX = "services/containers/bootstrap/"  # a tool, on no Podman host
@@ -84,30 +84,53 @@ def started_in(name: str) -> list[list[str]]:
     return found
 
 
-def core_mounts() -> dict[str, list]:
-    """{service: its mounts} for every container of the core."""
+# A health check of a container with folders, and why it never waits for their storage itself
+# (docs/technical-specification.md#the-pod-layout, "Health checks"). {service: (the command, the reason)}
+HEALTH_CHECKS = {
+    "package-cache": ("/usr/local/bin/healthcheck", "the image's own check, which only reads what another program in the background heard last from the storage, "
+                                                     "and fails when that is too old (grumpyLab-container-apt-cacher-ng#14)"),
+}
+
+
+def health_checks(text: str) -> list[str]:
+    """The commands by which a quadlet, or a command line in one string, lets Podman ask the container. "none" switches one off."""
+    found = re.findall(r"(?m)^[ \t]*HealthCmd[ \t]*=[ \t]*(.*?)[ \t]*$", text) + re.findall(r"--health-cmd(?:=|[ \t]+)(\"[^\"]*\"|'[^']*'|\S+)", text)
+    return [command for command in (command.strip("\"'") for command in found) if command != "none"]
+
+
+def core_containers() -> dict[str, tuple[str, list]]:
+    """{service: (its quadlet, or its command in one string; its mounts)} for every container of the core."""
     found = {}
     for name in tracked():
         path = ROOT / name
         if name.endswith(".container"):
-            service, mounts = FILES.quadlet(path.read_text())
-            found[service] = mounts
+            text = path.read_text()
+            service, mounts = FILES.quadlet(text)
+            found[service] = text, mounts
         elif name.endswith(".container.j2"):
             role = path.parents[1]
             env = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
             text = env.from_string(path.read_text()).render({**yaml.safe_load((role / "defaults/main.yml").read_text()), **TEMPLATES[role.name]})
             service, mounts = FILES.quadlet(text)
-            found[service] = mounts
-    found["cert-get-put"] = FILES.quadlet(certificate_job())[1]
+            found[service] = text, mounts
+    job = certificate_job()
+    found["cert-get-put"] = job, FILES.quadlet(job)[1]
     runner = load(ROOT / "orchestration/ansible/roles/playbook_runner/files/run-playbook", "run_playbook_files")
-    found["playbook-runner"] = FILES.command_mounts(runner.container_command("image", "play.yml", None, False))
+    command = runner.container_command("image", "play.yml", None, False)
+    found["playbook-runner"] = " ".join(command), FILES.command_mounts(command)
     return found
+
+
+def waits(service: str, text: str, mounts: list, allowed: dict) -> list[str]:
+    """The health checks that may wait for silent storage. Where a folder lies is a setting, so any folder counts."""
+    return [f"{service}: {command}" for command in health_checks(text) if mounts and allowed.get(service, ("",))[0] != command]
 
 
 class CoreTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.mounts = core_mounts()
+        cls.containers = core_containers()
+        cls.mounts = {service: mounts for service, (_, mounts) in cls.containers.items()}
 
     def test_every_container_of_the_core_is_known_here(self):
         self.assertEqual(set(self.mounts), {"whoami", *publication_check.CORE_CONTAINERS})  # none of them is an installation's name
@@ -116,6 +139,14 @@ class CoreTests(unittest.TestCase):
                   and (ROOT / name).is_file() and not (ROOT / name).is_symlink() and FILES.starts_container((ROOT / name).read_text(errors="replace"))}
         # The guard only speaks of the command.
         self.assertEqual(starts - {"scripts/agent-guard"}, STARTS)
+
+    def test_no_health_check_waits_for_silent_storage(self):
+        """A new one of a container with a folder is refused until somebody has looked whether it asks the storage in the background."""
+        found = [line for service, (text, mounts) in self.containers.items() for line in waits(service, text, mounts, HEALTH_CHECKS)]
+        self.assertEqual(found, [], "it may wait for as long as the storage is silent: see 'Health checks' in the pod layout, then name it in HEALTH_CHECKS with the reason")
+        self.assertEqual({service: health_checks(self.containers[service][0]) for service in HEALTH_CHECKS},
+                         {service: [command] for service, (command, _) in HEALTH_CHECKS.items()}, "take what is gone out of HEALTH_CHECKS")
+        self.assertTrue(all(reason for _, reason in HEALTH_CHECKS.values()))
 
     def test_the_look_from_inside_a_network_mounts_nothing(self):
         [command] = started_in("orchestration/ansible/playbooks/validate-podman-firewall.yml")
@@ -145,6 +176,19 @@ class CoreTests(unittest.TestCase):
 
 
 class JudgmentTests(unittest.TestCase):
+    def test_every_way_to_write_a_health_check_is_seen(self):
+        folder = "Volume=/local/pods/demo/data:/d\n"
+        for line in ("HealthCmd=df /d", " HealthCmd = df /d ", "PodmanArgs=--health-cmd='df /d'", 'PodmanArgs=--rm --health-cmd "df /d"', "podman run --health-cmd=df image"):
+            with self.subTest(line=line):
+                text = f"[Container]\nContainerName=demo\n{folder}{line}\n"
+                self.assertEqual(len(waits("demo", text, [Mount("/local/pods/demo/data", "/d", False)], {})), 1)
+                self.assertEqual(waits("demo", text, [], {}), [])  # without a folder nothing can be silent
+        mounts = [Mount("/local/pods/demo/data", "/d", False)]
+        self.assertEqual(waits("demo", "HealthCmd=/a\n", mounts, {"demo": ("/a", "why")}), [])
+        self.assertEqual(waits("demo", "HealthCmd=/b\n", mounts, {"demo": ("/a", "why")}), ["demo: /b"])  # another command than the one that was looked at
+        for line in ("HealthCmd=none", "PodmanArgs=--health-cmd=none", "# HealthCmd=df /d", "HealthInterval=30s"):
+            self.assertEqual(waits("demo", line + "\n", mounts, {}), [], line)
+
     def test_what_has_a_place(self):
         for mount in (Mount("/local/pods/demo/config/a.yaml", "/a", True), Mount("/vol/pods/demo/config", "/a", True), Mount("/local/pods/demo/secrets/key", "/k", True),
                       Mount("/vol/pods/demo/data", "/d", False), Mount("/local/pods/demo/data", "/d", False, ("Z",)), Mount("/vol/scratch/demo/cache/x", "/c", False),
