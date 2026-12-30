@@ -34,7 +34,7 @@ synology_nfs_exports:
       - {client: bastion01.lab.example.net, access: ro, root_is: guest}
 ```
 
-What an entry doesn't say isn't compared, and the check names that entry. There is no word for an export that turns everybody into guest or admin, not only root: leave `root_is` out there, or the check names it as a difference. `make config-check` refuses a value that isn't one of these. Other options, such as `crossmnt` and `insecure`, aren't compared.
+A path is listed once: `make config-check` and the check refuse a second entry for it. What an entry doesn't say isn't compared, and the check names that entry, also when it fails. There is no word for an export that turns everybody into guest or admin, not only root: leave `root_is` out there, or the check names it as a difference. `make config-check` refuses a value that isn't one of these. Other options, such as `crossmnt` and `insecure`, aren't compared.
 
 ## Making shares
 

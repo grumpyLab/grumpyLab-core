@@ -1,12 +1,12 @@
 ---
-# A converge doesn't run make config-check first, and a word that isn't one would never agree with the table.
-- name: Refuse rights in the list that aren't any
+# A run doesn't start with make config-check, and a word that isn't one would never agree with the table.
+- name: Refuse a path that is listed twice, and rights that aren't any
   ansible.builtin.assert:
     that: _errors | length == 0
-    fail_msg: "synology_nfs_exports: {{ _errors | join('; ') }}"
+    fail_msg: "synology_nfs_exports, together with synology_shares: {{ _errors | join('; ') }}"
     quiet: true
   vars:
-    _errors: "{{ synology_nfs_exports | nfs_rights_errors }}"
+    _errors: "{{ (synology_nfs_exports + synology_shares_wanted | shares_as_exports) | nfs_rights_errors }}"
 
 # Only root may read the table. Nothing else here needs its rights, and this only reads.
 - name: Read live Synology NFS export table
@@ -14,6 +14,15 @@
   ansible.builtin.raw: cat "{{ synology_exports_file }}"
   register: synology_exports_raw
   changed_when: false
+
+# Before the comparison, which ends the run when it fails.
+- name: Name the exports whose clients' rights aren't compared, or not all of them
+  when: _unsaid | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      The list doesn't say everything that a client may do (access, root_is, confirms_early), so that isn't compared, for: {{ _unsaid | join(', ') }}
+  vars:
+    _unsaid: "{{ (synology_nfs_exports + synology_shares_wanted | shares_as_exports) | nfs_rights_unsaid }}"
 
 - name: Compare the export table with the listed exports, both ways
   ansible.builtin.assert:
@@ -23,14 +32,6 @@
   vars:
     synology_exports_listed: "{{ synology_nfs_exports + synology_shares_wanted | shares_as_exports }}"
     synology_export_differences: "{{ synology_exports_raw.stdout | nfs_export_differences(synology_exports_listed) }}"
-
-- name: Name the exports whose clients' rights aren't compared, or not all of them
-  when: _unsaid | length > 0
-  ansible.builtin.debug:
-    msg: >-
-      The list doesn't say everything that a client may do (access, root_is, confirms_early), so that isn't compared, for: {{ _unsaid | join(', ') }}
-  vars:
-    _unsaid: "{{ (synology_nfs_exports + synology_shares_wanted | shares_as_exports) | nfs_rights_unsaid }}"
 
 - name: Ensure required NFS clients are still authorized
   ansible.builtin.assert:

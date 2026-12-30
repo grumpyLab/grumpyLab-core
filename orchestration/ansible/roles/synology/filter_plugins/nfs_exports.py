@@ -117,8 +117,10 @@ def _listed_clients(entry):
 
 
 def nfs_rights_errors(entries):
-    """What is wrong with the rights in the list. make config-check asks the same (scripts/storage_config.py)."""
-    errors = []
+    """What is wrong with the list's paths and rights. make config-check asks the same (scripts/storage_config.py)."""
+    # Only one of the two would count, for its rights at least. A slash at the end makes no other folder.
+    paths = [str(entry.get("path")).rstrip("/") for entry in entries or []]
+    errors = [f"{path or '/'} is listed twice; one entry holds all of its clients" for path in dict.fromkeys(paths) if paths.count(path) > 1]
     for entry in entries or []:
         path, clients = entry.get("path"), entry.get("clients") or []
         for where, given in [(str(path), entry)] + [(f"{path}, {client.get('client')}", client) for client in clients if isinstance(client, dict)]:
