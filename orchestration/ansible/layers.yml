@@ -145,6 +145,9 @@ exceptions:
   converge-package-cache.yml:
     roles: [podman_runtime]
     reason: The cache runs on one host of its choice, which needn't be in podman_hosts
+  deploy-podman-services.yml:
+    roles: [podman_runtime]
+    reason: Only its task that clears the folder from before the pod layout, once each secret is in its new place
   bootstrap-agent-access.yml:
     roles: [agent_accounts, common_baseline]
     no_base: true

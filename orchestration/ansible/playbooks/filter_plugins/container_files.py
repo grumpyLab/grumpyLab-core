@@ -269,8 +269,8 @@ def container_files(lines: list[str], services: list | None = None, resolved: li
 
 
 def old_folders(_=None) -> list[str]:
-    """The folders of OLD_PLACES that have a name of their own."""
-    return sorted({folder for _, folder, _ in OLD_PLACES if folder != "/"} | {folder for _, folder in MOVED})
+    """The folders of OLD_PLACES that have a name of their own, and the one where all containers' secrets lay together."""
+    return sorted({"/etc/grumpylab/podman"} | {folder for _, folder, _ in OLD_PLACES if folder != "/"} | {folder for _, folder in MOVED})
 
 
 class FilterModule:

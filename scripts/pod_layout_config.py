@@ -32,13 +32,11 @@ MOUNTS = "metadata/config/shared/defaults/legacy-baseline.yaml"
 # Settings that say where a container's files lie, and the ticket after which the layout alone says it. A line goes with its
 # ticket, and then the setting is refused: move it to SETTLED.
 OLD_SETTINGS = (
-    (DEFAULTS, ("podman_runtime_env_dir",), "#464"),
-    (DEFAULTS, ("podman_runtime_secret_dir",), "#464"),
-    (DEFAULTS, ("podman_bitwarden_secrets_dir",), "#464"),
-    (SERVICES, ("podman_bitwarden_secrets_dir",), "#464"),
     (PACKAGE_CACHE, ("package_cache", "folders"), "#488"),
 )
-SETTLED = ((CERTIFICATES, ("cert_get_put_state_dir",)), (CERTIFICATES, ("cert_get_put_timer_dir",)))
+SETTLED = ((CERTIFICATES, ("cert_get_put_state_dir",)), (CERTIFICATES, ("cert_get_put_timer_dir",)),
+           *((name, (key,)) for name in (DEFAULTS, SERVICES)
+             for key in ("podman_runtime_env_dir", "podman_runtime_secret_dir", "podman_bitwarden_secrets_dir", "podman_bitwarden_secret_dir")))
 # A plugin whose file the core doesn't write: its place is still the job's own folder.
 JOB = "cert-get-put"
 # The core's services with an account of their own: their inventory group, their parts, and whether there is a database.
@@ -148,6 +146,26 @@ def home_errors(root, folders: dict) -> list[str]:
             if rules.within(path, home) or rules.within(home, path)]
 
 
+def secret_errors(entries: object, services: list) -> list[str]:
+    """Each secret names its service, whose entry has a place for it."""
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        return ["podman_bitwarden_secrets_entries is a list, each with key, service and filename"]
+    parts, errors, seen = {entry.get("name"): entry.get("parts") or [] for entry in services}, [], set()
+    for entry in entries:
+        where = f"the secret {entry.get('key')}"
+        if missing := sorted({"key", "service", "filename"} - set(entry)):
+            errors.append(f"{where}: {', '.join(missing)} is missing")
+        elif entry["service"] not in parts:
+            errors.append(f"{where}: {entry['service']} is no service in podman_pod_services")
+        elif "secrets" not in parts[entry["service"]]:
+            errors.append(f"{where}: {entry['service']} has no secrets in its parts")
+        elif (place := (entry["service"], entry["filename"])) in seen:
+            errors.append(f"{where}: {entry['service']} has a file {entry['filename']} already")
+        else:
+            seen.add(place)
+    return errors
+
+
 def one_place_errors(root) -> list[str]:
     """The base folders and the interval are the same on every Podman host, so no host or group has its own."""
     return [f"{name} is set once for all Podman hosts, in {SERVICES}, and not in {path.relative_to(root.config)}"
@@ -191,6 +209,7 @@ def validate(root) -> tuple[list[str], list[str]]:
                 errors.append(f"{where}: {entry['uid']} belonged to a service that is gone (podman_pod_numbers_gone)")
             errors += [f"{where}: {error}" for error in (name_errors(entry, records) if "dns_name" in entry else [])]
     errors += certificate_job_errors(root, services) + own_service_errors(root, services)
+    errors += secret_errors(settings.get("podman_bitwarden_secrets_entries") or [], services)
     for mount in _load(root, MOUNTS).get("autofs_client_mounts") or []:
         path = str(mount.get("mountpoint") if isinstance(mount, dict) else mount)
         if path.startswith("/") and any(rules.within(*pair) for pair in ((_clean(path), folders["local"]), (folders["local"], _clean(path)))):

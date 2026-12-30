@@ -7,17 +7,36 @@
       - item.key != 'BWS_ACCESS_TOKEN'
       - item.filename is defined
       - item.filename is match('^[A-Za-z0-9_.-]+$')
-      - item.filename not in ['.', '..']
-    fail_msg: "Each Podman secret needs a valid key and a safe filename."
+      - item.filename not in ['.', '..', 'store']
+      - item.service is defined
+      - item.service is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+    fail_msg: "Each Podman secret needs a valid key, its service and a safe filename."
   loop: "{{ podman_bitwarden_secrets_entries }}"
   when: podman_bitwarden_secrets_enabled | bool
 
 - name: Reject duplicate Podman secret filenames
+  vars:
+    _files: "{{ podman_bitwarden_secrets_entries | map(attribute='service') | zip(podman_bitwarden_secrets_entries | map(attribute='filename')) | map('join', '/') | list }}"
   ansible.builtin.assert:
-    that:
-      - podman_bitwarden_secrets_entries | map(attribute='filename') | list | unique | length == podman_bitwarden_secrets_entries | length
-    fail_msg: "Podman secret filenames must be unique."
+    that: _files | unique | length == _files | length
+    fail_msg: "Podman secret filenames must be unique in a service."
   when: podman_bitwarden_secrets_enabled | bool
+
+# The rest of the role looks at these only, so a host gets no other host's secrets.
+- name: Take the entries of this host's services
+  vars:
+    _here: "{{ podman_bitwarden_secrets_layout.services | default({}) }}"
+  ansible.builtin.set_fact:
+    podman_bitwarden_secrets_here: "{{ podman_bitwarden_secrets_entries | selectattr('service', 'in', _here) | list if podman_bitwarden_secrets_enabled | bool else [] }}"
+
+- name: Stop when a service has no secrets/ in its entry
+  vars:
+    _without: "{{ podman_bitwarden_secrets_here | map(attribute='service') | unique | reject('in', _having) | list }}"
+    _having: "{{ podman_bitwarden_secrets_layout.services | default({}) | dict2items | selectattr('value.parts.secrets', 'defined') | map(attribute='key') | list }}"
+  ansible.builtin.assert:
+    that: _without | length == 0
+    fail_msg: "{{ _without | join(', ') }} has a secret, and no secrets in the parts of its entry in podman/services.yaml."
+    quiet: true
 
 - name: Reset Podman secret validation state
   ansible.builtin.set_fact:
@@ -28,7 +47,7 @@
 - name: Identify Podman secrets requiring retrieval
   ansible.builtin.set_fact:
     podman_bitwarden_secrets_missing: "{{ (podman_bitwarden_secrets_missing | default([])) + [item.key] }}"
-  loop: "{{ podman_bitwarden_secrets_entries }}"
+  loop: "{{ podman_bitwarden_secrets_here }}"
   when:
     - podman_bitwarden_secrets_enabled | bool
     - lookup('ansible.builtin.env', item.key) | trim | lower in ['', 'replace-me', 'changeme', 'you@example.com', 'your-token-here', 'replace-with-project-id']
@@ -79,28 +98,25 @@
     fail_msg: "Missing, empty, or ambiguous Secrets Manager keys: {{ podman_bitwarden_secrets_invalid | default([]) | join(', ') }}"
   when: podman_bitwarden_secrets_enabled | bool
 
-- name: Ensure Podman secret directory exists
-  ansible.builtin.file:
-    path: "{{ podman_bitwarden_secrets_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0700"
-  when: podman_bitwarden_secrets_enabled | bool
-
+# The pod layout makes secrets/, with its owner and mode, so nothing here does.
 - name: Deliver Podman secrets to host files
   secret_file:
     # One line break at the end, and no second one for a value that has it already, such as a PEM key.
     content: "{{ (secret_value if secret_value[-1:] == '\n' else secret_value ~ '\n') | b64encode }}"
-    path: "{{ podman_bitwarden_secrets_dir }}/{{ item.filename }}"
+    path: "{{ podman_bitwarden_secrets_layout.folders.local }}/{{ item.service }}/secrets/{{ item.filename }}"
     owner: root
-    group: root
-    mode: "0600"
+    group: "{{ 'root' if _root else _uid | string }}"
+    mode: "{{ '0600' if _root else '0640' }}"
   vars:
+    _uid: "{{ podman_bitwarden_secrets_layout.services[item.service].uid }}"
+    # Podman reads an environment file itself, as root, and a container that runs as root is root.
+    _root: "{{ _uid | int == 0 or item.filename.endswith('.env') }}"
     direct_value: "{{ lookup('ansible.builtin.env', item.key) }}"
     secret_value: >-
       {{ direct_value if direct_value | trim | lower not in ['', 'replace-me', 'changeme', 'you@example.com', 'your-token-here', 'replace-with-project-id'] else
          (podman_bitwarden_secrets_project.stdout | from_json | selectattr('key', 'equalto', item.key) | first).value }}
-  loop: "{{ podman_bitwarden_secrets_entries }}"
+  loop: "{{ podman_bitwarden_secrets_here }}"
+  loop_control:
+    label: "{{ item.service }}/{{ item.filename }}"
   no_log: true
-  when: podman_bitwarden_secrets_enabled | bool
+  diff: false

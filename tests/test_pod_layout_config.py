@@ -102,6 +102,15 @@ class PodLayoutConfigTests(unittest.TestCase):
                 self.change(pod_layout_config.MOUNTS, autofs_client_mounts=[{"mountpoint": mountpoint, "server": "nas", "export": "/x"}])
                 self.assertEqual(any("network drive" in error for error in self.result(ENTRY)[0]), refused)
 
+    def test_each_secret_has_its_service(self):
+        with_secrets = {**ENTRY, "parts": [*ENTRY["parts"], "secrets"]}
+        right = {"key": "TOKEN", "service": "demo", "filename": "token"}
+        self.assertEqual(self.result(with_secrets, podman_bitwarden_secrets_entries=[right, {**right, "filename": "demo.env"}])[0], [])
+        for entries, why in (([{"key": "TOKEN", "filename": "token"}], "service is missing"), ([{**right, "service": "other"}], "other is no service"),
+                             ([right, {**right, "key": "TWO"}], "has a file token already"), ("x", "is a list, each with key, service and filename")):
+            self.assertIn(why, "; ".join(self.result(with_secrets, podman_bitwarden_secrets_entries=entries)[0]))
+        self.assertIn("demo has no secrets in its parts", "; ".join(self.result(ENTRY, podman_bitwarden_secrets_entries=[right])[0]))
+
     def test_other_base_folders(self):
         folders = {"local": "/srv/lab/pods"}
         self.assertEqual(self.result(ENTRY, podman_pod_folders=folders)[0], [])
@@ -146,10 +155,13 @@ class PodLayoutConfigTests(unittest.TestCase):
                 path.write_text(before) if before is not None else path.unlink()
 
     def test_a_setting_that_names_a_place(self):
-        self.change(pod_layout_config.DEFAULTS, podman_runtime_env_dir="/etc/grumpylab/podman/env")
         errors, notes = self.result(ENTRY)
         self.assertEqual(errors, [])
-        self.assertIn("podman_runtime_env_dir in podman.yaml names a place itself; it goes with #464", notes)
+        self.assertIn("package_cache.folders in package-cache.yaml names a place itself; it goes with #488", notes)
+        for name in ("podman_runtime_env_dir", "podman_runtime_secret_dir", "podman_bitwarden_secrets_dir"):
+            self.change(pod_layout_config.DEFAULTS, **{name: "/etc/grumpylab/podman/x"})
+            self.assertIn(f"{name} in podman.yaml: the layout says where this lies", "; ".join(self.result(ENTRY)[0]))
+            self.change(pod_layout_config.DEFAULTS, **{name: None})
         for name in ("cert_get_put_state_dir", "cert_get_put_timer_dir"):
             self.change(pod_layout_config.CERTIFICATES, **{name: "/srv/x"})
             self.assertIn(f"{name} in certificates.yaml: the layout says where this lies", "; ".join(self.result(ENTRY)[0]))

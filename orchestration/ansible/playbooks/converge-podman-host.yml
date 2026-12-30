@@ -40,6 +40,15 @@
         pod_layout_shares: "{{ podman_layout_shares }}"
         pod_layout_services: "{{ podman_layout_services }}"
         pod_layout_moves: "{{ pod_moves }}"
+  post_tasks:
+    - name: Clear the folder from before the pod layout
+      ansible.builtin.include_role:
+        name: podman_runtime
+        tasks_from: old-folder
+      vars:
+        podman_runtime_old_entries: "{{ podman_bitwarden_secrets_entries | default([], true) }}"
+        podman_runtime_old_enabled: "{{ podman_bitwarden_secrets_enabled | default(false) }}"
+        podman_runtime_old_services: "{{ podman_layout_services | selectattr('host', 'equalto', inventory_hostname) | map(attribute='name') | list }}"
 
 # The get host's DNS token, from the secrets manager, so that a rebuilt get host
 # has it with no hand step and its renewal timer can run (the disposable-hosts
