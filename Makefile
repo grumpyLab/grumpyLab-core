@@ -385,7 +385,7 @@ help:
 	@echo "  make proxmox-backup-jobs PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (the node's backup jobs from the configuration)"
 	@echo "  make proxmox-ldap-realm PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (a directory group as admins on the node)"
 	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
-	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity with a root login)"
+	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity)"
 	@echo "  make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]   (Tier 3: makes the shares that the storage appliance lacks, and opens the containers' shares to exactly the Podman hosts)"
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
@@ -641,7 +641,7 @@ proxmox-ldap-realm:
 
 # Read-only NFS checks: the storage hosts' export table against hosts/storage/nfs-server.yaml, both ways
 # (configure-synology.yml changes nothing). It logs in with the inventory's login and the
-# pinned host key, so it is Tier 3 by identity where that login is root.
+# pinned host key, and reads the table with sudo, so it is Tier 3 by identity.
 ansible-validate-nfs: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/configure-synology.yml $(NFS_LIMIT_ARGS)
 

@@ -1,5 +1,7 @@
 ---
 # What the storage appliance exports, to whom, and what each may do there (role synology).
+storage_host: {name: nas01, address: 192.0.2.5}
+
 synology_nfs_exports:
   - path: /volume1/vms
     access: rw

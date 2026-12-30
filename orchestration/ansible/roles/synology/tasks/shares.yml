@@ -1,6 +1,8 @@
 ---
 # One share or all of those that are described. It looks at everything before the first change, and once more afterwards.
+# Only this task needs root's rights.
 - name: Make what is missing, and compare what is there
+  become: true
   synology_shares:
     shares: "{{ synology_shares_wanted }}"
     follow: "{{ synology_shares | pod_shares(synology_pod_shares) }}"

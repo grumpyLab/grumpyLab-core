@@ -8,7 +8,9 @@
   vars:
     _errors: "{{ synology_nfs_exports | nfs_rights_errors }}"
 
+# Only root may read the table. Nothing else here needs its rights, and this only reads.
 - name: Read live Synology NFS export table
+  become: true
   ansible.builtin.raw: cat "{{ synology_exports_file }}"
   register: synology_exports_raw
   changed_when: false

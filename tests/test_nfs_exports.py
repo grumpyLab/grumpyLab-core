@@ -1,6 +1,7 @@
 """The storage host's NFS export table against hosts/storage/nfs-server.yaml (role synology)."""
 
 import importlib.util
+import os
 from pathlib import Path
 import re
 import shutil
@@ -161,15 +162,19 @@ class RoleTests(unittest.TestCase):
 
     def run_role(self, table, listed=LISTED):
         with tempfile.TemporaryDirectory() as folder:
-            exports, play = Path(folder) / "exports", Path(folder) / "play.yml"
+            exports, play, sudo, calls = (Path(folder) / name for name in ("exports", "play.yml", "sudo", "calls"))
             exports.write_text(table)
+            # A stand-in that notes what it was asked to run with root's rights.
+            sudo.write_text(f'#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\necho "$*" >> {calls}\nexec "$@"\n')
+            sudo.chmod(0o755)
             play.write_text(yaml.safe_dump([{
                 "hosts": "all", "gather_facts": False, "connection": "local", "roles": [str(ROLE)],
-                "vars": {"synology_exports_file": str(exports), "synology_nfs_exports": listed,
+                "vars": {"ansible_become_exe": str(sudo), "synology_exports_file": str(exports), "synology_nfs_exports": listed,
                          "synology_nfs_required_clients": ["node01-fs.lab.example.net"], "synology_nfs_trusted_networks": ["198.18.2.0/24"]}}]))
             run = subprocess.run(["ansible-playbook", "-i", "nas01,", str(play)], cwd=ROOT / "orchestration/ansible",
-                                 capture_output=True, text=True)
+                                 capture_output=True, text=True, env={**os.environ, "ANSIBLE_BECOME_ALLOW_SAME_USER": "true"})  # the tests may run as root
             self.assertEqual(exports.read_text(), table)
+            self.raised = calls.read_text().splitlines() if calls.exists() else []
         return run.returncode, run.stdout + run.stderr
 
     def test_it_passes_and_names_one_too_many(self):
@@ -180,6 +185,19 @@ class RoleTests(unittest.TestCase):
         code, out = self.run_role(TABLE + "/volume1/old 192.0.2.9(rw)\n")
         self.assertNotEqual(code, 0)
         self.assertIn("/volume1/old: is exported to 192.0.2.9, but not in the configuration", out)
+
+    def test_only_the_read_has_roots_rights(self):
+        """The table is root's alone on the appliance, and the login isn't root."""
+        code, out = self.run_role(TABLE)
+        self.assertEqual(code, 0, out)
+        [call] = self.raised
+        self.assertRegex(call, r"cat .*/exports")
+        for path in ("tasks/main.yml", "tasks/shares.yml"):
+            tasks = yaml.safe_load((ROLE / path).read_text())
+            remote = [task for task in tasks if not {"ansible.builtin.assert", "ansible.builtin.debug"} & set(task)]
+            self.assertEqual([task.get("become") for task in tasks], [task in remote or None for task in tasks], path)
+        for play in ("configure-synology.yml", "make-storage-shares.yml"):
+            self.assertNotIn("become", yaml.safe_load((ROOT / "orchestration/ansible/playbooks" / play).read_text())[0])
 
     def test_rights_that_differ_fail_and_a_word_that_is_none_is_refused(self):
         said = {"access": "rw", "root_is": "root", "confirms_early": True}

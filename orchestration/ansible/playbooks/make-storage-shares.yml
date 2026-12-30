@@ -5,7 +5,6 @@
 #   make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]
 - name: Make the missing shares on the storage appliance
   hosts: synology
-  become: true
   gather_facts: false
   serial: 1
   vars_files:

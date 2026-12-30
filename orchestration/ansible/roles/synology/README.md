@@ -12,9 +12,9 @@ For a Synology NAS (`nas01` in the [example lab](../../../../docs/example-lab.ya
 
 ## The check
 
-`make ansible-validate-nfs` (`tasks/main.yml`) changes nothing and needs no Python on the NAS. It
+`make ansible-validate-nfs` (`tasks/main.yml`) changes nothing and needs no Python on the NAS. Its login needs `sudo` without a password, unless it is root, because DSM lets only root read the table. It
 
-- reads `/etc/exports` with `raw`
+- reads `/etc/exports` with `raw`, the one step with root's rights
 - compares it with `synology_nfs_exports` and `synology_shares`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
 - fails on a line that it can't read, instead of passing over it, and names its number and path
 - compares what each client may do, where the list says it (below), and names the share, the client and the difference in words
@@ -34,11 +34,11 @@ synology_nfs_exports:
       - {client: bastion01.lab.example.net, access: ro, root_is: guest}
 ```
 
-What an entry doesn't say isn't compared, and the check names that entry. `make config-check` refuses a value that isn't one of these. Other options, such as `crossmnt` and `insecure`, aren't compared.
+What an entry doesn't say isn't compared, and the check names that entry. There is no word for an export that turns everybody into guest or admin, not only root: leave `root_is` out there, or the check names it as a difference. `make config-check` refuses a value that isn't one of these. Other options, such as `crossmnt` and `insecure`, aren't compared.
 
 ## Making shares
 
-`make storage-shares SHARE=<name>|all`, Tier 3, first with `ANSIBLE_CHECK=1` (`tasks/shares.yml`). It needs a login with `sudo` and Synology's package Python 3.9 (`ansible_python_interpreter`). An entry in `hosts/storage/nfs-server.yaml`:
+`make storage-shares SHARE=<name>|all`, Tier 3, first with `ANSIBLE_CHECK=1` (`tasks/shares.yml`). It needs a login with `sudo` without a password, or root, and Synology's package Python 3.9 (`ansible_python_interpreter`). An entry in `hosts/storage/nfs-server.yaml`:
 
 ```yaml
 synology_shares:
