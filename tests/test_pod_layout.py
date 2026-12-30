@@ -671,15 +671,120 @@ class FolderTests(unittest.TestCase):
         (pods / "somebody").mkdir()
         code, said = self.heard(PL.drop, False, self.stopped)
         self.assertEqual(code, 1)
-        self.assertIn("also has somebody, which is no part of it", said)
-        self.assertEqual((scratch.exists(), note.exists()), (False, True))  # the note goes last, so another run may finish
+        self.assertIn("nothing was deleted: " + f"{pods} also has somebody, which is no part of it", said)
+        self.assertEqual(((scratch / "cache/debian/package").exists(), note.exists()), (True, True))
         (pods / "somebody").rmdir()
-        self.assertEqual(self.heard(PL.drop, False, self.stopped), (0, f"deleted: {pods}\n"))
+        self.assertEqual(self.heard(PL.drop, False, self.stopped), (0, f"deleted: {scratch}\ndeleted: {pods}\n"))
         self.assertEqual(self.machine.remembered[-1], ("demo", False))
         self.assertEqual(self.heard(PL.drop, False, self.stopped), (0, ""))
         self.assertTrue((outside / "kept").exists())
         self.assertEqual(self.folders()[0], 0)  # and the next converge makes new ones
         self.assertEqual(note.read_text(), "app01\n")
+
+    def test_nothing_is_deleted_that_is_mounted_in_a_folder(self):
+        self.folders()
+        note = self.as_on_the_share()
+        package, mounts = self.top / "scratch/demo/cache/package", self.machine.mounts
+        package.write_text("x")
+        for at in ("scratch/demo/cache/other", "scratch/demo/cache", "pods/demo", "pods/demo/config/deep/er"):
+            with self.subTest(at=at):
+                self.machine.mounts = lambda at=at: [*mounts(), (str(self.top / at), "ext4")]
+                for check in (True, False):
+                    code, said = self.heard(PL.drop, check, self.stopped)
+                    self.assertEqual((code, said), (1, f"pod-layout: demo: nothing was deleted: {self.top / at} is mounted in its folders. Unmount it first\n"))
+                self.assertTrue(package.exists() and note.exists())
+        self.machine.mounts = lambda: [*mounts(), (str(self.top / "scratch/demo2/cache"), "ext4")]  # another service's
+        self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 0)
+
+    def test_a_deletion_that_is_cut_off_at_any_step_is_finished_by_the_next_run(self):
+        real, steps = {name: getattr(os, name) for name in ("unlink", "rmdir")}, 0
+        for last in range(20):
+            self.folders()
+            note = self.as_on_the_share()
+            (self.top / "scratch/demo/cache/package").write_text("x")
+            (self.top / "pods/demo/config/settings").write_text("x")
+            (self.top / "pods/demo/.holder.app01.0a").write_text("half of a note")
+            count = [0]
+
+            def counted(name):
+                def work(*given, **more):
+                    if count[0] == last:
+                        os._exit(1)
+                    count[0] += 1
+                    return real[name](*given, **more)
+                return work
+            # In the process that works as the service's account; each place has one, so the steps are counted for each place.
+            with mock.patch.object(PL.os, "unlink", counted("unlink")), mock.patch.object(PL.os, "rmdir", counted("rmdir")):
+                code, _ = self.heard(PL.drop, False, self.stopped)
+            self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 0, last)
+            self.assertEqual((note.parent.exists(), (self.top / "scratch/demo").exists(), self.machine.held), (False, False, False), last)
+            if code == 0:
+                break
+            steps += 1
+        self.assertGreater(steps, 4)
+
+    def test_an_empty_folder_without_a_note_is_finished_only_by_the_host_that_had_it(self):
+        self.folders()
+        # As on a share: root may pass through the service's folder and not list it.
+        real, account = os.listdir, []
+
+        def listed(path="."):
+            if str(path) == str(self.top / "pods/demo") and not account:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        def as_account(uid, work, seconds=20):
+            return PL.limited(lambda: account.append(uid) or work(), seconds, missing_is_none=False)
+        self.enterContext(mock.patch.object(PL, "as_account", as_account))
+        self.enterContext(mock.patch.object(PL.os, "listdir", listed))
+        note = self.as_on_the_share()
+        (note.parent / "config").rmdir()
+        note.unlink()
+        for held in (False, "no note"):
+            self.machine.held = held
+            self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 1)
+        self.machine.held = True
+        (note.parent / "config").mkdir()
+        self.assertIn("its note is missing", self.heard(PL.drop, False, self.stopped)[1])  # not empty: that is a lost note
+        (note.parent / "config").rmdir()
+        self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 0)
+        self.assertFalse(note.parent.exists())
+
+    def test_a_folder_that_the_account_may_not_remove_stays_with_its_note(self):
+        """Where the storage server doesn't allow the services to make their folders, a person has made them."""
+        pods, scratch = self.top / "pods/demo", self.top / "scratch/demo"
+
+        def denied(path, *_, **__):
+            if str(path) in (str(pods), str(scratch)):
+                raise PermissionError(13, "Permission denied", str(path))
+            return rmdir(path, *_, **__)
+        rmdir = os.rmdir
+        for how in ({"access": lambda *_: False}, {"rmdir": denied}):
+            with self.subTest(how=list(how)), mock.patch.multiple(PL.os, **how):
+                self.assertEqual(self.folders()[0], 0)
+                note = self.as_on_the_share()
+                (scratch / "cache/package").write_text("x")
+                code, said = self.heard(PL.drop, False, self.stopped)
+                self.assertEqual(code, 0, said)
+                self.assertEqual([line.split(".")[0] for line in said.splitlines()], [f"emptied: {scratch}", f"emptied: {pods}"])
+                self.assertIn("The folder itself stays, because the service's account may not remove it", said)
+                self.assertEqual((note.read_text(), sorted(os.listdir(pods)), os.listdir(scratch)), ("app01\n", ["holder"], []))
+                self.assertEqual(self.heard(PL.drop, False, self.stopped), (0, ""))
+                self.assertEqual(self.machine.held, True)
+                self.assertEqual(self.folders()[0], 0)  # the next converge goes on in it
+
+    def test_a_link_in_place_of_a_part(self):
+        self.folders()
+        note, outside = self.as_on_the_share(), self.top / "outside"
+        outside.mkdir()
+        (outside / "kept").write_text("x")
+        (self.top / "scratch/demo/cache/package").write_text("x")
+        (self.top / "pods/demo/config").rmdir()
+        (self.top / "pods/demo/config").symlink_to(outside)
+        sentence = f"{self.top}/pods/demo/config is a link, and leads to {outside}. Look who made it, and delete"
+        self.assertIn(f"nothing was written: {sentence} it", " ".join(self.heard(PL.put, "config/settings", b"x")[1].split()))
+        self.assertIn(f"nothing was deleted: {sentence} the link", self.heard(PL.drop, False, self.stopped)[1])
+        self.assertEqual((os.listdir(outside), note.exists(), (self.top / "scratch/demo/cache/package").exists()), (["kept"], True, True))
 
     def test_what_is_never_deleted(self):
         self.folders()

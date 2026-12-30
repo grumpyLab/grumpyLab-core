@@ -706,6 +706,10 @@ def why_not_here(host, service, *places):
 
 def write_file(path, content, check):
     """Whether the file had to be written: whole or not at all, and for the account alone. What a cut-off run left is written anew."""
+    part = os.path.dirname(path)
+    for folder in (os.path.dirname(part), part):  # behind a link it would be written to another place, perhaps not on the share
+        if os.path.islink(folder):
+            raise LookupError(f"{folder} is a link, and leads to {os.path.realpath(folder)}. Look who made it, and delete it")
     if os.path.lexists(path) and (os.path.islink(path) or not os.path.isfile(path)):
         raise LookupError(f"{path} is no plain file. Look who made it")
     with contextlib.suppress(FileNotFoundError):
@@ -744,21 +748,49 @@ def put(host, service, name, content, check=False):
     return 1
 
 
-def clear(folder, parts):
-    """Deletes a service's folder on a share, its note last, so that a run that was cut off is still this host's to finish."""
+def look_before_clear(folder, parts, noted):
+    """Whether there is something to delete. Raises LookupError for what `clear` would do wrong, before anything of the service is deleted."""
     if not os.path.lexists(folder):
         return False
-    if os.path.islink(folder):
-        raise LookupError(f"{folder} is a link. Look who made it")
-    if unknown := sorted(left for left in os.listdir(folder) if left not in (*parts, "holder") and not left.startswith(".holder")):
+    for path in (folder, *(f"{folder}/{part}" for part in parts)):
+        if os.path.islink(path):
+            raise LookupError(f"{path} is a link, and leads to {os.path.realpath(path)}. Look who made it, and delete the link")
+        if os.path.lexists(path) and not os.path.isdir(path):
+            raise LookupError(f"{path} is no folder. Look who made it")
+    if unknown := sorted(left for left in os.listdir(folder) if left not in parts and not (noted and (left == "holder" or left.startswith(".holder.")))):
         raise LookupError(f"{folder} also has {', '.join(unknown)}, which is no part of it. Look whose that is")
-    for part in parts:
-        if os.path.lexists(f"{folder}/{part}"):
-            shutil.rmtree(f"{folder}/{part}")
-    for left in os.listdir(folder):
-        os.unlink(f"{folder}/{left}")
-    os.rmdir(folder)
     return True
+
+
+def clear(folder, parts, name=""):
+    """Deletes a service's folder on a share, and says what became of it. `name`: this host, where the folder has the note.
+
+    The note goes last, so that a run that was cut off is still this host's to finish. After it only an empty folder can be left, which
+    `drop` knows. Where the account may not remove the folder itself, it stays, empty and with its note: the next converge goes on in it."""
+    if not os.path.lexists(folder):
+        return ""
+    there = [part for part in parts if os.path.lexists(f"{folder}/{part}")]
+    for part in there:
+        shutil.rmtree(f"{folder}/{part}")
+    stays = f"emptied: {folder}. The folder itself stays, because the service's account may not remove it" if there else ""
+    if not os.access(os.path.dirname(folder), os.W_OK | os.X_OK):
+        return stays
+    for left in sorted(os.listdir(folder), key=lambda left: left == "holder"):
+        os.unlink(f"{folder}/{left}")
+    try:
+        os.rmdir(folder)
+    except PermissionError:
+        if name:
+            write_note(folder, name)
+        return stays
+    return f"deleted: {folder}"
+
+
+def left_by_drop(host, service):
+    """Whether only the empty folder is left of a `drop` that was cut off behind the note: this host remembers that the service was here."""
+    if not host.held_last(service) or host.held_without_a_note(service) or host.note(service) is not None:
+        return False
+    return as_account(host.services[service]["uid"], lambda: os.listdir(Path(PLACES["pods"], service))) == []  # root may not list it there
 
 
 def drop(host, service, check=False, state=unit_state):
@@ -772,31 +804,36 @@ def drop(host, service, check=False, state=unit_state):
         why = f"{entry['unit']}.service is {now or 'in an unknown state'}, and has to be stopped"
     else:
         places = sorted({"pods", *entry["parts"].values()}, reverse=True)  # scratch first: the note goes last
+        work = [(f"{PLACES[place]}/{service}", [part for part, where in sorted(entry["parts"].items()) if where == place], place == "pods") for place in places]
+        # Whoever deletes a folder goes into what is mounted in it, and deletes that too.
+        inside = sorted(at for at, _ in host.mounts() if any(f"{at}/".startswith(f"{folder}/") for folder, _, _ in work))
         try:
-            gone = all(host.answers(place) for place in places) and not host.has_folder(service)
-        except Silent:
-            gone = False
-        why = "" if gone else why_not_here(host, service, *places)
-    if not why:
-        try:
-            for place in places:
-                folder = f"{PLACES[place]}/{service}"
-                parts = [part for part, where in entry["parts"].items() if where == place]
-                if check:
-                    done = as_account(entry["uid"], lambda: os.path.lexists(folder))
-                else:
-                    done = as_account(entry["uid"], lambda: clear(folder, parts), DROP_SECONDS)
-                if done:
-                    print(f"{'would be ' if check else ''}deleted: {folder}")
-            if not check:
-                host.remember(service, False)
-            return 0
+            if inside:
+                why = f"{', '.join(inside)} is mounted in its folders. Unmount it first"
+            elif all(host.answers(place) for place in places) and (not host.has_folder(service) or left_by_drop(host, service)):
+                why = ""
+            else:
+                why = why_not_here(host, service, *places)
+            there = [] if why else [folder for folder, parts, noted in work if as_account(entry["uid"], lambda: look_before_clear(folder, parts, noted))]
         except Silent as exc:
-            why = f"{exc}. What is left goes with another run"
-            print(f"pod-layout: {service}: not everything was deleted: {why}", file=sys.stderr)
-            return 1
-    print(f"pod-layout: {service}: nothing was deleted: {why}", file=sys.stderr)
-    return 1
+            why = str(exc)
+    if why:
+        print(f"pod-layout: {service}: nothing was deleted: {why}", file=sys.stderr)
+        return 1
+    if check:
+        for folder in there:
+            print(f"would be deleted: {folder}")
+        return 0
+    try:
+        for folder, parts, noted in work:
+            if done := as_account(entry["uid"], lambda: clear(folder, parts, host.name if noted else ""), DROP_SECONDS):
+                print(done)
+        if not host.has_folder(service):
+            host.remember(service, False)
+    except Silent as exc:
+        print(f"pod-layout: {service}: not everything was deleted: {exc}. What is left goes with another run", file=sys.stderr)
+        return 1
+    return 0
 
 
 def status(host):
