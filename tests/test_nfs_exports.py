@@ -1,6 +1,7 @@
 """The storage host's NFS export table against hosts/storage/nfs-server.yaml (role synology)."""
 
 import importlib.util
+import os
 from pathlib import Path
 import re
 import shutil
@@ -91,30 +92,125 @@ class DifferenceTests(unittest.TestCase):
         self.assertEqual(self.differences("/volume1/my\\040share 192.0.2.9(rw)\n", [{"path": "/volume1/my share", "clients": ["192.0.2.9"]}]), [])
 
 
+class RightsTests(unittest.TestCase):
+    """What a client may do, where the list says it."""
+
+    ENTRY = {"path": "/volume1/vms", "access": "rw", "root_is": "guest", "confirms_early": False,
+             "clients": ["node01.lab.example.net", {"client": "bastion01.lab.example.net", "access": "ro"}]}
+
+    def differences(self, node, bastion="ro,sync,root_squash,anonuid=1025", entry=None):
+        return nfs.nfs_export_differences(f"/volume1/vms\tnode01.lab.example.net({node})\tbastion01.lab.example.net({bastion})\n", [entry or self.ENTRY])
+
+    def test_the_same_rights_and_one_client_that_differs_as_listed(self):
+        self.assertEqual(self.differences("rw,sync,root_squash,anonuid=1025"), [])
+        self.assertEqual(self.differences("rw"), [])  # exports(5): sync and root_squash when nothing is said
+
+    def test_too_many_rights_are_named_in_words(self):
+        there, listed = "/volume1/vms: node01.lab.example.net: on the storage host ", ", and in the configuration "
+        for options, difference in (("rw,no_root_squash", f"its root keeps root's rights{listed}its root is guest"), ("rw,anonuid=1024", f"its root is admin{listed}its root is guest"),
+                                    ("rw,all_squash,anonuid=1025", f"everybody on it is guest{listed}its root is guest"), ("rw,anonuid=1031", f"its root is account 1031{listed}its root is guest"),
+                                    ("rw,async", f"a write is confirmed before it is stored{listed}a write is confirmed when it is stored")):
+            with self.subTest(options):
+                self.assertEqual(self.differences(options), [there + difference])
+        self.assertEqual(self.differences("rw", "rw"), [f"/volume1/vms: bastion01.lab.example.net: on the storage host it reads and writes{listed}it only reads"])
+
+    def test_too_few_rights_are_named(self):
+        self.assertEqual(self.differences("ro"), ["/volume1/vms: node01.lab.example.net: on the storage host it only reads, and in the configuration it reads and writes"])
+
+    def test_every_difference_of_a_client_is_named(self):
+        self.assertEqual(len(self.differences("ro,async,no_root_squash")), 3)
+
+    def test_a_client_that_stands_there_twice_is_compared_both_times(self):
+        table = "/volume1/vms node01.lab.example.net(rw) bastion01.lab.example.net(ro)\n/volume1/vms NODE01.lab.example.net(rw,no_root_squash)\n"
+        [difference] = nfs.nfs_export_differences(table, [self.ENTRY])
+        self.assertIn("its root keeps root's rights", difference)
+
+    def test_what_is_not_said_is_not_compared_and_is_named(self):
+        entry = {"path": "/volume1/vms", "clients": ["node01.lab.example.net", "bastion01.lab.example.net"]}
+        self.assertEqual(self.differences("rw,async,no_root_squash", entry=entry), [])
+        self.assertEqual(nfs.nfs_rights_unsaid([entry, self.ENTRY]), ["/volume1/vms"])
+        self.assertEqual(nfs.nfs_rights_unsaid([self.ENTRY]), [])
+        # One client that says everything doesn't speak for the other.
+        whole = {"client": "bastion01.lab.example.net", "access": "ro", "root_is": "guest", "confirms_early": False}
+        self.assertEqual(nfs.nfs_rights_unsaid([{**entry, "clients": ["node01.lab.example.net", whole]}]), ["/volume1/vms"])
+
+    def test_a_value_that_is_none_is_refused(self):
+        self.assertEqual(nfs.nfs_rights_errors([self.ENTRY, *LISTED]), [])
+        self.assertEqual(nfs.nfs_rights_errors(None), [])
+        for change, why in (({"access": "write"}, "/volume1/vms: access is ro or rw"), ({"root_is": "nobody"}, "root_is is guest or admin or root"),
+                            ({"confirms_early": "no"}, "confirms_early is false or true"), ({"confirms_early": 0}, "confirms_early is false or true"),
+                            ({"clients": [{"client": "app01", "access": "all"}]}, "/volume1/vms, app01: access is ro or rw"), ({"clients": [{"access": "ro"}]}, "has client"),
+                            ({"clients": [{"client": "app01", "acess": "ro"}]}, "has client"), ({"clients": ["App01", {"client": "app01", "access": "ro"}]}, "app01 is listed twice")):
+            with self.subTest(change=change):
+                self.assertIn(why, "; ".join(nfs.nfs_rights_errors([{**self.ENTRY, **change}])))
+        self.assertEqual(nfs.nfs_rights_errors([{"path": "/volume1/vms", "clients": ["app01", "app01"]}]), [])  # as before
+
+    def test_a_described_share_is_compared_with_its_rules(self):
+        [entry] = nfs.shares_as_exports([{"name": "vms", "volume": "/volume1", "nfs": [{"client": "node01.lab.example.net", "access": "rw", "root_is": "admin"}]}])
+        self.assertEqual(nfs.nfs_rights_unsaid([entry]), [])
+        self.assertEqual(nfs.nfs_export_differences("/volume1/vms node01.lab.example.net(rw,sync,anonuid=1024)\n", [entry]), [])
+        self.assertEqual(len(nfs.nfs_export_differences("/volume1/vms node01.lab.example.net(rw,async,anonuid=1025)\n", [entry])), 2)
+
+    def test_the_example_says_everything(self):
+        listed = yaml.safe_load((ROOT / "tests/config/hosts/storage/nfs-server.yaml").read_text())["synology_nfs_exports"]
+        self.assertEqual((nfs.nfs_rights_errors(listed), nfs.nfs_rights_unsaid(listed)), ([], []))
+
+
 @unittest.skipIf(shutil.which("ansible-playbook") is None, "needs ansible-playbook")
 class RoleTests(unittest.TestCase):
     """The role itself, against a file on this machine."""
 
-    def run_role(self, table):
+    def run_role(self, table, listed=LISTED):
         with tempfile.TemporaryDirectory() as folder:
-            exports, play = Path(folder) / "exports", Path(folder) / "play.yml"
+            exports, play, sudo, calls = (Path(folder) / name for name in ("exports", "play.yml", "sudo", "calls"))
             exports.write_text(table)
+            # A stand-in that notes what it was asked to run with root's rights.
+            sudo.write_text(f'#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\necho "$*" >> {calls}\nexec "$@"\n')
+            sudo.chmod(0o755)
             play.write_text(yaml.safe_dump([{
                 "hosts": "all", "gather_facts": False, "connection": "local", "roles": [str(ROLE)],
-                "vars": {"synology_exports_file": str(exports), "synology_nfs_exports": LISTED,
+                "vars": {"ansible_become_exe": str(sudo), "synology_exports_file": str(exports), "synology_nfs_exports": listed,
                          "synology_nfs_required_clients": ["node01-fs.lab.example.net"], "synology_nfs_trusted_networks": ["198.18.2.0/24"]}}]))
             run = subprocess.run(["ansible-playbook", "-i", "nas01,", str(play)], cwd=ROOT / "orchestration/ansible",
-                                 capture_output=True, text=True)
+                                 capture_output=True, text=True, env={**os.environ, "ANSIBLE_BECOME_ALLOW_SAME_USER": "true"})  # the tests may run as root
             self.assertEqual(exports.read_text(), table)
+            self.raised = calls.read_text().splitlines() if calls.exists() else []
         return run.returncode, run.stdout + run.stderr
 
     def test_it_passes_and_names_one_too_many(self):
         code, out = self.run_role(TABLE)
         self.assertEqual(code, 0, out)
         self.assertIn("none missing and none too many", out)
+        self.assertIn("compared, for: /volume1/vms, /volume1/scripts", " ".join(out.split()))
         code, out = self.run_role(TABLE + "/volume1/old 192.0.2.9(rw)\n")
         self.assertNotEqual(code, 0)
         self.assertIn("/volume1/old: is exported to 192.0.2.9, but not in the configuration", out)
+
+    def test_only_the_read_has_roots_rights(self):
+        """The table is root's alone on the appliance, and the login isn't root."""
+        code, out = self.run_role(TABLE)
+        self.assertEqual(code, 0, out)
+        [call] = self.raised
+        self.assertRegex(call, r"cat .*/exports")
+        for path in ("tasks/main.yml", "tasks/shares.yml"):
+            tasks = yaml.safe_load((ROLE / path).read_text())
+            remote = [task for task in tasks if not {"ansible.builtin.assert", "ansible.builtin.debug"} & set(task)]
+            self.assertEqual([task.get("become") for task in tasks], [task in remote or None for task in tasks], path)
+        for play in ("configure-synology.yml", "make-storage-shares.yml"):
+            self.assertNotIn("become", yaml.safe_load((ROOT / "orchestration/ansible/playbooks" / play).read_text())[0])
+
+    def test_rights_that_differ_fail_and_a_word_that_is_none_is_refused(self):
+        said = {"access": "rw", "root_is": "root", "confirms_early": True}
+        code, out = self.run_role(TABLE, [{**entry, **said} for entry in LISTED])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("compared, for:", " ".join(out.split()))
+        code, out = self.run_role(TABLE, [{**LISTED[0], **said, "root_is": "guest"}, LISTED[1]])
+        self.assertNotEqual(code, 0)
+        self.assertIn("/volume1/vms: node01-fs.lab.example.net: on the storage host its root keeps root's rights, and in the configuration its root is guest", out)
+        self.assertNotRegex(out, r"squash|anonuid|crossmnt|wdelay|sec=")
+        code, out = self.run_role(TABLE, [{**LISTED[0], "access": "write"}, LISTED[1]])
+        self.assertNotEqual(code, 0)
+        self.assertIn("synology_nfs_exports: /volume1/vms: access is ro or rw", out)
 
     def test_its_output_shows_no_option(self):
         for table in (TABLE + f"/volume1/x host{OPTIONS[:-1]}\n", TABLE.replace("\t198", ",no_root_squash 198")):

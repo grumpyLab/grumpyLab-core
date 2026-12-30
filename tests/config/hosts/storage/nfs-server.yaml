@@ -1,0 +1,15 @@
+---
+# What the storage appliance exports, to whom, and what each may do there (role synology).
+storage_host: {name: nas01, address: 192.0.2.5}
+
+synology_nfs_exports:
+  - path: /volume1/vms
+    access: rw
+    root_is: root
+    confirms_early: false
+    clients:
+      - node01.lab.example.net
+      - node02.lab.example.net
+      - node03.lab.example.net
+      # It only looks at the files.
+      - {client: bastion01.lab.example.net, access: ro, root_is: guest}

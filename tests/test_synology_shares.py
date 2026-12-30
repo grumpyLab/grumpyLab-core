@@ -591,7 +591,8 @@ class DescriptionTests(Case):
         path = config / storage_config.STORAGE
         path.parent.mkdir(parents=True, exist_ok=True)
         for data, why in (({}, None), ({"synology_shares": [self.pods]}, None), ({"synology_shares": [{**self.pods, "mode": "9"}]}, "four digits"),
-                          ({"synology_shares": [self.pods], "synology_nfs_exports": [{"path": f"{self.fast}/pods_01", "clients": ["x"]}]}, "describe it once")):
+                          ({"synology_shares": [self.pods], "synology_nfs_exports": [{"path": f"{self.fast}/pods_01", "clients": ["x"]}]}, "describe it once"),
+                          ({"synology_nfs_exports": [{"path": f"{self.fast}/vms", "access": "write", "clients": ["x"]}]}, "synology_nfs_exports, ")):
             with self.subTest(data=data):
                 path.write_text(yaml.safe_dump(data))
                 found = storage_config.validate(checkout_paths.tree(ROOT, config))

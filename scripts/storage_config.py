@@ -58,7 +58,7 @@ def pod_share_errors(root, shares: list) -> list[str]:
 def validate(root) -> list[str]:
     data = _load(root, STORAGE)
     shares = data.get("synology_shares") or []
-    if errors := rules.share_errors(shares):
+    if errors := rules.share_errors(shares) + [f"synology_nfs_exports, {error}" for error in exports.nfs_rights_errors(data.get("synology_nfs_exports"))]:
         return errors
     listed = {str(entry.get("path")).lower() for entry in data.get("synology_nfs_exports") or []}
     return [f"share {share['name']}: it is in synology_nfs_exports too; describe it once, in synology_shares"
