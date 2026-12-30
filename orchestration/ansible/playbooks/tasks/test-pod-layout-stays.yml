@@ -1,0 +1,35 @@
+---
+# The role has to refuse rehearsal_service with the shares rehearsal_give, with the words rehearsal_words, and the host stays as it is
+# (test-pod-layout-leaving.yml).
+- name: Remember the host
+  ansible.builtin.shell: &look
+    cmd: >-
+      sha256sum /etc/grumpylab/pod-layout.json /usr/local/sbin/pod-layout; ls /etc/systemd/system; ls -A {{ ({} | pod_folders).local }}; grep " nfs " /proc/mounts;
+      systemctl show kept.service stray.service --property=Id --property=ActiveState --property=ActiveEnterTimestampMonotonic
+  register: rehearsal_before
+  changed_when: false
+
+- name: Try, and look at the refusal
+  block:
+    - name: Converge
+      ansible.builtin.include_role: {name: pod_layout}
+      vars: {pod_layout_shares: "{{ rehearsal_give }}", pod_layout_services: ["{{ rehearsal_service }}"]}
+
+    - name: Remember that it wasn't refused
+      ansible.builtin.set_fact: {rehearsal_refusal: ""}
+  rescue:
+    - name: Remember the refusal
+      ansible.builtin.set_fact: {rehearsal_refusal: "{{ ansible_failed_result.results | default([ansible_failed_result]) | map(attribute='stdout', default='') | join(' ') }}"}
+
+- name: Look at the host again
+  ansible.builtin.shell: *look
+  register: rehearsal_after
+  changed_when: false
+
+- name: Compare both, and its words
+  ansible.builtin.assert:
+    that:
+      - rehearsal_words in rehearsal_refusal
+      - rehearsal_after.stdout == rehearsal_before.stdout
+    fail_msg: "not refused as expected: {{ rehearsal_refusal }}, or changed: {{ rehearsal_before.stdout }} / {{ rehearsal_after.stdout }}"
+    success_msg: "refused, and nothing has changed: {{ rehearsal_refusal | trim }}"

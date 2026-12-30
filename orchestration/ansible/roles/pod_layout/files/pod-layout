@@ -11,8 +11,12 @@ Written by Ansible (role pod_layout). The rules are in the core's docs/technical
   pod-layout try-again            starts what was refused or never started; for the timer (podman_pod_try_again_seconds)
   pod-layout export-ready SERVICE 0 if a copy may be written to its export/ now; for the job that writes it
   pod-layout status               what it finds for each service; changes nothing
-  pod-layout share FOLDER SERVER EXPORT   0 if this share is mounted there, or can be: it is mounted for a moment somewhere else, only to read.
+  pod-layout share FOLDER SERVER EXPORT   0 if this share is mounted there, or can be: it is mounted for a moment, only to read and for this look alone.
                                   4 if this host can't mount NFS yet; before the settings are there
+  pod-layout left SERVICE PART TO  0 if nothing lies in the place that this part has by the settings of the last converge; the converge
+                                  asks before it gives the part another one, TO
+  pod-layout unused FOLDER [UNIT ...]  0 if no unit that runs needs this mount; systemd would stop it together with the mount. The units
+                                  that are named stop anyway
   pod-layout disk FOLDER          0 if this folder is, or would be, on a disk of this host, and no link; before the settings are there
 
 It reads /etc/grumpylab/pod-layout.json. Nothing here waits for a silent storage server longer than 5 seconds.
@@ -32,11 +36,9 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 
 SETTINGS = Path("/etc/grumpylab/pod-layout.json")
 MOUNTS = Path("/proc/self/mountinfo")
-TRIALS = "/run"  # where a share is mounted for a moment
 PLACES = {}  # the three base folders, from the settings: pods, scratch and local
 LOCAL_TYPES = {"ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs"}
 # On this host only: which services it held last, and which were refused since the last start of the machine.
@@ -55,7 +57,11 @@ OTHERS = ("this host ran it without the share, and the share has a folder of it 
           "nobody's any more, move {pods}/{service} away, then converge")
 MOVE = "/usr/local/sbin/pod-layout-move"
 SECONDS = 5  # for one question to the storage
-MOUNT_SECONDS = 20  # for one try to mount a share that is new
+MOUNT_SECONDS = 20  # for one try to mount and read a share that isn't mounted
+# The look has a mount namespace of its own: what it mounts is there for its processes only, and gone with the last of them, however they
+# end. /mnt is only the place inside, and what it is on the host stays as it is.
+LOOK = ("unshare", "--mount", "--propagation", "private", "--", "sh", "-c",
+        'mount -t nfs -o ro,vers=3,nolock,soft,timeo=50,retrans=1,retry=0 "$1" /mnt && ls -A /mnt >/dev/null', "sh")
 NO_NFS = 4  # the exit code of `share` when the programs for it aren't installed
 DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server before it asks the next one
 
@@ -150,17 +156,15 @@ class Host:
         return found
 
     def try_to_mount(self, what):
-        """Mounts a share for a moment, only to read, reads its top folder and takes it away. Raises Silent with the reason."""
-        folder = tempfile.mkdtemp(prefix="pod-layout-", dir=TRIALS)
-        try:
-            code, said = ended_in(MOUNT_SECONDS, "mount", "-t", "nfs", "-o", "ro,vers=3,nolock,soft,timeo=50,retrans=1,retry=0", what, folder)
-            if code:
-                raise Refused(" ".join(said.split())[-300:] or f"mount ended with {code}")
-            limited(lambda: bool(os.listdir(folder)))
-        finally:
-            if folder in [mounted for mounted, _ in self.mounts()]:
-                ended_in(MOUNT_SECONDS, "umount", "--lazy", folder)  # it waits for no server
-            os.rmdir(folder)
+        """Mounts a share for this look alone, only to read, and reads its top folder. Raises Silent with the reason."""
+        code, said = ended_in(MOUNT_SECONDS, *LOOK, what)
+        if code:
+            raise Refused(" ".join(said.split())[-300:] or f"the look ended with {code}")
+
+    def needs(self, folder):
+        """The units that run and need this mount."""
+        named = subprocess.run(["systemctl", "show", mount_unit(folder), "--property=RequiredBy,BoundBy", "--value"], capture_output=True, text=True, check=True).stdout
+        return sorted(unit for unit in set(named.split()) if unit_state(unit).get("ActiveState") in ("active", "activating", "reloading"))
 
     def type_of(self, path):
         """The type of the file system that a path is on, by the list of mounts."""
@@ -268,6 +272,35 @@ def share(folder, server, export, host=None):
         host.try_to_mount(what)
     except Silent as exc:
         print(f"pod-layout: {what}, the share for {folder}, can't be mounted or read: {exc}. Nothing of the pod layout was changed", file=sys.stderr)
+        return 1
+    return 0
+
+
+def left(host, service, part, to):
+    """For the converge, before a part gets another place: nothing moves its files, and the service would start without them."""
+    entry = host.services[service]
+    place = entry["parts"][part]
+    path = f"{PLACES[place]}/{service}/{part}"
+    why = ""
+    if place != "local" and not host.answers(place):
+        why = f"nobody can say whether files are in {path}, because {PLACES[place]} isn't mounted or doesn't answer"
+    else:
+        try:
+            if as_account(entry["uid"], lambda: bool(os.path.lexists(path) and os.listdir(path))):
+                why = f"its files are in {path}, and nothing moves them"
+        except Silent as exc:
+            why = f"nobody can say whether files are in {path} ({exc})"
+    if why:
+        print(f"pod-layout: {service}: {part}/ would be {to} now, but {why}. Set its entry back; or stop the service, bring the files to the new place with "
+              f"their owners, and leave nothing in the old one. Nothing of the pod layout was changed", file=sys.stderr)
+    return 1 if why else 0
+
+
+def unused(host, folder, but):
+    """For the converge, before a share is unmounted: a container that mounts a folder of it would be stopped with it, without a word."""
+    if running := [unit for unit in host.needs(folder) if unit.removesuffix(".service") not in but]:
+        print(f"pod-layout: {folder} would be unmounted, but {', '.join(running)} runs and needs it: systemd would stop it with the mount. "
+              "Nothing of the pod layout was changed", file=sys.stderr)
         return 1
     return 0
 
@@ -674,6 +707,12 @@ def main(argv=None, host=None):
     commands.add_parser("try-again")
     commands.add_parser("status")
     commands.add_parser("disk").add_argument("folder")
+    leaving = commands.add_parser("left")
+    for name in ("service", "part", "to"):
+        leaving.add_argument(name)
+    going = commands.add_parser("unused")
+    going.add_argument("folder")
+    going.add_argument("but", nargs="*")
     trying = commands.add_parser("share")
     for name in ("folder", "server", "export"):
         trying.add_argument(name)
@@ -683,6 +722,10 @@ def main(argv=None, host=None):
     if args.command == "share":
         return share(args.folder, args.server, args.export, host)
     host = host or Host()
+    if args.command == "left":
+        return left(host, args.service, args.part, args.to)
+    if args.command == "unused":
+        return unused(host, args.folder, args.but)
     if args.command == "folders":
         return folders(host, args.check)
     if args.command == "may-start":

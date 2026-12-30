@@ -1,0 +1,87 @@
+---
+# Sandbox rehearsal of the day when a service's files leave the network share, or the shares go again
+# (docs/technical-specification.md#the-pod-layout). The guest serves both shares to itself, with root squashed.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-pod-layout-leaving.yml --group sandbox_guests'      a Debian guest
+# A second run needs a fresh guest.
+- name: Rehearse the way of a service's files off the share
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    rehearsal_image: docker.io/library/python:3.13-slim
+    rehearsal_shares: {pods: {server: 127.0.0.1, export: /srv/pods}, scratch: {server: 127.0.0.1, export: /srv/scratch}}
+    rehearsal_far: {name: kept, host: "{{ inventory_hostname }}", uid: 70512, dns_name: kept.lab.example.net, parts: [data]}
+    rehearsal_near: "{{ rehearsal_far | combine({'local': {'data': {'reason': 'runs-without-nas'}}}) }}"
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+
+    - name: Install Podman and an NFS server
+      ansible.builtin.apt:
+        name: [podman, nfs-kernel-server]
+        update_cache: true
+
+    - name: Fetch the image
+      ansible.builtin.command: "podman pull --quiet {{ rehearsal_image }}"
+      changed_when: false
+
+    - name: Serve two shares
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          install -d -m 0755 /etc/exports.d
+          install -d -m 1777 /srv/pods /srv/scratch
+          printf '%s\n' '/srv/pods 127.0.0.1(rw,sync,root_squash,no_subtree_check)' '/srv/scratch 127.0.0.1(rw,sync,root_squash,no_subtree_check)' > /etc/exports.d/rehearsal.exports
+          exportfs -ra
+        creates: /etc/exports.d/rehearsal.exports
+
+    - name: Set the layout up with the shares
+      ansible.builtin.include_role: {name: pod_layout}
+      vars: {pod_layout_shares: "{{ rehearsal_shares }}", pod_layout_services: ["{{ rehearsal_far }}"]}
+
+    - name: Run the service, and see what its mount means to it and what a killed look leaves
+      ansible.builtin.script:
+        cmd: "files/test-pod-layout-leaving.sh far {{ rehearsal_image }}"
+        executable: /bin/bash
+      register: rehearsal_first
+
+    - name: Show what was seen
+      ansible.builtin.debug:
+        msg: "{{ rehearsal_first.stdout_lines }}"
+
+    - name: Take the shares away and give its data a reason to be local, in one change
+      ansible.builtin.include_tasks: tasks/test-pod-layout-stays.yml
+      vars: {rehearsal_give: {}, rehearsal_service: "{{ rehearsal_near }}", rehearsal_words: "its files are in /vol/pods/kept/data, and nothing moves them"}
+
+    - name: Give its data a reason to be local while the shares stay
+      ansible.builtin.include_tasks: tasks/test-pod-layout-stays.yml
+      vars: {rehearsal_give: "{{ rehearsal_shares }}", rehearsal_service: "{{ rehearsal_near }}", rehearsal_words: "its files are in /vol/pods/kept/data, and nothing moves them"}
+
+    - name: Bring the files over by hand, while something else still needs the mount
+      ansible.builtin.script:
+        cmd: "files/test-pod-layout-leaving.sh over {{ rehearsal_image }}"
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Take the shares away while something runs that needs one
+      ansible.builtin.include_tasks: tasks/test-pod-layout-stays.yml
+      vars: {rehearsal_give: {}, rehearsal_service: "{{ rehearsal_near }}", rehearsal_words: "stray.service runs and needs it"}
+
+    - name: End that one
+      ansible.builtin.systemd_service: {name: stray.service, state: stopped}
+
+    - name: Take the shares away
+      ansible.builtin.include_role: {name: pod_layout}
+      vars: {pod_layout_shares: {}, pod_layout_services: ["{{ rehearsal_near }}"]}
+
+    - name: Start the service in its new place, and look
+      ansible.builtin.script:
+        cmd: "files/test-pod-layout-leaving.sh near {{ rehearsal_image }}"
+        executable: /bin/bash
+      register: rehearsal_last
+
+    - name: Show what was seen then
+      ansible.builtin.debug:
+        msg: "{{ rehearsal_last.stdout_lines }}"

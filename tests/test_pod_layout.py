@@ -661,48 +661,51 @@ class NewShareTests(unittest.TestCase):
 
     def setUp(self):
         self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.object(PL, "TRIALS", str(self.top)))
         self.enterContext(mock.patch.object(PL.shutil, "which", lambda name, path=None: f"/sbin/{name}"))
         self.mountinfo = self.top / "mountinfo"
         self.mountinfo.write_text("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
         self.enterContext(mock.patch.object(PL, "MOUNTS", self.mountinfo))
         self.calls = []
 
-    def look(self, code=0, said="", mounts=True):
-        """(exit code, what it said) with a `mount` that answers so."""
+    def look(self, code=0, said=""):
+        """(exit code, what it said) with a look that ends so."""
         def ended_in(seconds, *command):
             self.calls.append(command)
             if isinstance(said, Exception):
                 raise said
-            if command[0] == "mount" and not code and mounts:
-                self.mountinfo.write_text(self.mountinfo.read_text() + f"30 22 0:50 / {command[-1]} ro - nfs {command[-2]} ro\n")
-            return (code, said) if command[0] == "mount" else (0, "")
+            return code, said
         err = io.StringIO()
         with mock.patch.object(PL, "ended_in", ended_in), contextlib.redirect_stderr(err):
             result = PL.main(["share", "/vol/pods", "nas", "/volume1/pods"])
-        self.assertEqual([path.name for path in self.top.iterdir()], ["mountinfo"])  # no folder is left
         return result, err.getvalue()
 
-    def test_one_that_can_be_mounted_and_leaves_nothing_behind(self):
+    def test_one_that_can_be_mounted(self):
         self.assertEqual(self.look(), (0, ""))
-        (mount, umount) = self.calls
-        self.assertEqual((mount[0], mount[-2], umount[:2], umount[-1]), ("mount", "nas:/volume1/pods", ("umount", "--lazy"), mount[-1]))
-        self.assertIn("ro,vers=3", " ".join(mount))
+        [call] = self.calls
+        # In a namespace of its own, so that the mount goes with the processes of the look, whatever ends them.
+        self.assertEqual((call[:4], call[-1]), (("unshare", "--mount", "--propagation", "private"), "nas:/volume1/pods"))
+        self.assertIn("ro,vers=3", " ".join(call))
+
+    def test_the_look_reads_the_folder_and_takes_its_names_as_they_are(self):
+        """The shell's part, with stand-ins for the two programs."""
+        for name, text in (("mount", 'echo "$@" > {top}/asked; exit ${{MOUNT:-0}}'), ("ls", 'echo "ls: denied" >&2; exit ${{LS:-0}}')):
+            (self.top / name).write_text("#!/bin/sh\n" + text.format(top=self.top) + "\n")
+            (self.top / name).chmod(0o755)
+        shell = PL.LOOK[PL.LOOK.index("--") + 1:]
+        for given, wanted in (({}, 0), ({"MOUNT": "32"}, 32), ({"LS": "2"}, 2)):
+            with mock.patch.dict(os.environ, {"PATH": f"{self.top}:{os.environ['PATH']}", **given}):
+                self.assertEqual(PL.ended_in(5, *shell, "nas:/a b; touch x")[0], wanted)
+            self.assertIn("nas:/a b; touch x /mnt", (self.top / "asked").read_text())
 
     def test_one_that_is_not_there_refuses_or_is_silent(self):
-        for code, said, why in ((32, "mount.nfs: access denied by server while mounting nas:/volume1/pods\n", "access denied by server"), (32, "", "mount ended with 32"),
-                                (0, PL.Silent("no answer within 20 seconds"), "no answer within 20 seconds")):
+        for code, said, why in ((32, "mount.nfs: access denied by server while mounting nas:/volume1/pods\n", "access denied by server"), (32, "", "the look ended with 32"),
+                                (2, "ls: cannot open directory '/mnt': Permission denied", "Permission denied"), (0, PL.Silent("no answer within 20 seconds"), "no answer within 20 seconds")):
             with self.subTest(why=why):
                 result, err = self.look(code, said)
                 self.assertEqual(result, 1)
                 self.assertIn("nas:/volume1/pods, the share for /vol/pods, can't be mounted or read: ", err)
                 self.assertIn(why, err)
                 self.assertIn("Nothing of the pod layout was changed", err)
-
-    def test_one_that_can_not_be_read(self):
-        with mock.patch.object(PL, "limited", side_effect=PL.Refused("PermissionError: denied")):
-            self.assertIn("PermissionError: denied", self.look()[1])
-        self.assertEqual(self.calls[-1][0], "umount")
 
     def test_one_that_is_mounted_already_is_not_asked(self):
         self.mountinfo.write_text(self.mountinfo.read_text() + "31 22 0:51 / /vol/pods rw - nfs nas:/volume1/pods rw\n")
@@ -736,9 +739,69 @@ class NewShareTests(unittest.TestCase):
         names = [task["name"] for task in tasks]
         look = names.index("Stop when a share can't be mounted")
         self.assertIs(tasks[look]["check_mode"], False)  # the preview asks too
-        changing = [task["name"] for task in tasks[:look] if not {"ansible.builtin.assert", "ansible.builtin.slurp", "ansible.builtin.set_fact", "ansible.builtin.find"} & set(task)
+        for name in ("Stop when a part gets another place and its files are in the old one", "Stop when a share is described no more and something that runs needs it"):
+            self.assertIs(tasks[names.index(name)]["check_mode"], False)
+            self.assertEqual(tasks[names.index(name)]["changed_when"], False)
+            look = max(look, names.index(name))
+        self.assertLess(look, names.index("Stop what this host has no more"))
+        changing = [task["name"] for task in tasks[:look] if not {"ansible.builtin.assert", "ansible.builtin.slurp", "ansible.builtin.set_fact", "ansible.builtin.find", "ansible.builtin.debug"} & set(task)
                     and task.get("changed_when") is not False]
         self.assertEqual(changing, ["Install what the mounts need"])
+
+    def test_which_parts_get_another_place(self):
+        far, near = entry(parts=["config", "data", "export"]), entry(parts=["config", "data", "export"], **LOCAL)
+        settings = lambda service, shares, **more: FILTERS.pod_layout_settings([{**service, **more}], shares, "app01")  # noqa: E731
+        moved = lambda before, now: [(one["service"], one["part"], one["to"]) for one in FILTERS.moved_parts(before, now)]  # noqa: E731
+        there, here = [("demo", "config", "/vol/pods/demo/config"), ("demo", "data", "/vol/pods/demo/data")], [("demo", "config", "/local/pods/demo/config"), ("demo", "data", "/local/pods/demo/data")]
+        self.assertEqual(moved(settings(far, SHARES), settings(near, {})), here)  # the shares go, and both get a reason to be local
+        self.assertEqual(moved(settings(far, SHARES), settings(near, SHARES)), here)  # the share stays
+        self.assertEqual(moved(settings(near, {}), settings(far, SHARES)), there)
+        for before, now in ((settings(far, SHARES), settings(far, SHARES)), (settings(near, SHARES), settings(near, {})), ({}, settings(far, SHARES)),
+                            (settings(far, SHARES), settings(far, SHARES, host="app02"))):
+            self.assertEqual(moved(before, now), [])
+
+    def left(self, machine, *arguments):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            return PL.main([*arguments], machine), err.getvalue()
+
+    def test_files_in_the_place_that_a_part_leaves(self):
+        self.enterContext(mock.patch.object(PL, "PLACES", {"pods": str(self.top / "pods"), "scratch": "/nowhere", "local": str(self.top / "local")}))
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work: PL.limited(work, 20, missing_is_none=False)))
+        machine, folder = Machine(entry()), self.top / "pods/demo/data"
+        ask = ("left", "demo", "data", "/local/pods/demo/data")
+        self.assertEqual(self.left(machine, *ask), (0, ""))  # it was never made
+        folder.mkdir(parents=True)
+        self.assertEqual(self.left(machine, *ask), (0, ""))
+        (folder / "results").write_text("kept")
+        code, said = self.left(machine, *ask)
+        self.assertEqual(code, 1)
+        self.assertIn(f"demo: data/ would be /local/pods/demo/data now, but its files are in {folder}, and nothing moves them", said)
+        (folder / "results").unlink()
+        machine.up["pods"] = False  # what is seen below a share that isn't mounted says nothing
+        code, said = self.left(machine, *ask)
+        self.assertEqual(code, 1)
+        self.assertIn("nobody can say whether files are in", said)
+        machine.up["pods"] = True
+        with mock.patch.object(PL, "as_account", side_effect=PL.Refused("PermissionError: denied")):
+            self.assertIn("(PermissionError: denied)", self.left(machine, *ask)[1])
+
+    def test_a_unit_that_runs_and_needs_the_mount(self):
+        machine, states = Machine(entry()), {"demo.service": "active", "off.service": "inactive", "remote-fs.target": "active"}
+        machine.needs = lambda folder: PL.Host.needs(machine, folder)
+        asked = []
+
+        def run(command, **_):
+            asked.append(command)
+            return mock.Mock(stdout="demo.service off.service\n\n")
+        with mock.patch.object(PL.subprocess, "run", run), mock.patch.object(PL, "unit_state", lambda unit: {"ActiveState": states[unit]}):
+            code, said = self.left(machine, "unused", "/vol/pods")
+            self.assertEqual(code, 1)
+            self.assertIn("/vol/pods would be unmounted, but demo.service runs and needs it", said)
+            self.assertEqual(self.left(machine, "unused", "/vol/pods", "demo"), (0, ""))  # it goes with this converge
+            states["demo.service"] = "failed"
+            self.assertEqual(self.left(machine, "unused", "/vol/pods"), (0, ""))
+        self.assertIn("vol-pods.mount", asked[0])
 
     def test_a_share_that_is_described_no_more_goes(self):
         [task] = [task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()) if "names no more" in task["name"]]
