@@ -592,6 +592,8 @@ class DescriptionTests(Case):
         path.parent.mkdir(parents=True, exist_ok=True)
         for data, why in (({}, None), ({"synology_shares": [self.pods]}, None), ({"synology_shares": [{**self.pods, "mode": "9"}]}, "four digits"),
                           ({"synology_shares": [self.pods], "synology_nfs_exports": [{"path": f"{self.fast}/pods_01", "clients": ["x"]}]}, "describe it once"),
+                          *(({"synology_shares": [self.pods], "synology_nfs_exports": [{"path": f"{self.fast}{other}", "clients": ["x"]}]}, "describe it once") for other in ("/pods_01/", "//pods_01", "/PODS_01")),
+                          ({"synology_nfs_exports": [{"path": f"{self.fast}/{name}", "clients": ["x"]} for name in ("vms", "/VMs/")]}, "is listed twice, also as"),
                           ({"synology_nfs_exports": [{"path": f"{self.fast}/vms", "access": "write", "clients": ["x"]}]}, "synology_nfs_exports, "),
                           ({"synology_nfs_exports": [{"path": f"{self.fast}/vms", "clients": ["x"]}] * 2}, "is listed twice")):
             with self.subTest(data=data):

@@ -35,6 +35,11 @@ def _path(text):
     return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), text)
 
 
+def one_form(path):
+    """One spelling for each folder that can be exported: a slash too many makes no other one, and DSM has no two shares whose names differ only in case."""
+    return re.sub(r"/+", "/", str(path)).rstrip("/").lower()
+
+
 def _client(name):
     """One spelling for each client: names in small letters, a network as address/length."""
     try:
@@ -118,9 +123,12 @@ def _listed_clients(entry):
 
 def nfs_rights_errors(entries):
     """What is wrong with the list's paths and rights. make config-check asks the same (scripts/storage_config.py)."""
-    # Only one of the two would count, for its rights at least. A slash at the end makes no other folder.
-    paths = [str(entry.get("path")).rstrip("/") for entry in entries or []]
-    errors = [f"{path or '/'} is listed twice; one entry holds all of its clients" for path in dict.fromkeys(paths) if paths.count(path) > 1]
+    # Only one of the two would count, for its rights at least; or the comparison would say of one that it isn't exported.
+    forms = {}
+    for entry in entries or []:
+        forms.setdefault(one_form(entry.get("path")), []).append(str(entry.get("path")).rstrip("/") or "/")
+    errors = [f"{first} is listed twice{''.join(f', also as {other}' for other in dict.fromkeys(more) if other != first)}; one entry holds all of its clients"
+              for first, *more in forms.values() if more]
     for entry in entries or []:
         path, clients = entry.get("path"), entry.get("clients") or []
         for where, given in [(str(path), entry)] + [(f"{path}, {client.get('client')}", client) for client in clients if isinstance(client, dict)]:
@@ -190,11 +198,11 @@ def pod_share_problems(shares, named, hosts, group):
     """Why the clients of these shares can't follow from the Podman hosts. `hosts` describes them, `group` is podman_hosts of the inventory."""
     ours = pod_shares(shares, named)
     # Written in another way it would count as any other share, or as none that is described, and a mount wouldn't find it.
-    paths = {f"{share['volume']}/{share['name']}".lower(): f"{share['volume']}/{share['name']}" for share in shares or []}
+    paths = {one_form(f"{share['volume']}/{share['name']}"): f"{share['volume']}/{share['name']}" for share in shares or []}
     problems = []
     for place, share in sorted((named or {}).items()):
         export = str(share.get("export")) if isinstance(share, dict) else ""
-        path = paths.get(re.sub(r"/+", "/", export).rstrip("/").lower())
+        path = paths.get(one_form(export))
         if path and path != export:
             problems.append(f"podman_pod_shares: the export of {place} is {export}, and the described share is {path}. Write it in the same way")
     if not ours:

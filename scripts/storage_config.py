@@ -60,9 +60,9 @@ def validate(root) -> list[str]:
     shares = data.get("synology_shares") or []
     if errors := rules.share_errors(shares) + [f"synology_nfs_exports, {error}" for error in exports.nfs_rights_errors(data.get("synology_nfs_exports"))]:
         return errors
-    listed = {str(entry.get("path")).lower() for entry in data.get("synology_nfs_exports") or []}
+    listed = {exports.one_form(entry.get("path")) for entry in data.get("synology_nfs_exports") or []}
     return [f"share {share['name']}: it is in synology_nfs_exports too; describe it once, in synology_shares"
-            for share in shares if f"{share['volume']}/{share['name']}".lower() in listed] + pod_share_errors(root, shares)
+            for share in shares if exports.one_form(f"{share['volume']}/{share['name']}") in listed] + pod_share_errors(root, shares)
 
 
 def main() -> int:
