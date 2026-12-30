@@ -39,9 +39,10 @@ TEMPLATES = {  # what each quadlet of a role needs to be rendered; its folders a
 }
 STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook",       # core_containers asks the program itself
           "orchestration/ansible/playbooks/validate-podman-firewall.yml"}      # started_in reads it: a look from inside a container's network
-TESTS_OWN = re.compile(r"orchestration/ansible/playbooks/(?:files/)?test-[\w-]+\.(?:yml|sh)")  # rehearsals on sandbox guests start throwaway containers
+TESTS_OWN = re.compile(r"orchestration/ansible/playbooks/(?:files/|tasks/)?test-[\w-]+\.(?:yml|sh)")  # rehearsals on sandbox guests start throwaway containers
 TOOLBOX = ("services/containers/bootstrap/", "scripts/toolbox-up")  # a tool, on no Podman host, and what starts it
 QUADLETS = re.compile(r"\.(?:container|volume|kube|pod|build|image)(?:\.j2)?$")
+READS_QUADLETS = {"orchestration/ansible/playbooks/filter_plugins/container_files.py"}  # names the section, and writes none
 
 
 def tracked() -> list[str]:
@@ -93,9 +94,18 @@ HEALTH_CHECKS = {
 
 
 def health_checks(text: str) -> list[str]:
-    """The commands by which a quadlet, or a command line in one string, lets Podman ask the container. "none" switches one off."""
-    found = re.findall(r"(?m)^[ \t]*HealthCmd[ \t]*=[ \t]*(.*?)[ \t]*$", text) + re.findall(r"--health-cmd(?:=|[ \t]+)(\"[^\"]*\"|'[^']*'|\S+)", text)
+    """The commands by which a quadlet, or a command line in one string, lets Podman ask the container, also only while it starts.
+    "none" switches one off."""
+    found = re.findall(r"(?m)^[ \t]*Health(?:Startup)?Cmd[ \t]*=[ \t]*(.*?)[ \t]*$", text) + re.findall(r"--health-(?:startup-)?cmd(?:=|[ \t]+)(\"[^\"]*\"|'[^']*'|\S+)", text)
     return [command for command in (command.strip("\"'") for command in found) if command != "none"]
+
+
+def out_of_sight(name: str, text: str) -> list[str]:
+    """What gives a container something that `core_containers` doesn't read: a drop-in of a quadlet, or a quadlet in another file."""
+    found = [f"{name}: a drop-in of a quadlet; write it into the quadlet itself"] if re.search(r"\bcontainer\.d(?![\w.-])", f"{name}\n{text}") else []
+    if "[Container]" in text and not name.endswith((".container", ".container.j2")) and name not in READS_QUADLETS:
+        found.append(f"{name}: a quadlet in another file; make it a .container or .container.j2 of its own")
+    return found
 
 
 def core_containers() -> dict[str, tuple[str, list]]:
@@ -155,6 +165,13 @@ class CoreTests(unittest.TestCase):
                          {service: [command] for service, (command, _) in HEALTH_CHECKS.items()}, "take what is gone out of HEALTH_CHECKS")
         self.assertTrue(all(reason for _, reason in HEALTH_CHECKS.values()))
 
+    def test_every_quadlet_is_a_file_that_is_read_here(self):
+        """Else its folders and its health check would be looked at by nobody."""
+        names = [name for name in tracked() if not TESTS_OWN.fullmatch(name) and not name.endswith(".md") and (ROOT / name).is_file() and not (ROOT / name).is_symlink()]
+        self.assertGreater(len(names), 100)
+        self.assertEqual([line for name in names for line in out_of_sight(name, (ROOT / name).read_text(errors="replace"))], [])
+        self.assertEqual({name for name in READS_QUADLETS if "[Container]" not in (ROOT / name).read_text()}, set(), "take what is gone out of READS_QUADLETS")
+
     def test_the_look_from_inside_a_network_mounts_nothing(self):
         [command] = started_in("orchestration/ansible/playbooks/validate-podman-firewall.yml")
         self.assertEqual(FILES.command_mounts(command), [])
@@ -194,7 +211,8 @@ class CoreTests(unittest.TestCase):
 class JudgmentTests(unittest.TestCase):
     def test_every_way_to_write_a_health_check_is_seen(self):
         folder = "Volume=/local/pods/demo/data:/d\n"
-        for line in ("HealthCmd=df /d", " HealthCmd = df /d ", "PodmanArgs=--health-cmd='df /d'", 'PodmanArgs=--rm --health-cmd "df /d"', "podman run --health-cmd=df image"):
+        for line in ("HealthCmd=df /d", " HealthCmd = df /d ", "PodmanArgs=--health-cmd='df /d'", 'PodmanArgs=--rm --health-cmd "df /d"', "podman run --health-cmd=df image",
+                     "HealthStartupCmd=df /d", "PodmanArgs=--health-startup-cmd='df /d'", "podman run --health-startup-cmd df image"):
             with self.subTest(line=line):
                 text = f"[Container]\nContainerName=demo\n{folder}{line}\n"
                 self.assertEqual(len(waits("demo", text, [Mount("/local/pods/demo/data", "/d", False)], {})), 1)
@@ -202,8 +220,28 @@ class JudgmentTests(unittest.TestCase):
         mounts = [Mount("/local/pods/demo/data", "/d", False)]
         self.assertEqual(waits("demo", "HealthCmd=/a\n", mounts, {"demo": ("/a", "why")}), [])
         self.assertEqual(waits("demo", "HealthCmd=/b\n", mounts, {"demo": ("/a", "why")}), ["demo: /b"])  # another command than the one that was looked at
-        for line in ("HealthCmd=none", "PodmanArgs=--health-cmd=none", "# HealthCmd=df /d", "HealthInterval=30s"):
+        self.assertEqual(waits("demo", "HealthCmd=/a\nHealthStartupCmd=df /d\n", mounts, {"demo": ("/a", "why")}), ["demo: df /d"])  # beside the one that was looked at
+        for line in ("HealthCmd=none", "HealthStartupInterval=5s", "PodmanArgs=--health-cmd=none", "# HealthCmd=df /d", "HealthInterval=30s"):
             self.assertEqual(waits("demo", line + "\n", mounts, {}), [], line)
+
+    def test_a_quadlet_out_of_sight_is_refused(self):
+        role = "orchestration/ansible/roles/demo"
+        playbook = "- ansible.builtin.copy:\n    dest: /etc/containers/systemd/{}\n    content: |\n{}"
+        for name, text, words in ((f"{role}/files/demo.container.d/health.conf", "[Service]\nRestart=no\n", ["a drop-in"]),
+                                  (f"{role}/templates/health.conf.j2", "[Container]\nHealthCmd=df /d\n", ["in another file"]),
+                                  (f"{role}/tasks/main.yml", playbook.format("{{ name }}.container.d/x.conf", "      [Service]\n"), ["a drop-in"]),
+                                  (f"{role}/tasks/main.yml", "path: /etc/containers/systemd/container.d", ["a drop-in"]),
+                                  ("orchestration/ansible/playbooks/demo.yml", playbook.format("demo.container", "      [Container]\n      Image=x\n"), ["in another file"]),
+                                  ("orchestration/ansible/playbooks/demo.yml", 'content: "[Container]\\nImage=x\\n"', ["in another file"]),
+                                  ("scripts/demo", "[Container]\ndemo.container.d/x.conf", ["a drop-in", "in another file"])):
+            with self.subTest(name=name, text=text):
+                found = out_of_sight(name, text)
+                self.assertEqual([word in line for word, line in zip(words, found, strict=True)], [True] * len(words))
+        for name, text in ((f"{role}/templates/demo.container.j2", "[Container]\nImage=x\n"), ("services/x.container", "[Container]\n"),
+                           (f"{role}/tasks/main.yml", "path: /etc/systemd/system/demo.service.d/x.conf"), (f"{role}/tasks/main.yml", "src: demo.container.j2\ndest: demo.container")):
+            self.assertEqual(out_of_sight(name, text), [], name)
+        for name, own in (("playbooks/tasks/test-demo.yml", True), ("playbooks/files/test-demo.sh", True), ("playbooks/test-demo.yml", True), ("playbooks/tasks/demo.yml", False), ("roles/demo/tasks/test-demo.yml", False)):
+            self.assertEqual(bool(TESTS_OWN.fullmatch(f"orchestration/ansible/{name}")), own, name)
 
     def test_what_has_a_place(self):
         for mount in (Mount("/local/pods/demo/config/a.yaml", "/a", True), Mount("/vol/pods/demo/config", "/a", True), Mount("/local/pods/demo/secrets/key", "/k", True),
