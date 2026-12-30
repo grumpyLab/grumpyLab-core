@@ -215,11 +215,11 @@ class OldFolderTests(unittest.TestCase):
         for folder in ("quadlets", "run"):
             (self.root / folder).mkdir()
 
-    def run_it(self, *options, known=(), waiting=(), off=(), elsewhere=()):
+    def run_it(self, *options, known=(), waiting=(), off=(), elsewhere=(), units_in=("quadlets", "run", "missing")):
         """known: this run has written them; waiting: the next deployment does; off: the role is off; elsewhere: another host's service."""
         tasks = ROOT / "orchestration/ansible/roles/podman_runtime/tasks/old-folder.yml"
         play = [{"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": [{"ansible.builtin.include_tasks": str(tasks), "vars": {
-            "podman_runtime_old_folder": str(self.old), "podman_runtime_old_units_in": [str(self.root / name) for name in ("quadlets", "run", "missing")],
+            "podman_runtime_old_folder": str(self.old), "podman_runtime_old_units_in": [str(self.root / name) for name in units_in],
             "podman_runtime_old_entries": [{"key": "K", "service": "far" if name in elsewhere else "demo", "filename": name} for name in (*known, *waiting, *off, *elsewhere)],
             "podman_runtime_old_services": ["demo"], "podman_runtime_old_enabled": not off, "podman_runtime_old_written": bool(known)}}]}]
         (self.root / "play.yml").write_text(json.dumps(play))
@@ -282,6 +282,24 @@ class OldFolderTests(unittest.TestCase):
         (self.root / "quadlets/round").symlink_to(self.root / "quadlets")
         self.run_it(known=["token"])
         self.assertIsNone(self.there())
+
+    def test_every_place_of_a_unit_is_searched(self):
+        """A unit needn't be enabled: a timer may start it. The places are Podman's, and systemd's as `systemd-analyze unit-paths` names them."""
+        searched = yaml.safe_load((ROOT / "orchestration/ansible/roles/podman_runtime/defaults/main.yml").read_text())["podman_runtime_old_units_in"]
+        places = ["etc/containers/systemd", "run/containers/systemd", "usr/share/containers/systemd", "usr/local/lib/systemd/system", "usr/lib/systemd/system",
+                  *(f"{top}/systemd/{name}" for top in ("etc", "run") for name in ("system", "system.control", "system.attached")),
+                  *(f"run/systemd/{name}" for name in ("transient", "generator", "generator.early", "generator.late"))]
+        self.put("secrets/token")
+        for place in places:
+            (self.root / place).mkdir(parents=True)
+            (self.root / place / "demo.service").write_text(f"[Service]\nEnvironmentFile={self.old}/secrets/token\n")
+        shown = self.run_it(known=["token"], units_in=[folder.lstrip("/") for folder in searched])
+        self.assertIn("still names the folder, so nothing in it is deleted", shown)
+        named = shown.split("is from before the pod layout.")[-1]
+        for place in places:
+            with self.subTest(place=place):
+                self.assertIn(f"{self.root}/{place}/demo.service", named)
+        self.assertEqual(self.there(), ["secrets/token"])
 
     @unittest.skipUnless(os.geteuid() == 0, "needs an account that a file can be closed to")
     def test_a_unit_that_cannot_be_read_keeps_every_file(self):

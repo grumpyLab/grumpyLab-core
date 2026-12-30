@@ -24,9 +24,7 @@
     # Where Podman and systemd read units, with every link followed, as they do; and what systemd has made of the quadlets.
     - name: Look which units still name it
       ansible.builtin.command:
-        argv: "{{ ['grep', '--dereference-recursive', '--devices=skip', '--files-with-matches', '--fixed-strings', '--', podman_runtime_old_folder] + _where }}"
-      vars:
-        _where: "{{ podman_runtime_old_units_in | default(['/etc/containers/systemd', '/run/containers/systemd', '/usr/share/containers/systemd', '/etc/systemd/system', '/run/systemd']) }}"
+        argv: "{{ ['grep', '--dereference-recursive', '--devices=skip', '--files-with-matches', '--fixed-strings', '--', podman_runtime_old_folder] + podman_runtime_old_units_in }}"
       environment: {LC_ALL: C}  # its messages are compared below
       register: podman_runtime_old_units
       changed_when: false

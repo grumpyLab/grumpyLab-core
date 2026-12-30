@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-28  
+**Last updated:** 2026-12-29  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -1107,7 +1107,7 @@ A converge **MUST NOT** move a service's files. When it finds them in an old pla
 
 Still in old places, which the checks know and only name: the package cache, whose folders are still settings ([#488](https://github.com/grumpyLab/grumpyLab-core/issues/488)), and the playbook runner ([#532](https://github.com/grumpyLab/grumpyLab-core/issues/532)). The three commands are there; each service gets its move and its stop with its own ticket. Until its move a service goes on in its old place, a renewed certificate among it. But that place **MUST NOT** get a file of another service, or a kind of file that it doesn't hold already.
 
-**The folder where all containers' secrets lay together,** `/etc/grumpylab/podman`, is cleared by the converge and the deploy. A file **MUST** be deleted only when an entry has written it to its new place and no unit names the old folder any more, wherever Podman or systemd reads it and through any link; a unit that can't be read counts as one that does. Any other file **MUST** stay, and is named by its path, never by its content, in the preview too. The folder goes once it is empty.
+**The folder where all containers' secrets lay together,** `/etc/grumpylab/podman`, is cleared by the converge and the deploy. A file **MUST** be deleted only when an entry has written it to its new place and no unit of the system names the old folder any more, enabled or not, in any folder where Podman or systemd reads such units and through any link; a unit that can't be read counts as one that does. Any other file **MUST** stay, and is named by its path, never by its content, in the preview too. The folder goes once it is empty.
 
 ### Kubernetes workflow
 
