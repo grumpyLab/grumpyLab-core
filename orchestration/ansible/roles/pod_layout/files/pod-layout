@@ -291,8 +291,12 @@ def left(host, service, part, to):
         except Silent as exc:
             why = f"nobody can say whether files are in {path} ({exc})"
     if why:
-        print(f"pod-layout: {service}: {part}/ would be {to} now, but {why}. Set its entry back; or stop the service, bring the files to the new place with "
-              f"their owners, and leave nothing in the old one. Nothing of the pod layout was changed", file=sys.stderr)
+        # Whoever copies the whole folder of the service gives that one to the service too, and the next converge refuses it.
+        shared = to.startswith(tuple(f"{PLACES[place]}/" for place in ("pods", "scratch")))
+        there = folders_of(service, {**entry, "note": False, "parts": {part: "pods" if shared else "local"}})
+        owners = " and ".join(f"{to if path.endswith(f'/{service}/{part}') else os.path.dirname(to)} {owner}:{group} with the mode {mode:o}" for path, owner, group, mode, _ in there)
+        print(f"pod-layout: {service}: {part}/ would be {to} now, but {why}. Set its entry back; or stop the service, bring the files there with their "
+              f"owners, and leave nothing in the old place. There have to be: {owners}. Nothing of the pod layout was changed", file=sys.stderr)
     return 1 if why else 0
 
 
