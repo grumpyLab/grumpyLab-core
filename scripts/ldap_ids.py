@@ -42,7 +42,7 @@ CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
 
 
 class LdapError(Exception):
-    pass
+    code: int | None = None  # what the LDAP tool ended with, when it ran
 
 
 @dataclass(frozen=True)
@@ -188,19 +188,24 @@ class Ldap:
         script = (check + "IFS= read -r pw; exec 3< <(printf %s \"$pw\"); unset pw; exec "
                   + shlex.join([tool, "-x", *tls, "-H", uri, "-D", dn, "-y", "/dev/fd/3", *args]))
         argv = [str(ROOT / "scripts/agent-ssh"), self.jump, "bash -c " + shlex.quote(script)]
-        result = self.run(argv, password.replace("\n", "") + "\n" + stdin_extra)
+        try:
+            result = self.run(argv, password.replace("\n", "") + "\n" + stdin_extra)
+        except subprocess.TimeoutExpired as exc:
+            raise LdapError(f"{tool} as {identity}: no answer from {uri} after {exc.timeout:.0f} seconds") from None
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip().replace(password, "***") if password else ""
             # Over ldaps:// the LDAP tools say this for a refused certificate too.
             hint = (f"\nThe server can't be reached from {self.jump.rsplit('@', 1)[-1]}, or its certificate isn't valid for the "
                     f"name in LDAP_URI with the CAs in {CA_FILE} there" if self.verify_tls and "Can't contact LDAP server" in detail
                     else "")
-            raise LdapError(f"{tool} as {identity} failed (rc {result.returncode}): {detail[-400:]}{hint}")
+            error = LdapError(f"{tool} as {identity} failed (rc {result.returncode}): {detail[-400:]}{hint}")
+            error.code = result.returncode
+            raise error
         return result.stdout
 
-    def search(self, flt: str, attrs: list[str]) -> list[Entry]:
+    def search(self, flt: str, attrs: list[str], identity: str = "reader") -> list[Entry]:
         base = self.env["LDAP_BASE_DN"].strip()
-        return parse_ldif(self._remote("ldapsearch", "reader", ["-LLL", "-o", "ldif-wrap=no", "-b", base, flt, *attrs]))
+        return parse_ldif(self._remote("ldapsearch", identity, ["-LLL", "-o", "ldif-wrap=no", "-b", base, flt, *attrs]))
 
     def modify(self, ldif: str, identity: str) -> str:
         return self._remote("ldapmodify", identity, [], ldif)

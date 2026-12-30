@@ -78,6 +78,13 @@ Then check that agents can log in with `scripts/agent-login-check node01.lab.exa
 
 The members of one directory group can log in to the node's web interface as admins ([how it works](../technical-specification.md#directory-logins-on-proxmox)). `root@pam` stays as it is, and is the way in while the directory is down.
 
+0. The group has to be in the directory, with at least one member. Make it, or change its members, in the toolbox: `plan` shows it, `set` asks before it writes (Tier 3). The list is exact: who isn't named goes out. The number of a new group is a free one of the [managed block](../access-specification.md#account-uid-and-gid-allocation).
+
+   ```bash
+   make ldap-group LDAP_GROUP_ARGS='plan lab-admins --gid 70010 --member LOGIN --member LOGIN'
+   make ldap-group LDAP_GROUP_ARGS='set lab-admins --gid 70010 --member LOGIN --member LOGIN'
+   ```
+
 1. Decide the group and its role, and add them to the node in the configuration's `metadata/config/private/proxmox-access.yaml`, in a pull request:
 
    ```yaml
