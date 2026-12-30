@@ -481,10 +481,10 @@ docs/technical-specification.md:
       That a dead machine is off, and that it is converged first when it comes back. That the operator accepted each
       database without a copy; `pod-layout status` names it.
   moving-an-installation-into-the-layout:
-    files: [orchestration/ansible/roles/pod_layout, orchestration/ansible/playbooks/move-pod-files.yml]
-    checks: [tests/test_pod_layout_move.py]
+    files: [orchestration/ansible/roles/pod_layout, orchestration/ansible/playbooks/move-pod-files.yml, orchestration/ansible/playbooks/run-pod-job.yml]
+    checks: [tests/test_pod_layout_move.py, tests/test_run_pod_job.py]
     unchecked: >-
-      That a person looks at the preview of the certificate job's first get, and starts the job once by hand.
+      That a person looks at the preview of the certificate job's first get, and starts the job once with `make pod-run-job`.
   what-isnt-there-yet:
     files: [orchestration/ansible/playbooks/filter_plugins/container_files.py]
     checks: [tests/test_container_files.py]

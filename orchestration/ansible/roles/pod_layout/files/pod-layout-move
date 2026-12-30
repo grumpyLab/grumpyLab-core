@@ -209,7 +209,19 @@ class Move:
         self.converge = move.get("converge", "the one that writes its unit")
         self.helpers = move.get("helpers", [])  # units with a timer that work on its files in the new place, such as its copy
         self.path = RECORDS / f"{service}.json"
-        self.record = json.loads(self.path.read_text()) if self.path.exists() else {}
+        self.record = self.read_record()
+
+    def read_record(self):
+        """What was noted of its move. One that can't be read is no reason to believe that nothing has moved."""
+        if not self.path.exists():
+            return {}
+        try:
+            found = json.loads(self.path.read_text())
+        except ValueError:
+            found = None
+        if not isinstance(found, dict) or found.get("phase") in ("done", "returning", "back", "removing", "removed") and not isinstance(found.get("moved"), list):
+            raise Refused(f"{self.path}, the record of its move, can't be read. Nothing was changed. Look at that file, and where the files of {self.service} are")
+        return found
 
     def say(self, text):
         print(f"{'would: ' if self.check else ''}{text}")

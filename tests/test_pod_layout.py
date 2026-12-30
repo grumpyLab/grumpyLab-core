@@ -777,6 +777,14 @@ class NewShareTests(unittest.TestCase):
         code, said = self.left(machine, *ask)
         self.assertEqual(code, 1)
         self.assertIn(f"demo: data/ would be /local/pods/demo/data now, but its files are in {folder}, and nothing moves them", said)
+        self.assertIn("There have to be: /local/pods/demo 0:0 with the mode 755 and /local/pods/demo/data 70501:70501 with the mode 700.", said)
+        near = Machine(entry(**LOCAL))  # and the other way
+        (self.top / "local/demo/data").mkdir(parents=True)
+        (self.top / "local/demo/data/results").write_text("kept")
+        self.assertIn(f"There have to be: {self.top}/pods/demo/data 70501:70501 with the mode 700. Nothing", self.left(near, "left", "demo", "data", f"{self.top}/pods/demo/data")[1])
+        (self.top / "pods/demo/config").mkdir()
+        (self.top / "pods/demo/config/file").write_text("kept")
+        self.assertIn("/local/pods/demo 0:0 with the mode 755 and /local/pods/demo/config 0:70501 with the mode 750.", self.left(machine, "left", "demo", "config", "/local/pods/demo/config")[1])
         (folder / "results").unlink()
         machine.up["pods"] = False  # what is seen below a share that isn't mounted says nothing
         code, said = self.left(machine, *ask)

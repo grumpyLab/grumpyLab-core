@@ -58,6 +58,13 @@ scripts/toolbox make certificates-get CERTIFICATES_ONLY=dir-a-ldap
 
 The second command changes live DNS records (the challenge) and counts against the CA's rate limits, so it is Tier 3, and it is not repeated without a change: a run that ends in `still due after certbot ran` uses up the limit again.
 
+To see that the timer's own job works again, start it once. It asks for everything that is due, so it is Tier 3 too:
+
+```bash
+scripts/toolbox make pod-run-job SERVICE=cert-get-put ANSIBLE_CHECK=1
+scripts/toolbox make pod-run-job SERVICE=cert-get-put
+```
+
 A key that may have been read by someone is not a renewal: [replace it](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#replace-a-compromised-key).
 
 ## 4. Install, or roll back (Tier 3)

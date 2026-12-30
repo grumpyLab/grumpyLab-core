@@ -1,0 +1,15 @@
+---
+# Stops when nothing would run on the host of a service's entry: a play whose hosts all pass, or that has none, ends as a success.
+# Asked on localhost first, also for a group without hosts, and in the play itself once more, for a limit that leaves the host out.
+#   vars: {pod_service_entry: the entry in podman_pod_services}
+- name: Require the service's host among those that are asked
+  vars:
+    _host: "{{ pod_service_entry.host | default('') }}"
+    _asked: "{{ groups['podman_hosts'] | default([]) if inventory_hostname == 'localhost' else ansible_play_hosts_all }}"
+  ansible.builtin.assert:
+    that: _host in _asked
+    fail_msg: >-
+      Nothing was done: {{ pod_service_entry.name | default('the service') }} is on {{ _host or 'no host' }} (podman/services.yaml), and that host is
+      {{ 'not in podman_hosts of the inventory' if inventory_hostname == 'localhost' or _host not in groups['podman_hosts'] | default([]) else 'left out of this run by its limit' }}.
+    quiet: true
+  run_once: true

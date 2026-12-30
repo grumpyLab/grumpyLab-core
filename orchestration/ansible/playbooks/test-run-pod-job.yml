@@ -1,0 +1,106 @@
+---
+# Sandbox rehearsal of `make pod-run-job` (run-pod-job.yml): an invented job in a container without a network, and each case
+# that the target tells apart.
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-run-pod-job.yml --group podman_hosts -e rehearsal_case=well'
+# and after each case, with the same entry for the job:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME run-pod-job.yml --group podman_hosts -e {"pod_service":"job","podman_pod_services":[{"name":"job","host":"sbx-NAME","started_by":"timer"}]}'
+#   well      it ends well, and its log is shown
+#   fails     the container ends with an error
+#   refused   a condition before its start refuses, as the pod layout's does
+#   runs      it runs already, and isn't started again
+#   off       its timer is off
+#   masked    its unit is masked
+#   long      it ends well, with a coloured line and one of 9,000 characters
+- name: Rehearse one start of a job
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    rehearsal_image: docker.io/library/python:3.13-slim
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that:
+          - sandbox_guest | default(false) | bool
+          - rehearsal_case | default('') in ['well', 'fails', 'refused', 'runs', 'off', 'masked', 'long']
+        fail_msg: Run this only through make sandbox-converge, with -e rehearsal_case=<case>.
+
+    - name: Install Podman
+      ansible.builtin.package:
+        name: podman
+        state: present
+
+    - name: Fetch the image before the container is cut off from every network
+      ansible.builtin.command: "podman pull --quiet {{ rehearsal_image }}"
+      changed_when: false
+
+    # As on every Podman host: run-pod-job.yml asks its program whether the job would start in the right place.
+    - name: Set the pod layout up, with the job's entry
+      ansible.builtin.include_role: {name: pod_layout}
+      vars:
+        pod_layout_services: [{name: job, host: "{{ inventory_hostname }}", runs_as_root: a rehearsal, parts: [config], started_by: timer}]
+
+    - name: Take the mask of an earlier case away
+      ansible.builtin.file:
+        path: /run/systemd/system/job.service
+        state: absent
+
+    - name: Write the job and its timer
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop_control:
+        label: "{{ item.dest }}"
+      loop:
+        - dest: /etc/containers/systemd/job.container
+          content: |
+            [Container]
+            ContainerName=job
+            Image={{ rehearsal_image }}
+            Network=none
+            ReadOnly=true
+            DropCapability=all
+            NoNewPrivileges=true
+            Exec=python3 -c "import sys,time; print('the job speaks: {{ rehearsal_case }}', flush=True); {{ 'print(chr(27)+chr(91)+str(32)+chr(109)+str(1)*3); print(str(7)*9000);' if rehearsal_case == 'long' else '' }} time.sleep({{ 120 if rehearsal_case == 'runs' else 2 }}); sys.exit({{ 3 if rehearsal_case == 'fails' else 0 }})"
+            [Service]
+            Type=oneshot
+            ExecCondition=/bin/sh -c "echo the condition speaks; exit {{ 1 if rehearsal_case == 'refused' else 0 }}"
+        - dest: /etc/systemd/system/job.timer
+          content: |
+            [Timer]
+            OnCalendar=2099-01-01
+            [Install]
+            WantedBy=timers.target
+
+    - name: End the job of an earlier case
+      ansible.builtin.systemd_service:
+        name: job.service
+        daemon_reload: true
+        state: stopped
+
+    - name: Set its timer
+      ansible.builtin.systemd_service:
+        name: job.timer
+        state: "{{ 'stopped' if rehearsal_case == 'off' else 'started' }}"
+
+    - name: Let it run already
+      when: rehearsal_case == 'runs'
+      ansible.builtin.systemd_service:
+        name: job.service
+        state: started
+        no_block: true
+
+    - name: Mask it, until the next start of the machine
+      when: rehearsal_case == 'masked'
+      ansible.builtin.file:
+        src: /dev/null
+        path: /run/systemd/system/job.service
+        state: link
+
+    - name: Let systemd see the mask
+      when: rehearsal_case == 'masked'
+      ansible.builtin.systemd_service:
+        daemon_reload: true
