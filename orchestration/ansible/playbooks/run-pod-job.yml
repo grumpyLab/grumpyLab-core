@@ -5,6 +5,17 @@
 # A job that runs already isn't started a second time. When its timer is off, somebody may have stopped it on purpose: then it
 # stops and says so, unless pod_job_timer_is_off is given. While its files are moved, or its unit still names their old place,
 # nothing starts it (pod-layout-move may-start).
+- name: Require a host for the service
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  tasks:
+    - name: Look for the host of its entry in the inventory
+      when: podman_pod_services | default([], true) | selectattr('name', 'equalto', pod_service) | list | length == 1  # else the next play says so
+      ansible.builtin.include_tasks: tasks/pod-service-host.yml
+      vars: {pod_service_entry: "{{ podman_pod_services | selectattr('name', 'equalto', pod_service) | first }}"}
+
 - name: Start one job once
   hosts: podman_hosts
   become: true
@@ -24,6 +35,10 @@
         fail_msg: "{{ pod_service }} is no service in podman_pod_services (podman/services.yaml) that a timer starts (started_by: timer)."
         quiet: true
       run_once: true
+
+    - name: Look for its host in this run
+      ansible.builtin.include_tasks: tasks/pod-service-host.yml
+      vars: {pod_service_entry: "{{ pod_job_entries[0] }}"}
 
     - name: Go on with the service's host only
       when: pod_job_entries[0].host != inventory_hostname
@@ -137,21 +152,14 @@
       vars:
         _id: "{{ pod_job_after.stdout_lines | select('match', 'InvocationID=') | first | regex_replace('^InvocationID=', '') }}"
       ansible.builtin.command:
-        argv: [journalctl, --no-pager, --output=json, "--output-fields=MESSAGE,CONTAINER_NAME", "_SYSTEMD_INVOCATION_ID={{ _id }}", +, "INVOCATION_ID={{ _id }}"]
+        argv: [journalctl, --no-pager, --all, --output=json, "--output-fields=MESSAGE,CONTAINER_NAME", "_SYSTEMD_INVOCATION_ID={{ _id }}", +, "INVOCATION_ID={{ _id }}"]
       register: pod_job_log
       changed_when: false
 
-    # Podman's lines about the container are left out. What the container writes is there twice, from the unit and from Podman's
-    # own log, with a line break at its end: Podman's is shown only where the unit has none.
     - name: Show it
       when: not ansible_check_mode
-      vars:
-        _entries: "{{ pod_job_log.stdout_lines | map('from_json') | list }}"
-        _unit: "{{ _entries | rejectattr('CONTAINER_NAME', 'defined') | map(attribute='MESSAGE', default='') | map('string') | list }}"
-        _twice: "{{ _entries | selectattr('CONTAINER_NAME', 'defined') | selectattr('MESSAGE', 'in', [_unit, _unit | map('regex_replace', '\\Z', '\n') | list] | flatten) | list }}"
       ansible.builtin.debug:
-        msg: "{{ _entries | reject('in', _twice) | map(attribute='MESSAGE', default='') | map('string') | map('trim')
-                 | reject('search', ' (container|image) [a-z]+ [0-9a-f]{64} ') | list }}"
+        msg: "{{ pod_job_log.stdout_lines | journal_lines }}"
 
     - name: Fail when the job did
       when: not ansible_check_mode

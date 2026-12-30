@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -13,6 +14,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 ANSIBLE = ROOT / "orchestration/ansible"
+sys.path.insert(0, str(ANSIBLE / "playbooks/filter_plugins"))
+import journal  # noqa: E402
+
 PODMAN_LINE = "2026-12-28 19:30:43 -0600 CST m=+0.07 container create " + "a1" * 32 + " (image=x, name=job)"
 # What `systemctl` and `journalctl` say. `start` notes that it was asked, and gives the state that belongs to the outcome.
 SYSTEMCTL = """#!/usr/bin/env python3
@@ -38,8 +42,8 @@ for name in [word.split("=")[1] for word in sys.argv[3:]]:
 JOURNALCTL = """#!/usr/bin/env python3
 import json, sys
 # As on a guest: what the container writes is there from Podman's own log, with a line break, and from the unit.
-for entry in ({{"MESSAGE": "asked for " + " ".join(sys.argv[4:])}}, {{"MESSAGE": {podman!r}}}, {{"MESSAGE": "web: not due\\n", "CONTAINER_NAME": "job"}},
-              {{"MESSAGE": "web: not due"}}, {{"MESSAGE": "only in Podman's log\\n", "CONTAINER_NAME": "job"}}, {{"MESSAGE": None}}):
+for entry in ({{"MESSAGE": "asked for " + " ".join(sys.argv[5:])}}, {{"MESSAGE": {podman!r}}}, {{"MESSAGE": "web: not due\\n", "CONTAINER_NAME": "job"}},
+              {{"MESSAGE": "web: not due"}}, {{"MESSAGE": "only in Podman's log\\n", "CONTAINER_NAME": "job"}}, {{"MESSAGE": None}}, {{"MESSAGE": "x" * 5000 + "end" if "--all" in sys.argv else None}}):
     print(json.dumps(entry))
 """
 SYSTEMD_RUN = "#!/bin/sh\ncase \"$*\" in *--property=After=job.service*) touch {folder}/keeper ;; esac\n"
@@ -75,10 +79,10 @@ class RunTests(unittest.TestCase):
             "job.timer": {"LoadState": "loaded", "ActiveState": timer},
             "after": {"Result": result, "ActiveState": active, "InvocationID": new}, "code": code, "error": error}))
 
-    def run_it(self, *options, service="job", **extra):
+    def run_it(self, *options, service="job", playbook="run-pod-job.yml", **extra):
         """(exit code, what it said); every host is this machine, and nothing is a real unit."""
         run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps({"pod_service": service, "pod_job_move_program": str(self.folder / "move"), **extra}), *options,
-                              str(ANSIBLE / "playbooks/run-pod-job.yml")], cwd=ANSIBLE, capture_output=True, text=True, check=False,
+                              str(ANSIBLE / "playbooks" / playbook)], cwd=ANSIBLE, capture_output=True, text=True, check=False,
                              env={**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
                                   "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
         return run.returncode, " ".join((run.stdout + run.stderr).split())
@@ -94,8 +98,27 @@ class RunTests(unittest.TestCase):
         self.assertIn("asked for _SYSTEMD_INVOCATION_ID=f00d + INVOCATION_ID=f00d", said)
         self.assertEqual((said.count("web: not due"), said.count("only in Podman's log")), (1, 1))
         self.assertNotIn("container create", said)
+        self.assertIn("xxxend", said)  # a long line is whole
+        self.assertNotIn("None", said)
         self.assertIn("job.service on app01 ended well", said)
         self.assertNotRegex(said, r"app02 : ok=\d+ changed=[1-9]")
+
+    def test_a_run_that_reaches_nobody_is_no_success(self):
+        """Every host that isn't the entry's passes, so without a question the run would end well and have done nothing."""
+        inventory = self.folder / "inventory.yml"
+        good = yaml.safe_load(inventory.read_text())
+        host = good["all"]["children"]["podman_hosts"]["hosts"]["app01"]
+        for playbook, extra in (("run-pod-job.yml", {}), ("move-pod-files.yml", {"pod_move": "in"})):
+            for hosts, more, why in (({"app02": host, "app03": host}, (), "not in podman_hosts of the inventory"), ({}, (), "not in podman_hosts of the inventory"),
+                                     ({"app01": host, "app02": host}, ("--limit", "localhost,app02"), "left out of this run by its limit")):
+                for check in ((), ("--check",)):
+                    with self.subTest(playbook=playbook, hosts=sorted(hosts), more=more, check=check):
+                        inventory.write_text(yaml.safe_dump({"all": {"children": {"podman_hosts": {"hosts": hosts}}}}))
+                        code, said = self.run_it(*more, *check, playbook=playbook, **extra)
+                        self.assertNotEqual(code, 0, said)
+                        self.assertIn("Nothing was done: job is on app01 (podman/services.yaml), and that host is", said)
+                        self.assertIn(why, said)
+        self.assertEqual(self.started(), [])
 
     def test_a_unit_with_another_name(self):
         self.assertEqual(self.run_it(service="named")[0], 0)
@@ -189,6 +212,14 @@ class RunTests(unittest.TestCase):
                     self.assertNotIn("web: not due", said)
                     self.assertNotIn("ended well", said)
                     self.assertFalse((self.folder / "keeper").exists())
+
+
+class JournalTests(unittest.TestCase):
+    def test_each_form_of_a_line(self):
+        lines = [json.dumps(entry) for entry in (
+            {"MESSAGE": "one"}, {"MESSAGE": "one\n", "CONTAINER_NAME": "job"}, {"MESSAGE": "two\n", "CONTAINER_NAME": "job"}, {"MESSAGE": None}, {},
+            {"MESSAGE": list(b"\x1b[32mgreen\x1b[0m")}, {"MESSAGE": list(b"\xff bad")}, {"MESSAGE": ["first", "second"]}, {"MESSAGE": PODMAN_LINE})]
+        self.assertEqual(journal.journal_lines(lines), ["one", "two", "(a line that journalctl didn't give)", "", "\x1b[32mgreen\x1b[0m", "\ufffd bad", "first\nsecond"])
 
 
 class TargetTests(unittest.TestCase):

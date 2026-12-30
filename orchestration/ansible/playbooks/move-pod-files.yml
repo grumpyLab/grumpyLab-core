@@ -4,6 +4,17 @@
 #   make pod-move-in SERVICE=lab-watcher [ANSIBLE_CHECK=1]
 #   make pod-move-back SERVICE=lab-watcher [ANSIBLE_CHECK=1]
 #   make pod-remove-old SERVICE=lab-watcher [ANSIBLE_CHECK=1]
+- name: Require a host for the service
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+  tasks:
+    - name: Look for the host of its entry in the inventory
+      when: podman_pod_services | default([], true) | selectattr('name', 'equalto', pod_service) | list | length == 1  # else the next play says so
+      ansible.builtin.include_tasks: tasks/pod-service-host.yml
+      vars: {pod_service_entry: "{{ podman_pod_services | selectattr('name', 'equalto', pod_service) | first }}"}
+
 - name: Move a service's files
   hosts: podman_hosts
   become: true
@@ -19,6 +30,10 @@
         fail_msg: "SERVICE is a name in podman_pod_services (podman/services.yaml)"
         quiet: true
       run_once: true
+
+    - name: Look for its host in this run
+      ansible.builtin.include_tasks: tasks/pod-service-host.yml
+      vars: {pod_service_entry: "{{ podman_pod_services | selectattr('name', 'equalto', pod_service) | first }}"}
 
     - name: Go on with the service's host only
       when: podman_pod_services | selectattr('name', 'equalto', pod_service) | selectattr('host', 'equalto', inventory_hostname) | length == 0
