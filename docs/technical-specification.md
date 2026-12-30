@@ -1060,6 +1060,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 
 | It finds | It does |
 |---|---|
+| its files [have moved](#moving-an-installation-into-the-layout) and its unit still names the old place; or they are being moved now, or a way back was cut off | refuses, and names the command that comes next |
 | a part with the reason `cannot-run-from-nas` that isn't on a local file system | refuses, always |
 | the service [never has a note](#a-service-without-a-note), and its entry names this host | starts |
 | the service never has a note, and its entry names another host | refuses |

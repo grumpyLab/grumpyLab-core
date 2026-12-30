@@ -108,6 +108,14 @@ class MoveCase(unittest.TestCase):
         self.assertNotIn("invented key", out.getvalue())
         return code, out.getvalue()
 
+    def record(self, change=None):
+        path = self.root / "records/demo.json"
+        found = json.loads(path.read_text())
+        if change:
+            change(found)
+            path.write_text(json.dumps(found))
+        return found
+
     def files(self, folder):
         top = self.root / folder
         return {str(path.relative_to(top)): os.readlink(path) if path.is_symlink() else path.read_text() for path in sorted(top.rglob("*")) if path.is_symlink() or path.is_file()}
@@ -343,14 +351,6 @@ class WayBackNeedsTests(MoveCase):
         self.machine.states["demo.service"] = "active"
         self.machine.done = []
 
-    def record(self, change=None):
-        path = self.root / "records/demo.json"
-        found = json.loads(path.read_text())
-        if change:
-            change(found)
-            path.write_text(json.dumps(found))
-        return found
-
     def refused(self, why):
         before = self.everything()
         for options in (("--check",), ()):
@@ -403,6 +403,112 @@ class WayBackNeedsTests(MoveCase):
         with mock.patch.object(PM, "compare", side_effect=PM.Refused("an invented difference")):
             self.assertEqual(self.run_it("back", "demo")[0], 1)
         self.assertEqual((self.machine.states["demo-copy.timer"], self.machine.states["demo.service"]), ("active", "active"))
+
+
+class MayStartTests(WayBackNeedsTests):
+    """Nothing starts from the old place after a move, whoever asks."""
+
+    def asks(self):
+        code, said = self.run_it("may-start", "demo")
+        self.assertIn(code, (0, PM.NEEDED), said)
+        return code == 0, said
+
+    def test_from_before_the_move_to_after_the_way_back(self):
+        self.moves["converge"] = "make demo-converge"
+        self.settings()
+        self.assertEqual(self.run_it("needed", "demo")[0], PM.NEEDED)
+        self.assertEqual(self.asks(), (True, ""))  # it runs in the old place as ever
+        self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
+        may, said = self.asks()
+        self.assertFalse(may)
+        self.assertIn(f"its files have moved, and {self.root}/quadlets/demo.container still names the old place. Its converge comes first: make demo-converge", said)
+        old = (self.root / "quadlets/demo.container").read_text()
+        (self.root / "quadlets/demo.container").write_text(f"Volume={self.root}/local/demo/data:/data\n")  # its converge
+        self.assertEqual(self.asks(), (True, ""))
+        (self.root / "quadlets/demo.container.d").mkdir()
+        (self.root / "quadlets/demo.container.d/more.conf").write_text(old)
+        self.assertFalse(self.asks()[0])
+        (self.root / "quadlets/demo.container.d/more.conf").rename(self.root / "quadlets/other.container")  # not this service's
+        self.assertTrue(self.asks()[0])
+        self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
+        self.assertEqual(self.asks(), (True, ""))
+
+    def test_a_move_that_fails_may_start_it_again(self):
+        starts = []
+        real = self.machine.systemctl
+
+        def systemctl(verb, *units):
+            starts.append((verb, self.asks()[0]))
+            real(verb, *units)
+        with mock.patch.object(self.machine, "systemctl", systemctl), mock.patch.object(PM, "compare", side_effect=PM.Refused("an invented difference")):
+            self.assertEqual(self.run_it("in", "demo")[0], 1)
+        self.assertEqual(starts, [("stop", False), ("start", True)])  # from the stop on nobody starts it, and then the program itself does
+        self.assertEqual((self.record()["phase"], self.asks()[0]), ("copying", True))
+
+    def test_a_way_back_starts_it_and_one_that_was_cut_off_does_not(self):
+        self.moved()
+        starts = []
+        real = self.machine.systemctl
+
+        def systemctl(verb, *units):
+            starts.append((verb, self.asks()[0]))
+            real(verb, *units)
+        with mock.patch.object(self.machine, "systemctl", systemctl):
+            self.assertEqual(self.run_it("back", "demo")[0], 0)
+        self.assertEqual((starts[0], starts[-1]), (("stop", False), ("start", True)))
+        self.record(lambda found: found.update(phase="returning"))
+        may, said = self.asks()
+        self.assertFalse(may)
+        self.assertIn("make pod-move-back SERVICE=demo", said)
+
+    def test_a_second_command_beside_a_move_changes_nothing_of_the_answer(self):
+        for command in ("in", "back"):
+            for beside in (("in",), ("in", "--check"), ("back",), ("back", "--check"), ("proven",), ("remove",), ("remove", "--check"), ("needed",)):
+                with self.subTest(command=command, beside=beside):
+                    PM.erase(self.root)
+                    self.root.mkdir()
+                    self.make()
+                    self.moves["proof"] = {"is": "a new file", "new_file_in": "data"}
+                    self.settings()
+                    if command == "back":
+                        self.moved()
+                    seen, real = [], PM.copy
+
+                    def copy(source, target):
+                        if not seen:
+                            seen.append(self.asks()[0])
+                            code, said = self.run_it(beside[0], "demo", *beside[1:])
+                            if beside[0] != "needed":
+                                self.assertEqual((code, "another move is going on" in said), (1, True), said)
+                            seen.append(self.asks()[0])
+                        real(source, target)
+                    with mock.patch.object(PM, "copy", copy):
+                        code, said = self.run_it(command, "demo")
+                    self.assertEqual(code, 0, said)
+                    self.assertEqual(seen, [False, False])
+                    self.assertEqual((self.root / "lock").read_text(), "")
+
+    def test_the_name_that_a_killed_move_left_goes_with_the_next_command(self):
+        (self.root / "lock").write_text("demo")
+        real, seen = PM.Move.move_in, []
+
+        def move_in(move):
+            seen.append(self.asks()[0])  # a preview holds the lock, and moves nothing
+            return real(move)
+        with mock.patch.object(PM.Move, "move_in", move_in):
+            self.assertEqual(self.run_it("in", "demo", "--check")[0], 0, self.said)
+        self.assertEqual(seen, [True])
+
+    def test_a_name_in_the_lock_alone_is_no_move(self):
+        for text in ("demo", "other", ""):  # left by one that was killed
+            (self.root / "lock").write_text(text)
+            self.assertTrue(self.asks()[0], text)
+        with open(self.root / "lock", "w") as lock:
+            PM.fcntl.flock(lock, PM.fcntl.LOCK_EX)
+            (self.root / "lock").write_text("other")
+            self.assertTrue(self.asks()[0])
+            (self.root / "lock").write_text("demo")
+            self.assertIn("being moved at this moment", self.asks()[1])
 
 
 OLDER = "8661e3452e202e366b8e2c3d9132ae46ab49f4c0"  # the program before this one, whose records are on hosts
@@ -717,22 +823,32 @@ class CutTests(MoveCase):
 
     def test_the_move_in(self):
         first = {"results.db": "old results\n", "sub/key.pem": "an invented key\n", "link": "sub/key.pem"}
+        halves = []
 
         def look():
             stops = self.run_it("needed", "demo")[0] == PM.NEEDED
             self.assertTrue(stops or self.new_is_whole(first), "a converge would start with less than everything")
+            # Its unit still names the old place. It may start there until all of it has moved, also beside half a copy.
+            self.assertEqual(self.run_it("may-start", "demo")[0], 0 if stops else PM.NEEDED, self.said)
+            halves.append(stops and any(self.files("local/demo").values()))
             self.assertEqual(self.files("old/var"), first)
             self.assertEqual(self.run_it("in", "demo")[0], 0, self.said)
             self.assertTrue(self.new_is_whole(first))
             self.assertEqual(self.run_it("back", "demo")[0], 0, self.said)
             self.assertEqual((self.files("old/var"), self.mode("old/var"), self.mode("old/etc/demo.yaml")), (first, 0o755, 0o644))
         self.every_cut("in", lambda: None, look)
+        self.assertIn(True, halves, "no cut left half a copy")
 
     def test_the_way_back(self):
         def look():
             before = self.everything()
             stops = self.run_it("needed", "demo")[0] == PM.NEEDED
             self.assertTrue(stops or self.new_is_whole(self.TODAY), "a converge would start with less than everything")
+            may = self.run_it("may-start", "demo")[0] == 0
+            self.assertEqual(may, self.record()["phase"] != "returning")
+            if may:  # the place that its unit names has everything
+                old = "/old/var:/data" in (self.root / "quadlets/demo.container").read_text()
+                self.assertTrue(self.files("old/var") == self.TODAY if old else self.new_is_whole(self.TODAY))
             if json.loads((self.root / "records/demo.json").read_text())["phase"] == "returning":
                 for command in ("in", "remove"):
                     self.assertEqual(self.run_it(command, "demo")[0], 1)
@@ -752,6 +868,7 @@ class CutTests(MoveCase):
         def look():
             self.assertTrue(self.new_is_whole(self.TODAY))
             self.assertEqual(self.run_it("needed", "demo")[0], 0)
+            self.assertEqual(self.run_it("may-start", "demo")[0], 0, self.said)
             code, said = self.run_it("remove", "demo")
             self.assertTrue(code == 0 or "gone already" in said, said)
             self.assertEqual(self.files("old"), {})

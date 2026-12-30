@@ -4,6 +4,7 @@
 Written by Ansible (role pod_layout). The rules are in the core's docs/technical-specification.md, "Moving an installation into the layout".
 
   pod-layout-move needed SERVICE          0 if nothing has to be moved, 3 if its files are still in the old place; for the converges
+  pod-layout-move may-start SERVICE       0 if its unit may start, 3 if that would be from the wrong place; for pod-layout, before each start
   pod-layout-move in SERVICE [--check]      copies the files into the layout, compares them, and closes the old ones
   pod-layout-move back SERVICE [--check]    brings today's files back to the old place, with the old quadlet, and starts it
   pod-layout-move proven SERVICE          notes that the new place has done what its proof asks, such as a certificate's renewal
@@ -45,7 +46,7 @@ SETTINGS = Path("/etc/grumpylab/pod-layout.json")
 RECORDS = Path("/var/lib/grumpylab-pods/moved")
 LOCK = Path("/run/pod-layout-move.lock")
 QUADLETS, UNITS = Path("/etc/containers/systemd"), Path("/etc/systemd/system")
-NEEDED = 3  # the exit code of `needed` when the files are still in the old place
+NEEDED = 3  # the exit code of `needed` when the files are still in the old place, and of `may-start` for a no
 
 
 class Refused(Exception):
@@ -205,6 +206,7 @@ class Move:
         # Settings that a converge writes for one place, such as the number of its account. Going back, the old ones count again.
         self.settings = {pair["from"] for pair in move["files"] if pair.get("settings")}
         self.account, self.parents, self.proof = move.get("account"), move.get("parents", []), move.get("proof")
+        self.converge = move.get("converge", "the one that writes its unit")
         self.helpers = move.get("helpers", [])  # units with a timer that work on its files in the new place, such as its copy
         self.path = RECORDS / f"{service}.json"
         self.record = json.loads(self.path.read_text()) if self.path.exists() else {}
@@ -247,6 +249,30 @@ class Move:
             return f"{', '.join(lost)} is empty or gone, and {self.service} had moved there. Look what became of it before anything starts"
         return ""
 
+    def going_on(self):
+        """Whether a move of this service runs at this moment. The lock's file names it only as long as it holds the service."""
+        try:
+            with open(LOCK) as lock:
+                if lock.read() != self.service:
+                    return False
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return False
+        except BlockingIOError:
+            return True
+        return False  # that one was cut off; the record says how far it came
+
+    def no_start(self):
+        """Why its unit may not start now, or an empty text. Not the same as `needed`: before a move, after one that failed and after a
+        way back the old place counts, and the old unit goes on there."""
+        if self.going_on():
+            return f"its files are being moved at this moment; make pod-move-in or pod-move-back SERVICE={self.service} is running"
+        if self.phase == "returning":
+            return self.needed()
+        if self.phase in ("done", "removing", "removed") and (found := self.names_the_old_place(self.record["moved"], self.own_units())):
+            return f"its files have moved, and {found} still names the old place. Its converge comes first: {self.converge}"
+        return ""
+
     # Holding the service
 
     def users(self, folders):
@@ -265,18 +291,21 @@ class Move:
             return
         started, phase = f"{self.unit}.timer" if self.timer else f"{self.unit}.service", self.phase
         was = self.machine.state(started) in ("active", "activating")
-        if was:
-            self.machine.systemctl("stop", started)
+        LOCK.write_text(self.service)  # from here on `may-start` says no, whoever asks
         try:
+            if was:
+                self.machine.systemctl("stop", started)
             if self.timer and self.machine.state(f"{self.unit}.service") in ("active", "activating", "deactivating"):
                 raise Refused(f"{self.service} is running; wait until it has ended")
             self.nobody_uses(folders)
             yield
         except BaseException:
+            LOCK.write_text("")
             # Only while its own place still counts. In between, nothing may start.
             if was and "returning" not in (phase, self.phase):
                 self.machine.systemctl("start", started)
             raise
+        LOCK.write_text("")
 
     def nobody_uses(self, folders):
         if users := self.users(folders):
@@ -536,19 +565,26 @@ class Move:
         self.save(proven=time.strftime("%Y-%m-%d %H:%M:%S %z"), proven_by=sorted(made)[0])
         print(f"noted for {self.service}: {self.proof['is']}")
 
-    def names_the_old_place(self, old):
-        """The units that name one of these paths, however it is written, and the quadlets that mount a folder above it."""
-        for folder in (QUADLETS, UNITS):
-            for path in sorted(folder.rglob("*")) if folder.is_dir() else []:
-                text = path.read_text(errors="replace") if path.is_file() else ""
-                for name in old:
-                    if re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w.-])", text):
+    def every_unit(self):
+        return [path for folder in (QUADLETS, UNITS) if folder.is_dir() for path in sorted(folder.rglob("*"))]
+
+    def own_units(self):
+        """Its own quadlet or unit, with their additions."""
+        names = (QUADLETS / f"{self.unit}.container", UNITS / f"{self.unit}.service")
+        return [path for name in names for path in (name, *sorted(name.with_name(f"{name.name}.d").glob("*.conf")))]
+
+    def names_the_old_place(self, old, units):
+        """The first of these units that names one of these paths, however it is written, or the first quadlet that mounts a folder above it."""
+        for path in units:
+            text = path.read_text(errors="replace") if path.is_file() else ""
+            for name in old:
+                if re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w.-])", text):
+                    return path
+            for line in text.splitlines() if ".container" in str(path) else []:
+                if re.match(r"\s*(Volume|Mount|PodmanArgs)\s*=", line):
+                    above = [one or other for one, other in re.findall(r"""(?:source|src)=['"]?(/[^,\s'"]*)|['"=\sv](/[^\s:,'"=]*):""", line)]
+                    if any(below(name, folder) for folder in above for name in old):
                         return path
-                for line in text.splitlines() if ".container" in str(path) else []:
-                    if re.match(r"\s*(Volume|Mount|PodmanArgs)\s*=", line):
-                        above = [one or other for one, other in re.findall(r"""(?:source|src)=['"]?(/[^,\s'"]*)|['"=\sv](/[^\s:,'"=]*):""", line)]
-                        if any(below(name, folder) for folder in above for name in old):
-                            return path
         return None
 
     def remove(self):
@@ -565,7 +601,7 @@ class Move:
                            if any(below(mount, path) or below(path, mount) and not below(path, self.layout / self.service)
                                   for mount in mounts if mount.startswith("/") for path in old + aside)):  # what was put aside may lie in a part that it mounts
             raise Refused(f"{', '.join(users)} still uses the old place")
-        if found := self.names_the_old_place(self.record["moved"]):
+        if found := self.names_the_old_place(self.record["moved"], self.every_unit()):
             raise Refused(f"{found} still names the old place")
         if self.proof and not self.record.get("proven_by"):  # a note without it is an older program's, which any new file satisfied
             raise Refused(f"not yet: {self.proof['is']}")
@@ -627,23 +663,25 @@ def write_whole(path, text, mode):
 
 def main(argv=None, machine=None):
     parser = argparse.ArgumentParser(prog="pod-layout-move", description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("needed", "in", "back", "proven", "remove"))
+    parser.add_argument("command", choices=("needed", "may-start", "in", "back", "proven", "remove"))
     parser.add_argument("service")
     parser.add_argument("--check", action="store_true", help="only says what it would do")
     args = parser.parse_args(argv)
     os.umask(0o077)  # nothing that is copied is open to others, not for a moment; the modes come after
     move = None
     try:
-        if args.command == "needed":
-            if why := Move(args.service, machine=machine).needed():
+        if args.command in ("needed", "may-start"):
+            asked = Move(args.service, machine=machine)
+            if why := asked.needed() if args.command == "needed" else asked.no_start():
                 print(why)
                 return NEEDED
             return 0
-        with open(LOCK, "w") as lock:
+        with open(LOCK, "a") as lock:  # not "w": that would take the name out of it that a move beside this one wrote
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Refused("another move is going on") from None
+            lock.truncate(0)  # the name that a killed one left
             move = Move(args.service, args.check, machine)
             {"in": move.move_in, "back": move.move_back, "proven": move.proven, "remove": move.remove}[args.command]()
         return 0

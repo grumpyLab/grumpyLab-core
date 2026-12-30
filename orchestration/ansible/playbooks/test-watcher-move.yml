@@ -6,6 +6,7 @@
 #   old      remembers what is there
 #   stopped  after converge-podman-host.yml, and converge-watcher.yml that stopped: nothing has changed, and it runs
 #   in       moves it; then converge-watcher.yml
+#   restarted  after a restart of the guest between those two: nothing started from the old place
 #   new      it shows its results from before, and new ones
 #   back     brings it back with the results since; then `in` and converge-watcher.yml once more
 #   remove   deletes the old files
@@ -21,7 +22,7 @@
       ansible.builtin.assert:
         that:
           - sandbox_guest | default(false) | bool
-          - rehearsal_step | default('') in ['old', 'stopped', 'in', 'new', 'back', 'remove', 'share', 'copy']
+          - rehearsal_step | default('') in ['old', 'stopped', 'in', 'restarted', 'new', 'back', 'remove', 'share', 'copy']
         fail_msg: Run this only through make sandbox-converge, with -e rehearsal_step=<step>.
 
     - name: Do the step and look

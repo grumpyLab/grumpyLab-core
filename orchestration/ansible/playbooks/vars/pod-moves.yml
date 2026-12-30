@@ -4,8 +4,10 @@
 #
 # Where each service's files lay before (role pod_layout, pod_layout_moves). The last one of a list gets its name last.
 # `settings: true`: its converge writes it, so the way back takes the old one again and not today's.
+# `converge` writes the service's unit: after a move nothing of it starts before that has run.
 pod_moves:
   cert-get-put:
+    converge: make certificates-get
     parents: [/etc/cert_get_put, /var/lib/cert_get_put]  # deleted only when empty: a target keeps its previous files in the second one
     files:
       - {from: /var/lib/cert_get_put/timer, to: config/timer}
@@ -16,6 +18,7 @@ pod_moves:
     # certificates-put.yml notes it. Until then the old store stays. Only a certificate counts, not what a failed request leaves.
     proof: {is: the first certificate that was renewed in the new place is installed on its targets, new_file_in: "secrets/store/*/archive"}
   lab-watcher:
+    converge: make watcher-converge
     account: lab-watcher
     parents: [/etc/lab-watcher]
     helpers: [lab-watcher-copy]  # its timer copies the database, which is in the new place only: off with the way back
@@ -23,6 +26,7 @@ pod_moves:
       - {from: /etc/lab-watcher/config.yaml, to: config/config.yaml, settings: true}
       - {from: /var/lib/lab-watcher, to: data}
   mail-hub:
+    converge: make mail-hub-converge
     account: mail-hub
     parents: [/etc/mail-hub]
     files:
