@@ -26,7 +26,7 @@ sudo run-playbook converge-base --limit app01 --apply    # changes app01
 | `/var/lib/playbook-runner/` | The command's own locks |
 | `/var/log/playbook-runner/` | The output of each run, for root only, removed after 90 days |
 
-`/local/pods` is the [pod layout](../pod_layout/README.md)'s base folder on the host's own disk. An installation that has set another one in `podman_pod_folders` has it here too.
+`/local/pods` is the [pod layout](../pod_layout/README.md)'s base folder on the host's own disk. An installation that has set another one in `podman_pod_folders` has it here too. **It is chosen before the first converge:** while the runner's files are in one, a converge and its preview refuse another one and name both, because it would make a new key there.
 
 | Variable | Default | Meaning |
 |---|---|---|

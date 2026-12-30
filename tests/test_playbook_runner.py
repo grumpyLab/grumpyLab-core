@@ -6,9 +6,11 @@ import fcntl
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -254,9 +256,40 @@ class RunPlaybook(unittest.TestCase):
 
     def test_the_role_stops_for_the_move_after_its_folders_and_before_a_key(self):
         names = [task["name"] for task in yaml.safe_load((COMMAND.parents[1] / "tasks/main.yml").read_text())]
-        order = [names.index(name) for name in ("Create the runner's folders", "Stop while its files are in the place from before the pod layout",
+        order = [names.index(name) for name in ("Look whether it is the one that this host had", "Install Git", "Create the runner's folders", "Stop while its files are in the place from before the pod layout",
                                                 "Install the command", "Make the host's two keys, or keep the ones it has")]
         self.assertEqual(order, sorted(order))
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is needed")
+    def test_another_base_folder_is_refused_while_the_runners_files_are_in_the_first(self):
+        """The role's own tasks, in a run and in a preview, on folders of the test."""
+        tasks = COMMAND.parents[1] / "tasks"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first, other, remembers = root / "pods", root / "own", root / "playbook-runner.json"
+        (root / "tasks.yml").write_text((tasks / "base-folder.yml").read_text().replace("/etc/grumpylab/pod-moves/playbook-runner.json", str(remembers)))
+        (root / "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+            {"ansible.builtin.include_tasks": "tasks.yml"}, {"ansible.builtin.debug": {"msg": "A KEY WOULD BE MADE"}}]}]))
+
+        def play(folder, *more):
+            done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", f"playbook_runner_local={folder}", *more, str(root / "play.yml")],
+                                  capture_output=True, text=True, check=False)
+            return done.returncode, " ".join((done.stdout + done.stderr).split())
+        self.assertIn("A KEY WOULD BE MADE", play(other)[1])  # a new host
+        remembers.write_text(json.dumps({"host": "runner01", "folders": {"local": str(first)}, "services": {}, "moves": {}}))
+        for part in ("config", "secrets"):
+            (first / "playbook-runner" / part).mkdir(parents=True)
+        self.assertIn("A KEY WOULD BE MADE", play(other)[1])  # nothing is in it
+        for file in ("secrets/key", "config/core"):
+            (first / "playbook-runner" / file).write_text("invented")
+            for more in ((), ("--check",)):
+                with self.subTest(file=file, more=more):
+                    code, said = play(other, *more)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"This host has {first} for the runner's files, and podman_pod_folders names {other} for local now", said)
+                    self.assertIn(f"Set it back to {first}", said)
+                    self.assertNotIn("A KEY WOULD BE MADE", said)
+            self.assertIn("A KEY WOULD BE MADE", play(first)[1])
+            (first / "playbook-runner" / file).unlink()
 
     def test_a_preview_on_a_new_host_skips_what_needs_git_or_the_folder(self):
         """It only pretends to make both, and then can't open the lock: that would look like a run going on."""

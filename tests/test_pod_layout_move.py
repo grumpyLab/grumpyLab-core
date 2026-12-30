@@ -1000,6 +1000,102 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.run_it("in")[0], 0)
         self.assertTrue((self.root / "converging").exists())
 
+    def killed(self, command, after):
+        """The command, killed as by kill -9 once it has written its record or called another program so many times. Whether it got that far."""
+        def counted(real):
+            def work(*given, **more):
+                found = real(*given, **more)
+                count[0] += 1
+                if count[0] == after:
+                    os._exit(7)
+                return found
+            return work
+        count, child = [0], os.fork()
+        if not child:
+            with mock.patch.object(PM, "run", counted(PM.run)), mock.patch.object(PM.Move, "save", counted(PM.Move.save)):
+                self.run_it(command)
+            os._exit(0)
+        return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
+
+    def test_killed_at_any_step_the_same_command_goes_on(self):
+        """Also between the moment when no run may start and the first record: nothing else ends that."""
+        mark, key = self.root / "converging", self.root / "local/playbook-runner/secrets/key"
+        seen = []
+        for after in range(1, 30):
+            with self.subTest(command="in", after=after):
+                cut = self.killed("in", after)
+                if cut:
+                    seen.append(("in", json.loads((self.root / "records/playbook-runner.json").read_text()).get("phase"), mark.exists()))
+                    code, said = self.run_it("in")
+                    self.assertEqual(code, 0, said)
+                self.assertEqual((key.read_text(), self.run_it("needed"), mark.exists()), ("an invented key\n", (0, ""), True))
+            mark.unlink()  # its converge
+            time.sleep(1.1)
+            with self.subTest(command="back", after=after):
+                back = self.killed("back", after)
+                if back:
+                    seen.append(("back", json.loads((self.root / "records/playbook-runner.json").read_text())["phase"], mark.exists()))
+                    code, said = self.run_it("back")
+                    self.assertEqual(code, 0, said)
+                self.assertEqual(((self.root / "old/etc/key").read_text(), mark.exists(), self.run_it("needed")[0]), ("an invented key\n", False, PM.NEEDED))
+            (self.root / "records/playbook-runner.json").unlink()  # each round begins as on a host that never moved
+            time.sleep(1.1)
+            if not cut and not back:
+                break
+        self.assertFalse(cut or back)
+        for wanted in (("in", None, True), ("in", "copying", True), ("in", "done", True), ("back", "done", True), ("back", "returning", True), ("back", "back", True)):
+            self.assertIn(wanted, seen)
+
+    def test_a_way_back_that_was_killed_right_after_its_last_record(self):
+        for command in ("back", "in"):
+            self.assertEqual(self.run_it("in")[0], 0)
+            (self.root / "converging").unlink()
+            time.sleep(1.1)
+            save, child = PM.Move.save, os.fork()
+            if not child:
+                with mock.patch.object(PM.Move, "save", lambda move, **changes: (save(move, **changes), changes.get("phase") == "back" and os._exit(7))):
+                    self.run_it("back")
+                os._exit(0)
+            self.assertEqual((os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), self.record()["phase"]), (7, "back"))
+            code, said = self.run_it("needed")
+            self.assertEqual((code, (self.root / "converging").exists()), (PM.NEEDED, True))
+            self.assertIn("was cut off before it let anything start again; finish it: make pod-move-back SERVICE=playbook-runner. Or move in again: make pod-move-in", said)
+            self.assertEqual(self.run_it(command)[0], 0)
+            self.assertEqual((self.root / "converging").exists(), command == "in")
+            self.assertEqual(self.run_it("needed")[0], PM.NEEDED if command == "back" else 0)
+            time.sleep(1.1)
+
+    def record(self):
+        return json.loads((self.root / "records/playbook-runner.json").read_text())
+
+    def test_a_refusal_after_a_kill_lets_the_runs_start_again(self):
+        while not (self.root / "converging").exists():
+            self.assertTrue(self.killed("in", 1 + len(list(self.root.glob("records/*.json")))))
+        self.assertIsNone(self.record().get("phase"))
+        self.machine.mounts = {"playbook-runner": [str(self.root / "old/var/core")]}
+        self.assertIn("playbook-runner uses its files", self.run_it("in")[1])
+        self.assertEqual(((self.root / "converging").exists(), self.record()["held"]), (False, False))
+        (self.root / "converging").touch()  # a converge's own, from now on
+        self.assertIn("a converge is going on, or one broke off", self.run_it("in")[1])
+
+    def test_another_base_folder_after_the_move(self):
+        self.assertEqual(self.run_it("in")[0], 0)
+        settings = self.root / "own/playbook-runner.json"
+        before = settings.read_text()
+        settings.write_text(before.replace(str(self.root / "local"), "/srv/own"))
+        words = f"the files of playbook-runner have moved to {self.root}/local/playbook-runner, and the settings name /srv/own for the local base folder now"
+        self.assertEqual(self.run_it("needed")[0], PM.NEEDED)
+        for command in ("needed", "in", "back", "remove"):
+            self.assertIn(words, self.run_it(command)[1], command)
+        settings.write_text(before)
+        self.assertEqual(self.run_it("needed"), (0, ""))
+        self.assertEqual(self.run_it("back")[0], 0)
+        settings.write_text(before.replace(str(self.root / "local"), str(self.root / "own2")))  # everything is in the old place again: any base folder will do
+        (self.root / "own2/playbook-runner/config").mkdir(parents=True)
+        (self.root / "own2/playbook-runner/secrets").mkdir()
+        self.assertEqual(self.run_it("in")[0], 0)
+        self.assertTrue((self.root / "own2/playbook-runner/secrets/key").exists())
+
     def test_a_key_that_is_lost_after_the_move_is_named_and_not_made_anew(self):
         self.assertEqual(self.run_it("in")[0], 0)
         (self.root / "local/playbook-runner/secrets/key").unlink()

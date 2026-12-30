@@ -1006,7 +1006,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 
 - They are the same on every Podman host, because a service moves between them. `make config-check` **MUST** refuse one for a single host or group.
 - Each is a full path of at least two folders, none lies in another one, and none in a place of the system's own, such as `/etc`, `/usr`, `/home` or `/var`. None is in, on or above a folder of homes that a setting names, such as `agent_access_home_base`.
-- **A host remembers its base folders.** While files of a service are in the old one, a converge **MUST** refuse another one before it changes anything, and name both. Otherwise the service would start without its data. Nothing moves them yet ([#547](https://github.com/grumpyLab/grumpyLab-core/issues/547)).
+- **A host remembers its base folders.** While files of a service, or of the playbook runner, are in the old one, a converge **MUST** refuse another one before it changes anything, and name both. Otherwise the service would start without its data, and the runner with a new key. Nothing moves them yet ([#547](https://github.com/grumpyLab/grumpyLab-core/issues/547)).
 - **Local is what the file system says, not what the path says.** The converge and each start **MUST** follow the links of every local part, `tmp/` among them, and refuse one that isn't on a disk of the host.
 - The defaults are written out in the role's rules alone. The role, its programs, the checks and the validation read them there, or from the host's own settings.
 

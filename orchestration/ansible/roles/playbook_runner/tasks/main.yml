@@ -5,12 +5,6 @@
     fail_msg: The role is written and tried for the Debian family. Elsewhere SELinux would keep the checkouts from the container.
     quiet: true
 
-- name: Install Git
-  ansible.builtin.package:
-    name: git
-    state: present
-  register: playbook_runner_git
-
 - name: Check the base folder that the playbook gave
   ansible.builtin.assert:
     that: playbook_runner_local is match('(/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}$')
@@ -22,6 +16,15 @@
     name: pod_layout
     tasks_from: disk
   vars: {pod_layout_disk_folder: "{{ playbook_runner_local }}"}
+
+- name: Look whether it is the one that this host had
+  ansible.builtin.include_tasks: base-folder.yml
+
+- name: Install Git
+  ansible.builtin.package:
+    name: git
+    state: present
+  register: playbook_runner_git
 
 - name: Create the runner's folders
   ansible.builtin.file:
