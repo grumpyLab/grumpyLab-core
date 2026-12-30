@@ -28,7 +28,7 @@ RUN mkdir -p /run/sshd /usr/syno/sbin /usr/syno/bin /volume1/homes /volume1/@fak
       /var/packages/Python3.9/target/usr/bin \\
  && ln -s /volume1/homes /var/services/homes \\
  && printf 'majorversion="7"\\nproductversion="7.4.1"\\nbuildnumber="90080"\\nsmallfixnumber="2"\\n' > /etc.defaults/VERSION \\
- && printf 'package="Python3.9"\\nmaintainer="Synology Inc."\\n' > /var/packages/Python3.9/INFO \\
+ && printf 'package="Python3.9"\\nversion="3.9.22-0015"\\nmaintainer="Python Software Foundation"\\ndistributor="Synology Inc."\\n' > /var/packages/Python3.9/INFO \\
  && printf '#!/bin/sh\\necho Python 3.9.14\\n' > /var/packages/Python3.9/target/usr/bin/python3.9 \\
  && chmod 755 /var/packages/Python3.9/target/usr/bin/python3.9 \\
  && groupadd -g 1101 administrators && useradd -u 1024 -G administrators -s /bin/sh admin && useradd -u 1026 -G administrators -s /bin/sh anna \\
@@ -152,7 +152,7 @@ class Rehearsal(unittest.TestCase):
     def test_look_changes_nothing(self):
         code, said = self.script("look", "--from", "127.0.0.1")
         self.assertEqual(code, 0, said)
-        for text in ("DSM 7.4.1, build 90080, Update 2", "administrators: admin anna", "deploy isn't there yet", "Python 3.9.14", "for synology.com, until Jan 1 00:00:00 2039 GMT, the default; used by: DSM Desktop Service",
+        for text in ("DSM 7.4.1, build 90080, Update 2", "administrators: admin anna", "deploy isn't there yet", "Python 3.9.14", "version 3.9.22-0015, developer (maintainer) 'Python Software Foundation', publisher (distributor) 'Synology Inc.'", "for synology.com, until Jan 1 00:00:00 2039 GMT, the default; used by: DSM Desktop Service",
                      "Everything is as expected; nothing was changed."):
             self.assertIn(text, said)
         self.assertNotIn("never shown", said)
@@ -217,7 +217,10 @@ class Rehearsal(unittest.TestCase):
                 ("echo 'deploy ALL=(ALL) ALL' > /etc/sudoers.d/mine", "a line for deploy already"),
                 ("sed -i /includedir/d /etc/sudoers", "doesn't read /etc/sudoers.d"),
                 ("rm -r /var/packages/Python3.9", "Package Center"),
-                ("sed -i 's/Synology Inc./Somebody/' /var/packages/Python3.9/INFO", "isn't Synology's own"),
+                ("sed -i 's/^distributor=.*/distributor=\"Somebody\"/' /var/packages/Python3.9/INFO", "is 'Somebody', and not Synology"),
+                ("sed -i /^distributor=/d /var/packages/Python3.9/INFO", "is 'not named', and not Synology"),
+                ("sed -i 's/^distributor=.*/distributor=\"Not Synology Inc.\"/; s/^maintainer=.*/maintainer=\"Synology Inc.\"/' /var/packages/Python3.9/INFO", "is 'Not Synology Inc.', and not Synology"),
+                ("rm /var/packages/Python3.9/INFO", "is 'not named', and not Synology"),
                 ("ln -sfn /volume1/@fake_home_link /var/services/homes", "no homes"),
                 ("touch /run/old", "doesn't know --memberadd"),
                 ("echo 'PubkeyAuthentication no' >> /etc/ssh/sshd_config", "takes no keys"),

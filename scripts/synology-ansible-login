@@ -120,6 +120,8 @@ other_keys() {
     if [[ "$file" == "$keys" ]]; then grep -vE "^from=\"[0-9.,]+\",$OPTIONS (ssh|ecdsa)-|^[[:space:]]*$" "$file"; else cat "$file"; fi
   done
 }
+# A field of the Python package's own description, or an empty line.
+package_says() { local text; text="$(sed -n "s/^$1=\"\(.*\)\"[[:space:]]*\$/\1/p" "/var/packages/$package/INFO" 2>/dev/null)"; printf '%s\n' "${text%%$'\n'*}"; }
 # The programs that must not be restarted by this, each with its processes' numbers.
 services() {
   local folder name
@@ -215,8 +217,12 @@ look() {
   say "Python for Ansible"
   python="/var/packages/$package/target/usr/bin/python${package#Python}"
   if [[ -x "$python" ]]; then
-    say "  $("$python" --version 2>&1) at $python, from $(sed -n 's/^maintainer="\(.*\)"$/\1/p' "/var/packages/$package/INFO" 2>/dev/null)"
-    grep -qE '^maintainer="Synology( Inc\.?)?"$' "/var/packages/$package/INFO" 2>/dev/null || problem "the package $package isn't Synology's own"
+    say "  $("$python" --version 2>&1) at $python"
+    # By Synology's developer guide Package Center shows the maintainer as the developer and the distributor as the publisher.
+    # Of a program that others develop, Synology is only the second. A package says both of itself; nothing here proves them.
+    found="$(package_says distributor)"
+    say "  the package $package: version $(package_says version | sed 's/^$/unknown/'), developer (maintainer) '$(package_says maintainer)', publisher (distributor) '$found'"
+    [[ "$found" =~ ^Synology(\ Inc\.?)?$ ]] || problem "the publisher of the package $package is '${found:-not named}', and not Synology. Package Center > Settings > Package Sources shows the sources that somebody added"
   else
     problem "the package is missing. Package Center > search for '${package/Python/Python }' (by Synology Inc.) > Install; then look again"
   fi
