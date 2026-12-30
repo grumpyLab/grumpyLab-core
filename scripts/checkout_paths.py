@@ -16,16 +16,18 @@ configuration's core.ref for anything that changes a live system
 target that it doesn't list as free, and so do the scripts that are started without make.
 
 Keys.
-They belong to the configuration: with GRUMPYLAB_CONFIG_DIR set, its main
-checkout's `secrets/runtime`. Unset, the checkout's own, as follows.
-`secrets/runtime` is gitignored and exists only in the main checkout. A git
-worktree always uses the main checkout's folder, even when the worktree has a
-folder of that name: a leftover one is usually empty, and using it looks like a
-missing key. The Makefile, scripts/lib/paths.sh, scripts/operator_env.py and
-scripts/proxmox_config.py (and scripts/env_set.py) all use this file. Explicit settings
+They belong to the configuration that GRUMPYLAB_CONFIG_DIR names: its main
+checkout's `secrets/runtime`, which is gitignored. A git worktree of it always
+uses the main checkout's folder, even when the worktree has a folder of that
+name: a leftover one is usually empty, and using it looks like a missing key.
+The core has no key folder. Without a configuration, or with the core itself as
+the configuration, whoever asks for the folder gets KeyFolderError, which says
+what to set. So a script asks only when it needs a key. The Makefile,
+scripts/lib/paths.sh, scripts/operator_env.py, scripts/coordinator_github.py,
+scripts/proxmox_config.py and scripts/env_set.py all use this file. Explicit settings
 (GRUMPYLAB_SECRETS_DIR, GRUMPYLAB_KEY_DIR, the *_KEY_FILE names) still win.
 
-The agent SSH keys (agent-ro.key, agent-rw.key) are the checkout's when its key
+The agent SSH keys (agent-ro.key, agent-rw.key) are the configuration's when its key
 folder holds either; otherwise, on an agent host, the fetched set's
 (scripts/agent_secrets.py), which the role writes under those names. A set that
 is expired or lacks a key is an error, not a fall back to an empty folder.
@@ -448,24 +450,46 @@ def main_checkout(root: Path) -> Path | None:
     return next((path for path in (named, *root.parents) if (path / RUNTIME).is_dir()), named)
 
 
-def secrets_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path:
-    """The key folder: the configuration's, where its keys and .env live.
+class KeyFolderError(ConfigError):
+    """There is no key folder, because no configuration is named. Raised, never caught to use the core's."""
 
-    With GRUMPYLAB_CONFIG_DIR naming another tree than this core, the folder of
-    that configuration's main checkout, also when the variable names one of its
-    worktrees; a wrong value is refused (ConfigError), never replaced by another
-    tree. Unset, or naming this core (as Make exports it by default), the
-    checkout's own, or its main checkout's for a worktree, exactly as before the
-    split; a core alone then gets its own path, which holds no keys.
+    def __init__(self, core: Path, named: bool):
+        why = "names the core itself" if named else "is not set"
+        message = (f"{why}, and keys lie only in a configuration's key folder ({RUNTIME}/). Name the configuration's checkout, "
+                   f"by its full path: export {CONFIG_VARIABLE}=/path/to/the/configuration")
+        if left := left_in_core(core):
+            message += (f"\n  These still lie in the core's old key folder, {on_host((main_checkout(core) or core) / RUNTIME)}, and nothing "
+                        f"reads them any more: {', '.join(left)}. Move what is still needed into the configuration's key folder")
+        super().__init__(message)
+
+
+def left_in_core(core: Path) -> list[str]:
+    """The names in the folder that the core once had for keys. Nothing in it is opened."""
+    try:
+        return sorted(os.listdir((main_checkout(core) or core) / RUNTIME))
+    except OSError:
+        return []
+
+
+def secrets_dir(core: Path | None = None, environ: Mapping[str, str] | None = None) -> Path:
+    """The key folder of the configuration that GRUMPYLAB_CONFIG_DIR names, where its keys live.
+
+    It is the main checkout's, also when the variable names a worktree; a wrong value is
+    refused (ConfigError), never replaced by another tree. Without a configuration, or when
+    the variable names the core that this script lies in, there is none: KeyFolderError.
+    `core` is only where the message looks for files that were left there.
     """
     environ = os.environ if environ is None else environ
-    base = root
-    if CONFIG_VARIABLE in environ:
-        config = config_dir(environ)
-        # Make exports the core's own checkout when no other tree is given: today's folder.
-        if config.resolve() != CORE.resolve():
-            base = config
-    return (main_checkout(base) or base) / RUNTIME
+    core = CORE if core is None else Path(core)
+    if CONFIG_VARIABLE not in environ:
+        raise KeyFolderError(core, named=False)
+    if environ[CONFIG_VARIABLE] and Path(environ[CONFIG_VARIABLE]).resolve() in (CORE.resolve(), (main_checkout(CORE) or CORE).resolve()):
+        raise KeyFolderError(core, named=True)
+    config = config_dir(environ)
+    # The tests' configuration is a folder of the core. From a worktree of the core its way up would lead to the core's.
+    if config.resolve().is_relative_to(CORE.resolve()) and not (config / ".git").exists():
+        return config / RUNTIME
+    return (main_checkout(config) or config) / RUNTIME
 
 
 def env_file(root: Path, environ: Mapping[str, str] | None = None) -> Path | None:
@@ -485,16 +509,22 @@ def env_file(root: Path, environ: Mapping[str, str] | None = None) -> Path | Non
 
 
 def agent_keys_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path:
-    """The folder of the agent SSH keys: the checkout's key folder, or an agent host's fetched set.
+    """The folder of the agent SSH keys: the configuration's key folder, or an agent host's fetched set.
 
-    Raises agent_secrets.SetError (a ValueError) for a set that can't be used.
+    Raises agent_secrets.SetError (a ValueError) for a set that can't be used, and KeyFolderError
+    where there is neither a set nor a configuration.
     """
     from agent_secrets import SSH_KEYS, FetchedSet
 
-    own = secrets_dir(root, environ)
+    fetched = FetchedSet.here(environ)
+    try:
+        own = secrets_dir(root, environ)
+    except KeyFolderError:
+        if fetched.exists():
+            return fetched.ssh_keys()
+        raise
     if any((own / name).is_file() for name in SSH_KEYS):
         return own
-    fetched = FetchedSet.here(environ)
     return fetched.ssh_keys() if fetched.exists() else own
 
 
@@ -502,19 +532,16 @@ def redirect(value: str, root: Path, environ: Mapping[str, str] | None = None) -
     """A configured key path from .env, made to mean what the configuration means by it.
 
     `.env` may hold `secrets/runtime` as a relative path, which means the key
-    folder of the configuration's main checkout (secrets_dir). With
-    GRUMPYLAB_CONFIG_DIR naming another tree than this core, every relative path
-    is taken from that configuration's main checkout, where its .env is, and
-    returned absolute. Otherwise, in a worktree, only a path in the key folder
-    moves to the main checkout's; an absolute path, and any path in one checkout
-    that holds both, is returned unchanged.
+    folder of the configuration's main checkout (secrets_dir), and is refused
+    without a configuration (KeyFolderError). With GRUMPYLAB_CONFIG_DIR naming
+    another tree than this core, every other relative path is taken from that
+    configuration's main checkout too, where its .env is, and returned absolute.
+    Otherwise it is returned unchanged, as an absolute one always is.
     """
     environ = os.environ if environ is None else environ
     if Path(value).is_absolute():
         return value
     beside = env_file(root, environ)
-    if beside is None and main_checkout(root) is None:
-        return value
     try:
         inside = (root / value).relative_to(root / RUNTIME)
     except ValueError:

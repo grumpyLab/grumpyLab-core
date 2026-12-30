@@ -1054,6 +1054,17 @@ docs/specifications/toolbox-structure-specification.md:
     unchecked: >-
       That everything bootstrap needs is in the image, a listed mount or a recipe's place; the test names only
       some tools and the two checkouts' mounts.
+  two-checkouts-two-mounts:
+    files:
+      - scripts/checkout_paths.py
+      - scripts/operator_env.py
+      - scripts/env_set.py
+      - scripts/coordinator_github.py
+      - scripts/agent-ssh
+      - Makefile
+    checks: [tests/test_checkout_paths.py]
+    unchecked: >-
+      That no other script names a key file in the core by itself, past the one lookup in scripts/checkout_paths.py.
   where-new-things-go:
     files:
       - services/containers/bootstrap/podman-compose/Containerfile

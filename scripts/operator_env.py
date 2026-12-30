@@ -28,7 +28,7 @@ import shlex
 import sys
 from typing import Sequence
 
-from checkout_paths import redirect, secrets_dir
+from checkout_paths import KeyFolderError, redirect, secrets_dir
 
 
 NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -171,13 +171,24 @@ def recipe_environment(caller: dict[str, str], file_values: dict[str, str], chec
             else:
                 environment.pop(name, None)
 
-    for name in KEY_PATHS:
-        if present(environment.get(name, "")):
-            environment[name] = redirect(environment[name], checkout)
-    key_dir = environment.get("GRUMPYLAB_KEY_DIR", "")
-    if not present(key_dir):
-        key_dir = str(secrets_dir(checkout))
-        environment["GRUMPYLAB_KEY_DIR"] = key_dir
+    try:
+        for name in KEY_PATHS:
+            if present(environment.get(name, "")):
+                environment[name] = redirect(environment[name], checkout)
+        key_dir = environment.get("GRUMPYLAB_KEY_DIR", "")
+        if not present(key_dir):
+            key_dir = str(secrets_dir(checkout))
+            environment["GRUMPYLAB_KEY_DIR"] = key_dir
+    except KeyFolderError:
+        # Every recipe line comes through here, and most need no key. Without a configuration there is no key folder:
+        # a target that declares a key file (KEY@FILEVAR) stops, and the others get no path that would look like one.
+        if any(file_variable for _, file_variable in declared):
+            raise
+        for name in KEY_PATHS:
+            if not Path(environment.get(name, "")).is_absolute():
+                environment.pop(name, None)
+        add_secrets(environment, {name: value for name, value in file_values.items() if present(value)})
+        return environment
     for name, default in (
         ("ANSIBLE_PRIVATE_KEY_FILE", str(Path(key_dir) / "ansible-automation.key")),
         ("ANSIBLE_PUBLIC_KEY_FILE", str(Path(key_dir) / "ansible-automation.pub")),

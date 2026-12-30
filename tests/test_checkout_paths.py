@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import checkout_paths  # noqa: E402
-from checkout_paths import (CONFIG_PATHS, MARKER, ConfigError, config_dir, core_dir_from, main_checkout,  # noqa: E402
+from checkout_paths import (CONFIG_PATHS, MARKER, ConfigError, KeyFolderError, config_dir, core_dir_from, main_checkout,  # noqa: E402
                             redirect, require_live, secrets_dir, side, tree)
 from proxmox_config import Config, ssh_env  # noqa: E402
 
@@ -23,156 +23,241 @@ import configuration  # noqa: E402  (the configuration the tests are given)
 CHECKED = checkout_paths.check_config_dir(ROOT)
 
 
+CONFIG = "GRUMPYLAB_CONFIG_DIR"
+
+
 class KeyLookupTests(unittest.TestCase):
+    """A core and a configuration beside it, each with a main checkout and a worktree. Every key here is a stand-in."""
+
     def setUp(self):
-        # The lookup itself, as with the variable unset; a test sets it where it needs one.
         self.enterContext(mock.patch.dict(os.environ))
-        os.environ.pop("GRUMPYLAB_CONFIG_DIR", None)
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
+        os.environ.pop(CONFIG, None)
         # Resolved: make's CURDIR and Path.cwd() resolve symlinks (macOS /var -> /private/var).
-        self.tmp = Path(directory.name).resolve()
-        self.main = self.tmp / "main"
-        self.keys = self.main / "secrets/runtime"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.config, self.core = self.tmp / "config", self.tmp / "core"
+        self.keys = self.config / "secrets/runtime"
         self.keys.mkdir(parents=True)
-        (self.main / ".git").mkdir()
-        self.worktree = self.main / ".claude/worktrees/stream"
-        self.worktree.mkdir(parents=True)
+        self.worktree, self.core_worktree = (folder / ".claude/worktrees/stream" for folder in (self.config, self.core))
+        for folder in (self.config, self.core):
+            (folder / ".git").mkdir(parents=True)
+        for folder in (self.worktree, self.core_worktree):
+            folder.mkdir(parents=True)
+        for folder in (self.config, self.worktree):
+            (folder / MARKER).write_text("example: false\n")
+            configuration.tested_core(folder)
         self.leftover = self.worktree / "secrets/runtime"
-        for root in (self.main, self.worktree):
-            (root / "grumpylab-config.yaml").write_text("example: false\n")  # a real configuration tree
-            configuration.tested_core(root)
 
-    def env(self, **extra):
-        return {**configuration.tested_core(ROOT), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
-                "TMPDIR": os.environ.get("TMPDIR", str(self.tmp)),
-                # Never a real fetched set: the runner's folder that can't exist (scripts/agent_secrets.py).
-                "GRUMPYLAB_AGENT_SECRETS": os.environ.get("GRUMPYLAB_AGENT_SECRETS", str(self.tmp / "no-set")),
-                # A core alone is no configuration: the fake main checkout (example: false) stands in for one.
-                **({} if configuration.OWN or not hasattr(self, "main") else {"GRUMPYLAB_CONFIG_DIR": str(self.main)}),
-                **extra}
+    def env(self, config=None, **extra):
+        """`config` False: none is named."""
+        named = {} if config is False else {CONFIG: str(config or self.config)}
+        environ = {**configuration.tested_core(ROOT), "HOME": "/nonexistent", "GRUMPYLAB_TOOLBOX": "1",
+                   "TMPDIR": os.environ.get("TMPDIR", str(self.tmp)),
+                   # Never a real fetched set: the runner's folder that can't exist (scripts/agent_secrets.py).
+                   "GRUMPYLAB_AGENT_SECRETS": os.environ.get("GRUMPYLAB_AGENT_SECRETS", str(self.tmp / "no-set"))}
+        environ.pop(CONFIG, None)
+        return {**environ, **named, **extra}
 
-    def make(self, cwd, target, **extra):
+    def run_make(self, *goals, cwd=None, config=None, **extra):
+        cwd = cwd or self.core
         shutil.copyfile(ROOT / "Makefile.venv", cwd / "Makefile.venv")
         (cwd / "print.mk").write_text(
             "print-keys:\n\t@echo '$(AGENT_RW_SSH_PRIVATE_KEY_FILE)'\n"
             '\t@echo "$${GRUMPYLAB_KEY_DIR}"\n\t@echo "$${ANSIBLE_PRIVATE_KEY_FILE}"\n')
-        result = subprocess.run(
-            ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", target],
-            cwd=cwd, env=self.env(**extra), capture_output=True, text=True, check=False)
+        return subprocess.run(["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", *goals],
+                              cwd=cwd, env=self.env(config, **extra), capture_output=True, text=True, check=False)
+
+    def make(self, *goals, **more):
+        result = self.run_make(*goals, **more)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.split()
 
-    def shell_dir(self, root, **extra):
-        """GRUMPYLAB_SECRETS_DIR as scripts/agent-ssh gives it to ssh."""
-        (root / "scripts/lib").mkdir(parents=True, exist_ok=True)
+    def agent_ssh(self, core, config=None, **extra):
+        """scripts/agent-ssh from another core, with an ssh that only says which key folder it was given."""
+        (core / "scripts/lib").mkdir(parents=True, exist_ok=True)
         for name in ("agent-ssh", "lib/paths.sh", "checkout_paths.py", "agent_secrets.py"):
-            shutil.copy(ROOT / "scripts" / name, root / "scripts" / name)
-        fake = root / "fake-ssh"
+            shutil.copy(ROOT / "scripts" / name, core / "scripts" / name)
+        fake = self.tmp / "fake-ssh"
         fake.write_text('#!/bin/sh\necho "$GRUMPYLAB_SECRETS_DIR"\n')
         fake.chmod(0o755)
-        result = subprocess.run([str(root / "scripts/agent-ssh"), "host"],
-                                env=self.env(AGENT_SSH_COMMAND=str(fake), **extra),
-                                capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout.strip()
+        return subprocess.run([str(core / "scripts/agent-ssh"), "host"], env=self.env(config, AGENT_SSH_COMMAND=str(fake), **extra),
+                              capture_output=True, text=True, check=False)
 
-    def test_an_empty_leftover_folder_is_ignored_everywhere(self):
+    def test_the_configurations_main_checkout_has_the_keys_for_everybody(self):
+        """Also when the variable names a worktree with an empty folder of that name, and from a worktree of the core."""
         self.leftover.mkdir(parents=True)
-        self.assertEqual(secrets_dir(self.worktree), self.keys)
-        self.assertEqual(ssh_env({}, self.worktree)["GRUMPYLAB_SECRETS_DIR"], str(self.keys))
-        self.assertEqual(self.shell_dir(self.worktree), str(self.keys))
-        self.assertEqual(self.make(self.worktree, "print-keys"),
-                         [f"{self.keys}/agent-rw.key", str(self.keys), f"{self.keys}/ansible-automation.key"])
+        for config in (self.config, self.worktree):
+            for core in (self.core, self.core_worktree):
+                with self.subTest(config=config.name, core=core.name):
+                    self.assertEqual(secrets_dir(core, {CONFIG: str(config)}), self.keys)
+                    result = self.agent_ssh(core, config)
+                    self.assertEqual(result.stdout.strip(), str(self.keys), result.stderr)
+                    self.assertEqual(self.make("print-keys", cwd=core, config=config),
+                                     [f"{self.keys}/agent-rw.key", str(self.keys), f"{self.keys}/ansible-automation.key"])
+            with mock.patch.dict(os.environ, {CONFIG: str(config)}):
+                self.assertEqual(ssh_env({}, ROOT)["GRUMPYLAB_SECRETS_DIR"], str(self.keys))
+
+    def test_a_configurations_worktree_outside_its_main_checkout(self):
+        other = self.tmp / "other"
+        (other / "secrets/runtime").mkdir(parents=True)
+        (other / ".git").write_text(f"gitdir: {self.config}/.git/worktrees/other\n")
+        (other / MARKER).write_text("example: false\n")
+        self.assertEqual(secrets_dir(self.core, {CONFIG: str(other)}), self.keys)
 
     def test_the_relative_default_in_the_env_file_means_the_main_checkout(self):
         # .env.example sets GRUMPYLAB_KEY_DIR=secrets/runtime.
-        (self.main / ".env").write_text("GRUMPYLAB_KEY_DIR=secrets/runtime\n")
-        self.assertEqual(self.make(self.worktree, "print-keys")[1:],
-                         [str(self.keys), f"{self.keys}/ansible-automation.key"])
+        (self.config / ".env").write_text("GRUMPYLAB_KEY_DIR=secrets/runtime\n")
+        self.assertEqual(self.make("print-keys", config=self.worktree)[1:], [str(self.keys), f"{self.keys}/ansible-automation.key"])
 
     def test_preparing_keys_never_creates_the_folder_in_a_worktree(self):
         (self.keys / "ansible-automation.key").write_text("fake\n")
         (self.keys / "ansible-automation.pub").write_text("fake\n")
         for setting in ("", "GRUMPYLAB_KEY_DIR=secrets/runtime\n"):
             with self.subTest(setting=setting):
-                (self.main / ".env").write_text(setting)
-                self.make(self.worktree, "ansible-keys-prepare")
+                (self.config / ".env").write_text(setting)
+                self.make("ansible-keys-prepare", config=self.worktree)
                 self.assertFalse(self.leftover.exists())
 
     def test_cleaning_keys_is_refused_in_a_worktree(self):
         keys = [self.keys / "ansible-automation.key", self.keys / "ansible-automation.pub"]
         for key in keys:
             key.write_text("stand-in\n")
-        shutil.copyfile(ROOT / "Makefile.venv", self.worktree / "Makefile.venv")
-        result = subprocess.run(["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "ansible-keys-clean"],
-                                cwd=self.worktree, env=self.env(), capture_output=True, text=True, check=False)
+        result = self.run_make("ansible-keys-clean", cwd=self.core_worktree)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Refusing in a worktree", result.stderr)
         self.assertTrue(all(key.exists() for key in keys))
-        # In the main checkout it still removes them.
-        shutil.copyfile(ROOT / "Makefile.venv", self.main / "Makefile.venv")
-        result = subprocess.run(["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "ansible-keys-clean"],
-                                cwd=self.main, env=self.env(), capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.make("ansible-keys-clean")  # from the core's main checkout it still removes them
         self.assertFalse(any(key.exists() for key in keys))
 
     def test_explicit_overrides_win(self):
         other = self.tmp / "other-keys"
-        self.assertEqual(self.shell_dir(self.worktree, GRUMPYLAB_SECRETS_DIR=str(other)), str(other))
-        self.assertEqual(ssh_env({"GRUMPYLAB_SECRETS_DIR": str(other)}, self.worktree)["GRUMPYLAB_SECRETS_DIR"],
-                         str(other))
-        self.assertEqual(self.make(self.worktree, "print-keys", GRUMPYLAB_KEY_DIR=str(other),
-                                   AGENT_RW_SSH_PRIVATE_KEY_FILE=f"{other}/rw.key"),
+        self.assertEqual(self.agent_ssh(self.core, GRUMPYLAB_SECRETS_DIR=str(other)).stdout.strip(), str(other))
+        with mock.patch.dict(os.environ, {CONFIG: str(self.config)}):
+            self.assertEqual(ssh_env({"GRUMPYLAB_SECRETS_DIR": str(other)}, ROOT)["GRUMPYLAB_SECRETS_DIR"], str(other))
+        self.assertEqual(self.make("print-keys", GRUMPYLAB_KEY_DIR=str(other), AGENT_RW_SSH_PRIVATE_KEY_FILE=f"{other}/rw.key"),
                          [f"{other}/rw.key", str(other), f"{other}/ansible-automation.key"])
-        self.assertEqual(redirect("elsewhere/key", self.worktree), "elsewhere/key")
-
-    def test_a_worktree_outside_the_main_checkout(self):
-        other = self.tmp / "other"
-        (other / "secrets/runtime").mkdir(parents=True)
-        (other / ".git").write_text(f"gitdir: {self.main}/.git/worktrees/other\n")
-        self.assertEqual(secrets_dir(other), self.keys)
-        self.assertEqual(self.make(other, "print-keys")[0], f"{self.keys}/agent-rw.key")
-
-    def test_the_main_checkout_uses_its_own(self):
-        self.assertIsNone(main_checkout(self.main))
-        self.assertEqual(self.shell_dir(self.main), str(self.keys))
-        self.assertEqual(self.make(self.main, "print-keys")[:2], [str(self.keys / "agent-rw.key"), str(self.keys)])
-
-    def test_keys_follow_the_configuration(self):
-        # The configuration beside the core keeps the keys and .env: its main checkout's folder,
-        # also when the variable names one of its worktrees.
-        config = self.tmp / "config"
-        (config / "secrets/runtime").mkdir(parents=True)
-        (config / MARKER).write_text("example: false\n")
-        config_wt = config / ".claude/worktrees/facts"
-        config_wt.mkdir(parents=True)
-        (config_wt / MARKER).write_text("example: false\n")
-        for root in (self.main, self.worktree):
-            for named in (config, config_wt):
-                with self.subTest(root=root.name, config=named.name):
-                    self.assertEqual(secrets_dir(root, {"GRUMPYLAB_CONFIG_DIR": str(named)}),
-                                     config / "secrets/runtime")
-
-    def test_unset_keeps_the_checkouts_folder_also_in_a_core_alone(self):
-        self.assertEqual(secrets_dir(self.worktree, {}), self.keys)
-        core = self.tmp / "core"
-        core.mkdir()  # no configuration: its own path, no traceback
-        self.assertEqual(secrets_dir(core, {}), core / "secrets/runtime")
-
-    @configuration.own_checkout
-    def test_the_core_itself_as_the_configuration_gives_todays_folder(self):
-        # Make exports GRUMPYLAB_CONFIG_DIR as the core's own checkout when no other tree is given.
-        core = checkout_paths.CORE
-        self.assertEqual(secrets_dir(self.worktree, {"GRUMPYLAB_CONFIG_DIR": str(core)}), self.keys)
-        self.assertEqual(secrets_dir(self.worktree, {"GRUMPYLAB_CONFIG_DIR": str(core)}), secrets_dir(self.worktree, {}))
+        self.assertEqual(redirect("elsewhere/key", self.core, {}), "elsewhere/key")
 
     def test_a_wrong_configuration_is_refused_not_replaced(self):
         for value, message in (("", "empty"), ("relative/path", "relative"), (str(self.tmp / "missing"), "not a folder")):
             with self.subTest(value=value):
                 with self.assertRaises(ConfigError) as caught:
-                    secrets_dir(self.main, {"GRUMPYLAB_CONFIG_DIR": value})
+                    secrets_dir(self.core, {CONFIG: value})
                 self.assertIn(message, str(caught.exception))
+
+    # --- the core has no key folder
+
+    def test_without_a_configuration_whoever_needs_a_key_is_refused(self):
+        """Nothing is read or written in the folder that the core once had, and what lies there is named."""
+        old = self.core / "secrets/runtime"
+        old.mkdir(parents=True)
+        for name in ("agent-ro.key", "ansible-automation.key"):
+            (old / name).write_text("a stand-in that nobody may read")
+            (old / name).chmod(0)
+        (self.core / MARKER).write_text("example: false\n")  # a checkout that holds both, as before the split
+        configuration.tested_core(self.core)
+        for config, why in ((False, "is not set"), (self.core, "names the core itself")):
+            for core in (self.core, self.core_worktree):
+                # Which core it is goes by where the lookup's script lies.
+                with self.subTest(why=why, core=core.name), mock.patch.object(checkout_paths, "CORE", core):
+                    with self.assertRaises(KeyFolderError) as caught:
+                        secrets_dir(core, self.env(config))
+                    for part in (CONFIG, why, f"export {CONFIG}=", str(old), "agent-ro.key, ansible-automation.key"):
+                        self.assertIn(part, str(caught.exception))
+                    self.assertNotIn("stand-in", str(caught.exception))
+                    with self.assertRaises(KeyFolderError):  # the relative path that .env.example gives
+                        redirect("secrets/runtime/x.key", core, self.env(config))
+            result = self.agent_ssh(self.core, config)  # the agents' SSH keys
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn(why, result.stderr)
+        self.assertEqual(sorted(os.listdir(old)), ["agent-ro.key", "ansible-automation.key"])
+        self.assertNotIn("still lie", str(KeyFolderError(self.tmp / "clean", named=False)))
+
+    def test_this_core_is_no_configuration_for_keys(self):
+        for named in (ROOT, main_checkout(ROOT) or ROOT):
+            with self.assertRaisesRegex(KeyFolderError, "names the core itself"):
+                secrets_dir(ROOT, {CONFIG: str(named)})
+        # The tests' configuration is a folder of the core, also in a worktree of it, and doesn't lead there.
+        self.assertEqual(secrets_dir(ROOT, {CONFIG: str(ROOT / "tests/config")}), ROOT / "tests/config/secrets/runtime")
+
+    def test_an_agent_hosts_fetched_set_needs_no_configuration(self):
+        fetched = mock.Mock()
+        fetched.exists.return_value, fetched.ssh_keys.return_value = True, Path("/run/a-set")
+        with mock.patch("agent_secrets.FetchedSet.here", return_value=fetched):
+            self.assertEqual(checkout_paths.agent_keys_dir(self.core, {}), Path("/run/a-set"))
+            (self.keys / "agent-ro.key").write_text("fake\n")
+            self.assertEqual(checkout_paths.agent_keys_dir(self.core, {CONFIG: str(self.config)}), self.keys)
+            fetched.exists.return_value = False
+            with self.assertRaises(KeyFolderError):
+                checkout_paths.agent_keys_dir(self.core, {})
+
+    def test_the_operators_environment_stops_only_a_target_that_needs_a_key(self):
+        import operator_env
+        for config in ({}, {CONFIG: str(ROOT)}):
+            with self.subTest(config=config), mock.patch.dict(os.environ, config):
+                for values in ({}, {"GRUMPYLAB_KEY_DIR": "secrets/runtime"}):
+                    found = operator_env.recipe_environment(dict(config), values, ROOT, add_secrets=lambda *_: None)
+                    self.assertFalse({"GRUMPYLAB_KEY_DIR", "ANSIBLE_PRIVATE_KEY_FILE"} & set(found))
+                    with self.assertRaises(KeyFolderError):
+                        operator_env.recipe_environment({**config, "GRUMPYLAB_SECRETS": "ANSIBLE_PRIVATE_KEY_B64@ANSIBLE_PRIVATE_KEY_FILE"}, values, ROOT,
+                                                        add_secrets=lambda *_: None)
+                named = operator_env.recipe_environment({**config, "GRUMPYLAB_KEY_DIR": "/keys"}, {}, ROOT, add_secrets=lambda *_: None)
+                self.assertEqual(named["ANSIBLE_PRIVATE_KEY_FILE"], "/keys/ansible-automation.key")
+
+    def test_env_set_and_the_apps_key_are_refused_too(self):
+        """The backups of .env, the token files, the agents' new keys, and the coordinator's App."""
+        whole = self.whole()
+
+        def run(core, *command):
+            return subprocess.run([sys.executable, str(core / "scripts" / command[0]), *command[1:]], env=self.env(False), cwd=self.tmp,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        for core, command in ((whole, ["env-set", "remove", "X"]), (whole, ["env-set", "from-token", "--identity", "x", "node01"]), (whole, ["env-set", "agent-keys", "new"]),
+                              (ROOT, ["coordinator_github.py", "status"]), (ROOT, ["coordinator_github.py", "gh", "pr", "list"]), (ROOT, ["coordinator_github.py", "credential", "get"])):
+            with self.subTest(command=command):
+                result = run(core, *command)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"{CONFIG}: is not set, and keys lie only in a configuration's key folder", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(result.stdout, "quit=1\n" if command[1] == "credential" else "")
+        self.assertFalse((whole / "secrets").exists())
+        self.assertEqual(run(whole, "env-set", "--help").returncode, 0)
+        # In a core alone it stops still earlier, and names the same variable.
+        self.assertIn(f"{CONFIG}: ", run(ROOT, "env-set", "remove", "X").stderr)
+
+    def whole(self):
+        """A checkout that holds the core's scripts and a configuration, as before the split."""
+        whole = self.tmp / "whole"
+        shutil.copytree(ROOT / "scripts", whole / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "metadata/config/shared", whole / "metadata/config/shared")
+        for name in ("Makefile", "Makefile.venv"):
+            shutil.copy(ROOT / name, whole)
+        (whole / MARKER).write_text("example: false\n")
+        configuration.tested_core(whole)
+        return whole
+
+    def test_a_coordinators_session_without_a_configuration_never_gets_the_operators_login(self):
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/coordinator_github.py"), "session-env"], env=self.env(False),
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Until then gh and Git refuse in this session", result.stderr)
+        for line in (f"export PATH={ROOT}/scripts/coordinator-bin:", "export GH_CONFIG_DIR=/nonexistent/", "unset GH_TOKEN", "git-credential-grumpylab-coordinator"):
+            self.assertIn(line, result.stdout)
+
+    def test_make_asks_for_the_folder_only_when_a_recipe_needs_it(self):
+        """In a checkout that holds both, whose configuration is the core itself."""
+        whole = self.whole()
+        (whole / "print.mk").write_text("no-key:\n\t@echo works\na-key:\n\t@echo '$(AGENT_RO_SSH_PRIVATE_KEY_FILE)'\na-store:\n\t@echo '$(CERTIFICATES_STORE)'\n")
+
+        def run(goal, **extra):
+            return subprocess.run(["make", "--no-print-directory", "-f", "Makefile", "-f", "print.mk", goal, "ANSIBLE_CHECK=1"], cwd=whole,
+                                  env=self.env(False, **extra), capture_output=True, text=True, check=False)
+        self.assertEqual(run("no-key").stdout, "works\n", run("no-key").stderr)
+        for goal in ("a-key", "a-store"):
+            result = run(goal)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("names the core itself", result.stderr)
+            self.assertIn(f"{goal}: this needs a key, and there is no key folder", result.stderr)
+        self.assertEqual(run("a-key", AGENT_RO_SSH_PRIVATE_KEY_FILE="/keys/ro.key").stdout, "/keys/ro.key\n")
 
 
 def mark(folder: Path, example: bool) -> Path:
@@ -581,10 +666,12 @@ class BesideKeyPathTests(unittest.TestCase):
 
     def test_absolute_paths_and_one_checkout_stay(self):
         self.assertEqual(checkout_paths.redirect("/abs/key", ROOT, self.environ), "/abs/key")
-        # One checkout holding both, outside any worktree: nothing moves.
+        # Without a configuration only a path outside the key folder means anything.
         alone = self.config.parent / "alone"
         alone.mkdir()
-        self.assertEqual(checkout_paths.redirect("secrets/runtime", alone, {}), "secrets/runtime")
+        self.assertEqual(checkout_paths.redirect("keys/other.pub", alone, {}), "keys/other.pub")
+        with self.assertRaises(KeyFolderError):
+            checkout_paths.redirect("secrets/runtime", alone, {})
 
     def test_key_file_on_the_command_line(self):
         """make agent-github-key KEY_FILE=...: relative means the configuration's, absolute stays."""

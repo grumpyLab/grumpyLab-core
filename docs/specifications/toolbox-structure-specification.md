@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents and contributors who change the toolbox or what runs in it  
-**Last updated:** 2026-12-26  
+**Last updated:** 2026-12-30  
 **Status:** Proposed. The certificate store's place is decided ([below](#first-case-the-certificate-store))  
 **Scope:** The operator's toolbox container: where each thing in it lives, who owns it, what survives a recreate, the rule for placing new things, the settings that move a location, and the checks for break-glass, repair and cleanup  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -18,7 +18,7 @@ The toolbox mounts two checkouts. Each folder in them has a host path and a tool
 | The core | `<core checkout>` | `/workspace/grumpyLab` | Code, `Makefile`, tests, specifications. Public, and the same for every installation |
 | The configuration | `<configuration checkout>` | `/workspace/config` | Hosts, inventory, decision records, `.env`, and the key folder. Private to one installation |
 
-**The key folder** is `<configuration checkout>/secrets/runtime`, in the configuration's main checkout. In the toolbox it is `/workspace/config/secrets/runtime`. It holds the installation's keys: Ansible's key, the agents' keys, and the certificate store. It is gitignored, and agents never open it. Everywhere in this document, "the key folder" means this folder, the configuration's, never the core's. The core has a gitignored folder of the same name, used only when no configuration is given ([core#311](https://github.com/grumpyLab/grumpyLab-core/issues/311) retires it).
+**The key folder** is `<configuration checkout>/secrets/runtime`, in the configuration's main checkout. In the toolbox it is `/workspace/config/secrets/runtime`. It holds the installation's keys: Ansible's key, the agents' keys, and the certificate store. It is gitignored, and agents never open it. The core has none: a command that needs a key **MUST** stop when `GRUMPYLAB_CONFIG_DIR` names no configuration, or the core itself, and say what to set. It **MUST NOT** read or write keys in the core, and names files that still lie there from before. A command that needs no key goes on. The core's gitignore still covers a folder of that name, so that nothing in it is ever committed.
 
 Every command below says where it runs, and uses the path that matches:
 - **on the host**: `<configuration checkout>/…`;

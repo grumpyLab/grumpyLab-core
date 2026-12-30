@@ -934,7 +934,7 @@ def ssh_env(environ: dict | None = None, root: Path | None = None) -> dict:
     GRUMPYLAB_ROOT is the configuration tree, where agent_ssh_config's paths are;
     an example tree is refused. GRUMPYLAB_CORE is
     the core, for scripts/agent-jump in the ProxyCommand of every host behind a
-    jump host. The agent keys are the checkout's, or on an agent host the fetched
+    jump host. The agent keys are the configuration's, or on an agent host the fetched
     set's (checkout_paths.agent_keys_dir).
     """
     root = Path(root) if root else ROOT
@@ -943,7 +943,7 @@ def ssh_env(environ: dict | None = None, root: Path | None = None) -> dict:
     env["GRUMPYLAB_ROOT"] = str(require_live(paths))
     if not env.get("GRUMPYLAB_SECRETS_DIR"):
         try:
-            env["GRUMPYLAB_SECRETS_DIR"] = str(agent_keys_dir(root, env))
+            env["GRUMPYLAB_SECRETS_DIR"] = str(agent_keys_dir(root, {**env, "GRUMPYLAB_CONFIG_DIR": str(paths.config)}))
         except ValueError as exc:
             raise ConfigError(str(exc)) from None
     env["GRUMPYLAB_CORE"] = str(paths.core)

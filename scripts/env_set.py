@@ -754,7 +754,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env-file", type=Path, default=None, help="default: $GRUMPYLAB_ENV_FILE or the repo .env")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
-    parser.add_argument("--backup-dir", type=Path, default=secrets_dir(ROOT) / "env-backups",
+    parser.add_argument("--backup-dir", type=Path, default=None,
                         help="where the copies of .env go (default: the key folder's env-backups/)")
     parser.add_argument("--dry-run", action="store_true", help="report what would change; write nothing")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -763,7 +763,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--identity", help="identity name in proxmox-access.yaml, e.g. agent-ro")
     p.add_argument("nodes", nargs="*", help="nodes, e.g. node01 node02")
     p.add_argument("--file", type=Path, action="append", help="a token file (instead of --identity and nodes)")
-    p.add_argument("--token-dir", type=Path, default=secrets_dir(ROOT) / "proxmox-tokens")
+    p.add_argument("--token-dir", type=Path, default=None, help="default: proxmox-tokens/ in the configuration's key folder")
     p.add_argument("--push", action="store_true", help="push the keys set to Secrets Manager")
     p.add_argument("--delete-files", action="store_true", help="delete the token files after a successful push")
 
@@ -785,7 +785,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     p = sub.add_parser("agent-keys", help="renew the agents' SSH keys")
     p.add_argument("action", choices=("new", "switch", "back"))
-    p.add_argument("--key-dir", type=Path, default=secrets_dir(ROOT))
+    p.add_argument("--key-dir", type=Path, default=None, help="default: the configuration's key folder")
     p.add_argument("--agent-access", type=Path, default=AGENT_ACCESS, help="the file that lists the public keys")
 
     p = sub.add_parser("ansible-key", help="make the key for Ansible's login when none exists, and push it")
@@ -797,6 +797,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args.env_file = args.env_file or default_env_file()
     if args.command == "from-token" and args.delete_files and not args.push:
         parser.error("--delete-files needs --push: token files are deleted only after they are stored")
+    # Asked for only here, so that --help works everywhere. Without a configuration this stops (KeyFolderError).
+    args.backup_dir = args.backup_dir or secrets_dir(ROOT) / "env-backups"
+    if args.command == "from-token":
+        args.token_dir = args.token_dir or secrets_dir(ROOT) / "proxmox-tokens"
+    if args.command == "agent-keys":
+        args.key_dir = args.key_dir or secrets_dir(ROOT)
     return args
 
 

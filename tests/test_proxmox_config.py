@@ -126,29 +126,28 @@ class ApiTunnelTests(unittest.TestCase):
 
 
 class SecretsDirTests(unittest.TestCase):
-    def test_worktree_uses_the_main_checkouts_secrets(self):
-        # The lookup itself, as with the variable unset.
+    def test_a_configurations_worktree_uses_its_main_checkouts_secrets(self):
         self.enterContext(mock.patch.dict(os.environ))
-        os.environ.pop("GRUMPYLAB_CONFIG_DIR", None)
         with tempfile.TemporaryDirectory() as tmp:
             main = Path(tmp, "main")
             (main / "secrets/runtime").mkdir(parents=True)
-            self.assertEqual(secrets_dir(main), main / "secrets/runtime")
             # A worktree elsewhere: found through its .git file.
             other = Path(tmp, "other-worktree")
             other.mkdir()
             (other / ".git").write_text(f"gitdir: {main}/.git/worktrees/other\n")
-            self.assertEqual(secrets_dir(other), main / "secrets/runtime")
             # A worktree nested in the main checkout whose .git names a path
             # that does not exist here (the toolbox): found by walking up.
             nested = main / ".claude/worktrees/x"
             nested.mkdir(parents=True)
             (nested / ".git").write_text("gitdir: /Users/someone/main/.git/worktrees/x\n")
-            (nested / "grumpylab-config.yaml").write_text("example: false\n")  # a real configuration tree
-            self.assertEqual(secrets_dir(nested), main / "secrets/runtime")
-            env = ssh_env({}, nested)
-            self.assertEqual(env["GRUMPYLAB_ROOT"], str(nested))
-            self.assertEqual(env["GRUMPYLAB_SECRETS_DIR"], str(main / "secrets/runtime"))
+            for config in (main, other, nested):
+                with self.subTest(config=config.name):
+                    (config / "grumpylab-config.yaml").write_text("example: false\n")  # a real configuration tree
+                    os.environ["GRUMPYLAB_CONFIG_DIR"] = str(config)
+                    self.assertEqual(secrets_dir(), main / "secrets/runtime")
+                    env = ssh_env({})
+                    self.assertEqual(env["GRUMPYLAB_ROOT"], str(config))
+                    self.assertEqual(env["GRUMPYLAB_SECRETS_DIR"], str(main / "secrets/runtime"))
 
 
 class InvalidConfigTests(unittest.TestCase):

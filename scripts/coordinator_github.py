@@ -14,11 +14,11 @@ Like an agent host's (orchestration/ansible/roles/agent_host), the App's key
 signs a short JWT, GitHub gives an installation token of at most an hour,
 narrowed to the agents' permissions, and gh and Git get only that token.
 
-- The key is a file in the checkout's key folder (checkout_paths.secrets_dir,
+- The key is a file in the configuration's key folder (checkout_paths.secrets_dir,
   gitignored, mode 0600), named by the setting key_file, and nowhere else: a
   lost key is replaced, not restored (docs/specifications/access-specification.md#reissuable-secrets).
   Only `mint` and `check`, in the toolbox, read it.
-- The token is kept in the checkout's key folder (checkout_paths.secrets_dir,
+- The token is kept in the configuration's key folder (checkout_paths.secrets_dir,
   gitignored) under github-coordinator/, mode 0600, with a status file. gh and
   Git ask for a new one through `scripts/toolbox make coordinator-github-token`
   when less than REFRESH_BEFORE is left.
@@ -26,6 +26,9 @@ narrowed to the agents' permissions, and gh and Git get only that token.
   scripts/coordinator-bin first in PATH, names the credential helper, and points
   GH_CONFIG_DIR at an empty folder, so the operator's own gh login and Git
   credentials aren't used there (`session-env`; the operator's terminal keeps them).
+  Without a configuration there is no key folder. `session-env` prints its lines
+  all the same, so that the session doesn't fall back to the operator's login; gh
+  and Git then refuse there, and say what to set.
 
 The parts on the workstation use the standard library only; `mint` and `check`
 need PyYAML and cryptography, which the toolbox has. This stops accidents, not
@@ -50,7 +53,7 @@ from urllib import error as urlerror, request as urlrequest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from checkout_paths import path as config_path, secrets_dir  # noqa: E402
+from checkout_paths import KeyFolderError, path as config_path, secrets_dir  # noqa: E402
 
 SHIMS = ROOT / "scripts/coordinator-bin"
 ROLE_FILES = ROOT / "orchestration/ansible/roles/agent_host/files"
@@ -58,6 +61,7 @@ SETTINGS = "metadata/config/private/agent-hosts.yaml"
 KEY_FILE = "github-app-coordinator.pem"  # in the key folder, unless the setting key_file names another
 API_URL = "https://api.github.com"
 FOLDER = "github-coordinator"
+NO_FOLDER = Path("/nonexistent") / FOLDER  # for gh's settings where there is no key folder: never the operator's
 HOST = "github.com"
 # A token is renewed when less than this is left: a long gh or Git run must not outlast it.
 REFRESH_BEFORE = dt.timedelta(minutes=10)
@@ -363,7 +367,16 @@ def check(settings: dict, key: bytes, api_url: str | None = None) -> str:
 def main(argv: list[str], environ=os.environ, stdin=sys.stdin, stdout=sys.stdout) -> int:
     command, rest = (argv[0], argv[1:]) if argv else ("", [])
     try:
-        folder = token_dir()
+        try:
+            folder = token_dir()
+        except KeyFolderError as exc:
+            if command == "session-env":
+                stdout.write(session_env(NO_FOLDER))
+                print(f"coordinator_github: {exc}\n  Until then gh and Git refuse in this session.", file=sys.stderr)
+                return 0
+            if command == "credential" and rest[:1] == ["get"]:
+                stdout.write("quit=1\n")  # or Git would ask for a login
+            raise CoordinatorError(str(exc)) from None
         if command == "gh":
             return run_gh(rest, dict(environ), folder)
         if command == "credential":
