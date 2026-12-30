@@ -102,7 +102,7 @@ override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-
 override CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-plan template-pending template-plan tf-plan-private
 override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
 	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
-	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge \
+	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge package-cache-remove \
 	playbook-runner-converge pod-move-back pod-move-in pod-remove-old pod-run-job podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
 	proxmox-ldap-realm site-converge storage-shares vm-converge watcher-converge
 CORE_COMMIT ?=
@@ -406,6 +406,7 @@ help:
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
 	@echo "  make site-converge SITE_HOST=<one host> [ANSIBLE_CHECK=1]   (Tier 3: every layer in order; it lists what the host gets first)"
 	@echo "  make package-cache-converge [ANSIBLE_CHECK=1]   (Tier 3: the package cache, from package-cache.yaml)"
+	@echo "  make package-cache-remove [FOLDERS=1] [ANSIBLE_CHECK=1]   (Tier 3: takes the package cache off its host; its folders only with FOLDERS=1)"
 	@echo "  make ansible-validate-package-cache   (the package cache as it runs, how full it is and how often it made room; read-only)"
 	@echo "  make ansible-validate-watcher   (the lab watcher as it runs, read-only)"
 	@echo "  make mail-hub-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab's one way out for mail, from mail.yaml)"
@@ -795,9 +796,14 @@ watcher-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-watcher.yml $(ANSIBLE_CHECK_ARGS)
 
 # The package cache on the one host of the inventory group package_cache; the hosts' own setting comes with their base.
-.PHONY: package-cache-converge ansible-validate-package-cache
+# The removal takes the container, its definition and its firewall rules away, and with FOLDERS=1 its folders too.
+FOLDERS ?=
+.PHONY: package-cache-converge package-cache-remove ansible-validate-package-cache
 package-cache-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-package-cache.yml $(ANSIBLE_CHECK_ARGS)
+
+package-cache-remove: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/remove-package-cache.yml $(if $(filter 1,$(FOLDERS)),-e package_cache_folders_too=true) $(ANSIBLE_CHECK_ARGS)
 
 ansible-validate-package-cache: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-package-cache.yml

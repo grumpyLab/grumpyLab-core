@@ -266,7 +266,7 @@ class FolderTests(unittest.TestCase):
         for place in ("pods", "scratch", "local"):
             (self.top / place).mkdir()
         self.enterContext(mock.patch.object(PL, "PLACES", {place: str(self.top / place) for place in PL.PLACES}))
-        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work: PL.limited(work, 20, missing_is_none=False)))
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work, seconds=20: PL.limited(work, seconds, missing_is_none=False)))
         self.machine = Machine(entry(parts=["config", "cache"], cache_max_gb=5))
         self.machine.services["demo"]["uid"] = os.getuid()
 
@@ -607,6 +607,93 @@ class FolderTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             PL.write_note(str(note.parent), "app01")
         self.assertEqual((note.read_text(), sorted(p.name for p in note.parent.iterdir())), ("app02\n", ["config", "holder"]))
+
+    def heard(self, work, *given):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = work(self.machine, "demo", *given)
+        return code, out.getvalue()
+
+    def test_a_file_on_the_share_is_written_as_the_service(self):
+        self.folders()
+        self.as_on_the_share()
+        file = self.top / "pods/demo/config/settings"
+        self.assertEqual(self.heard(PL.put, "config/settings", b"a\n", True), (0, f"would be written: {file}\n"))
+        self.assertFalse(file.exists())
+        file.with_name(".settings.part").write_text("half of an earlier one")
+        for content in (b"a\n", b"b\n"):
+            self.assertEqual(self.heard(PL.put, "config/settings", content), (0, f"written: {file}\n"))
+            self.assertEqual(self.heard(PL.put, "config/settings", content), (0, ""))
+            self.assertEqual((file.read_bytes(), file.stat().st_mode & 0o7777), (content, 0o600))
+        self.assertEqual([path.name for path in file.parent.iterdir()], ["settings"])
+
+    def test_what_is_not_written(self):
+        self.folders()
+        note = self.as_on_the_share()
+        self.machine.services["demo"]["parts"]["data"] = "local"
+        for name in ("config", "config/", "config/../holder", "config/a/b", "config/.x", "holder", "data/x", "secrets/x", "/etc/x"):
+            code, said = self.heard(PL.put, name, b"x")
+            self.assertEqual(code, 1, name)
+            self.assertIn("is no file directly in a part that it has on network storage", said)
+        (self.top / "pods/demo/config/link").symlink_to(self.top / "elsewhere")
+        self.assertIn("is no plain file", self.heard(PL.put, "config/link", b"x")[1])
+        self.assertFalse((self.top / "elsewhere").exists())
+        note.write_text("app02\n")
+        self.assertIn("nothing was written: the note names app02", self.heard(PL.put, "config/settings", b"x")[1])
+        note.unlink()
+        self.assertIn(PL.NO_NOTE.format(service="demo"), self.heard(PL.put, "config/settings", b"x")[1])
+        self.machine.up["pods"] = False
+        self.assertIn("isn't mounted or doesn't answer", self.heard(PL.put, "config/settings", b"x")[1])
+        self.assertFalse((self.top / "pods/demo/config/settings").exists())
+        self.machine.services.clear()
+        self.assertEqual(self.heard(PL.put, "config/settings", b"x"), (1, "pod-layout: demo: nothing was written: no entry gives it to this host\n"))
+
+    @staticmethod
+    def stopped(_):
+        return {"ActiveState": "inactive"}
+
+    def test_a_service_that_can_be_made_again_is_deleted_when_asked(self):
+        self.folders()
+        note = self.as_on_the_share()
+        pods, scratch, outside = self.top / "pods/demo", self.top / "scratch/demo", self.top / "outside"
+        (scratch / "cache/debian").mkdir()
+        (scratch / "cache/debian/package").write_text("x")
+        outside.mkdir()
+        (outside / "kept").write_text("x")
+        (scratch / "cache/link").symlink_to(outside)
+
+        def runs(_):
+            return {"ActiveState": "active"}
+        self.assertEqual(self.heard(PL.drop, True, runs), (0, f"would be deleted: {scratch}\nwould be deleted: {pods}\n"))
+        self.assertIn("demo.service is active, and has to be stopped", self.heard(PL.drop, False, runs)[1])
+        self.assertIn("in an unknown state", self.heard(PL.drop, False, lambda _: {})[1])
+        self.assertTrue((scratch / "cache/debian/package").exists())
+        (pods / "somebody").mkdir()
+        code, said = self.heard(PL.drop, False, self.stopped)
+        self.assertEqual(code, 1)
+        self.assertIn("also has somebody, which is no part of it", said)
+        self.assertEqual((scratch.exists(), note.exists()), (False, True))  # the note goes last, so another run may finish
+        (pods / "somebody").rmdir()
+        self.assertEqual(self.heard(PL.drop, False, self.stopped), (0, f"deleted: {pods}\n"))
+        self.assertEqual(self.machine.remembered[-1], ("demo", False))
+        self.assertEqual(self.heard(PL.drop, False, self.stopped), (0, ""))
+        self.assertTrue((outside / "kept").exists())
+        self.assertEqual(self.folders()[0], 0)  # and the next converge makes new ones
+        self.assertEqual(note.read_text(), "app01\n")
+
+    def test_what_is_never_deleted(self):
+        self.folders()
+        note = self.as_on_the_share()
+        parts = self.machine.services["demo"]["parts"]
+        for part, place in (("data", "pods"), ("secrets", "local"), ("config", "local")):
+            with self.subTest(part=part), mock.patch.dict(parts, {part: place}):
+                self.assertIn("nothing was deleted: it has", self.heard(PL.drop, False, self.stopped)[1])
+        self.machine.up["scratch"] = False
+        self.assertIn("isn't mounted or doesn't answer", self.heard(PL.drop, False, self.stopped)[1])
+        self.machine.up["scratch"] = True
+        note.write_text("app02\n")
+        self.assertIn("nothing was deleted: the note names app02", self.heard(PL.drop, False, self.stopped)[1])
+        self.assertTrue((self.top / "pods/demo/config").exists() and (self.top / "scratch/demo/cache").exists())
 
     def test_nothing_is_made_below_a_share_that_is_not_there(self):
         self.machine.up["scratch"] = False

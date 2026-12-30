@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -40,7 +41,8 @@ class PodLayoutConfigTests(unittest.TestCase):
         self.inventory = self.config / "metadata/inventory/private/hosts.yml"
         self.with_watcher = self.inventory.read_text()
         data = yaml.safe_load(self.with_watcher)
-        del data["all"]["children"]["lab_watcher"], data["all"]["children"]["mail_hub"]
+        for group in ("lab_watcher", "mail_hub", "package_cache"):
+            del data["all"]["children"][group]
         self.inventory.write_text(yaml.safe_dump(data))
         self.entries = yaml.safe_load((self.config / pod_layout_config.SERVICES).read_text())["podman_pod_services"]
         self.change(pod_layout_config.SERVICES, podman_pod_services=[])
@@ -155,9 +157,10 @@ class PodLayoutConfigTests(unittest.TestCase):
                 path.write_text(before) if before is not None else path.unlink()
 
     def test_a_setting_that_names_a_place(self):
-        errors, notes = self.result(ENTRY)
-        self.assertEqual(errors, [])
-        self.assertIn("package_cache.folders in package-cache.yaml names a place itself; it goes with #488", notes)
+        self.assertEqual(self.result(ENTRY), ([], []))
+        with mock.patch.object(pod_layout_config, "OLD_SETTINGS", ((pod_layout_config.CERTIFICATES, ("some_folder",), "#1"),)):
+            self.change(pod_layout_config.CERTIFICATES, some_folder="/srv/x")
+            self.assertEqual(self.result(ENTRY), ([], ["some_folder in certificates.yaml names a place itself; it goes with #1"]))
         for name in ("podman_runtime_env_dir", "podman_runtime_secret_dir", "podman_bitwarden_secrets_dir"):
             self.change(pod_layout_config.DEFAULTS, **{name: "/etc/grumpylab/podman/x"})
             self.assertIn(f"{name} in podman.yaml: the layout says where this lies", "; ".join(self.result(ENTRY)[0]))
@@ -188,13 +191,16 @@ class PodLayoutConfigTests(unittest.TestCase):
     def test_each_own_services_host_and_its_entry_are_one_host(self):
         self.inventory.write_text(self.with_watcher)
         self.assertEqual(self.result(*self.entries)[0], [])
-        self.assertEqual(self.result(*self.entries, shares={})[0], [])
+        self.assertEqual({error.split(":")[0] for error in self.result(*self.entries, shares={})[0]}, {"service package-cache"})  # the others are local
         both = "; ".join(self.result(ENTRY)[0])
-        self.assertIn("needs the entry lab-watcher", both)
-        self.assertIn("needs the entry mail-hub", both)
-        for number, group in enumerate(("lab_watcher", "mail_hub")):
+        for name in ("lab-watcher", "mail-hub", "package-cache"):
+            self.assertIn(f"needs the entry {name}", both)
+        entries = copy.deepcopy(self.entries)
+        entries[2]["dns_name"] = "watcher.lab.example.net"
+        self.assertIn("service package-cache: its dns_name is watcher.lab.example.net, and the hosts ask packages.lab.example.net (name in package-cache.yaml)", self.result(*entries)[0])
+        for number, group in enumerate(("lab_watcher", "mail_hub", "package_cache")):
             for change in ({"parts": ["config", "tmp"], "tmp_max_gb": 1, "database": None}, {"local": {"data": {"reason": "runs-without-nas"}}}, {"unit": "another"},
-                           {"database": None} if group == "lab_watcher" else {"parts": ["config", "secrets", "data", "export"], "database": {"part": "data", "copied_with": "x"}}):
+                           {"parts": ["config", "cache"], "cache_max_gb": 1, "local": None, "database": None} if group == "lab_watcher" else {"parts": ["config", "secrets", "data", "export"], "database": {"part": "data", "copied_with": "x"}}):
                 entries = copy.deepcopy(self.entries)
                 entries[number] = {key: value for key, value in {**entries[number], **change}.items() if value}
                 self.assertIn(f"service {entries[number]['name']}: it has the parts", "; ".join(self.result(*entries)[0]), change)

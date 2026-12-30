@@ -1,0 +1,72 @@
+---
+# Takes the package cache off its host: the container, its definition and its rules in the host's firewall. Tier 3.
+#   make package-cache-remove [FOLDERS=1] [ANSIBLE_CHECK=1]
+# Its folders on network storage stay, unless FOLDERS=1 asks for them too: only settings and packages that are fetched again.
+# The hosts then fetch directly by themselves. The configuration still names the cache, and the next converge would bring it
+# back: the last task says what to take out.
+- name: Require a host for it
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Look for the one host of the group
+      ansible.builtin.assert:
+        that: groups['package_cache'] | default([]) | length == 1
+        fail_msg: "Nothing was done: the inventory group package_cache must hold the one host that has the cache."
+        quiet: true
+
+- name: Remove the package cache
+  hosts: package_cache
+  become: true
+  gather_facts: true
+  vars:
+    package_cache_folders_too: false
+  tasks:
+    - name: Load the settings
+      ansible.builtin.import_tasks: tasks/package-cache-settings.yml
+
+    - name: Stop it and take its units away
+      ansible.builtin.include_role:
+        name: pod_layout
+        tasks_from: gone
+      vars: {pod_layout_unit: package-cache}
+
+    # Reading only. It also loads the role, whose filter the condition below needs.
+    - name: Look at the host's firewall
+      ansible.builtin.include_role:
+        name: ufw_firewall
+        tasks_from: state
+
+    - name: Read the firewall's rules
+      ansible.builtin.slurp:
+        src: /etc/ufw/user.rules
+      register: package_cache_firewall
+      failed_when: false  # no such firewall here
+
+    # In a preview the container still runs, and the firewall's role would refuse to cut it off.
+    - name: Close its port in the host's firewall
+      when: package_cache_firewall.content | default('') | b64decode | ufw_container_present | length > 0 and not ansible_check_mode
+      ansible.builtin.include_role:
+        name: ufw_firewall
+      vars:
+        ufw_firewall_leave_state: true  # on or off, as it is
+        ufw_firewall_application_rules: [{name: OpenSSH, rule: allow}]
+        ufw_firewall_rules: []
+        ufw_firewall_container_networks: "{{ podman_container_networks | default([], true) }}"
+        ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) | rejectattr('port', 'equalto', package_cache.port | default(3142)) | list }}"
+
+    - name: Delete its folders
+      when: package_cache_folders_too | bool
+      ansible.builtin.command:
+        argv: "{{ ['/usr/local/sbin/pod-layout', 'drop', 'package-cache'] + (['--check'] if ansible_check_mode else []) }}"
+      register: package_cache_dropped
+      changed_when: package_cache_dropped.stdout | length > 0
+      check_mode: false  # with --check it only says what it would do
+
+    - name: Say what is left to do
+      ansible.builtin.debug:
+        msg:
+          - "{{ 'Its rules in the firewall go too, where there are any.' if ansible_check_mode else 'The package cache is off ' ~ inventory_hostname ~ '.' }}"
+          - "{{ package_cache_dropped.stdout_lines | join('; ') | default('Its folders were gone already.', true) if package_cache_folders_too | bool else 'Its folders stay (FOLDERS=1 deletes them).' }}"
+          - >-
+            Take it out of the configuration, or the next converge brings it back: package-cache.yaml, the inventory group package_cache,
+            and in podman/services.yaml its entry and its port. Its number belongs in podman_pod_numbers_gone.

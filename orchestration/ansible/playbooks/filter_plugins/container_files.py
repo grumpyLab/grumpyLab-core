@@ -34,7 +34,6 @@ NEEDS = {
 # Where files of the core's containers still lie, and the ticket that moves them. This list only gets shorter: a test
 # fails for a line that nothing uses any more. "/" stands for any path, where a setting chooses it.
 OLD_PLACES = (
-    ("package-cache", "/", "#488"),
     ("playbook-runner", "/etc/playbook-runner", "#532"),
     ("playbook-runner", "/var/lib/playbook-runner", "#532"),
 )

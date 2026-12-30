@@ -99,6 +99,7 @@ outside:
     agent-rw-sudo.yml: Day-2 operations
     move-pod-files.yml: Day-2 operations
     run-pod-job.yml: Day-2 operations
+    remove-package-cache.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
     test-ansible-login-keys.yml: Rehearsal in the sandbox
@@ -142,9 +143,6 @@ exceptions:
   converge-playbook-runner.yml:
     roles: [podman_runtime, ufw_firewall]
     reason: The automation hosts are not general Podman hosts, so they needn't be in podman_hosts; the base has no host firewall yet
-  converge-package-cache.yml:
-    roles: [podman_runtime]
-    reason: The cache runs on one host of its choice, which needn't be in podman_hosts
   deploy-podman-services.yml:
     roles: [podman_runtime]
     reason: Only its task that clears the folder from before the pod layout, once each secret is in its new place

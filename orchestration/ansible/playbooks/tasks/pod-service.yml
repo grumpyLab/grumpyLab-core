@@ -2,7 +2,8 @@
 # For the converge of one service in the pod layout, before it changes anything (docs/technical-specification.md#the-pod-layout):
 # what this host's layout says of it, and that its files aren't still in the place from before.
 #   vars: {pod_service: lab-watcher}
-# Sets pod_service_uid, pod_service_folder and pod_service_export (its export/ on the share, or an empty text).
+# Sets pod_service_uid, pod_service_folder (its folder on the host), pod_service_export (its export/ on the share, or an empty text)
+# and pod_service_places (each of its parts with the base folder that it is in).
 - name: Read this host's pod layout
   ansible.builtin.slurp:
     path: /etc/grumpylab/pod-layout.json
@@ -15,11 +16,13 @@
     _entry: "{{ (_layout.services | default({}))[pod_service] | default({}) if _layout.folders is defined else {} }}"
   ansible.builtin.set_fact:
     pod_service_uid: "{{ _entry.uid | default(0) }}"
+    pod_service_may_have_moved: "{{ pod_service in _layout.moves | default({}) }}"
     pod_service_folder: "{{ _layout.folders.local ~ '/' ~ pod_service if _entry else '' }}"
+    pod_service_places: "{{ dict((_entry.parts | default({})).keys() | zip((_entry.parts | default({})).values() | map('extract', _layout.folders | default({})))) }}"
     pod_service_export: "{{ _layout.folders.pods ~ '/' ~ pod_service ~ '/export' if (_entry.parts | default({})).export is defined else '' }}"
 
 - name: Ask whether its files are still in the old place
-  when: pod_service_folder | length > 0
+  when: pod_service_folder | length > 0 and pod_service_may_have_moved  # a service from after the pod layout never had another place
   ansible.builtin.command:
     argv: [/usr/local/sbin/pod-layout-move, needed, "{{ pod_service }}"]
   register: pod_service_move
@@ -31,7 +34,7 @@
   ansible.builtin.set_fact:
     pod_service_first: >-
       {{ inventory_hostname ~ ' has no place for ' ~ pod_service ~ ' in the pod layout. make podman-converge comes first, with its entry in podman/services.yaml'
-         if pod_service_folder | length == 0 else pod_service_move.stdout | trim if pod_service_move.rc == 3 else '' }}
+         if pod_service_folder | length == 0 else pod_service_move.stdout | trim if pod_service_move.rc | default(0) == 3 else '' }}
 
 - name: Stop before anything is changed
   when: not ansible_check_mode

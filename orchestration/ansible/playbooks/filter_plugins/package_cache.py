@@ -24,10 +24,11 @@ DISTRIBUTIONS = {
     "rocky": [{"path": "rocky", "known_as": ["dl.rockylinux.org/pub/rocky"], "fetch": "https://dl.rockylinux.org/pub/rocky"}],
     "proxmox": [{"path": "proxmox", "known_as": ["download.proxmox.com/debian"], "fetch": "http://download.proxmox.com/debian"}],
 }
-KEYS = {"name", "port", "folders", "max_gb", "clients", "distributions", "without", "sources", "used_by", "replaces"}
+KEYS = {"name", "port", "clients", "distributions", "without", "sources", "used_by", "replaces"}
+# What the service's entry in podman/services.yaml says now.
+IN_THE_ENTRY = {"folders": "the pod layout says where its folders are", "max_gb": "its size is cache_max_gb"}
 NAME = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
 PLACE = re.compile(r"[a-z0-9.-]+(/[A-Za-z0-9._-]+)+")
-PATH = re.compile(r"(/[A-Za-z0-9._-]+)+")
 
 
 def package_cache_sources(cache: dict) -> list[dict]:
@@ -37,10 +38,6 @@ def package_cache_sources(cache: dict) -> list[dict]:
 def _short(path: str) -> str:
     """A source's name in the cache's own list, which has no hyphens."""
     return path.replace("-", "")
-
-
-def _is_folder(path) -> bool:
-    return isinstance(path, str) and PATH.fullmatch(path) is not None and "/." not in path and path.count("/") >= 2
 
 
 def _source_errors(source) -> list[str]:
@@ -60,19 +57,13 @@ def package_cache_errors(cache, maintained: list, published: list | None = None)
     """maintained: the distributions the installation has; published: podman/services.yaml's ports, or None where it isn't known."""
     if not isinstance(cache, dict):
         return ["package_cache is missing"]
-    errors = [f"{key} is unknown" for key in sorted(set(cache) - KEYS)]
+    errors = [f"{key} is unknown" for key in sorted(set(cache) - KEYS - set(IN_THE_ENTRY))]
+    errors += [f"{key} goes: {why}, with the entry package-cache in podman/services.yaml" for key, why in IN_THE_ENTRY.items() if key in cache]
     if not NAME.fullmatch(str(cache.get("name") or "")):
         errors.append("name is the full name that the hosts ask")
     port = cache.get("port", 3142)
     if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
         errors.append("port is a number from 1024 to 65535")
-    folders = cache.get("folders")
-    if not isinstance(folders, dict) or set(folders) != {"config", "cache"} or not all(_is_folder(path) for path in folders.values()):
-        errors.append("folders names two full paths below a top folder: config (what the cache may fetch) and cache (the packages)")
-    elif folders["config"] == folders["cache"]:
-        errors.append("folders: config and cache are two different folders")
-    if not isinstance(cache.get("max_gb"), int) or isinstance(cache["max_gb"], bool) or cache["max_gb"] < 1:
-        errors.append("max_gb is the cache's largest size, in whole GB")
     clients = cache.get("clients")
     if not isinstance(clients, list) or not clients:
         errors.append("clients lists the networks that may use the cache")

@@ -2,7 +2,10 @@
 # Service layer: the package cache on the one host of the inventory group package_cache, from
 # metadata/config/private/package-cache.yaml. Tier 3 in production.
 #   make package-cache-converge [ANSIBLE_CHECK=1]
-#   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-package-cache.yml --group package_cache -e @...'
+# The host's converge comes first: it mounts the shares and makes the folders (make podman-converge). On a guest, with shares that
+# another one serves and an image that was built there:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-podman-host.yml --group podman_hosts --group package_cache -e {"podman_sandbox_shares": ...}'
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-package-cache.yml --group package_cache -e {"package_cache": ..., "package_cache_image": ...}'
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml
   vars:
@@ -21,12 +24,16 @@
 
     - name: Load the settings
       ansible.builtin.import_tasks: tasks/package-cache-settings.yml
+
+    - name: Look at its place in the pod layout
+      ansible.builtin.include_tasks: tasks/pod-service.yml
+      vars: {pod_service: package-cache}
   roles:
-    - podman_runtime
     - role: package_cache
-      package_cache_config_folder: "{{ package_cache.folders.config }}"
-      package_cache_cache_folder: "{{ package_cache.folders.cache }}"
+      package_cache_uid: "{{ pod_service_uid }}"
+      package_cache_config_folder: "{{ pod_service_places.config }}/package-cache/config"
+      package_cache_cache_folder: "{{ pod_service_places.cache }}/package-cache/cache"
       package_cache_port: "{{ package_cache.port | default(3142) }}"
-      package_cache_max_gb: "{{ package_cache.max_gb }}"
+      package_cache_max_gb: "{{ package_cache_own.cache_max_gb }}"
       package_cache_clients: "{{ package_cache.clients }}"
       package_cache_upstreams: "{{ package_cache | package_cache_upstreams }}"

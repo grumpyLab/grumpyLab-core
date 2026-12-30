@@ -64,6 +64,10 @@ watcher:
   ttl: 300
   type: CNAME
   value: app01.lab.example.net.
+packages:
+  ttl: 300
+  type: CNAME
+  value: app01.lab.example.net.
 mail01:
   ttl: 300
   type: CNAME
