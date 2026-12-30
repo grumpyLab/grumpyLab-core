@@ -3,7 +3,8 @@
 An entry too many matters as much as a missing one: a name that is still allowed after its
 host is gone lets in whoever gets that name or address next.
 
-What it says holds paths, clients and line numbers only, never the options of an entry.
+Where the list says what a client may do, that is compared too. What this says holds paths, clients, line numbers and,
+for a difference in rights, what each side lets the client do in words; never the options of an entry as they stand.
 """
 
 import ipaddress
@@ -19,6 +20,14 @@ EVERYBODY = "*"
 # out of its brackets has another form, or is one of the words below.
 NAME = re.compile(r"[A-Za-z0-9.*?:/\[\]-]+|@[A-Za-z0-9._-]+")
 OPTION_WORDS = {"ro", "rw", "sync", "async", "secure", "insecure", "wdelay", "hide", "nohide", "crossmnt", "acl", "pnfs"}
+
+# What a client may do, as an entry of the list says it: the words of synology_shares (plugins/modules/synology_shares.py).
+RIGHTS = {"access": ("ro", "rw"), "root_is": ("guest", "admin", "root"), "confirms_early": (False, True)}
+# DSM's own two accounts for whoever loses their rights; without a number the server takes one that has none.
+ACCOUNTS = {"1024": "admin", "1025": "guest", "65534": "guest", "": "guest"}
+WORDS = {("access", "ro"): "it only reads", ("access", "rw"): "it reads and writes",
+         ("root_is", "guest"): "its root is guest", ("root_is", "admin"): "its root is admin", ("root_is", "root"): "its root keeps root's rights",
+         ("confirms_early", False): "a write is confirmed when it is stored", ("confirms_early", True): "a write is confirmed before it is stored"}
 
 
 def _path(text):
@@ -49,18 +58,37 @@ def _lines(text):
         yield start, held
 
 
+def _rights(options):
+    """What these options let a client do, in the list's words; exports(5) has the ones that are taken when nothing is said."""
+    words = (options or "").split(",")
+    given = dict(word.split("=", 1) for word in words if "=" in word)
+    account = ACCOUNTS.get(given.get("anonuid", ""), f"account {given.get('anonuid')}")
+    root = "root" if "no_root_squash" in words else account
+    return {"access": "rw" if "rw" in words else "ro", "root_is": f"everybody {account}" if "all_squash" in words else root, "confirms_early": "async" in words}
+
+
+def _said(key, value):
+    if (key, value) in WORDS:
+        return WORDS[key, value]
+    return f"everybody on it is {value.removeprefix('everybody ')}" if value.startswith("everybody ") else f"its root is {value}"
+
+
 def _clients(text):
-    """The clients of one entry; None when a part of it can't be one."""
+    """{client: what it may do} of one entry; None when a part of it can't be a client."""
     if CLIENT.sub("", text).strip():
         return None
     names = [match["host"] or match["bare"] or EVERYBODY for match in CLIENT.finditer(text)]
     if any(not NAME.fullmatch(name) or name.startswith("-") or name.lower() in OPTION_WORDS for name in names):
         return None
-    return {_client(name) for name in names} or {EVERYBODY}
+    # A client that stands there twice has the rights of both, as far as this can tell: each is compared.
+    found = {}
+    for name, match in zip(names, CLIENT.finditer(text)):
+        found.setdefault(_client(name), []).append(_rights(match["options"]))
+    return found or {EVERYBODY: [_rights("")]}
 
 
 def read_exports(text):
-    """({path: clients}, [(line number, path or None)] of the lines that can't be read) of an /etc/exports."""
+    """({path: {client: [what it may do]}}, [(line number, path or None)] of the lines that can't be read) of an /etc/exports."""
     exports, unread = {}, []
     for number, line in _lines(text):
         line = line.partition("#")[0].strip()
@@ -72,8 +100,44 @@ def read_exports(text):
             path = PATH.match(line)
             unread.append((number, path[1] if path else None))
             continue
-        exports.setdefault(_path(found["quoted"] or found["plain"]), set()).update(clients)
+        entry = exports.setdefault(_path(found["quoted"] or found["plain"]), {})
+        for client, rights in clients.items():
+            entry.setdefault(client, []).extend(rights)
     return exports, unread
+
+
+def _listed_clients(entry):
+    """{client: the rights that the list gives it}: the entry's own, and a client's where it says so."""
+    common = {key: entry[key] for key in RIGHTS if key in entry}
+    found = {}
+    for client in entry.get("clients") or []:
+        own = client if isinstance(client, dict) else {"client": client}
+        found[_client(str(own.get("client")))] = {**common, **{key: own[key] for key in RIGHTS if key in own}}
+    return found
+
+
+def nfs_rights_errors(entries):
+    """What is wrong with the rights in the list. make config-check asks the same (scripts/storage_config.py)."""
+    errors = []
+    for entry in entries or []:
+        path, clients = entry.get("path"), entry.get("clients") or []
+        for where, given in [(str(path), entry)] + [(f"{path}, {client.get('client')}", client) for client in clients if isinstance(client, dict)]:
+            # 0 equals False and isn't one. Ansible's text is a type of its own, so type() would refuse it.
+            errors += [f"{where}: {key} is {' or '.join(str(value).lower() if isinstance(value, bool) else value for value in values)}" for key, values in RIGHTS.items()
+                       if key in given and not any(isinstance(given[key], bool) == isinstance(value, bool) and given[key] == value for value in values)]
+        for client in clients:
+            if isinstance(client, dict) and (not client.get("client") or set(client) - {"client", *RIGHTS}):
+                errors.append(f"{path}: a client with rights of its own has client, and of {', '.join(RIGHTS)} what differs")
+        names = [_client(str(client.get("client") if isinstance(client, dict) else client)) for client in clients]
+        # Twice as a plain name changes nothing; with rights of its own, only one of the two would count.
+        own = {_client(str(client.get("client"))) for client in clients if isinstance(client, dict)}
+        errors += [f"{path}: {name} is listed twice" for name in sorted(own) if names.count(name) > 1]
+    return errors
+
+
+def nfs_rights_unsaid(entries):
+    """The listed paths where something of what a client may do isn't said, so it isn't compared."""
+    return [entry["path"] for entry in entries or [] if any(set(RIGHTS) - set(given) for given in _listed_clients(entry).values())]
 
 
 def nfs_export_differences(text, expected):
@@ -83,26 +147,31 @@ def nfs_export_differences(text, expected):
                 for number, path in unread]
     listed = {}
     for entry in expected or []:
-        clients = entry.get("clients") or []
+        clients = _listed_clients(entry)
         if not clients:
             problems.append(f"{entry['path']}: the configuration lists no clients, so they can't be compared")
-        listed.setdefault(entry["path"], set()).update(_client(str(client)) for client in clients)
+        listed.setdefault(entry["path"], {}).update(clients)
     for path in sorted(set(listed) - set(exports) - {path for _, path in unread}):
         problems.append(f"{path}: is in the configuration, but not exported")
     for path in sorted(set(exports) - set(listed)):
         problems.append(f"{path}: is exported to {', '.join(sorted(exports[path]))}, but not in the configuration")
     for path in sorted(set(exports) & set(listed)):
-        for client in sorted(listed[path] - exports[path]):
+        for client in sorted(set(listed[path]) - set(exports[path])):
             problems.append(f"{path}: {client} is in the configuration, but not allowed on the storage host")
-        for client in sorted(exports[path] - listed[path]) if listed[path] else []:
+        for client in sorted(set(exports[path]) - set(listed[path])) if listed[path] else []:
             who = "everybody" if client == EVERYBODY else client
             problems.append(f"{path}: {who} is allowed on the storage host, but not in the configuration")
+        for client in sorted(set(listed[path]) & set(exports[path])):
+            for key, wanted in listed[path][client].items():
+                # Each once, in the table's order.
+                there = [value for value in dict.fromkeys(rights[key] for rights in exports[path][client]) if value != wanted]
+                problems += [f"{path}: {client}: on the storage host {_said(key, value)}, and in the configuration {_said(key, wanted)}" for value in there]
     return problems
 
 
 def shares_as_exports(shares):
     """The shares that make storage-shares makes, as listed exports: they are described once."""
-    return [{"path": f"{share['volume']}/{share['name']}", "clients": [rule["client"] for rule in share["nfs"]]} for share in shares if share.get("nfs")]
+    return [{"path": f"{share['volume']}/{share['name']}", "confirms_early": False, "clients": [dict(rule) for rule in share["nfs"]]} for share in shares if share.get("nfs")]
 
 
 # The pod layout's shares: root is guest there, and a write is confirmed when it is stored (docs/technical-specification.md#the-pod-layout).
@@ -155,5 +224,5 @@ def with_podman_hosts(shares, named, hosts, group):
 
 class FilterModule:
     def filters(self):
-        return {"nfs_export_differences": nfs_export_differences, "shares_as_exports": shares_as_exports,
+        return {"nfs_export_differences": nfs_export_differences, "nfs_rights_errors": nfs_rights_errors, "nfs_rights_unsaid": nfs_rights_unsaid, "shares_as_exports": shares_as_exports,
                 "pod_shares": pod_shares, "with_podman_hosts": with_podman_hosts}

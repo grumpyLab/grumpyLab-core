@@ -17,10 +17,24 @@ For a Synology NAS (`nas01` in the [example lab](../../../../docs/example-lab.ya
 - reads `/etc/exports` with `raw`
 - compares it with `synology_nfs_exports` and `synology_shares`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
 - fails on a line that it can't read, instead of passing over it, and names its number and path
-- shows paths, clients and line numbers only, never the options of an entry
+- compares what each client may do, where the list says it (below), and names the share, the client and the difference in words
+- shows paths, clients, line numbers and those differences, never the options of an entry as they stand
 - confirms required client hosts and trusted CIDRs are still authorized somewhere
 
-It doesn't compare the options of an entry, such as `no_root_squash`.
+An entry says what its clients may do in the words of `synology_shares`, once for the whole share. A client that differs says only what differs:
+
+```yaml
+synology_nfs_exports:
+  - path: /volume1/vms
+    access: rw             # or ro
+    root_is: root          # what root becomes: guest, admin, or root when it keeps its rights
+    confirms_early: false  # true when a write is confirmed before it is stored
+    clients:
+      - node01.lab.example.net
+      - {client: bastion01.lab.example.net, access: ro, root_is: guest}
+```
+
+What an entry doesn't say isn't compared, and the check names that entry. `make config-check` refuses a value that isn't one of these. Other options, such as `crossmnt` and `insecure`, aren't compared.
 
 ## Making shares
 
