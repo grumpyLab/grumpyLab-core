@@ -2,20 +2,36 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-29
 
-The cache that fetches each package from the internet once: [apt-cacher-ng in a container](https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng), as a quadlet with the name `package-cache`. The rules are in the [technical specification](../../../../docs/technical-specification.md#package-cache); the playbooks are `converge-package-cache.yml` and `validate-package-cache.yml`. The hosts' side is the role [`package_cache_client`](../package_cache_client/README.md).
+The cache that fetches each package from the internet once: [apt-cacher-ng in a container](https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng), as a quadlet with the name `package-cache`. The rules are in the [technical specification](../../../../docs/technical-specification.md#package-cache); the playbooks are `converge-package-cache.yml`, `validate-package-cache.yml` and `remove-package-cache.yml`. The hosts' side is the role [`package_cache_client`](../package_cache_client/README.md).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `package_cache_image` | `""` | The image with its digest. Without one the role stops, except on a sandbox guest |
-| `package_cache_config_folder` | `""` | The folder on the host with what the cache may fetch |
-| `package_cache_cache_folder` | `""` | The folder on the host with the packages |
+| `package_cache_uid` | `0` | The number of its account, from its entry in `podman/services.yaml`. It has no name on the host |
+| `package_cache_config_folder` | `""` | Its `config/`: the file `settings` and what the cache may fetch |
+| `package_cache_cache_folder` | `""` | Its `cache/`: the packages |
 | `package_cache_port` | `3142` | The port on the host |
-| `package_cache_max_gb` | `0` | The cache's largest size, in whole GB |
+| `package_cache_max_gb` | `0` | The cache's largest size, in whole GB: `cache_max_gb` of its entry |
 | `package_cache_clients` | `[]` | The networks that may use it |
 | `package_cache_upstreams` | `""` | What it may fetch, from the filter `package_cache_upstreams` |
 
-- **To move the cache to another host,** change the inventory group and the DNS name, and converge. The packages needn't come along: what is missing is fetched again. Ansible writes the other folder.
+- **Before the first converge:** both shares of the [pod layout](../pod_layout/README.md), the entry below in `podman/services.yaml`, the DNS name, and `make podman-converge`, which mounts the shares and makes the folders.
+
+  ```yaml
+  - name: package-cache
+    host: app01               # the one host of the inventory group package_cache
+    uid: 70502
+    dns_name: packages.lab.example.net   # name in package-cache.yaml
+    parts: [config, cache]
+    cache_max_gb: 20
+  ```
+
+- **Its settings** are written by the layout's program as the cache's account, because root has no rights on the share. That refuses while the share doesn't answer or another host has the cache.
+- **Without the storage** it doesn't start, and the hosts fetch directly. The layout's timer starts it when the storage is back.
+- **An emptied `cache/`** is filled again. Empty it only while the cache is stopped, and leave the folder itself.
+- **To take it away:** `make package-cache-remove`, first with `ANSIBLE_CHECK=1`. The folders stay unless you add `FOLDERS=1`. The last lines say what to take out of the configuration. The image stays in Podman: `podman image rm` deletes it.
+- **A cache from before the pod layout** isn't moved: its packages are fetched again. Once the new one runs, delete the two old folders by hand.
 - **How full is it?** On the host: `podman exec package-cache status`.
 - The container is in Podman's default network, so the host's firewall needs its port in `podman/services.yaml`. Where that firewall is on, `make podman-firewall-converge FIREWALL_HOST=<host>` has to follow this playbook: only that adds the rule.

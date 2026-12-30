@@ -31,16 +31,16 @@ DNS = "metadata/config/private/dns-server.yaml"
 MOUNTS = "metadata/config/shared/defaults/legacy-baseline.yaml"
 # Settings that say where a container's files lie, and the ticket after which the layout alone says it. A line goes with its
 # ticket, and then the setting is refused: move it to SETTLED.
-OLD_SETTINGS = (
-    (PACKAGE_CACHE, ("package_cache", "folders"), "#488"),
-)
+OLD_SETTINGS = ()
 SETTLED = ((CERTIFICATES, ("cert_get_put_state_dir",)), (CERTIFICATES, ("cert_get_put_timer_dir",)),
            *((name, (key,)) for name in (DEFAULTS, SERVICES)
              for key in ("podman_runtime_env_dir", "podman_runtime_secret_dir", "podman_bitwarden_secrets_dir", "podman_bitwarden_secret_dir")))
 # A plugin whose file the core doesn't write: its place is still the job's own folder.
 JOB = "cert-get-put"
-# The core's services with an account of their own: their inventory group, their parts, and whether there is a database.
-OWN_SERVICES = {"lab-watcher": ("lab_watcher", {"config", "data", "export"}, True), "mail-hub": ("mail_hub", {"config", "secrets", "data"}, False)}
+# The core's services with an account of their own: their inventory group, their parts, which of them are local, and whether there is a database.
+OWN_SERVICES = {"lab-watcher": ("lab_watcher", {"config", "data", "export"}, {"config", "data"}, True),
+                "mail-hub": ("mail_hub", {"config", "secrets", "data"}, {"config", "data"}, False),
+                "package-cache": ("package_cache", {"config", "cache"}, set(), False)}
 JOB_FILES = ("cert_get_put_dns_credentials_file", "cert_get_put_dns_environment_file")
 # A setting for one account's home, or for the folder that has them: home, agent_host_home, agent_access_home_base.
 HOMES = re.compile(r"""(?<![\w-])((?:\w+_)?home(?:_base)?)["']?\s*:\s*["']?(/[\w./-]*)""")
@@ -109,9 +109,9 @@ def certificate_job_errors(root, services: list) -> list[str]:
 
 
 def own_service_errors(root, services: list) -> list[str]:
-    """The same for the core's other services: local, because they run while the storage is down."""
+    """The same for the core's other services. Those that run while the storage is down are local; the package cache needn't."""
     errors = []
-    for name, (group, parts, database) in OWN_SERVICES.items():
+    for name, (group, parts, local, database) in OWN_SERVICES.items():
         hosts = inventory(root).get(group, set())
         entry = next((entry for entry in services if entry.get("name") == name), None)
         if not hosts and entry is None:
@@ -121,8 +121,10 @@ def own_service_errors(root, services: list) -> list[str]:
             continue
         if hosts != {entry.get("host")}:
             errors.append(f"service {name}: its host is {entry.get('host')}, and the inventory group {group} has {', '.join(sorted(hosts)) or 'none'}")
-        if set(entry.get("parts") or []) != parts or set(entry.get("local") or {}) != {"config", "data"} or ("database" in entry) != database or "unit" in entry:
-            errors.append(f"service {name}: it has the parts {', '.join(sorted(parts))}, with config and data local{', and its database in data' if database else ''}")
+        if set(entry.get("parts") or []) != parts or set(entry.get("local") or {}) != local or ("database" in entry) != database or "unit" in entry:
+            errors.append(f"service {name}: it has the parts {', '.join(sorted(parts))}, with {' and '.join(sorted(local)) or 'none'} local{', and its database in data' if database else ''}")
+        if name == "package-cache" and (asked := _setting(_load(root, PACKAGE_CACHE), ("package_cache", "name"))) != entry.get("dns_name"):
+            errors.append(f"service {name}: its dns_name is {entry.get('dns_name')}, and the hosts ask {asked} (name in {Path(PACKAGE_CACHE).name})")
     return errors
 
 

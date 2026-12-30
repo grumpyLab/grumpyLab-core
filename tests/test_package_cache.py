@@ -1,8 +1,10 @@
 """The package cache: its settings are checked, and a host fetches directly whenever the cache doesn't answer (core#57)."""
 
+import base64
 import copy
 import http.server
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -41,9 +43,8 @@ class Settings(unittest.TestCase):
         self.assertEqual(package_cache_config.validate(TEST_DATA), [])
 
     def test_what_is_wrong_is_named(self):
-        for changes, text in (({"name": "Packages"}, "name is"), ({"port": 80}, "port is"), ({"port": True}, "port is"), ({"folders": "/srv/x"}, "folders names"), ({"folders": {"config": "/a/b"}}, "folders names"),
-                              ({"folders": {"config": "/a/../etc", "cache": "/a/c"}}, "folders names"), ({"folders": {"config": "/a", "cache": "/a/c"}}, "folders names"),
-                              ({"folders": {"config": "/a/b", "cache": "/a/b"}}, "two different"), ({"folder": "/srv/x"}, "folder is unknown"), ({"max_gb": 0}, "max_gb is"), ({"max_gb": "gone"}, "max_gb is"), ({"clients": []}, "clients lists"),
+        for changes, text in (({"name": "Packages"}, "name is"), ({"port": 80}, "port is"), ({"port": True}, "port is"), ({"folders": {"config": "/a/b", "cache": "/a/c"}}, "folders goes: the pod layout says where"),
+                              ({"max_gb": 20}, "max_gb goes: its size is cache_max_gb, with the entry package-cache"), ({"folder": "/srv/x"}, "folder is unknown"), ({"clients": []}, "clients lists"),
                               ({"clients": ["0.0.0.0/0"]}, "is everybody"), ({"clients": ["192.0.2.5/24"]}, "not an IPv4 network"), ({"clients": "192.0.2.0/24"}, "clients lists"),
                               ({"distributions": ["debian", "suse"], "without": dict.fromkeys(MAINTAINED, "x")}, "suse is unknown"), ({"used_by": ["arch"]}, "used_by: arch"),
                               ({"replaces": ["/etc/passwd"]}, "replaces:"), ({"image": "x"}, "image is unknown")):
@@ -283,6 +284,37 @@ class Roles(unittest.TestCase):
         role = play["roles"][names.index("package_cache_client")]
         self.assertIn("package_cache_used(ansible_facts.distribution, group_names)", role["package_cache_client_use"])
         self.assertIn("not (sandbox_guest | default(false) | bool)", play["vars"]["base_package_cache"])
+
+    def test_the_playbooks_take_what_the_layout_and_the_entry_say(self):
+        """The two tasks files as the converge uses them, with a host's own layout in a temporary folder."""
+        layout = {"folders": {"pods": "/srv/a/pods", "scratch": "/srv/a/scratch", "local": "/srv/a/local"},
+                  "services": {"package-cache": {"uid": 70613, "parts": {"config": "pods", "cache": "scratch"}}}}
+        plays = ROOT / "orchestration/ansible/playbooks"
+        [play] = [play for play in yaml.safe_load((plays / "converge-package-cache.yml").read_text()) if play.get("roles")]
+        [role] = play["roles"]
+        given = {name: role[f"package_cache_{name}"] for name in ("uid", "config_folder", "cache_folder", "max_gb")}
+        tasks = yaml.safe_load((plays / "tasks/pod-service.yml").read_text())[1:2]
+        with tempfile.TemporaryDirectory() as folder:
+            playbook = Path(folder, "play.yml")
+            playbook.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [*tasks, {"ansible.builtin.debug": {"msg": {"given": given}}}], "vars": {
+                "pod_service": "package-cache", "package_cache_own": {"cache_max_gb": 20},
+                "pod_service_layout": {"content": base64.b64encode(json.dumps(layout).encode()).decode()}}}]))
+            done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(playbook)], cwd=ROOT, capture_output=True, text=True, timeout=120,
+                                  env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"), "ANSIBLE_NOCOLOR": "1"})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        found = dict(re.findall(r"""(uid|config_folder|cache_folder|max_gb)["']?: ["']?([^\s"',]+)""", done.stdout))
+        self.assertEqual(found, {"uid": "70613", "config_folder": "/srv/a/pods/package-cache/config", "cache_folder": "/srv/a/scratch/package-cache/cache", "max_gb": "20"})
+
+    def test_what_it_writes_is_what_the_image_reads(self):
+        """One NAME=value in a line, without quotes, and written by the layout's program: root has no rights on the share."""
+        [task] = [task for task in yaml.safe_load((SERVER / "tasks/main.yml").read_text()) if "loop" in task]
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+        written = {item["name"]: env.from_string(item["content"]).render(package_cache_clients=["192.0.2.0/24", "198.51.100.7/32"], package_cache_max_gb=20,
+                                                                        package_cache_upstreams=RULES.package_cache_upstreams(CACHE)) for item in task["loop"]}
+        self.assertEqual([line for line in written["settings"].splitlines() if not line.startswith("#")], ["ACNG_NETWORKS=192.0.2.0/24 198.51.100.7/32", "ACNG_MAX_GB=20"])
+        self.assertIn("Remap-debian: deb.debian.org/debian /debian ; https://deb.debian.org/debian\n", written["upstreams.conf"])
+        self.assertIn("'/usr/local/sbin/pod-layout', 'put', 'package-cache', 'config/' ~ item.name", task["ansible.builtin.command"]["argv"])
+        self.assertNotIn("Environment", (SERVER / "templates/package-cache.container.j2").read_text())
 
     def test_the_image_needs_its_digest_and_each_folder_is_a_setting(self):
         tasks = yaml.safe_load((SERVER / "tasks/main.yml").read_text())

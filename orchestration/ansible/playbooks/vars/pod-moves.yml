@@ -41,7 +41,7 @@ certificate_job_entry:
   started_by: timer
   makes_secrets: certbot makes the private keys
   parts: [config, secrets]
-# The same for the lab watcher and the mail hub. Their numbers are an installation's own choice; make config-check compares its entries too.
+# The same for the lab watcher, the mail hub and the package cache, which needs both shares (podman_sandbox_shares). Their numbers are an installation's own choice; make config-check compares its entries too.
 lab_watcher_entry:
   name: lab-watcher
   uid: 70500
@@ -56,3 +56,9 @@ mail_hub_entry:
   parts: [config, secrets, data]
   local: {config: {reason: runs-without-nas}, data: {reason: runs-without-nas}}
   host_files: {/etc/ssl/certs: it checks the provider's certificate against the host's CAs}
+package_cache_entry:
+  name: package-cache
+  uid: 70502
+  dns_name: packages.sandbox.test
+  parts: [config, cache]
+  cache_max_gb: 2

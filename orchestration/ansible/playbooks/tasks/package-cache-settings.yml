@@ -1,14 +1,31 @@
 ---
-# Shared by converge-package-cache.yml and validate-package-cache.yml.
+# Shared by converge-package-cache.yml, validate-package-cache.yml and remove-package-cache.yml. Sets package_cache_own, its entry.
 - name: Read the package cache's settings
   when: package_cache is not defined  # the sandbox may give its own
   ansible.builtin.include_vars:
     file: "{{ lookup('grumpylab_path', 'metadata/config/private/package-cache.yaml') }}"
 
-- name: Read which ports the firewall lets through to containers
+- name: Read its entry, and which ports the firewall lets through to containers
   when: not (sandbox_guest | default(false) | bool)
   ansible.builtin.include_vars:
     file: "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
+
+- name: Read a sandbox guest's entry
+  when: sandbox_guest | default(false) | bool
+  ansible.builtin.include_vars:
+    file: "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/pod-moves.yml') }}"
+
+- name: Take its entry
+  ansible.builtin.set_fact:
+    package_cache_own: >-
+      {{ package_cache_entry if sandbox_guest | default(false) | bool
+         else podman_pod_services | default([], true) | selectattr('name', 'equalto', 'package-cache') | list | first | default({}) }}
+
+- name: Stop without its entry
+  ansible.builtin.assert:
+    that: package_cache_own.cache_max_gb | default(0) | int > 0
+    fail_msg: "podman/services.yaml has no entry package-cache with its size, cache_max_gb, in podman_pod_services."
+    quiet: true
 
 - name: Stop on wrong settings
   vars:
