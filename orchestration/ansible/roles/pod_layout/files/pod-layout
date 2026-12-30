@@ -15,8 +15,11 @@ Written by Ansible (role pod_layout). The rules are in the core's docs/technical
   pod-layout drop SERVICE [--check]   deletes the folders of a service that is stopped, and its note. Only one with nothing but config/ and
                                   cache/, which can be made again
   pod-layout status               what it finds for each service; changes nothing
-  pod-layout share FOLDER SERVER EXPORT   0 if this share is mounted there, or can be: it is mounted for a moment, only to read and for this look alone.
-                                  4 if this host can't mount NFS yet; before the settings are there
+  pod-layout share FOLDER SERVER EXPORT [--host NAME SERVICE:NUMBER ...]   0 if this share is mounted there, or can be: it is mounted for a
+                                  moment, only to read and for this look alone. 4 if this host can't mount NFS yet; before the settings are
+                                  there. 1 also if it has a folder of one of these services that this host ran without the share
+  pod-layout write FOLDER SERVER EXPORT --host NAME SERVICE:NUMBER ...   0 if the account of each service can write there: it makes, reads and
+                                  deletes a small file. The converge asks before it changes anything; a preview doesn't, because it writes
   pod-layout left SERVICE PART TO  0 if nothing lies in the place that this part has by the settings of the last converge; the converge
                                   asks before it gives the part another one, TO
   pod-layout unused FOLDER [UNIT ...]  0 if no unit that runs needs this mount; systemd would stop it together with the mount. The units
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -39,8 +43,10 @@ import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
+import time
 
 SETTINGS = Path("/etc/grumpylab/pod-layout.json")
 MOUNTS = Path("/proc/self/mountinfo")
@@ -67,9 +73,26 @@ MOUNT_SECONDS = 20  # for one try to mount and read a share that isn't mounted
 # The look has a mount namespace of its own: what it mounts is there for its processes only, and gone with the last of them, however they
 # end. /mnt is only the place inside, and what it is on the host stays as it is.
 LOOK = ("unshare", "--mount", "--propagation", "private", "--", "sh", "-c",
-        'mount -t nfs -o ro,vers=3,nolock,soft,timeo=50,retrans=1,retry=0 "$1" /mnt && ls -A /mnt >/dev/null', "sh")
+        'mount -t nfs -o ro,vers=3,nolock,soft,timeo=50,retrans=1,retry=0 "$1" /mnt && ls -A /mnt >/dev/null || exit\n'
+        # Then this host's name and SERVICE:NUMBER. What a run that was cut off left, a note of this host and nothing else, is nobody else's.
+        'me=${2-}; shift; [ $# -eq 0 ] || shift; there=\n'
+        'for one; do\n'
+        '  at="/mnt/${one%:*}" number="${one##*:}"\n'
+        '  [ -e "$at" ] || [ -L "$at" ] || continue\n'
+        '  left="$(setpriv --reuid "$number" --regid "$number" --clear-groups ls -A "$at" 2>/dev/null | grep -v "^[.]try[.]")" || left=\n'
+        '  [ "$left" = holder ] && [ "$(cat "$at/holder" 2>/dev/null)" = "$me" ] || there="$there ${one%:*}"\n'
+        'done\n'
+        '[ -z "$there" ] || { echo "$there" >&2; exit 77; }', "sh")
+THERE = 77  # its exit code when the share has a folder of one of the services
+# The same place, to write: this program itself goes on in it.
+WRITE = ("unshare", "--mount", "--propagation", "private", "--", "sh", "-c",
+         'mount -t nfs -o rw,vers=3,nolock,soft,timeo=50,retrans=1,retry=0 "$1" /mnt && shift && exec "$@"', "sh")
+TRY = ".try."  # how the name of a file begins that only shows whether an account can write; then this host's name
 NO_NFS = 4  # the exit code of `share` when the programs for it aren't installed
-DNS_SECONDS = 15  # the resolver itself waits 5 seconds for a silent server before it asks the next one
+DNS_SECONDS, DNS_SERVER_SECONDS = 15, 4  # for all DNS servers, and for one of them
+DNS_PORT = 53
+# Where the host says which DNS servers it asks: systemd-resolved's list of the real ones comes first.
+NAMESERVERS = (Path("/run/systemd/resolve/resolv.conf"), Path("/etc/resolv.conf"))
 
 
 class Silent(Exception):
@@ -135,6 +158,58 @@ def ended_in(seconds, *command):
         run.stderr.close()
 
 
+def nameservers():
+    """The DNS servers of this host. None on the host itself: such a one may answer from /etc/hosts, as systemd-resolved does."""
+    for file in NAMESERVERS:
+        with contextlib.suppress(OSError, ValueError):
+            named = [line.split()[1] for line in file.read_text().splitlines() if line.startswith("nameserver") and len(line.split()) > 1]
+            if others := [one for one in named if not ipaddress.ip_address(one).is_loopback]:
+                return others
+    return []
+
+
+def after_name(data, at):
+    """Where a name in a DNS message ends. It is a row of labels, or goes on in another place."""
+    while (length := data[at]) and length < 0xC0:
+        at += length + 1
+    return at + (2 if length else 1)
+
+
+def addresses_in(answer, question):
+    """The IPv4 addresses in a DNS answer, with those of the name that a CNAME leads to. None if it answers something
+    else; LookupError if this server can't say it."""
+    number, flags, _, count = struct.unpack_from("!4H", answer)
+    if number != struct.unpack_from("!H", question)[0] or not flags & 0x8000 or answer[12:len(question)].lower() != question[12:].lower():
+        return None
+    if flags & 0x0200 or flags & 0x000F not in (0, 3):  # cut off; and neither an answer nor "there is no such name"
+        raise LookupError("no answer")
+    found, at = [], len(question)
+    for _ in range(count):
+        at = after_name(answer, at)
+        kind, family, _, size = struct.unpack_from("!2HIH", answer, at)
+        if (kind, family, size) == (1, 1, 4):
+            found.append(socket.inet_ntoa(answer[at + 10:at + 14]))
+        at += 10 + size
+    return found
+
+
+def ask_dns(name):
+    """The addresses that the DNS has for a name. The host's own resolver isn't asked: with the host's full name at 127.0.1.1 in /etc/hosts, as
+    cloud-init writes it, that one answers a CNAME to this host from there. The first server that answers counts."""
+    question = struct.pack("!6H", secrets.randbelow(65536), 0x0100, 1, 0, 0, 0)
+    question += b"".join(bytes([len(label)]) + label for label in name.rstrip(".").encode("ascii").split(b".")) + b"\0" + struct.pack("!2H", 1, 1)
+    for server in nameservers():
+        until = time.monotonic() + DNS_SERVER_SECONDS
+        with contextlib.suppress(OSError, LookupError, struct.error), socket.socket(socket.AF_INET6 if ":" in server else socket.AF_INET, socket.SOCK_DGRAM) as line:
+            line.connect((server, DNS_PORT))
+            line.send(question)
+            while (left := until - time.monotonic()) > 0:
+                line.settimeout(left)
+                if (found := addresses_in(line.recv(4096), question)) is not None:
+                    return found
+    raise LookupError("no DNS server gave an answer")
+
+
 class Host:
     """What this machine and the storage say. The tests replace it."""
 
@@ -161,11 +236,15 @@ class Host:
                 found = after.split()[1]
         return found
 
-    def try_to_mount(self, what):
-        """Mounts a share for this look alone, only to read, and reads its top folder. Raises Silent with the reason."""
-        code, said = ended_in(MOUNT_SECONDS, *LOOK, what)
+    def try_to_mount(self, what, me="", services=()):
+        """Mounts a share for this look alone, only to read, and reads its top folder. Raises Silent with the reason. Returns which of these
+        services, each as SERVICE:NUMBER, have a folder there."""
+        code, said = ended_in(MOUNT_SECONDS, *LOOK, what, me, *services)
+        if code == THERE:
+            return said.split()
         if code:
             raise Refused(" ".join(said.split())[-300:] or f"the look ended with {code}")
+        return []
 
     def needs(self, folder):
         """The units that run and need this mount."""
@@ -203,9 +282,9 @@ class Host:
         return limited(lambda: os.path.lexists(Path(PLACES["pods"], service)))
 
     def points_here(self, name):
-        """Whether the service's name leads to an address of this machine."""
+        """Whether the service's name leads to an address of this machine, by the DNS alone. No answer is no."""
         try:
-            there = limited(lambda: sorted({found[4][0] for found in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)}), DNS_SECONDS)
+            there = limited(lambda: ask_dns(name), DNS_SECONDS)
         except Silent:
             return False
         own = subprocess.run(["ip", "-json", "address"], capture_output=True, text=True, check=True).stdout
@@ -266,20 +345,99 @@ def disk(folder, host=None):
     return 1 if why else 0
 
 
-def share(folder, server, export, host=None):
-    """For the converge and its preview, before anything is changed: whether a share that is new here can be mounted."""
+def has_files(folder, service, number, me):
+    """Whether a share that is mounted has a folder of this service, with more than a note for this host."""
+    at = f"{folder}/{service}"
+
+    def look():
+        return os.path.lexists(at) and (os.path.islink(at) or [left for left in os.listdir(at) if not left.startswith(TRY)] != ["holder"] or name_in(f"{at}/holder") != me)
+    try:
+        return as_account(int(number), look)
+    except Refused:
+        return True  # it is there, and the service's account can't read it
+    except Silent:
+        return False  # storage that is silent for a moment stops no converge
+
+
+def share(folder, server, export, host=None, me="", services=()):
+    """For the converge and its preview, before anything is changed: whether a share that is new here can be mounted, and whether it has
+    files of a service that this host ran without it."""
     host, what = host or Host.__new__(Host), f"{server}:{export}"
+    asked = [one for one in services if host.held_without_a_note(one.partition(":")[0])]
     if host.mounted_from(folder) == what:
-        return 0  # storage that is silent for a moment stops no converge
+        return refuse_others(folder, [name for name, _, number in (one.partition(":") for one in asked) if has_files(folder, name, number, me)])
     if not shutil.which("mount.nfs", path="/sbin:/usr/sbin:/bin:/usr/bin"):
         print(f"pod-layout: nobody has looked whether {what} can be mounted: this host has no programs for NFS yet", file=sys.stderr)
         return NO_NFS
     try:
-        host.try_to_mount(what)
+        return refuse_others(folder, host.try_to_mount(what, me, asked))
     except Silent as exc:
         print(f"pod-layout: {what}, the share for {folder}, can't be mounted or read: {exc}. Nothing of the pod layout was changed", file=sys.stderr)
         return 1
-    return 0
+
+
+def try_to_write(folder, me, services):
+    """Each service's account makes, reads and deletes a small file: where its folder will be made, or in it if it is there. Returns
+    [(service, number, why it can't)]."""
+    wrong = []
+    for service, _, number in (one.partition(":") for one in services):
+        def work():
+            for ended in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                signal.signal(ended, lambda *_: sys.exit(1))  # so that the file goes
+            own = f"{folder}/{service}"
+            if os.path.islink(own):
+                raise LookupError(f"{service} is a link there. Look who made it, and delete it")
+            at = own if os.path.lexists(own) else folder
+            for left in os.listdir(at):
+                if left.startswith(f"{TRY}{me}."):  # by a run of this host that was killed
+                    with contextlib.suppress(OSError):  # another account's: that one takes it away
+                        os.unlink(f"{at}/{left}")
+            file = f"{at}/{TRY}{me}.{secrets.token_hex(8)}"
+            handle = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                with os.fdopen(handle, "w") as opened:
+                    opened.write(me)
+                    opened.flush()
+                    os.fsync(opened.fileno())
+                if name_in(file) != me:
+                    raise LookupError("what it wrote isn't what it read")
+            finally:
+                os.unlink(file)
+        try:
+            as_account(int(number), work)
+        except Silent as exc:
+            wrong.append((service, number, str(exc).replace(folder, "the share")))
+    return wrong
+
+
+def say_wrong(what, wrong):
+    for service, number, why in wrong:
+        print(f"{service}: its account, number {number}, can't write on {what}: {why}", file=sys.stderr)
+    return 1 if wrong else 0
+
+
+def write(folder, server, export, host=None, me="", services=()):
+    """For the converge, before anything is changed: whether each service that is new to a share can write there."""
+    host, what = host or Host.__new__(Host), f"{server}:{export}"
+    why = ""
+    if host.mounted_from(folder) == what:
+        if say_wrong(what, try_to_write(folder, me, services)):
+            why = "look at the owner and the mode of its folder, and what its clients may do"
+    else:
+        try:
+            code, said = ended_in(MOUNT_SECONDS + 25 * len(services), *WRITE, what, sys.executable, os.path.abspath(__file__), "write-inside", "/mnt", what, me, *services)
+            why = " ".join(said.split())[-600:] or f"the try ended with {code}" if code else ""
+        except Silent as exc:
+            why = str(exc)
+    if why:
+        print(f"pod-layout: nobody can use {what} as the share for {folder} yet: {why}. Nothing of the pod layout was changed", file=sys.stderr)
+    return 1 if why else 0
+
+
+def refuse_others(folder, services):
+    for service in services:
+        print(f"pod-layout: {service}: {OTHERS.format(service=service, pods=folder)}. Nothing of the pod layout was changed", file=sys.stderr)
+    return 1 if services else 0
 
 
 def left(host, service, part, to):
@@ -325,7 +483,7 @@ def why_no_note(host, service, empty=False):
     return (GONE if had else NO_RECORD).format(service=service, **PLACES)
 
 
-def decide(host, service):
+def decide(host, service, only_look=False):
     """(may it start, is it worth trying again, why). The first rule that fits decides, as in the specification's table."""
     entry = host.services.get(service)
     if entry is None:
@@ -343,7 +501,8 @@ def decide(host, service):
     except Silent as exc:
         return False, True, f"its local folders can't be looked at ({exc})"
     if not entry["note"]:
-        host.remember(service, True, note=False)
+        if not only_look:
+            host.remember(service, True, note=False)
         return True, False, "it has no note, and its entry names this host"
     if parts.get("cache") and not host.answers("scratch"):
         return False, True, f"{PLACES['scratch']} isn't mounted or doesn't answer, and it has a cache/ there"
@@ -357,7 +516,9 @@ def decide(host, service):
         except Silent as exc:
             holder, problem = None, f"its note can't be read ({exc})"
         if holder:
-            host.remember(service, holder == host.name)
+            # What it ran without the share, a converge settles: until then it stays known, or the refusal's own advice would no longer work.
+            if not only_look and not (holder == host.name and host.held_without_a_note(service)):
+                host.remember(service, holder == host.name)
             if holder == host.name:
                 return True, False, "the note names this host"
             return False, False, f"the note names {holder}"
@@ -757,7 +918,7 @@ def look_before_clear(folder, parts, noted):
             raise LookupError(f"{path} is a link, and leads to {os.path.realpath(path)}. Look who made it, and delete the link")
         if os.path.lexists(path) and not os.path.isdir(path):
             raise LookupError(f"{path} is no folder. Look who made it")
-    if unknown := sorted(left for left in os.listdir(folder) if left not in parts and not (noted and (left == "holder" or left.startswith(".holder.")))):
+    if unknown := sorted(left for left in os.listdir(folder) if left not in parts and not (noted and (left == "holder" or left.startswith((".holder.", TRY))))):
         raise LookupError(f"{folder} also has {', '.join(unknown)}, which is no part of it. Look whose that is")
     return True
 
@@ -840,7 +1001,7 @@ def status(host):
     for place in host.shares:
         print(f"{PLACES[place]}: {'answers' if host.answers(place) else 'NOT MOUNTED, OR NO ANSWER'}")
     for service, entry in sorted(host.services.items()):
-        ok, again, why = decide(host, service)
+        ok, again, why = decide(host, service, only_look=True)
         print(f"{service}: {unit_state(entry['unit'] + '.service').get('ActiveState', '?')}; {'may start' if ok else 'refused' + (', tries again' if again else '')}: {why}")
         if entry["no_copy"]:
             print(f"{service}: NO COPY of its database, because there is no share for export/")
@@ -872,14 +1033,25 @@ def main(argv=None, host=None):
     going = commands.add_parser("unused")
     going.add_argument("folder")
     going.add_argument("but", nargs="*")
-    trying = commands.add_parser("share")
-    for name in ("folder", "server", "export"):
-        trying.add_argument(name)
+    for command in ("share", "write"):
+        trying = commands.add_parser(command)
+        for name in ("folder", "server", "export"):
+            trying.add_argument(name)
+        trying.add_argument("--host", default="", help="this host's name in the inventory")
+        trying.add_argument("services", nargs="*", metavar="SERVICE:NUMBER")
+    inside = commands.add_parser("write-inside")  # `write` itself calls it, where it has mounted the share
+    for name in ("folder", "what", "host"):
+        inside.add_argument(name)
+    inside.add_argument("services", nargs="*")
     args = parser.parse_args(argv)
     if args.command == "disk":
         return disk(args.folder, host)
+    if args.command == "write-inside":
+        return say_wrong(args.what, try_to_write(args.folder, args.host, args.services))
+    if args.command == "write":
+        return write(args.folder, args.server, args.export, host, args.host, args.services)
     if args.command == "share":
-        return share(args.folder, args.server, args.export, host)
+        return share(args.folder, args.server, args.export, host, args.host, args.services)
     host = host or Host()
     if args.command == "left":
         return left(host, args.service, args.part, args.to)

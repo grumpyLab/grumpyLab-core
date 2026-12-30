@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import json
 import os
 from pathlib import Path
 import re
@@ -456,6 +457,32 @@ class CopyTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.copy.parent.iterdir()], ["gatus.db"])  # no log beside it, and no half
         self.assertEqual(self.copy.stat().st_mode & 0o777, 0o600)
         self.assertEqual([path.name for path in self.folder.iterdir() if path.name.startswith(".copy-")], [])
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+    def test_without_a_share_the_copy_ends(self):
+        """The role's own tasks, with systemd's folder and its program in a temporary folder."""
+        units, asked = self.folder / "units", self.folder / "asked"
+        left = [units / "lab-watcher-copy.timer", units / "lab-watcher-copy.service", units / "lab-watcher-copy.service.d/messages.conf", units / "lab-watcher-copy", units / "other.timer"]
+        for path in left:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        tasks = (ROLE / "tasks/copy.yml").read_text().replace("/etc/systemd/system", str(units)).replace("/usr/local/sbin", str(units))
+        # Ansible's module for systemd needs a running one; a command in its place notes what it was asked.
+        for task in (tasks := yaml.safe_load(tasks)):
+            for inner in task.get("block", [task]):
+                if "ansible.builtin.systemd_service" in inner:
+                    inner["ansible.builtin.shell"] = f"echo '{json.dumps(inner.pop('ansible.builtin.systemd_service'))}' >> {asked}"
+        play = self.folder / "play.yml"
+        for options, there, said in ((["--check"], True, []), ([], False, ['{"name": "lab-watcher-copy.timer", "state": "stopped", "enabled": false}', '{"daemon_reload": true}']), ([], False, [])):
+            play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {"lab_watcher_copy": ""}, "tasks": tasks}], sort_keys=False))
+            done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", *options, str(play)], cwd=ROOT, capture_output=True, text=True, check=False,
+                                  env={**os.environ, "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"), "ANSIBLE_NOCOLOR": "1"})
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual({path.exists() for path in left[:-1]}, {there}, options)
+            self.assertEqual(asked.read_text().splitlines() if asked.exists() else [], said)
+            asked.unlink(missing_ok=True)
+        self.assertRegex(done.stdout, r"changed=0\b")
+        self.assertTrue(left[-1].exists())
 
     def test_the_copy_from_before_stays_when_there_is_no_good_one(self):
         self.assertEqual(self.run_it().returncode, 0)

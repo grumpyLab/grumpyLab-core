@@ -15,7 +15,8 @@
 # On the Podman host:
 #   mark        remembers every file of the layout, and `same` compares with it: a preview changes nothing
 #   units       four small services, as the layout's entries say: `files` has files on the share, `cached` a cache there, and
-#               `harmless` and `named` need nothing from it
+#               `harmless` and `named` need nothing from it. The name of `named` is a CNAME to this host in a DNS server of its own,
+#               and /etc/hosts has the host's full name at 127.0.1.1
 #   look-…      what is expected after each step
 - name: Rehearse a day of the network storage
   hosts: all

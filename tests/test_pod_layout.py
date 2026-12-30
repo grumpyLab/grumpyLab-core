@@ -7,8 +7,12 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import socket
+import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -595,6 +599,31 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(self.folders()[0], 0)
         self.assertTrue((self.top / "pods/demo/config").is_dir())
 
+    def test_a_look_and_a_start_keep_what_a_converge_has_to_settle(self):
+        """The refusal says: move it away, then converge. That holds also when somebody has looked, or the service was started again."""
+        (self.top / "pods/demo/export").mkdir(parents=True)
+        note = self.as_on_the_share()
+        note.write_text("app01\n")
+        self.machine.held = "no note"
+        self.assertIn(PL.OTHERS.format(service="demo", **PL.PLACES), self.folders()[2])
+        with mock.patch.object(PL, "unit_state", lambda _: {"ActiveState": "active"}):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(PL.main(["status"], self.machine), 0)
+        self.assertIn("demo: active; may start: the note names this host", out.getvalue())
+        self.assertEqual(self.said("may-start")[0], 0)
+        self.assertEqual((self.machine.held, self.machine.remembered), ("no note", []))
+        note.parent.rename(self.top / "pods/demo.before")
+        self.assertEqual(self.folders()[0], 0)
+        self.assertEqual((note.read_text(), self.machine.held), ("app01\n", True))
+
+    def test_status_changes_nothing(self):
+        for text, held in (("app01", False), ("app02", True)):
+            machine = Machine(entry(), note=text, held=held)
+            with mock.patch.object(PL, "unit_state", lambda _: {}), contextlib.redirect_stdout(io.StringIO()):
+                PL.status(machine)
+            self.assertEqual((machine.remembered, machine.held), ([], held))
+
     def test_a_preview_remembers_nothing(self):
         self.folders(check=True)
         self.assertEqual(self.machine.remembered, [])
@@ -875,7 +904,7 @@ class NewShareTests(unittest.TestCase):
         self.assertEqual(self.look(), (0, ""))
         [call] = self.calls
         # In a namespace of its own, so that the mount goes with the processes of the look, whatever ends them.
-        self.assertEqual((call[:4], call[-1]), (("unshare", "--mount", "--propagation", "private"), "nas:/volume1/pods"))
+        self.assertEqual((call[:4], call[-2:]), (("unshare", "--mount", "--propagation", "private"), ("nas:/volume1/pods", "")))
         self.assertIn("ro,vers=3", " ".join(call))
 
     def test_the_look_reads_the_folder_and_takes_its_names_as_they_are(self):
@@ -888,6 +917,64 @@ class NewShareTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"PATH": f"{self.top}:{os.environ['PATH']}", **given}):
                 self.assertEqual(PL.ended_in(5, *shell, "nas:/a b; touch x")[0], wanted)
             self.assertIn("nas:/a b; touch x /mnt", (self.top / "asked").read_text())
+
+    def in_the_shell(self, *asked, mount="exit 0"):
+        """The shell's part of the look with the folder that a test has made in place of /mnt."""
+        for name, text in (("mount", mount), ("setpriv", 'while [ "$1" != --clear-groups ]; do shift; done; shift; exec "$@"')):
+            (self.top / name).write_text(f"#!/bin/sh\n{text}\n")
+            (self.top / name).chmod(0o755)
+        shell = [word.replace("/mnt", str(self.top / "mnt")) for word in PL.LOOK[PL.LOOK.index("--") + 1:]]
+        with mock.patch.dict(os.environ, {"PATH": f"{self.top}:{os.environ['PATH']}"}):
+            return PL.ended_in(5, *shell, "nas:/a", "app01", *asked)
+
+    def test_whose_folders_are_on_it(self):
+        share = self.top / "mnt"
+        for name in ("whole", "cut-off", "others-note", "empty", "not-asked"):
+            (share / name).mkdir(parents=True)
+        (share / "whole/export").mkdir()
+        for name, host in (("whole", "app01"), ("cut-off", "app01"), ("others-note", "app02")):
+            (share / name / "holder").write_text(host + "\n")
+        (share / "link").symlink_to(self.top / "nowhere")
+        names = ["whole:70501", "cut-off:70502", "others-note:70503", "empty:70504", "link:70505", "not-there:70506"]
+        self.assertEqual(self.in_the_shell(*names), (PL.THERE, " whole others-note empty link\n"))
+        self.assertEqual(self.in_the_shell("cut-off:70502", "not-there:70506"), (0, ""))
+        self.assertEqual(self.in_the_shell(), (0, ""))
+        self.assertEqual(self.in_the_shell(*names, mount="exit 32")[0], 32)
+
+    def test_files_of_a_service_that_ran_without_the_share(self):
+        """Refused before the first change, whether the share is mounted yet or not. Only what this host remembers so is asked."""
+        held = self.top / "held"
+        held.mkdir()
+        (held / "demo").write_text("no note\n")
+        (held / "other").write_text("")
+        self.enterContext(mock.patch.object(PL, "HELD", held))
+        asked = ("--host", "app01", f"demo:{os.getuid()}", f"other:{os.getuid()}", f"new:{os.getuid()}")
+
+        def look(code=0, said="", folder="/vol/pods"):
+            err, calls = io.StringIO(), []
+            with mock.patch.object(PL, "ended_in", lambda seconds, *command: calls.append(command) or (code, said)), contextlib.redirect_stderr(err):
+                return PL.main(["share", folder, "nas", "/volume1/pods", *asked]), err.getvalue(), calls
+        code, err, [call] = look(PL.THERE, " demo\n")
+        self.assertEqual((code, call[-3:]), (1, ("nas:/volume1/pods", "app01", f"demo:{os.getuid()}")))
+        self.assertIn("demo: this host ran it without the share, and the share has a folder of it already", err)
+        self.assertIn("move /vol/pods/demo away, then converge. Nothing of the pod layout was changed", err)
+        self.assertEqual(look()[:2], (0, ""))
+        # Mounted already.
+        share = self.top / "pods"
+        self.mountinfo.write_text(self.mountinfo.read_text() + f"31 22 0:51 / {share} rw - nfs nas:/volume1/pods rw\n")
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work, seconds=20: PL.limited(work, seconds, missing_is_none=False)))
+        self.assertEqual(look(folder=str(share)), (0, "", []))
+        (share / "demo/export").mkdir(parents=True)
+        (share / "other").mkdir()
+        (share / "demo/holder").write_text("app01\n")
+        code, err, calls = look(folder=str(share))
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn(f"move {share}/demo away", err)
+        self.assertNotIn("other", err)
+        (share / "demo/export").rmdir()
+        self.assertEqual(look(folder=str(share))[0], 0)  # what a cut-off run of this host left
+        with mock.patch.object(PL, "as_account", mock.Mock(side_effect=PL.Silent("no answer"))):
+            self.assertEqual(look(folder=str(share))[0], 0)
 
     def test_one_that_is_not_there_refuses_or_is_silent(self):
         for code, said, why in ((32, "mount.nfs: access denied by server while mounting nas:/volume1/pods\n", "access denied by server"), (32, "", "the look ended with 32"),
@@ -929,7 +1016,7 @@ class NewShareTests(unittest.TestCase):
     def test_the_role_asks_before_it_changes_anything(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         names = [task["name"] for task in tasks]
-        look = names.index("Stop when a share can't be mounted")
+        look = names.index("Stop when a share can't be mounted, or has files of a service that ran here without it")
         self.assertIs(tasks[look]["check_mode"], False)  # the preview asks too
         for name in ("Stop when a part gets another place and its files are in the old one", "Stop when a share is described no more and something that runs needs it"):
             self.assertIs(tasks[names.index(name)]["check_mode"], False)
@@ -1014,25 +1101,188 @@ class NewShareTests(unittest.TestCase):
         self.assertIn("there is no share for it", "; ".join(FILTERS.pod_layout_errors([entry()], {})))
 
 
-class NameTests(unittest.TestCase):
-    """Where a service's name leads. The resolver waits 5 seconds for a silent server before it asks the next one."""
+class NameServer:
+    """A small DNS server on this machine. `says` is {name: records}, a record is an address or a name that it leads to; or a code."""
 
-    def points_here(self, answer, seconds=0.0):
-        def look_up(*_, **__):
-            time.sleep(seconds)
-            return [(None, None, None, "", (answer, 0))]
-        cards = json.dumps([{"ifname": "lo", "addr_info": [{"local": "127.0.0.1"}]}, {"ifname": "eth0", "addr_info": [{"local": "192.0.2.5"}]}])
-        with mock.patch.object(PL.socket, "getaddrinfo", look_up), mock.patch.object(PL.subprocess, "run", return_value=mock.Mock(stdout=cards)):
-            return PL.Host.__new__(PL.Host).points_here("demo.lab.example.net")
+    def __init__(self, says, wait=0.0, before=b""):
+        self.says, self.wait, self.before, self.asked = says, wait, before, []
+        self.line = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.line.bind(("127.0.0.1", 0))
+        self.port = self.line.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
 
-    def test_this_host_another_one_and_itself_only(self):
-        self.assertEqual([self.points_here(answer) for answer in ("192.0.2.5", "192.0.2.6", "127.0.0.1")], [True, False, False])
+    @staticmethod
+    def wire(name):
+        return b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\0"
 
-    def test_a_slow_first_server_is_waited_for_and_a_silent_one_is_not(self):
-        self.assertGreater(PL.DNS_SECONDS, 2 * 5)
-        with mock.patch.object(PL, "SECONDS", 0.2), mock.patch.object(PL, "DNS_SECONDS", 2):
-            self.assertTrue(self.points_here("192.0.2.5", 0.6))
-            self.assertFalse(self.points_here("192.0.2.5", 30))
+    def serve(self):
+        with contextlib.suppress(OSError):
+            while True:
+                question, who = self.line.recvfrom(4096)
+                name, at = [], 12
+                while question[at]:
+                    name.append(question[at + 1:at + 1 + question[at]].decode())
+                    at += question[at] + 1
+                name = ".".join(name)
+                self.asked.append(name)
+                says = self.says.get(name.lower(), 3)
+                code, records = (says, []) if isinstance(says, int) else (0, says)
+                rows, owner = b"", b"\xc0\x0c"  # a pointer to the question's name
+                for record in records:
+                    address = re.fullmatch(r"[0-9.]+", record)
+                    data = socket.inet_aton(record) if address else self.wire(record)
+                    rows += owner + struct.pack("!2HIH", 1 if address else 5, 1, 300, len(data)) + data
+                    owner = owner if address else data
+                time.sleep(self.wait)
+                answer = question[:2] + struct.pack("!5H", 0x8180 | code, 1, len(records), 0, 0) + question[12:] + rows
+                for data in filter(None, (self.before, answer)):
+                    self.line.sendto(data, who)
+
+
+class PointsHereTests(unittest.TestCase):
+    """Where a service's name leads, by the DNS servers themselves."""
+
+    CARDS = json.dumps([{"ifname": "lo", "addr_info": [{"local": "127.0.0.1"}, {"local": "127.0.1.1"}]}, {"ifname": "eth0", "addr_info": [{"local": "192.0.2.5"}]}])
+
+    def points_here(self, says, name="demo.lab.example.net", **more):
+        server = NameServer(says, **more)
+        self.addCleanup(server.line.close)
+        self.server = server
+        with mock.patch.multiple(PL, DNS_PORT=server.port, nameservers=lambda: ["127.0.0.1"]), mock.patch.object(PL.subprocess, "run", return_value=mock.Mock(stdout=self.CARDS)):
+            return PL.Host.__new__(PL.Host).points_here(name)
+
+    def test_this_host_another_one_and_nobody(self):
+        name = "demo.lab.example.net"
+        for says, here in (([], False), (["192.0.2.5"], True), (["192.0.2.6"], False), (["192.0.2.6", "192.0.2.5"], True), (["127.0.0.1"], False), (["127.0.1.1"], False),
+                           (["app01.lab.example.net", "192.0.2.5"], True), (["app02.lab.example.net", "192.0.2.6"], False), (["app01.lab.example.net"], False),
+                           (["a.example.net", "app01.lab.example.net", "192.0.2.5"], True), (3, False), (2, False), (5, False)):
+            with self.subTest(says=says):
+                self.assertEqual(self.points_here({name: says}), here)
+                self.assertEqual(self.server.asked, [name])
+
+    def test_the_hosts_own_resolver_is_not_asked(self):
+        """With the host's full name at 127.0.1.1 in /etc/hosts it answers a CNAME to this host from there."""
+        with mock.patch.object(PL.socket, "getaddrinfo", side_effect=AssertionError("asked")):
+            self.assertTrue(self.points_here({"demo.lab.example.net": ["app01.lab.example.net", "192.0.2.5"]}))
+            self.assertFalse(self.points_here({"localhost": 3}, name="localhost"))
+
+    def test_what_is_no_answer_to_this_question(self):
+        stray = b"\0\0" + struct.pack("!5H", 0x8180, 1, 1, 0, 0) + NameServer.wire("other.example.net") + struct.pack("!2H", 1, 1) + b"\xc0\x0c" + struct.pack("!2HIH", 1, 1, 300, 4) + b"\xc0\0\2\5"
+        self.assertFalse(self.points_here({"demo.lab.example.net": ["192.0.2.6"]}, before=stray))
+        self.assertTrue(self.points_here({"demo.lab.example.net": ["192.0.2.5"]}, before=stray))
+        self.assertFalse(self.points_here({"demo.lab.example.net": ["192.0.2.5"]}, before=b"\1\2\3"))  # rubbish: this server doesn't count
+
+    def test_the_next_server_is_asked_when_one_says_nothing(self):
+        name = "demo.lab.example.net"
+        self.assertGreaterEqual(PL.DNS_SECONDS, 3 * PL.DNS_SERVER_SECONDS)  # three are the most that a host has
+        for first in (NameServer({name: ["192.0.2.5"]}, wait=30), NameServer({name: 2}), NameServer({name: 5})):
+            second = NameServer({name: ["192.0.2.5"]})
+            self.addCleanup(first.line.close)
+            self.addCleanup(second.line.close)
+            ports = {"192.0.2.31": first.port, "192.0.2.32": second.port}
+            real = socket.socket.connect
+
+            def connect(line, where):
+                return real(line, ("127.0.0.1", ports[where[0]]))
+            with mock.patch.object(PL, "DNS_SERVER_SECONDS", 0.5), mock.patch.object(PL, "nameservers", lambda: list(ports)), mock.patch.object(PL.socket.socket, "connect", connect):
+                self.assertEqual(PL.ask_dns(name), ["192.0.2.5"])
+        with mock.patch.object(PL, "nameservers", lambda: []), self.assertRaises(LookupError):
+            PL.ask_dns(name)
+
+    def test_which_servers(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first, second = folder / "first", folder / "second"
+        with mock.patch.object(PL, "NAMESERVERS", (first, second)):
+            self.assertEqual(PL.nameservers(), [])
+            second.write_text("# a comment\nnameserver 127.0.0.53\noptions edns0\n")
+            self.assertEqual(PL.nameservers(), [])
+            second.write_text("search lab.example.net\nnameserver ::1\nnameserver 192.0.2.31\nnameserver 2001:db8::1\n")
+            self.assertEqual(PL.nameservers(), ["192.0.2.31", "2001:db8::1"])
+            first.write_text("nameserver 192.0.2.32\n")
+            self.assertEqual(PL.nameservers(), ["192.0.2.32"])
+
+
+class WriteTests(unittest.TestCase):
+    """Whether a service's account can write on a share, before the host is changed."""
+
+    def setUp(self):
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work, seconds=20: PL.limited(work, seconds, missing_is_none=False)))
+
+    def names(self):
+        return sorted(str(path.relative_to(self.top)) for path in self.top.rglob("*"))
+
+    def test_it_leaves_nothing_and_takes_away_what_a_killed_run_left(self):
+        (self.top / "demo").mkdir()
+        for name in (".try.app01.0a", ".try.app02.0b", "demo/.try.app01.0c", "demo/holder"):
+            (self.top / name).write_text("x")
+        self.assertEqual(PL.try_to_write(str(self.top), "app01", ["demo:70501", "new:70502"]), [])
+        self.assertEqual(self.names(), [".try.app02.0b", "demo", "demo/holder"])
+
+    def test_what_fails_is_named(self):
+        def denied(path, *_, **__):
+            raise PermissionError(13, "Permission denied", path)
+        with mock.patch.object(PL.os, "open", denied):
+            [(service, number, why)] = PL.try_to_write(str(self.top), "app01", ["demo:70501"])
+        self.assertEqual((service, number), ("demo", "70501"))
+        self.assertIn("Permission denied", why)
+        self.assertNotIn(str(self.top), why)
+        with mock.patch.object(PL.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            self.assertIn("No space left", PL.try_to_write(str(self.top), "app01", ["demo:70501"])[0][2])
+        (self.top / "link").symlink_to(self.top / "nowhere")
+        self.assertIn("link is a link there", PL.try_to_write(str(self.top), "app01", ["link:70501"])[0][2])
+        self.assertEqual(self.names(), ["link"])
+
+    def test_one_that_is_stopped_takes_its_file_away(self):
+        with mock.patch.object(PL.os, "fsync", lambda _: os.kill(os.getpid(), 15)):
+            self.assertEqual(len(PL.try_to_write(str(self.top), "app01", ["demo:70501"])), 1)
+        self.assertEqual(self.names(), [])
+
+    def test_the_whole_command(self):
+        mounts = self.top / "mountinfo"
+        mounts.write_text("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+        calls = []
+
+        def ended_in(seconds, *command):
+            calls.append(command)
+            return self.answer
+        asked = ["write", "/vol/pods", "nas", "/volume1/pods", "--host", "app01", "demo:70501"]
+        with mock.patch.object(PL, "MOUNTS", mounts), mock.patch.object(PL, "ended_in", ended_in):
+            for self.answer, code, words in (((0, ""), 0, ""), ((1, "demo: its account, number 70501, can't write on nas:/volume1/pods: denied\n"), 1, "number 70501, can't write"), ((32, ""), 1, "ended with 32")):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(PL.main(asked), code)
+                self.assertIn(words, err.getvalue())
+                self.assertEqual("Nothing of the pod layout was changed" in err.getvalue(), code == 1)
+            self.assertEqual(calls[0][:4], ("unshare", "--mount", "--propagation", "private"))
+            self.assertEqual(calls[0][-6:], (str(ROLE / "files/pod-layout"), "write-inside", "/mnt", "nas:/volume1/pods", "app01", "demo:70501"))
+            # What it calls there, and a share that is mounted already.
+            self.assertEqual(PL.main(["write-inside", str(self.top), "nas:/volume1/pods", "app01", "demo:70501"]), 0)
+            mounts.write_text(mounts.read_text() + f"31 22 0:51 / {self.top} rw - nfs nas:/volume1/pods rw\n")
+            calls.clear()
+            self.assertEqual((PL.main(["write", str(self.top), *asked[2:]]), calls), (0, []))
+
+    def test_who_is_asked(self):
+        """Only a service that is new to a share: a converge that changes nothing writes nothing."""
+        local = {"local": {"data": {"reason": "runs-without-nas"}, "config": {"reason": "runs-without-nas"}}}
+        fields = [entry(parts=["config", "data", "export"], **local), entry(name="cache", uid=70502, parts=["config", "cache"], cache_max_gb=5),
+                  {"name": "job", "host": "app01", "runs_as_root": "x", "parts": ["config"]}]
+        now, before = FILTERS.pod_layout_settings(fields, SHARES, "app01"), FILTERS.pod_layout_settings(fields[:1], {}, "app01")
+        self.assertEqual([FILTERS.new_on_share(before, now, place) for place in ("pods", "scratch")], [["cache:70502", "demo:70501"], ["cache:70502"]])
+        self.assertEqual([FILTERS.new_on_share({}, now, place) for place in ("pods", "scratch")], [["cache:70502", "demo:70501"], ["cache:70502"]])
+        self.assertEqual([FILTERS.new_on_share(now, now, place) for place in ("pods", "scratch")], [[], []])
+        self.assertEqual(FILTERS.new_on_share(FILTERS.pod_layout_settings(fields[:1], SHARES, "app01"), now, "pods"), ["cache:70502"])
+        moved = FILTERS.pod_layout_settings(fields, SHARES, "app01", None, {"pods": "/srv/a/pods"})
+        self.assertEqual(FILTERS.new_on_share(now, moved, "pods"), ["cache:70502", "demo:70501"])
+
+    def test_the_role_writes_only_in_a_run_and_before_its_first_change(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [task["name"] for task in tasks]
+        at = names.index("Stop when a service can't write on a share that is new to it")
+        self.assertLess(at, names.index("Stop what this host has no more"))
+        self.assertGreater(at, names.index("Stop when a share is described no more and something that runs needs it"))
+        self.assertTrue(tasks[at]["when"].startswith("not ansible_check_mode"))
+        self.assertNotIn("check_mode", tasks[at])
 
 
 class NoNoteTests(unittest.TestCase):

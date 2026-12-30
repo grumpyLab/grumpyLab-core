@@ -65,7 +65,16 @@ no-note | unread-note | other-note)
 mark) fingerprint > /root/mark; ok "$(wc -l < /root/mark) lines remembered" ;;
 same) diff /root/mark <(fingerprint) && ok "nothing has changed" || fail "something has changed" ;;
 units)
-    grep -q named.lab.example.net /etc/hosts || echo "$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1) named.lab.example.net" >> /etc/hosts
+    # As on a host that cloud-init has made: the DNS has a CNAME to this host, and /etc/hosts has this host's full name at 127.0.1.1. The DNS
+    # server is this guest itself, by its outside address.
+    here=$(ip -4 -o addr show scope global | awk '$2 !~ /podman/ {print $4}' | cut -d/ -f1 | head -1) me=$(hostname -s).lab.example.net
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q dnsmasq-base >/dev/null || fail "the DNS server's package"
+    for file in /etc/hosts /etc/cloud/templates/hosts.debian.tmpl; do [ ! -f $file ] || grep -q " $me$" $file || echo "127.0.1.1 $me" >> $file; done
+    printf '[Service]\nExecStart=/usr/sbin/dnsmasq -k --conf-file=/dev/null --user=root --no-resolv --no-hosts --bind-interfaces --except-interface=lo --listen-address=%s --host-record=%s,%s --cname=named.lab.example.net,%s\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' \
+        $here $me $here $me > /etc/systemd/system/rehearsal-dns.service
+    install -d /etc/systemd/resolved.conf.d; printf '[Resolve]\nDNS=%s\nDomains=lab.example.net\n' $here > /etc/systemd/resolved.conf.d/rehearsal.conf
+    systemctl daemon-reload; systemctl enable -q --now rehearsal-dns; systemctl restart systemd-resolved; sleep 2
+    resolvectl query named.lab.example.net | grep -q 127.0.1.1 && ok "the host's own resolver answers the CNAME from /etc/hosts" || fail "not the form that this is about: $(resolvectl query named.lab.example.net)"
     number=70901
     for one in "${services[@]}"; do
         case $one in files) at=/vol/pods/files/data ;; cached) at=/vol/scratch/cached/cache ;; *) at=/local/pods/$one/data ;; esac
@@ -85,7 +94,12 @@ look-well)
     ok "all four run and write, and nothing is to be made" ;;
 look-silent)
     writes /local/pods/harmless/data/log && writes /local/pods/named/data/log && ok "what needs nothing from the storage goes on" || fail "a local service stands still"
-    says "/vol/pods: NOT MOUNTED, OR NO ANSWER" && ok "status says that the share doesn't answer" ;;
+    says "/vol/pods: NOT MOUNTED, OR NO ANSWER" && ok "status says that the share doesn't answer"
+    timeout 60 systemctl restart named; active named && ok "named starts, because the DNS leads to this host" || fail "named is refused: $($layout status)"
+    says "^named: .*may start: the storage doesn't answer; .*its name leads here"
+    systemctl stop rehearsal-dns; echo "$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1) named.lab.example.net" >> /etc/hosts
+    says "^named: .*refused, tries again: the storage doesn't answer"; ok "without the DNS it would be refused, whatever /etc/hosts says"
+    sed -i '$d' /etc/hosts; systemctl start rehearsal-dns ;;
 unmount) systemctl stop files cached pod-layout-try-again.timer; systemctl stop vol-pods.mount vol-scratch.mount; ! grep -q ' /vol/' /proc/mounts && ok "both shares are unmounted" || fail "a share is mounted still" ;;
 look-unmounted)
     [ -z "$(find /vol/pods /vol/scratch -mindepth 1)" ] && ok "nothing was made below the mounts" || fail "below the mounts: $(find /vol -mindepth 2)"

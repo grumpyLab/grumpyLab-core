@@ -115,21 +115,25 @@
           ansible.builtin.set_fact: {rehearsal_refusal: ""}
       rescue:
         - name: Remember the refusal
-          ansible.builtin.set_fact: {rehearsal_refusal: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg) }}"}
+          ansible.builtin.set_fact: {rehearsal_refusal: "{{ ansible_failed_result.results | default([ansible_failed_result]) | map(attribute='stdout', default='') | join(' ') }}"}
 
     - name: The folder is still somebody else's, and both services go on
       ansible.builtin.shell:
         cmd: |
           set -eu
           [ "$(cat /srv/pods/watch/holder)" = another-host ] && [ "$(ls -A /srv/pods/watch)" = holder ]
-          systemctl is-active watch.service job.timer
+          /usr/local/sbin/pod-layout status >/dev/null  # a look doesn't make the host forget
           [ "$(cat /var/lib/grumpylab-pods/watch)" = "no note" ]
+          sha256sum /etc/grumpylab/pod-layout.json /usr/local/sbin/pod-layout; ls /etc/systemd/system; systemctl is-active watch.service job.timer; find /run -maxdepth 1 -name 'pod-layout-*'; grep -c ' nfs ' /proc/mounts || true
+      register: rehearsal_after
       changed_when: false
 
-    - name: Compare its words
+    - name: Compare its words, and that it came before the first change
       ansible.builtin.assert:
-        that: "'the share has a folder of it already' in rehearsal_refusal"
-        fail_msg: "not refused as expected: {{ rehearsal_refusal }}"
+        that:
+          - "'the share has a folder of it already' in rehearsal_refusal"
+          - rehearsal_after.stdout == rehearsal_before.stdout
+        fail_msg: "not refused as expected: {{ rehearsal_refusal }}, or changed: {{ rehearsal_before.stdout }} / {{ rehearsal_after.stdout }}"
 
     - name: Move the folder away, as a person would
       ansible.builtin.command: mv /srv/pods/watch /srv/pods/somebody-elses

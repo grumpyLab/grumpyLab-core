@@ -54,9 +54,12 @@
   changed_when: false
 
 # Also in a preview, as the two that follow: it mounts each share that isn't mounted, only to read and for the look alone.
-- name: Stop when a share can't be mounted
+- name: Stop when a share can't be mounted, or has files of a service that ran here without it
+  vars:
+    _noted: "{{ pod_layout_now.services | dict2items | selectattr('value.note') | list }}"
+    _asked: "{{ ['--host', inventory_hostname] + (_noted | map(attribute='key') | zip(_noted | map(attribute='value.uid')) | map('join', ':') | list) if item == 'pods' else [] }}"
   ansible.builtin.script:
-    cmd: "pod-layout share {{ pod_layout_at[item] | quote }} {{ pod_layout_shares[item].server | quote }} {{ pod_layout_shares[item].export | quote }}"
+    cmd: "pod-layout share {{ ([pod_layout_at[item], pod_layout_shares[item].server, pod_layout_shares[item].export] + _asked) | map('quote') | join(' ') }}"
     executable: python3
   loop: "{{ pod_layout_shares | list | sort }}"
   register: pod_layout_share_looks
@@ -67,7 +70,7 @@
 - name: Say what a preview can't show
   when: ansible_check_mode and pod_layout_share_looks.results | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 4) | length > 0
   ansible.builtin.debug:
-    msg: "NOT PREVIEWED: whether the shares can be mounted, because this host has no programs for NFS yet. The run looks before it changes anything of the pod layout."
+    msg: "NOT PREVIEWED: whether the shares can be mounted, and whether they have files of this host's services already, because this host has no programs for NFS yet. The run looks before it changes anything of the pod layout."
 
 # By the settings of the last converge, which are still there: nothing moves a part's files, and the service would start without them.
 - name: Stop when a part gets another place and its files are in the old one
@@ -88,6 +91,28 @@
   loop: "{{ pod_layout_had.shares | default([]) }}"
   check_mode: false
   changed_when: false
+
+# The last look, because it writes: a small file as each service's account, which goes at once. Without it a wrong share shows only when
+# the settings are written, and then a revert alone doesn't bring this host back.
+- name: Stop when a service can't write on a share that is new to it
+  when: not ansible_check_mode and _new | length > 0
+  vars:
+    _new: "{{ pod_layout_had | pod_layout_new_on_share(pod_layout_now, item) }}"
+  ansible.builtin.script:
+    cmd: "pod-layout write {{ ([pod_layout_at[item], pod_layout_shares[item].server, pod_layout_shares[item].export, '--host', inventory_hostname] + _new) | map('quote') | join(' ') }}"
+    executable: python3
+  loop: "{{ pod_layout_shares | list | sort }}"
+  changed_when: false
+
+- name: Say that a preview doesn't write on the shares
+  when: ansible_check_mode and _new | length > 0
+  vars:
+    _new: "{{ pod_layout_had | pod_layout_new_on_share(pod_layout_now, item) }}"
+  ansible.builtin.debug:
+    msg: >-
+      NOT PREVIEWED: whether {{ _new | map('regex_replace', ':.*', '') | join(', ') }} can write on {{ pod_layout_shares[item].server }}:{{ pod_layout_shares[item].export }}.
+      The run tries it with a small file, before it changes anything of the pod layout.
+  loop: "{{ pod_layout_shares | list | sort }}"
 
 # First what goes, then the question for what comes: two hosts that swap services would wait for each other otherwise.
 - name: Stop what this host has no more

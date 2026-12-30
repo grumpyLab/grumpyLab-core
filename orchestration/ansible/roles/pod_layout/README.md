@@ -11,6 +11,8 @@ Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-lay
 - **Mounts** `/vol/pods` and `/vol/scratch`, each by a systemd unit that waits for the storage (`hard`) and keeps file locks on the host.
 - **Looks before its first change,** also in a preview, and stops with the reason:
   - whether each share that isn't mounted can be mounted and read. It mounts the share only to read and for this look alone, in a mount namespace of its own, so nothing is left however the look ends. A share that is mounted already isn't asked, so storage that is silent for a moment stops no converge;
+  - whether the kept share has files of a service that this host ran without it. Nobody knows whose they are, so it names the folder. Move that away, and converge again;
+  - whether the account of each service that is new to a share can write there. It makes a small file (`.try.HOST.…`), reads it and deletes it. A preview doesn't, and says so;
   - whether files are left when a part gets another place, because the share goes or its entry says `local` now. Nothing moves them: set the entry back, or stop the service and bring them over. The refusal names the owner and the mode of both folders: on the host's disk the service's own folder stays root's;
   - whether something that runs needs a share that the configuration names no more: systemd would stop it with the mount. Without that the share is unmounted, and its unit goes.
 - **Makes each service's folders** with the owners and modes of the layout. On a share it works as the service's account, because root has no rights there. It never makes anything below a share that isn't mounted, and never takes over a folder that belongs to somebody else.
