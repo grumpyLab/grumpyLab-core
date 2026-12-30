@@ -10,6 +10,7 @@
 #   runs      it runs already, and isn't started again
 #   off       its timer is off
 #   masked    its unit is masked
+#   long      it ends well, with a coloured line and one of 9,000 characters
 - name: Rehearse one start of a job
   hosts: all
   become: true
@@ -21,7 +22,7 @@
       ansible.builtin.assert:
         that:
           - sandbox_guest | default(false) | bool
-          - rehearsal_case | default('') in ['well', 'fails', 'refused', 'runs', 'off', 'masked']
+          - rehearsal_case | default('') in ['well', 'fails', 'refused', 'runs', 'off', 'masked', 'long']
         fail_msg: Run this only through make sandbox-converge, with -e rehearsal_case=<case>.
 
     - name: Install Podman
@@ -32,6 +33,12 @@
     - name: Fetch the image before the container is cut off from every network
       ansible.builtin.command: "podman pull --quiet {{ rehearsal_image }}"
       changed_when: false
+
+    # As on every Podman host: run-pod-job.yml asks its program whether the job would start in the right place.
+    - name: Set the pod layout up, with the job's entry
+      ansible.builtin.include_role: {name: pod_layout}
+      vars:
+        pod_layout_services: [{name: job, host: "{{ inventory_hostname }}", runs_as_root: a rehearsal, parts: [config], started_by: timer}]
 
     - name: Take the mask of an earlier case away
       ansible.builtin.file:
@@ -57,7 +64,7 @@
             ReadOnly=true
             DropCapability=all
             NoNewPrivileges=true
-            Exec=python3 -c "import sys,time; print('the job speaks: {{ rehearsal_case }}', flush=True); time.sleep({{ 120 if rehearsal_case == 'runs' else 2 }}); sys.exit({{ 3 if rehearsal_case == 'fails' else 0 }})"
+            Exec=python3 -c "import sys,time; print('the job speaks: {{ rehearsal_case }}', flush=True); {{ 'print(chr(27)+chr(91)+str(32)+chr(109)+str(1)*3); print(str(7)*9000);' if rehearsal_case == 'long' else '' }} time.sleep({{ 120 if rehearsal_case == 'runs' else 2 }}); sys.exit({{ 3 if rehearsal_case == 'fails' else 0 }})"
             [Service]
             Type=oneshot
             ExecCondition=/bin/sh -c "echo the condition speaks; exit {{ 1 if rehearsal_case == 'refused' else 0 }}"
