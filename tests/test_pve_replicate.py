@@ -151,8 +151,92 @@ class ReplicateTests(unittest.TestCase):
         self.service.api = GoesOn(self.api, r"POST .*/qemu$", cuts=2)
         with self.assertRaises(Abandoned):
             self.replicator.replicate(["debian-13"])
-        self.assertIn(f"a person destroys VM {self.target.vmid_block.start} there", "\n".join(self.logs))
+        self.assertIn("make template-prune TEMPLATE_TARGET=node02", "\n".join(self.logs))
         self.assertEqual(len(self.shared), 1)  # the restore may still read it
+
+    def test_a_copy_that_is_killed_after_its_restore_is_no_second_current_template(self):
+        """Nothing cleans up then. The copy has its source's tags, and its name says what it is, and since when."""
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        old = self.target.vmid_block.start
+        self.add_template(self.api, old, "current", digest="ab" * 64)
+
+        class Killed(BaseException):
+            pass
+        with mock.patch.object(self.api, "get", side_effect=lambda path, *more, get=self.api.get: get(path, *more)) as get, mock.patch.object(self.service, "destroy", side_effect=Killed):
+            get.side_effect = lambda path, *more, real=FakePve.get: (_ for _ in ()).throw(Killed()) if path.endswith(f"/qemu/{old + 1}/config") else real(self.api, path, *more)
+            with self.assertRaises(Killed):
+                self.replicator.replicate(["debian-13"])
+        self.assertIn(f"VM {old + 1} may be left on node02", "\n".join(self.logs))
+        self.assertEqual({vmid for vmid in self.api.vms if "current" in self.api.tags(vmid)}, {old, old + 1})
+        self.assertRegex(self.api.vms[old + 1]["name"], r"^unfinished-20251210-\d{6}-tmpl-debian-13-")
+        # The target's own current template stands, no list has the copy, and no other run starts beside it.
+        self.assertEqual(self.service.current("debian-13").vmid, old)
+        self.assertEqual([t.vmid for t in self.service.templates("debian-13")], [old])
+        self.assertIn("another run is probably at work: unfinished copy", self.service.other_run("debian-13"))
+        self.assertEqual(self.service.prune_stale(), [])
+        later = self.service.now() + self.target.stale_vm_hours * 3600 + 60
+        self.service.now = lambda: later
+        self.assertIn("make template-prune TEMPLATE_TARGET=node02", self.service.other_run("debian-13"))
+        self.assertEqual(self.service.prune_stale(), [old + 1])
+        self.assertEqual(set(self.api.vms), {old})
+
+    def test_a_locked_leftover_is_no_template_either_and_stays(self):
+        """As the first copy on a target, it would else count as the current one, without a boot check."""
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        first = self.target.vmid_block.start
+        for lock in ("backup", "create"):
+            for beside in (False, True):
+                with self.subTest(lock=lock, beside_a_current_one=beside):
+                    self.api.vms.clear()
+                    if beside:
+                        self.add_template(self.api, first + 1, "current", digest="ab" * 64)
+                    self.add_template(self.api, first, "current")
+                    self.api.vms[first].update(name="unfinished-20251201-120000-tmpl-debian-13-20261209-cdcdcdcd")
+                    self.api.vms[first]["config"]["lock"] = lock
+                    self.assertEqual([t.vmid for t in self.service.templates("debian-13")], [first + 1] if beside else [])
+                    self.assertEqual(getattr(self.service.current("debian-13"), "vmid", None), first + 1 if beside else None)
+                    [item] = self.replicator.plan(["debian-13"])
+                    self.assertEqual(item.action, "replicate")
+                    self.assertIn("Proxmox is at work on it", self.service.other_run("debian-13"))
+                    self.assertEqual(self.service.prune_stale(), [])
+                    self.assertIn(first, self.api.vms)
+
+    def test_an_interruption_while_the_copy_is_removed_says_that_it_may_be_left(self):
+        self.add_template(self.source_api, self.source_target.vmid_block.start, "current")
+        self.service.api = GoesOn(self.api, r"POST .*/qemu$")
+        with mock.patch.object(self.service, "destroy", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.replicator.replicate(["debian-13"])
+        self.assertIn(f"VM {self.target.vmid_block.start} may be left on node02. No command counts it as a template", "\n".join(self.logs))
+
+    def test_ctrl_c_during_a_promotion_leaves_one_current_template(self):
+        first, second = self.target.vmid_block.start, self.target.vmid_block.start + 1
+        for move in ("promote", "rollback"):
+            with self.subTest(move):
+                self.api.vms.clear()
+                self.add_template(self.api, first, "current")
+                self.add_template(self.api, second, "tested" if move == "promote" else "retired", digest="ab" * 64)
+                real, calls = self.service.api.call, []
+
+                def call(*arguments, **more):
+                    calls.append(arguments)
+                    if len(calls) == 1:
+                        os.kill(os.getpid(), signal.SIGINT)
+                    return real(*arguments, **more)
+                with mock.patch.object(self.service.api, "call", side_effect=call), self.assertRaises(KeyboardInterrupt):
+                    getattr(self.service, move)("debian-13")
+                self.assertEqual([vmid for vmid in self.api.vms if "current" in self.api.tags(vmid)], [second])
+
+    def test_a_signal_that_was_ignored_at_the_start_stays_ignored(self):
+        """As with nohup."""
+        before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            with endings_as_interrupts():
+                os.kill(os.getpid(), signal.SIGHUP)
+                with self.assertRaises(KeyboardInterrupt):
+                    os.kill(os.getpid(), signal.SIGTERM)
+            self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        finally:
+            signal.signal(signal.SIGHUP, before)
 
     # Configuration -----------------------------------------------------------
 
@@ -638,11 +722,14 @@ class RehearsalTests(unittest.TestCase):
                 self.assertIn("goes on, so this waits", "\n".join(self.logs))
 
     def test_a_second_ctrl_c_leaves_it_and_one_command_removes_it(self):
+        logs = []
+        self.rehearsal.log = self.rehearsal.replicator.log = logs.append
         for step, left in ((r"POST .*/vzdump", "dump"), (r"POST .*/qemu$", "VM 9900"), (r"POST .*/clone", "VM 8900")):
             with self.subTest(step=step):
                 slow = GoesOn(self.api, step, cuts=2)
                 with self.assertRaises(Abandoned):
                     self.with_api(slow).run("debian-13")
+                self.assertNotIn("template-prune", "\n".join(logs))  # it doesn't know a rehearsal's target
                 slow.finish()  # on the node, after this program has ended
                 self.assertIn(left, ", ".join(self.rehearsal.leftovers()))
                 [problem] = self.rehearsal.problems("debian-13")

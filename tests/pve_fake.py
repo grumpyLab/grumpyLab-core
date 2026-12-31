@@ -227,6 +227,8 @@ class FakePve:
         vm["status"] = "stopped"
         if params.get("pool"):
             vm["config"]["pool"] = params["pool"]
+        if params.get("name"):  # Proxmox VE takes settings with a restore, in place of the dump's
+            vm["name"] = vm["config"]["name"] = params["name"]
         self.vms[vmid] = vm
         return "UPID:qmrestore"
 
