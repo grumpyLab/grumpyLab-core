@@ -113,7 +113,7 @@
         - {round: Ansible's own login, why: is the login Ansible uses, list: ["{{ one | combine({'name': rehearsal_login.stdout}) }}"]}
         - {round: A system account, why: already an account with uid, list: ["{{ one | combine({'name': 'mail'}) }}"]}
         - {round: A hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand'}) }}"]}
-        - {round: Somebody from the directory who has a local account, why: would hide the directory, list: ["{{ one | combine({'directory': true}) }}", "{{ two }}"]}
+        - {round: Somebody from the directory who has a local account, why: would hide the directory, from_directory: true, list: ["{{ one }}", "{{ two }}"]}
         - {round: Removing a hand-made account, why: already an account with uid 1500, list: ["{{ one | combine({'name': 'byhand', 'state': 'absent'}) }}"]}
         - {round: A group under another GID, why: "with GID 1600, not 2003",
            list: ["{{ one }}", "{{ two | combine({'name': 'opthree', 'uid': 2003, 'group': 'opthree', 'group_id': 2003}) }}"]}

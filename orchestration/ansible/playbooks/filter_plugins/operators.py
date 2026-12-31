@@ -15,9 +15,7 @@ def operators_for_host(operators: list, host: str, groups: list) -> list[dict]:
     return [{"name": entry["name"], "uid": entry["uid"], "group": entry["name"], "group_id": entry["gid"],
              "groups": list(entry.get("groups") or []), "shell": entry.get("shell", "/bin/bash"),
              "home": f"/home/{entry['name']}", "public_keys": list(entry.get("public_keys") or []),
-             "state": entry.get("state", "present"),
-             # There the account, its groups and its home come from the directory, and only the key from here.
-             **({"directory": True} if "ldap_clients" in groups else {})}
+             "state": entry.get("state", "present")}
             for entry in operators if names & set(entry.get("hosts") or [])]
 
 

@@ -47,6 +47,15 @@
       a plain group name as the admin group, if any, and a list of plain group names allowed to log in.
     quiet: true
 
+# Before anybody from the directory can log in: without the mount point, the home would be made on this host's own disk.
+- name: Mount the people's homes from their share
+  when: ldap_client_homes | length > 0
+  ansible.builtin.include_role:
+    name: autofs_client
+  vars:
+    autofs_client_mounts: ["{{ ldap_client_homes }}"]
+    autofs_client_default_options: --timeout=60,-fstype=nfs,nfsvers=3,rw,hard,retry=0,proto=tcp,local_lock=posix
+
 - name: Install sssd and its LDAP, NSS and PAM parts
   ansible.builtin.apt:
     name: "{{ ldap_client_packages }}"

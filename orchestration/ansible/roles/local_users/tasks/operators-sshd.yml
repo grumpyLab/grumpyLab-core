@@ -27,7 +27,8 @@
   register: local_users_sshd_kept
   failed_when: local_users_sshd_kept.content is not defined and 'File not found' not in local_users_sshd_kept.msg | default('')
 
-# SSH passwords stay off for the operators on every host: the password is for sudo only.
+# SSH passwords stay off for the operators on every host: the password is for sudo only. Where people come from the
+# directory, that and the place of the keys hold for everybody but the local accounts, so no name has to stand here.
 - name: Work out what the file should hold, and whether sshd has something to take in
   ansible.builtin.set_fact:
     local_users_sshd_wanted: "{{ _wanted }}"
@@ -40,10 +41,13 @@
     _unfinished: "{{ _kept | length > 0 }}"
     _lines:
       - "# Managed by Ansible (local_users): the operators' keys are root's to change."
-      - "Match User {{ local_users_operators_present | join(',') }}"
+      - "Match User {{ '*,!' ~ (_local | sort | join(',!')) if local_users_from_directory | bool else local_users_operators_present | join(',') }}"
       - "    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u"
       - "    AuthenticationMethods publickey"
-    _wanted: "{{ (_lines | join('\n')) ~ '\n' if local_users_operators_present | length > 0 else '' }}"
+    _local: >-
+      {{ (local_users_accounts | map(attribute='name') | list + local_users_passwd.stdout_lines | select('match', '[^:]+:[^:]*:(0|[1-9][0-9]{3,}):')
+          | map('split', ':') | map('first') | list) | unique }}
+    _wanted: "{{ (_lines | join('\n')) ~ '\n' if local_users_operators_present | length > 0 or local_users_from_directory | bool else '' }}"
 
 # Whoever owns the file could change who gets in. The tasks below set this when they write it.
 # copy puts a real file in the place of a link; the file module would follow the link and leave it.

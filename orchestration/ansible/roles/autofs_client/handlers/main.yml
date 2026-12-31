@@ -1,5 +1,0 @@
----
-- name: Restart autofs
-  ansible.builtin.service:
-    name: "{{ autofs_client_service_name }}"
-    state: restarted

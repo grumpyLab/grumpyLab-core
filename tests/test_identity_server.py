@@ -111,6 +111,7 @@ class DirectoryConfigTests(unittest.TestCase):
         for change, expected in ((dict(bind_password_env="a b"), "bind_password_env: not"),
                                  (dict(min_id=1000), "min_id: must be"),
                                  (dict(homes={"mountpoint": "home", "source": "192.0.2.5:/homes"}), "homes: must have"),
+                                 (dict(homes={"mountpoint": "/home", "source": "192.0.2.5:/homes"}), "holds the home of Ansible's login"),
                                  (dict(admin_group="Lab Admins"), "invalid group name")):
             with self.subTest(expected):
                 errors, _ = self.edit(lambda d: d.update(identity_client={"bind_password_env": "X", "admin_group": "a",

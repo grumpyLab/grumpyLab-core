@@ -25,6 +25,7 @@
   vars:
     identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
     ldap_client_needs_password: false
+    ldap_client_homes: "{{ {} if sandbox_guest | default(false) | bool else (identity_client | default({}, true)).homes | default({}, true) }}"
     # Logs in through PAM's login service; the password comes on standard input.
     # refused: a wrong password; denied: the right one, but the access rule says no.
     ldap_client_login_check: |
@@ -57,6 +58,12 @@
           - ansible_facts.services['sssd.service'].state | default('') == 'running'
           - ansible_facts.services['sssd.service'].status | default('') == 'enabled'
         fail_msg: sssd.service is not running and enabled.
+
+    - name: Assert that autofs has the homes' mount point, so that no home is made on the host's own disk
+      when: ldap_client_homes | length > 0
+      ansible.builtin.command:
+        argv: [findmnt, --noheadings, --types, autofs, --mountpoint, "{{ ldap_client_homes.mountpoint }}"]
+      changed_when: false
 
     - name: Read the sssd configuration's owner and mode
       ansible.builtin.stat:
@@ -282,10 +289,12 @@
             src: "{{ ldap_client_key_dir.path }}/id.pub"
           register: ldap_client_key_pub
 
+        # In root's folder: sshd reads a home's keys only for the local accounts that the last converge found.
         - name: Let the throwaway key log in as the local account
-          ansible.posix.authorized_key:
-            user: sbx-local
-            key: "{{ ldap_client_key_pub.content | b64decode }}"
+          ansible.builtin.copy:
+            content: "{{ ldap_client_key_pub.content | b64decode }}"
+            dest: /etc/ssh/authorized_keys.d/sbx-local
+            mode: "0644"
 
         # systemd restarts a killed sssd (Restart=on-abnormal), which would hide
         # the stale-socket case; a runtime drop-in keeps it down until `always`.
@@ -334,6 +343,12 @@
             name: sbx-local
             state: absent
             remove: true
+
+        - name: Take its key out of root's folder
+          when: ldap_client_profile == 'sandbox'
+          ansible.builtin.file:
+            path: /etc/ssh/authorized_keys.d/sbx-local
+            state: absent
 
         - name: Remove the throwaway SSH key
           when: ldap_client_key_dir.path is defined
