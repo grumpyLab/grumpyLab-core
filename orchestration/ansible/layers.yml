@@ -51,11 +51,11 @@ site:
     converge-dns-server.yml:
       group: dns_servers
       roles: [dns-primary, dns-secondary]
-      reason: 'it finds its hosts itself, in a play that a limit to one host skips; ON A NEW SERVER IT GOES FIRST, before DHCP: make dns-server-converge DNS_LIMIT=NAME'
+      reason: 'it finds its hosts itself, in a play that a limit to one host skips; ON A NEW SERVER IT GOES FIRST, before DHCP: make dns-server-converge LIMIT=NAME'
     converge-identity-server.yml:
       group: identity_servers
       roles: [ldap]
-      reason: 'it finds its hosts itself and needs the reader''s password: make identity-server-converge LDAP_LIMIT=NAME'
+      reason: 'it finds its hosts itself and needs the reader''s password: make identity-server-converge LIMIT=NAME'
     converge-mail-hub.yml: {group: mail_hub, reason: it needs the mail provider's login}
     deploy-podman-services.yml: {group: podman_hosts, reason: it can need the token of the secrets manager}
     converge-proxmox-node.yml: {group: proxmox, reason: it logs in as the agents' own account, on one node}

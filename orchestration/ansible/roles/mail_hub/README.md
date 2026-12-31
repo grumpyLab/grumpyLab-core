@@ -45,12 +45,12 @@ They are in the [pod layout](../pod_layout/README.md), all on the host's own dis
 1. `make podman-converge` makes the folders. The hub goes on in the old place.
 2. `make pod-move-in SERVICE=mail-hub` stops it and copies its files, the waiting mail among them. Meanwhile the hosts keep their own mail and try again.
 3. `make mail-hub-converge` starts it in the new place. Before step 2 it stops and names that command.
-4. `make ansible-validate-mail-hub` says how much mail waits. Then `make pod-remove-old SERVICE=mail-hub` deletes the old folders.
+4. `make validate SERVICE=mail-hub` says how much mail waits. Then `make pod-remove-old SERVICE=mail-hub` deletes the old folders.
 
 **The way back,** until step 4: `make pod-move-back SERVICE=mail-hub`. It takes today's waiting mail along in place of the old copy, and today's login, but exim's settings as they were. **Never start the hub on an old copy of the waiting mail:** what has gone out since would go out once more.
 
 ## When mail doesn't arrive
 
-1. `make ansible-validate-mail-hub` says how much mail waits, and fails if a failed mail could not be reported.
+1. `make validate SERVICE=mail-hub` says how much mail waits, and fails if a failed mail could not be reported.
 2. The journal has the reason: `journalctl -u mail-hub`, on the hub's host.
 3. Once the cause is gone, waiting mail goes out by itself within the next hours. To send all of it now, also what was set aside, run as root on the hub's host: `podman exec mail-hub exim -qff`

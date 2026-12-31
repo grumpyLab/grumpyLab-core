@@ -49,12 +49,12 @@ Then pin its SSH host key, read out of band: `make pve-host-key HOST_KEY_ARGS='a
 Once cloud-init has finished:
 
 ```bash
-make vm-converge VM_LIMIT=app01 ANSIBLE_CHECK=1    # review
-make vm-converge VM_LIMIT=app01
-make vm-converge VM_LIMIT=app01                   # second run: expect changed=0
+make vm-converge LIMIT=app01 ANSIBLE_CHECK=1    # review
+make vm-converge LIMIT=app01
+make vm-converge LIMIT=app01                   # second run: expect changed=0
 ```
 
-**Always pass `VM_LIMIT`.** A VM with a platform role converges through that role's playbook instead, which applies the same base. Then check agent access: `scripts/agent-login-check app01.lab.example.net` must print `PASS`.
+**Always pass `LIMIT`.** A VM with a platform role converges through that role's playbook instead, which applies the same base. Then check agent access: `scripts/agent-login-check app01.lab.example.net` must print `PASS`.
 
 ## 6. Register it in DNS (Tier 3 for the apply)
 

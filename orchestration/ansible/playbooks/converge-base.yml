@@ -3,7 +3,7 @@
 # roles (docs/specifications/technical-specification.md#base-configuration). Platform and
 # service playbooks import this one for their own hosts before their own roles.
 #
-#   make base-converge BASE_LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3; a host, a group, or managed_linux for all)
+#   make base-converge LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3; a host, a group, or managed_linux for all)
 #   make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3; only the accounts)
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-base.yml'   (Tier 2)
 #

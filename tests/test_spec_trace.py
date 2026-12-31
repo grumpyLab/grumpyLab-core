@@ -15,7 +15,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 TRACE = ROOT / "docs/spec-trace.yaml"
 MUST = re.compile(r"\*\*MUST(?: NOT)?\*\*")
-TARGET = re.compile(r"make ([a-z][a-z0-9-]*)")
+TARGET = re.compile(r"make ([a-z][a-z0-9-]*)(?: SERVICE=[a-z-]+)?")
 
 
 def tracked() -> list[str]:

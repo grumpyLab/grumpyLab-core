@@ -111,12 +111,12 @@ class ConfigTests(unittest.TestCase):
 
 class PlaybookTests(unittest.TestCase):
     def test_make_targets_run_the_playbooks(self):
-        for target, playbook in (("agent-host-converge", "converge-agent-host.yml"),
-                                 ("ansible-validate-agent-host", "validate-agent-host.yml")):
-            output = subprocess.run(["make", "-n", target, "AGENT_HOST_LIMIT=workbench01"], cwd=ROOT,
+        for target, playbook in ((["agent-host-converge"], "converge-agent-host.yml"),
+                                 (["validate", "SERVICE=agent-host"], "validate-agent-host.yml")):
+            output = subprocess.run(["make", "-n", *target, "LIMIT=workbench01"], cwd=ROOT,
                                     capture_output=True, text=True, check=True).stdout
             self.assertIn(playbook, output)
-            self.assertIn('--limit "workbench01"', output)
+            self.assertIn('--limit "localhost,workbench01"', output)
             self.assertIn("ANSIBLE_HOST_KEY_CHECKING=True", output)
             self.assertIn("-o StrictHostKeyChecking=yes", output)
             self.assertIn(f"UserKnownHostsFile={os.environ['GRUMPYLAB_CONFIG_DIR']}/metadata/config/private/ssh/known_hosts", output)

@@ -44,17 +44,17 @@ For a node that was just installed, or installed again. The rule, and what this 
    ```
 
    Compare that fingerprint with the one of the line that you add to the configuration's `metadata/config/private/ssh/known_hosts`, in a pull request ([rule](../specifications/access-specification.md#agent-access-requirements)).
-3. **Read-only checks pass first:** `make ansible-validate-proxmox PROXMOX_LIMIT=node01`. A failure here means the metadata or the node is wrong. Settle which before converging.
+3. **Read-only checks pass first:** `make ansible-validate-proxmox LIMIT=node01`. A failure here means the metadata or the node is wrong. Settle which before converging.
 4. **Open an elevated-access grant** for the node: `make agent-access-sudo-grant` ([rule](../specifications/access-specification.md#elevated-access)).
 
 ## 4. Converge (Tier 3)
 
-One node at a time. Start with the node that carries the least: a node with the firewalls goes last. **Always pass `PROXMOX_LIMIT`.**
+One node at a time. Start with the node that carries the least: a node with the firewalls goes last. **Always pass `LIMIT`.**
 
 ```bash
-make proxmox-converge PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1    # review the diff
-make proxmox-converge PROXMOX_LIMIT=node01
-make proxmox-converge PROXMOX_LIMIT=node01                   # second run: expect changed=0
+make proxmox-converge LIMIT=node01 ANSIBLE_CHECK=1    # review the diff
+make proxmox-converge LIMIT=node01
+make proxmox-converge LIMIT=node01                   # second run: expect changed=0
 ```
 
 **Expected first run:**
@@ -69,7 +69,7 @@ Unattended upgrades are not installed.
 ## 5. Validate
 
 ```bash
-make ansible-validate-proxmox PROXMOX_LIMIT=node01
+make ansible-validate-proxmox LIMIT=node01
 ```
 
 Then check that agents can log in with `scripts/agent-login-check node01.lab.example.net` (the node's full name): it must print `PASS` with the system logs readable.
@@ -106,8 +106,8 @@ The members of one directory group can log in to the node's web interface as adm
 3. With an elevated-access grant for the node, preview it, then set it (Tier 3). The password is `LDAP_BIND_PASSWORD` in the operator's `.env`:
 
    ```bash
-   make proxmox-ldap-realm PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1
-   make proxmox-ldap-realm PROXMOX_LIMIT=node01
+   make proxmox-ldap-realm LIMIT=node01 ANSIBLE_CHECK=1
+   make proxmox-ldap-realm LIMIT=node01
    ```
 
 4. Log in to the web interface as one of the admins, with the realm that step 1 names.
@@ -121,7 +121,7 @@ The members of one directory group can log in to the node's web interface as adm
 ## 7. Afterwards
 
 - **Record the result per node,** and any metadata the validation proved wrong (bridges, addresses, version), in the node's ticket.
-- **After a node was reinstalled,** it has a new SSH host key and a new API CA. The first login pins both. If only the CA is new, `make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01` pins the CA again, with `ANSIBLE_CHECK=1` first: it shows the old and the new fingerprint and changes nothing. A run without it writes the new pin before it shows them. Commit the file under `metadata/config/private/proxmox/ca/` in a pull request. Until it is merged, tools in other checkouts refuse the node's API.
+- **After a node was reinstalled,** it has a new SSH host key and a new API CA. The first login pins both. If only the CA is new, `make proxmox-access-bootstrap LIMIT=node01` pins the CA again, with `ANSIBLE_CHECK=1` first: it shows the old and the new fingerprint and changes nothing. A run without it writes the new pin before it shows them. Commit the file under `metadata/config/private/proxmox/ca/` in a pull request. Until it is merged, tools in other checkouts refuse the node's API.
 - **If the web interface has a wrong or broken certificate** of the public CA, or doesn't answer although `systemctl is-active pveproxy` says `active`: as root on the node, take the two files away and reload. The node then serves its own certificate again, which the tools accept all the time. SSH and the VMs go on meanwhile.
   ```bash
   rm -f /etc/pve/local/pveproxy-ssl.pem /etc/pve/local/pveproxy-ssl.key && systemctl reload-or-restart pveproxy

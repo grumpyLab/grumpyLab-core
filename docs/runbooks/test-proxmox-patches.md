@@ -34,7 +34,7 @@ One node at a time, and each needs its own approval. Start with the node whose g
    ```
 
 5. **Reboot the node.** The command doesn't.
-6. **Check the node:** `make ansible-validate-proxmox PROXMOX_LIMIT=node03` passes, and its guests run.
+6. **Check the node:** `make ansible-validate-proxmox LIMIT=node03` passes, and its guests run.
 7. **Go on to the next node** only when both are right.
 
 ## When it fails

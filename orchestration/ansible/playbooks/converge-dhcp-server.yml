@@ -4,9 +4,9 @@
 # configuration by hostname or label (roles/udhcpd_server/README.md).
 # Runbook: docs/runbooks/converge-dhcp-server.md.
 #
-#   make dhcp-server-converge [DHCP_LIMIT=dhcp-a] [ANSIBLE_CHECK=1]   (Tier 3)
+#   make dhcp-server-converge [LIMIT=dhcp-a] [ANSIBLE_CHECK=1]   (Tier 3)
 #
-# DHCP_LIMIT (dhcp_server_limit) narrows the run to one server of the group;
+# LIMIT (dhcp_server_limit) narrows the run to one server of the group;
 # a name outside the group stops the run before anything is touched.
 - name: Require a DHCP server in the limit
   hosts: localhost
@@ -17,7 +17,7 @@
       ansible.builtin.assert:
         that:
           - dhcp_server_limit in (groups['dhcp_servers'] | default([]))
-        fail_msg: "DHCP_LIMIT={{ dhcp_server_limit }} is not a host in the inventory group dhcp_servers"
+        fail_msg: "LIMIT={{ dhcp_server_limit }} is not a host in the inventory group dhcp_servers"
 
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml

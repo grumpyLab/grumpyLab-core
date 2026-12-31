@@ -12,7 +12,7 @@ For a Synology NAS (`nas01` in the [example lab](../../../../docs/example-lab.ya
 
 ## The check
 
-`make ansible-validate-nfs` (`tasks/main.yml`) changes nothing and needs no Python on the NAS. Its login needs `sudo` without a password, unless it is root, because DSM lets only root read the table. It
+`make validate SERVICE=nfs` (`tasks/main.yml`) changes nothing and needs no Python on the NAS. Its login needs `sudo` without a password, unless it is root, because DSM lets only root read the table. It
 
 - reads `/etc/exports` with `raw`, the one step with root's rights
 - compares it with `synology_nfs_exports` and `synology_shares`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
@@ -67,7 +67,7 @@ synology_shares:
 - **After every end that follows a first change it looks again,** also when a step failed: every other share has the settings and rules that it had, and the new one is as described. It says whether DSM restarted the NFS server within 20 seconds. NFS that ran before and is off now is an error.
 - **When DSM doesn't answer that look,** the message says what is made and open already, and what to check by hand.
 - **A run that broke off** is run again and goes on. What was there before the first change stays in `/var/lib/grumpylab-storage/before.json` on the NAS until such a look has ended well. So a run that was killed hides nothing: the next one compares with that, and changes nothing while something else is different. It names the share, the client, and its rule before and now. Put that right in DSM and run it again: the file then goes by itself. Delete the file only when somebody made that change on purpose.
-- **Between the entry in the configuration and the run** `make ansible-validate-nfs` fails, because it expects the new exports.
+- **Between the entry in the configuration and the run** `make validate SERVICE=nfs` fails, because it expects the new exports.
 
 **DSM's functions** (`synowebapi`: `SYNO.Core.Share`, `SYNO.Core.FileServ.NFS.SharePrivilege`) are described in no document of Synology's, but [its own storage driver](https://github.com/SynologyOpenSource/synology-csi) uses them. An update of DSM may change them. So the run stops on a version that isn't in `synology_dsm_versions`, and on an answer in a form that it doesn't know. By hand in DSM it all works the same.
 

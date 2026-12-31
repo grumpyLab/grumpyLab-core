@@ -39,9 +39,9 @@ After the plan it asks for the word `directory`, before it changes anything, and
 One server at a time, the first one (`infra01`) first:
 
 ```bash
-make identity-server-converge LDAP_LIMIT=infra01 ANSIBLE_CHECK=1
-make identity-server-converge LDAP_LIMIT=infra01
-make identity-server-converge LDAP_LIMIT=infra01    # must report changed=0
+make identity-server-converge LIMIT=infra01 ANSIBLE_CHECK=1
+make identity-server-converge LIMIT=infra01
+make identity-server-converge LIMIT=infra01    # must report changed=0
 ```
 
 On a VM without OpenLDAP, check mode shows `NOT PREVIEWED` for that role, and must still end with `failed=0`.
@@ -57,7 +57,7 @@ On a VM without OpenLDAP, check mode shows `NOT PREVIEWED` for that role, and mu
 Once both servers hold the directory:
 
 ```bash
-make ansible-validate-identity
+make validate SERVICE=identity
 ```
 
 Then check that agents can log in. It must print `PASS` with the system logs readable:
@@ -76,10 +76,10 @@ The same for the first and the second server; here `infra02` is lost. **Change n
 
 1. On `infra01`: `systemctl start grumpylab-ldap-backup`, before the new server is connected.
 2. Rebuild the VM of `infra02`, with the same name and address.
-3. Converge DNS and then LDAP on it alone: `make dns-server-converge DNS_LIMIT=infra02`, `make identity-server-converge LDAP_LIMIT=infra02`.
+3. Converge DNS and then LDAP on it alone: `make dns-server-converge LIMIT=infra02`, `make identity-server-converge LIMIT=infra02`.
 4. [Install its certificate](#5-certificates). From then on it copies the directory from `infra01`; load nothing.
 5. On `infra02`: `systemctl start grumpylab-ldap-backup`.
-6. `make ansible-validate-identity`. It passes once the copy is complete. `infra01` can take a minute until it copies from the new server too.
+6. `make validate SERVICE=identity`. It passes once the copy is complete. `infra01` can take a minute until it copies from the new server too.
 
 To empty a server that isn't rebuilt, so that it copies the other one: `grumpylab-ldap-load --empty --replace`.
 
@@ -108,7 +108,7 @@ The file with the first entries, `/run/grumpylab-ldap-bring-up.ldif` on `infra01
    - The log shows only the time and the number of entries of each backup, so choose by the time: the last one before the mistake.
    - Logins and lookups fail while it loads, because no server answers: a second or so for a small directory.
 3. On `infra02`: `grumpylab-ldap-load --empty --replace`. It starts slapd and copies `infra01`.
-4. `make ansible-validate-identity`
+4. `make validate SERVICE=identity`
 
 Every change since that backup is lost. The replaced database is kept in `/var/lib/ldap.replaced-<time>` on each server; delete it once the result is confirmed. It holds password hashes.
 
@@ -136,7 +136,7 @@ Run as root (Tier 3). Undo both servers, or the one left keeps trying to reach t
    - the account: `deluser --system openldap`
 4. Take the `ldap` role off the VM in `hosts/infra/infra-vms.yaml`, or the next LDAP converge installs it again.
 
-Afterwards run `make ansible-validate-dns`.
+Afterwards run `make validate SERVICE=dns`.
 
 ## 5. Certificates
 
@@ -178,6 +178,6 @@ Steps 3 and 4 are the get host's path. Before a get host issues, or when it is l
    scripts/toolbox make certificates-put CERTIFICATES_ONLY=infra02-ldap
    ```
 
-5. **Check.** `make certificates-check` and `make ansible-validate-identity` pass. From then on the get host's timer renews, and `make certificates-put` installs what it renewed.
+5. **Check.** `make certificates-check` and `make validate SERVICE=identity` pass. From then on the get host's timer renews, and `make certificates-put` installs what it renewed.
 
 To try a change first, an agent runs it on sandbox guests ([specification](../specifications/technical-specification.md#ldap-servers)).

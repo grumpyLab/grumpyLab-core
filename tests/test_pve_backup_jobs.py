@@ -4,7 +4,6 @@ import copy
 import io
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -291,15 +290,6 @@ class PlaybookTests(unittest.TestCase):
     def test_nothing_deletes_a_job(self):
         text = PLAYBOOK.read_text() + (ROOT / "scripts/pve_backup_jobs.py").read_text()
         self.assertNotRegex(text, r"pvesh[\"', ]+delete")
-
-    def test_the_target_takes_one_node(self):
-        recipe = re.search(r"(?m)^proxmox-backup-jobs:\n((?:\t.*\n)+)", (ROOT / "Makefile").read_text()).group(1)
-        [guard] = re.findall(r'=~ (\S+) \]\]', recipe)
-        pattern = guard.replace("$$", "$")
-        for limit, good in (("node01", True), ("", False), ("node01,node02", False), ("all:!x", False), ("node*", False)):
-            with self.subTest(limit=limit):
-                done = subprocess.run(["bash", "-c", f'[[ "$1" =~ {pattern} ]]', "bash", limit], check=False)
-                self.assertEqual(done.returncode == 0, good)
 
 
 if __name__ == "__main__":

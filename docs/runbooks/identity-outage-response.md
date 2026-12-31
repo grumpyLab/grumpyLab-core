@@ -14,7 +14,7 @@ While one server answers, nothing stops; this runbook is for when neither does, 
 
 ## 1. Find out what is down (Tier 1 and 2)
 
-1. **From the toolbox:** `make ansible-validate-identity`. It names what fails on each server: slapd, the certificate, LDAPS and StartTLS, replication (`contextCSN`), and the backup's age. It changes nothing.
+1. **From the toolbox:** `make validate SERVICE=identity`. It names what fails on each server: slapd, the certificate, LDAPS and StartTLS, replication (`contextCSN`), and the backup's age. It changes nothing.
 2. **Logins:** `scripts/agent-login-check dir-a.lab.example.net`, and the same for `dir-b`. `PASS` means SSH and the local accounts work and the system logs are readable.
 3. **With `agent-ro`**, read what the validation can't: `systemctl status slapd`, `journalctl -u slapd --since -1h`, and the disk and memory.
 
@@ -40,7 +40,7 @@ While one server answers, nothing stops; this runbook is for when neither does, 
 
 ## 4. Afterwards
 
-1. `make ansible-validate-identity` passes on both servers, including replication.
+1. `make validate SERVICE=identity` passes on both servers, including replication.
 2. One login with a directory account works on a host that uses the directory.
 3. In the incident's ticket, record:
    - what failed;

@@ -349,11 +349,11 @@ class MakeTargetDefaultTests(unittest.TestCase):
     def test_proxmox_access_bootstrap_needs_a_named_limit(self):
         result = self.make("proxmox-access-bootstrap")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Usage: make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE", result.stderr)
+        self.assertIn("Usage: make proxmox-access-bootstrap LIMIT=NODE", result.stderr)
         self.assertNotIn("ansible-playbook", result.stdout + result.stderr)
 
     def test_proxmox_access_bootstrap_takes_the_named_limit(self):
-        result = self.make("-n", "proxmox-access-bootstrap", "PROXMOX_ACCESS_LIMIT=node01")
+        result = self.make("-n", "proxmox-access-bootstrap", "LIMIT=node01")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--limit "node01"', result.stdout)
 

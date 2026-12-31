@@ -1,7 +1,7 @@
 ---
 # Platform layer: each host of the inventory group mail_relays sends its mail through the hub (role
 # mail_relay), from metadata/config/private/mail.yaml. Tier 3 in production.
-#   make mail-relay-converge [MAIL_RELAY_LIMIT=app01] [ANSIBLE_CHECK=1]
+#   make mail-relay-converge [LIMIT=app01] [ANSIBLE_CHECK=1]
 #   make sandbox-converge SANDBOX_ARGS='sbx-app converge-mail-relay.yml --group mail_relays -e mail_relay_sandbox_hub=<the hub guest>:<its address>'
 
 # An unknown name would match no host and the run would pass without changing anything.
@@ -13,7 +13,7 @@
       when: mail_relay_limit | default('') | length > 0
       ansible.builtin.assert:
         that: mail_relay_limit in groups['mail_relays'] | default([])
-        fail_msg: "MAIL_RELAY_LIMIT={{ mail_relay_limit }} is not a host of the inventory group mail_relays"
+        fail_msg: "LIMIT={{ mail_relay_limit }} is not a host of the inventory group mail_relays"
 
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml

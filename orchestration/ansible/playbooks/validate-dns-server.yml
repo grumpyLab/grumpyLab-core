@@ -2,7 +2,7 @@
 # Validate the private authoritative DNS server against the
 # octoDNS source. Runbook: docs/runbooks/converge-dns-server.md.
 #
-#   make ansible-validate-dns [DNS_LIMIT=infra01]                   (production; see the runbook for its tier)
+#   make validate SERVICE=dns [LIMIT=infra01]                   (production; see the runbook for its tier)
 #   make sandbox-converge SANDBOX_ARGS='sbx-dns-p validate-dns-server.yml --group dns_servers [-e infra_vm=infra01 -e dns_server_peers=<secondary IP>]'
 #   make sandbox-converge SANDBOX_ARGS='sbx-dns-s validate-dns-server.yml --group dns_servers -e infra_vm=infra02 -e dns_server_peers=<primary IP>'
 #   make sandbox-converge SANDBOX_ARGS='sbx-dns-s validate-dns-server.yml --group dns_clients -e dns_server_validate_address=<primary IP>'
@@ -47,7 +47,7 @@
       ansible.builtin.assert:
         that:
           - dns_server_limit in (dns_server_vms | map(attribute='name') | list)
-        fail_msg: "DNS_LIMIT={{ dns_server_limit }} has no DNS role in hosts/infra/infra-vms.yaml or infra-physical.yaml"
+        fail_msg: "LIMIT={{ dns_server_limit }} has no DNS role in hosts/infra/infra-vms.yaml or infra-physical.yaml"
 
     - name: Add the machines with a DNS role to dns_servers
       when: groups['dns_servers'] | default([]) | length == 0
@@ -69,7 +69,7 @@
       changed_when: false
 
 - name: Validate the DNS server on the host
-  # One VM with DNS_LIMIT (dns_server_limit). --limit cannot do this: it applies
+  # One VM with LIMIT (dns_server_limit). --limit cannot do this: it applies
   # before the play above adds the VMs.
   hosts: "{{ 'dns_servers:&' ~ dns_server_limit if dns_server_limit | default('') else 'dns_servers' }}"
   become: true

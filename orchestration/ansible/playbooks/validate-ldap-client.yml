@@ -1,7 +1,7 @@
 ---
 # Validate the directory clients (role ldap_client).
 #
-#   make ansible-validate-ldap-client [LDAP_CLIENT_LIMIT=app01]
+#   make validate SERVICE=ldap-client [LIMIT=app01]
 #   make sandbox-converge SANDBOX_ARGS='sbx-client validate-ldap-client.yml --group ldap_clients \
 #     -e identity_server_peer=<server guest>:<its address>'
 #
@@ -16,7 +16,7 @@
 # reach, a local account still logs in, and so does the person who logged in
 # before. The guest is put back afterwards.
 - name: Validate the directory client
-  hosts: "{{ 'ldap_clients:&' ~ ldap_client_limit if ldap_client_limit | default('') else 'ldap_clients' }}"
+  hosts: ldap_clients
   become: true
   gather_facts: true
   vars_files:

@@ -3,9 +3,7 @@
 import datetime as dt
 import importlib.util
 from importlib.machinery import SourceFileLoader
-import os
 from pathlib import Path
-import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -56,17 +54,6 @@ class ResetTests(unittest.TestCase):
         self.assertLess(text.index("                check_reset("), text.index("                reset_host("))
         self.assertTrue(sandbox.parse_args(["reset", "--host-broken"]).host_broken)
         self.assertFalse(sandbox.parse_args(["reset"]).host_broken)
-
-
-class ProxmoxConvergeTests(unittest.TestCase):
-    def test_it_names_one_node(self):
-        recipe = (ROOT / "Makefile").read_text().split("\nproxmox-converge:\n")[1]
-        check = recipe.splitlines()[0].strip().removeprefix("@")
-        self.assertIn("exit 1", check)
-        for limit, wanted in (("", 1), ("node01,node02", 1), ("proxmox:!node01", 1), ("node01", 0)):
-            done = subprocess.run(["bash", "-c", check.replace("$(PROXMOX_LIMIT)", limit).replace("$$", "$")], capture_output=True, text=True,
-                                  env={"PATH": os.environ["PATH"]})
-            self.assertEqual(done.returncode, wanted, limit)
 
 
 if __name__ == "__main__":

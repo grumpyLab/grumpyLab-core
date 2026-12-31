@@ -90,7 +90,7 @@ When both directory servers are down at once, see [identity outage](identity-out
 
 ## Afterwards
 
-1. Validation passes, for example `make ansible-validate-identity` for the directory servers.
+1. Validation passes, for example `make validate SERVICE=identity` for the directory servers.
 2. The incident's ticket records:
    - what failed;
    - how many days were left;

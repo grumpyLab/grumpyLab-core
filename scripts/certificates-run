@@ -145,7 +145,7 @@ preview_verdict() {
   fi
 }
 
-# directory_verdict <log of ansible-validate-identity>: same, differ, or unread.
+# directory_verdict <log of validate SERVICE=identity>: same, differ, or unread.
 directory_verdict() {
   local part
   part="$(sed -nE '/^TASK \[Assert the servers hold the same changes\]/,/^(TASK|PLAY) /p' "$1")"
@@ -428,7 +428,7 @@ directory() {
   doing "directory servers: do they hold the same changes? (up to a few minutes)"
   for try in 1 2 3 4 5 6; do
     passed=1
-    logged "directory-$try" toolbox make ansible-validate-identity || passed=0
+    logged "directory-$try" toolbox make validate SERVICE=identity || passed=0
     verdict="$(directory_verdict "$LOG")"
     [[ "$verdict" == differ && "$try" != 6 ]] || break
     sleep "$RETRY_SECONDS"
@@ -439,7 +439,7 @@ directory() {
     *) stop "The certificates are done, but the directory servers could not be compared." "send these lines to the Coordinator" ;;
   esac
   if [[ "$passed" != 1 ]] && grep -q 'No backup in the last 26 hours' "$LOG"; then
-    AGAIN="Starting this script again doesn't help before that. Afterwards this checks it: scripts/toolbox make ansible-validate-identity"
+    AGAIN="Starting this script again doesn't help before that. Afterwards this checks it: scripts/toolbox make validate SERVICE=identity"
     stop "The certificates are done and the directory is the same on both. Only a directory backup is missing." \
       "on each server named above, as root: systemctl start grumpylab-ldap-backup. Or wait for its daily run, by default at 04:00 there"
   fi

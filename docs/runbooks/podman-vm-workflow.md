@@ -20,22 +20,22 @@ How services are described, and how their secrets reach the host: [technical spe
 1. Set up the host. This applies the base and Podman:
 
    ```bash
-   make podman-converge ANSIBLE_LIMIT=<host>
+   make podman-converge LIMIT=<host>
    ```
 
 2. Deploy its services:
 
    ```bash
-   make podman-deploy ANSIBLE_LIMIT=<host>
+   make podman-deploy LIMIT=<host>
    ```
 
 3. Check them:
 
    ```bash
-   make podman-validate ANSIBLE_LIMIT=<host>
+   make validate SERVICE=podman LIMIT=<host>
    ```
 
 ## When a service doesn't work
 
-1. Read its log: `make podman-logs ANSIBLE_LIMIT=<host> PODMAN_SERVICE=whoami`.
+1. Read its log: `make podman-logs LIMIT=<host> PODMAN_SERVICE=whoami`.
 2. If the new version is at fault, roll back: restore the image's earlier tag or digest in the quadlet, through Git, then deploy and check again (steps 2 and 3).

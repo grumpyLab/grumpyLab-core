@@ -147,20 +147,20 @@ class Make(unittest.TestCase):
         return subprocess.run(["make", "-n", "--no-print-directory", *arguments], cwd=ROOT, capture_output=True, text=True)
 
     def test_a_converge_ends_with_the_check_in_a_run_of_its_own(self):
-        out = self.shown("podman-firewall-converge", "FIREWALL_HOST=app01").stdout
+        out = self.shown("podman-firewall-converge", "LIMIT=app01").stdout
         self.assertLess(out.index("converge-podman-firewall.yml"), out.index("validate-podman-firewall.yml"))
         self.assertEqual(out.count("ansible-playbook -i"), 2)
 
     def test_a_preview_doesnt_check(self):
-        out = self.shown("podman-firewall-converge", "FIREWALL_HOST=app01", "ANSIBLE_CHECK=1").stdout
+        out = self.shown("podman-firewall-converge", "LIMIT=app01", "ANSIBLE_CHECK=1").stdout
         self.assertIn("--check --diff", out)
         self.assertNotIn("validate-podman-firewall.yml", out)
 
     def test_it_needs_one_host(self):
         configuration.live_copy(self)
-        for value in ("", "app01,app02", "podman_hosts"):
-            for target in ("podman-firewall-converge", "ansible-validate-podman-firewall"):
-                done = subprocess.run(["make", target, f"FIREWALL_HOST={value}", "-o", "ansible-keys-prepare"], cwd=ROOT, capture_output=True, text=True)
+        for value in ("", "app01,app02", "podman_hosts:!app02"):
+            for target in (["podman-firewall-converge"], ["validate", "SERVICE=podman-firewall"], ["proxmox-converge"], ["proxmox-backup-jobs"]):
+                done = subprocess.run(["make", *target, f"LIMIT={value}", "-o", "ansible-keys-prepare"], cwd=ROOT, capture_output=True, text=True)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("Usage: make", done.stderr)
 

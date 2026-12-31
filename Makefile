@@ -92,11 +92,9 @@ export GRUMPYLAB_CONFIG_DIR
 # listed here changes none; a new target counts as one that does until it is listed (tests/test_core_commit.py).
 override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-grant agent-access-sudo-revoke,$(HOST_TARGETS)) \
 	agent-host-status ansible-keys-prepare ansible-keys-check ansible-keys-clean ansible-ping-private \
-	ansible-validate-agent-host ansible-validate-dns ansible-validate-identity ansible-validate-ldap-client \
-	ansible-validate-mail-hub ansible-validate-nfs ansible-validate-opnsense ansible-validate-package-cache \
-	ansible-validate-podman-firewall ansible-validate-proxmox ansible-validate-watcher automation-host-key-read \
+	ansible-validate-opnsense ansible-validate-proxmox automation-host-key-read \
 	certificates-check certificates-store certificates-token-check dns-migrate dns-serials dns-validate env-set \
-	podman-logs podman-validate preflight pve-host-key pve-notes-check pve-read secrets-check template-list tf-init-private \
+	podman-logs preflight pve-host-key pve-notes-check pve-read secrets-check template-list tf-init-private validate \
 	sandbox-baseline sandbox-converge sandbox-copy sandbox-create sandbox-destroy sandbox-down sandbox-exec sandbox-extend \
 	sandbox-firewall sandbox-gc sandbox-host-check sandbox-host-converge sandbox-host-init sandbox-host-key \
 	sandbox-host-patch-test sandbox-identity-bring-up sandbox-list sandbox-reset sandbox-ssh-config sandbox-up
@@ -126,6 +124,20 @@ OWN_CONFIGURATION := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIS
 # tree, read before the core's defaults (?=) below, so its values win over them and
 # the command line wins over both.
 -include $(CONFIG_DIR)/metadata/config/private/make-defaults.mk
+# LIMIT keeps a run to one host, or a group where a target takes one. It is refused where nothing would read it, and so is each name
+# that it had before: a run without its limit reaches more hosts than meant.
+LIMIT ?=
+OLD_LIMITS := $(addsuffix _LIMIT,LDAP LDAP_CLIENT DNS DHCP MAIL_RELAY NFS ANSIBLE PROXMOX PROXMOX_ACCESS VM BASE AGENT_HOST AGENT_ACCESS OPNSENSE) FIREWALL_HOST
+$(foreach old,$(OLD_LIMITS),$(if $(filter-out undefined,$(origin $(old))),$(error $(old) is called LIMIT now: make $(GOALS) LIMIT=$($(old)))))
+LIMIT_TARGETS := agent-access-bootstrap agent-host-converge agent-host-status ansible-check ansible-validate-opnsense ansible-validate-proxmox \
+	base-converge dhcp-server-converge dns-server-converge identity-server-converge ldap-client-converge mail-relay-converge podman-converge \
+	podman-deploy podman-firewall-converge podman-logs proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge proxmox-ldap-realm \
+	storage-shares validate vm-converge
+$(if $(LIMIT),$(if $(filter-out $(LIMIT_TARGETS),$(GOALS)),$(error $(filter-out $(LIMIT_TARGETS),$(GOALS)) takes no LIMIT)))
+comma := ,
+# localhost too: some playbooks begin with a play there, and stop without it.
+limit_args = $(if $(LIMIT),--limit "localhost$(comma)$(LIMIT)")
+one_host_given = @[[ "$(LIMIT)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make $@$(if $(SERVICE), SERVICE=$(SERVICE)) LIMIT=<one host> [ANSIBLE_CHECK=1]" >&2; exit 1; }
 HOST_KEY_ARGS ?=
 REPIN_HOST ?=
 REPIN_ARGS ?=
@@ -137,33 +149,10 @@ SANDBOX_TF_DIR := $(CONFIG_DIR)/iac/terraform/environments/agent-sandbox
 # terraform in the root $(1), with TF_VAR_core_dir; a failed lookup stops the recipe.
 tf_in_root = core_dir="$$(python3 scripts/checkout_paths.py core-dir-from '$(1)')" && \
 	TF_VAR_core_dir="$$core_dir" terraform -chdir='$(1)'
-PROXMOX_ACCESS_LIMIT ?=
 SANDBOX_CONNECT_USER ?=
 ANSIBLE_CHECK ?=
 ANSIBLE_CHECK_ARGS = $(if $(ANSIBLE_CHECK),--check --diff)
 AGENT_RW_PUBLIC_KEY_ENV = AGENT_RW_SSH_PUBLIC_KEY="$${AGENT_RW_SSH_PUBLIC_KEY:-$$(cat "$(AGENT_RW_PUBLIC_KEY_FILE)")}"
-ANSIBLE_LIMIT ?= podman_hosts
-PROXMOX_LIMIT ?=
-# localhost too: its play sets the checked connection to the nodes
-# (tasks/proxmox-agent-rw-connection.yml); without it the playbooks stop.
-PROXMOX_LIMIT_COMMA := ,
-PROXMOX_LIMIT_ARGS = $(if $(PROXMOX_LIMIT),--limit "localhost$(PROXMOX_LIMIT_COMMA)$(PROXMOX_LIMIT)")
-VM_LIMIT ?=
-NFS_LIMIT ?=
-NFS_LIMIT_ARGS = $(if $(NFS_LIMIT),--limit "$(NFS_LIMIT)")
-VM_LIMIT_ARGS = $(if $(VM_LIMIT),--limit "$(VM_LIMIT)")
-# One DNS VM by name. Not --limit: the playbooks add the DNS VMs while they run,
-# after --limit has been applied.
-DNS_LIMIT ?=
-DHCP_LIMIT ?=
-DHCP_LIMIT_ARGS = $(if $(DHCP_LIMIT),-e "dhcp_server_limit=$(DHCP_LIMIT)")
-DNS_LIMIT_ARGS = $(if $(DNS_LIMIT),-e "dns_server_limit=$(DNS_LIMIT)")
-# One LDAP VM by name, for the same reason.
-LDAP_LIMIT ?=
-LDAP_LIMIT_ARGS = $(if $(LDAP_LIMIT),-e "identity_server_limit=$(LDAP_LIMIT)")
-# One directory client by name (the inventory group ldap_clients).
-LDAP_CLIENT_LIMIT ?=
-LDAP_CLIENT_LIMIT_ARGS = $(if $(LDAP_CLIENT_LIMIT),-e "ldap_client_limit=$(LDAP_CLIENT_LIMIT)")
 # One certificate of the list by name (the collection's cert_get_put_only).
 CERTIFICATES_ONLY ?=
 CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$(CERTIFICATES_ONLY)"]}')
@@ -182,8 +171,6 @@ CERTIFICATES_BOOTSTRAP_ARGS = -e @$(ANSIBLE_PLAYBOOK_DIR)/vars/certificates-boot
 # The configuration's own collection list, else the core's (which follows main).
 CERTIFICATES_REQUIREMENTS = $(firstword $(wildcard $(CONFIG_DIR)/metadata/config/private/certificates-collection.yaml) \
 	orchestration/ansible/requirements.yml)
-AGENT_HOST_LIMIT ?=
-AGENT_HOST_LIMIT_ARGS = $(if $(AGENT_HOST_LIMIT),--limit "$(AGENT_HOST_LIMIT)")
 # main's commit on GitHub, for a run in the toolbox, which cannot ask GitHub.
 AGENT_HOST_MAIN ?=
 # For a configuration beside the core: the commit on main of the configuration's repository.
@@ -220,10 +207,7 @@ AGENT_ACCESS_JUMP ?= agent-rw@$(shell python3 scripts/agent_access_config.py jum
 AGENT_ACCESS_JUMP_ADDRESS ?= $(shell python3 scripts/agent_access_config.py jump-address)
 AGENT_KNOWN_HOSTS ?= $(CONFIG_DIR)/metadata/config/private/ssh/known_hosts
 AGENT_ACCESS_SEED_HOSTS ?= $(shell python3 scripts/agent_access_config.py node-addresses)
-AGENT_ACCESS_LIMIT ?= proxmox
 AGENT_ACCESS_HOSTS ?=
-BASE_LIMIT ?=
-comma := ,
 AGENT_ACCESS_CONNECT_USER ?= root
 AGENT_SUDO_HOURS ?= 8
 # A configuration beside the core keeps its .env in its own main checkout, as
@@ -306,7 +290,8 @@ dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CL
 # Only for an installation whose settings still name the key's variable; otherwise the primary has the only copy.
 dns_key_from_env = $(if $(shell grep -E '^[^\#]*secret_env:' "$(CONFIG_DIR)/metadata/config/private/dns-server.yaml" 2>/dev/null),INTERNAL_DNS_KEY_SECRET)
 dns-server-converge: private export GRUMPYLAB_SECRETS = $(dns_key_from_env)
-identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
+identity-server-converge: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
+validate: private export GRUMPYLAB_SECRETS = $(if $(filter identity,$(SERVICE)),LDAP_READER_DN LDAP_READER_PASSWORD)
 identity-bring-up-look identity-bring-up-load: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD LDAP_BIND_PASSWORD LDAP_ADMIN_PASSWORD
 identity-bring-up-finish: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-client-converge proxmox-ldap-realm: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
@@ -345,7 +330,7 @@ proxmox-access-bootstrap node-first-login: private export GRUMPYLAB_SECRETS = $(
 podman-deploy: private export GRUMPYLAB_SECRETS = BWS_ACCESS_TOKEN
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-validate podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin automation-host-key automation-host-key-read pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check settings-compare publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-validate-nfs ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin automation-host-key automation-host-key-read pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check settings-compare publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -373,46 +358,38 @@ help:
 	@echo "  make tf-plan-private [REPLACE_VM=app01]   (with a name: the plan replaces that one VM, and is refused if it touches anything else)"
 	@echo "  make tf-apply-private"
 	@echo "  make ansible-ping-private"
-	@echo "  make base-converge BASE_LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3: the base of every host; managed_linux for all)"
+	@echo "  make base-converge LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3: the base of every host; managed_linux for all)"
 	@echo "  make operators-converge OPERATOR_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the operators' accounts)"
 	@echo "  make operator-password OPERATOR=NAME OPERATOR_HOSTS='infra01 infra02'   (Tier 3, the operator's: their sudo password, at a hidden prompt)"
-	@echo "  make vm-converge [VM_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3 on production VMs)"
-	@echo "  make ansible-check [VM_LIMIT=app01]   (VM and Podman baselines in check mode; Tier 1 live read, not in make check)"
-	@echo "  make proxmox-converge PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1] | ansible-validate-proxmox [PROXMOX_LIMIT=...]"
-	@echo "  make proxmox-backup-jobs PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (the node's backup jobs from the configuration)"
-	@echo "  make proxmox-ldap-realm PROXMOX_LIMIT=node01 [ANSIBLE_CHECK=1]   (a directory group as admins on the node)"
-	@echo "  make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
-	@echo "  make ansible-validate-nfs [NFS_LIMIT=nas01]   (read-only NFS export checks; Tier 3 by identity)"
-	@echo "  make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]   (Tier 3: makes the shares that the storage appliance lacks, and opens the containers' shares to exactly the Podman hosts)"
-	@echo "  make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]"
-	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
-	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
+	@echo "  make vm-converge [LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3 on production VMs)"
+	@echo "  make ansible-check [LIMIT=app01]   (VM and Podman baselines in check mode; Tier 1 live read, not in make check)"
+	@echo "  make proxmox-converge LIMIT=node01 [ANSIBLE_CHECK=1] | ansible-validate-proxmox [LIMIT=...]"
+	@echo "  make proxmox-backup-jobs LIMIT=node01 [ANSIBLE_CHECK=1]   (the node's backup jobs from the configuration)"
+	@echo "  make proxmox-ldap-realm LIMIT=node01 [ANSIBLE_CHECK=1]   (a directory group as admins on the node)"
+	@echo "  make ansible-validate-opnsense [LIMIT=fw01a]  (read-only OPNsense API checks; Tier 1)"
+	@echo "  make validate SERVICE=<name> [LIMIT=app01]   (one service as it runs, read-only; Tier 3 by identity. Without a name it lists them)"
+	@echo "  make storage-shares SHARE=<name>|all [LIMIT=nas01] [ANSIBLE_CHECK=1]   (Tier 3: makes the shares that the storage appliance lacks, and opens the containers' shares to exactly the Podman hosts)"
+	@echo "  make podman-converge [LIMIT=app01] [ANSIBLE_CHECK=1]"
+	@echo "  make podman-deploy [LIMIT=app01]"
 	@echo "  make pod-move-in|pod-move-back|pod-remove-old SERVICE=<name> [ANSIBLE_CHECK=1]   (a service's files into the pod layout, back, or the old ones deleted; the last one with WITHOUT='data/a-file' for what the service has deleted rightly)"
 	@echo "  make pod-run-job SERVICE=<name> [ANSIBLE_CHECK=1] [TIMER_IS_OFF=1]   (Tier 3: starts a job that a timer starts, once, and shows its log)"
-	@echo "  make podman-firewall-converge FIREWALL_HOST=app01 [ANSIBLE_CHECK=1]   (Tier 3: turns one container host's firewall on, and checks it)"
-	@echo "  make ansible-validate-podman-firewall FIREWALL_HOST=app01   (that check alone; without it a new firewall goes off again)"
-	@echo "  make podman-logs PODMAN_SERVICE=whoami [ANSIBLE_LIMIT=app01]"
+	@echo "  make podman-firewall-converge LIMIT=app01 [ANSIBLE_CHECK=1]   (Tier 3: turns one container host's firewall on, and checks it)"
+	@echo "  make podman-logs PODMAN_SERVICE=whoami [LIMIT=app01]"
 	@echo "  make dns-key-rotate [ANSIBLE_CHECK=1]   (Tier 3, the operator's: a new DNS update key on the primary; asks for a word)"
-	@echo "  make dns-server-converge [DNS_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the DNS VMs from dns-server.yaml)"
-	@echo "  make dhcp-server-converge [DHCP_LIMIT=host] [ANSIBLE_CHECK=1]   (Tier 3: the hosts in the group dhcp_servers)"
+	@echo "  make dns-server-converge [LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the DNS VMs from dns-server.yaml)"
+	@echo "  make dhcp-server-converge [LIMIT=host] [ANSIBLE_CHECK=1]   (Tier 3: the hosts in the group dhcp_servers)"
 	@echo "  make foundation-converge [ANSIBLE_CHECK=1]   (Tier 3: the foundational services foundation.yaml lists, in order)"
-	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
 	@echo "  make dns-serials [WAIT=30]   (Tier 1: each zone's serial on every DNS server; WAIT: seconds until they have to be equal)"
 	@echo "  make identity-bring-up [ANSIBLE_CHECK=1]   (Tier 3: a new directory on LDAP VMs that have none; the operator, in a terminal)"
-	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
-	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
+	@echo "  make identity-server-converge [LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
 	@echo "  make site-converge SITE_HOST=<one host> [ANSIBLE_CHECK=1]   (Tier 3: every layer in order; it lists what the host gets first)"
 	@echo "  make package-cache-converge [ANSIBLE_CHECK=1]   (Tier 3: the package cache, from package-cache.yaml)"
 	@echo "  make package-cache-remove [FOLDERS=1] [ANSIBLE_CHECK=1]   (Tier 3: takes the package cache off its host; its folders only with FOLDERS=1)"
-	@echo "  make ansible-validate-package-cache   (the package cache as it runs, how full it is and how often it made room; read-only)"
-	@echo "  make ansible-validate-watcher   (the lab watcher as it runs, read-only)"
 	@echo "  make mail-hub-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab's one way out for mail, from mail.yaml)"
-	@echo "  make ansible-validate-mail-hub   (the mail hub as it runs, read-only)"
-	@echo "  make mail-relay-converge [MAIL_RELAY_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: hosts send mail through the hub)"
+	@echo "  make mail-relay-converge [LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: hosts send mail through the hub)"
 	@echo "  make playbook-runner-converge [ANSIBLE_CHECK=1]   (Tier 3: what runs Ansible on the automation hosts, from playbook-runner.yaml)"
-	@echo "  make ldap-client-converge [LDAP_CLIENT_LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
-	@echo "  make ansible-validate-ldap-client [LDAP_CLIENT_LIMIT=app01]   (directory client checks, read-only)"
+	@echo "  make ldap-client-converge [LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
 	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
@@ -424,9 +401,8 @@ help:
 	@echo "  make certificates-store   (the toolbox's certificate store: names and dates, never a key)"
 	@echo "  make certificates-token-check   (the operator's: whether the certificates' DNS token can be read, never its value)"
 	@echo "  make recovery-bundles|recovery-bundles-check [BUNDLE_DIR=recovery-bundles]   (Git bundles of the configuration, the core and the collection, and their check)"
-	@echo "  make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
-	@echo "  make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]   (agent host checks)"
-	@echo "  make agent-host-status [AGENT_HOST_LIMIT=workbench01]   (Tier 1: sessions, services, guardrail checksums, checkouts)"
+	@echo "  make agent-host-converge [LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
+	@echo "  make agent-host-status [LIMIT=workbench01]   (Tier 1: sessions, services, guardrail checksums, checkouts)"
 	@echo "  make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem | agent-github-key-remove AGENT_VM=NAME   (operator)"
 	@echo "  make agent-secrets-token AGENT_VM=NAME   (operator; asks for the Bitwarden token)"
 	@echo "  make coordinator-github-check | coordinator-github-token   (the coordinator's GitHub App: its key works; a new token)"
@@ -435,7 +411,7 @@ help:
 	@echo "  make command-token-check REPOSITORY=NAME   (a command's own GitHub token once, read-only: made, used, revoked)"
 	@echo "  make agent-access-seed     (temporary root key on hypervisors via the jump host)"
 	@echo "  make node-first-login NODE=node01   (the operator's: root's password on a new node; agent accounts, access model and pins)"
-	@echo "  make agent-access-bootstrap [AGENT_ACCESS_LIMIT=node01] [AGENT_ACCESS_CONNECT_USER=agent-rw]"
+	@echo "  make agent-access-bootstrap [LIMIT=node01] [AGENT_ACCESS_CONNECT_USER=agent-rw]"
 	@echo "  make agent-access-converge AGENT_ACCESS_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the agent accounts, on running VMs)"
 	@echo "  make agent-access-unseed   (remove the temporary root key)"
 	@echo "  make agent-access-sudo-grant AGENT_SUDO_HOSTS='HOST ...' HOURS=N [AGENT_SUDO_OPERATOR=NAME] [AGENT_SUDO_VIA=JUMP] [DRY_RUN=1]   (Tier 3; agent-rw sudo for 1-72 h: operator login on the nodes and jump host, or one login through JUMP; Ansible on VMs)"
@@ -446,7 +422,7 @@ help:
 	@echo "  make template-plan|template-build|template-test|template-list [TEMPLATE_IMAGE=debian-13] [TEMPLATE_TARGET=node01]"
 	@echo "  make linux-releases   (whether Debian, Ubuntu or Rocky has a newer long-term release than the image catalog)"
 	@echo "  make template-replicate TEMPLATE_TARGET=<node> [TEMPLATE_IMAGE=<id>]   (Tier 2: copy the source's current template, boot-check, promote)"
-	@echo "  make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]   (Tier 3)"
+	@echo "  make proxmox-access-bootstrap LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]   (Tier 3)"
 	@echo "  make sandbox-host-plan | sandbox-host-apply (Tier 3) [SANDBOX_HOST_REBUILD=1] | sandbox-host-converge [SANDBOX_CONNECT_USER=agent-rw]"
 	@echo "  make sandbox-host-check [SANDBOX_ARGS='--empty --boundary'] | sandbox-host-rebuild [SANDBOX_REBUILD_FROM=STEP] (the operator's, in a terminal)"
 	@echo "  make sandbox-host-patch-test [PATCH_TEST_ARGS=--urgent]   (Tier 2, weekly: update the sandbox host, check it, record the versions)"
@@ -579,9 +555,9 @@ ansible-ping-private: ansible-keys-prepare
 # The base alone (docs/specifications/technical-specification.md#base-configuration), on one
 # host, a group, or managed_linux for all. Tier 3: run with ANSIBLE_CHECK=1 first.
 base-converge: ansible-keys-prepare
-	@[[ -n "$(BASE_LIMIT)" ]] || { echo "Usage: make base-converge BASE_LIMIT=<host, group, or managed_linux for all> [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	@[[ -n "$(LIMIT)" ]] || { echo "Usage: make base-converge LIMIT=<host, group, or managed_linux for all> [ANSIBLE_CHECK=1]" >&2; exit 1; }
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
-		--limit "$(BASE_LIMIT)" -e base_serial=1 $(ANSIBLE_CHECK_ARGS)
+		--limit "$(LIMIT)" -e base_serial=1 $(ANSIBLE_CHECK_ARGS)
 
 # Every layer in order, on one host: what needs no input of its own (site in orchestration/ansible/layers.yml).
 # It says first what the host gets and what it leaves out. Tier 3: run with ANSIBLE_CHECK=1 first.
@@ -594,7 +570,7 @@ site-converge: ansible-keys-prepare
 # The base on the cloud VMs. Tier 3 on production VMs: run with ANSIBLE_CHECK=1 first.
 vm-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
-		-e base_hosts=cloud_vms $(VM_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		-e base_hosts=cloud_vms $(limit_args) $(ANSIBLE_CHECK_ARGS)
 
 # Check mode (--check --diff) against the primary converge playbooks. A live read: Tier 3 until it connects as agent-ro (Tier 1 catalog in
 # docs/specifications/access-specification.md). Not a validation gate and
@@ -603,75 +579,79 @@ vm-converge: ansible-keys-prepare
 # `make dns-server-converge ANSIBLE_CHECK=1` for the DNS servers.
 ansible-check: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-base.yml \
-		-e base_hosts=cloud_vms --check --diff $(VM_LIMIT_ARGS)
+		-e base_hosts=cloud_vms --check --diff $(limit_args)
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-podman-host.yml \
-		--check --diff $(VM_LIMIT_ARGS)
+		--check --diff $(limit_args)
 
 # Tier 3 on the production hypervisors: run with ANSIBLE_CHECK=1 first.
 # As the agent's read-write account through the jump host (tasks/proxmox-agent-rw-connection.yml):
 # each run needs an elevated-access grant on the nodes it converges.
 proxmox-converge:
-	@[[ "$(PROXMOX_LIMIT)" =~ ^[A-Za-z0-9-]+$$ ]] || { echo "Usage: make proxmox-converge PROXMOX_LIMIT=NODE [ANSIBLE_CHECK=1]   (one node)" >&2; exit 1; }
+	$(one_host_given)
 	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/converge-proxmox-node.yml \
-		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		$(limit_args) $(ANSIBLE_CHECK_ARGS)
 
 ansible-validate-proxmox:
 	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/validate-proxmox.yml \
-		$(PROXMOX_LIMIT_ARGS)
+		$(limit_args)
 
 # The node's backup jobs from the configuration (backup-jobs.yaml). Tier 3, one node at a time,
 # with an elevated-access grant there; run with ANSIBLE_CHECK=1 first.
 proxmox-backup-jobs:
-	@[[ "$(PROXMOX_LIMIT)" =~ ^[A-Za-z0-9-]+$$ ]] || { echo "Usage: make proxmox-backup-jobs PROXMOX_LIMIT=NODE [ANSIBLE_CHECK=1]   (one node)" >&2; exit 1; }
+	$(one_host_given)
 	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/set-proxmox-backup-jobs.yml \
-		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		$(limit_args) $(ANSIBLE_CHECK_ARGS)
 
 # The members of a directory group as admins on one node (ldap_realm in proxmox-access.yaml).
 # Tier 3, with an elevated-access grant there; run with ANSIBLE_CHECK=1 first.
 proxmox-ldap-realm:
-	@[[ "$(PROXMOX_LIMIT)" =~ ^[A-Za-z0-9-]+$$ ]] || { echo "Usage: make proxmox-ldap-realm PROXMOX_LIMIT=NODE [ANSIBLE_CHECK=1]   (one node)" >&2; exit 1; }
+	$(one_host_given)
 	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/set-proxmox-ldap-realm.yml \
-		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		$(limit_args) $(ANSIBLE_CHECK_ARGS)
 
-# Read-only NFS checks: the storage hosts' export table against hosts/storage/nfs-server.yaml, both ways
-# (configure-synology.yml changes nothing). It logs in with the inventory's login and the
-# pinned host key, and reads the table with sudo, so it is Tier 3 by identity.
-ansible-validate-nfs: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/configure-synology.yml $(NFS_LIMIT_ARGS)
+# One service as it runs, read only, with Ansible's login (Tier 3 by identity). Each with its playbook. Proxmox's and OPNsense's checks
+# have targets of their own: they don't use Ansible's key, so agents can run them too.
+VALIDATIONS := agent-host:validate-agent-host dns:validate-dns-server identity:validate-identity-server ldap-client:validate-ldap-client \
+	mail-hub:validate-mail-hub nfs:configure-synology package-cache:validate-package-cache podman:validate-podman-services \
+	podman-firewall:validate-podman-firewall watcher:validate-watcher
+validation = $(patsubst $(SERVICE):%,%,$(filter $(SERVICE):%,$(VALIDATIONS)))
+.PHONY: validate validate-names
+validate: $(if $(filter 1,$(words $(validation))),ansible-keys-prepare,validate-names)
+	$(if $(filter podman-firewall,$(SERVICE)),$(one_host_given))
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/$(validation).yml $(AGENT_HOST_MAIN_ARGS) \
+		$(if $(filter dns identity,$(SERVICE)),$(if $(LIMIT),-e "$(SERVICE)_server_limit=$(LIMIT)"),$(limit_args))
+validate-names:
+	@echo "Usage: make validate SERVICE=<one of: $(foreach one,$(VALIDATIONS),$(firstword $(subst :, ,$(one))))> [LIMIT=<host>]" >&2; exit 1
 
 # The shares that the storage appliance lacks (synology_shares in hosts/storage/nfs-server.yaml). Tier 3, first with
 # ANSIBLE_CHECK=1. One by its name, so that the disposable one can go first, or all.
 .PHONY: storage-shares
 SHARE ?=
 storage-shares: ansible-keys-prepare
-	@[[ "$(SHARE)" =~ ^[A-Za-z][A-Za-z0-9_-]*$$ ]] || { echo "Usage: make $@ SHARE=<a name in synology_shares>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]" >&2; exit 1; }
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/make-storage-shares.yml -e synology_share=$(SHARE) $(NFS_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+	@[[ "$(SHARE)" =~ ^[A-Za-z][A-Za-z0-9_-]*$$ ]] || { echo "Usage: make $@ SHARE=<a name in synology_shares>|all [LIMIT=nas01] [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/make-storage-shares.yml -e synology_share=$(SHARE) $(limit_args) $(ANSIBLE_CHECK_ARGS)
 
 # Read-only OPNsense API checks. Tier 1: a live
 # read with OPNSENSE_API_KEY / OPNSENSE_API_SECRET (a read-only API user). Runs on the
 # controller, so it needs no SSH key.
 .PHONY: ansible-validate-opnsense
-OPNSENSE_LIMIT ?=
 ansible-validate-opnsense:
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/validate-opnsense.yml \
-		$(if $(OPNSENSE_LIMIT),--limit "$(OPNSENSE_LIMIT)")
+		$(limit_args)
 
 podman-converge: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(ANSIBLE_LIMIT)" $(ANSIBLE_CHECK_ARGS)
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/converge-podman-host.yml --limit "$(or $(LIMIT),podman_hosts)" $(ANSIBLE_CHECK_ARGS)
 
 podman-deploy: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
-
-podman-validate: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
+	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/deploy-podman-services.yml --limit "$(or $(LIMIT),podman_hosts)"
 
 # One service's files into the pod layout, back, or the old ones deleted, on the host that its entry names
 # (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout). The last one only after a clean validation.
@@ -701,31 +681,25 @@ pod-run-job: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/run-pod-job.yml -e pod_service=$(SERVICE) $(if $(filter 1,$(TIMER_IS_OFF)),-e pod_job_timer_is_off=true) $(ANSIBLE_CHECK_ARGS)
 
 # One container host's firewall, then its check with a login of its own; without that check the firewall goes off again.
-.PHONY: podman-firewall-converge ansible-validate-podman-firewall
-FIREWALL_HOST ?=
-firewall_host_given = @[[ "$(FIREWALL_HOST)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make $@ FIREWALL_HOST=<one container host>" >&2; exit 1; }
+.PHONY: podman-firewall-converge
 podman-firewall-converge: ansible-keys-prepare
-	$(firewall_host_given)
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-podman-firewall.yml --limit "localhost,$(FIREWALL_HOST)" \
-		-e podman_firewall_host=$(FIREWALL_HOST) $(ANSIBLE_CHECK_ARGS)
-	$(if $(ANSIBLE_CHECK),@echo "Only a preview; nothing was changed.",$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-firewall.yml --limit "$(FIREWALL_HOST)")
-
-ansible-validate-podman-firewall: ansible-keys-prepare
-	$(firewall_host_given)
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-firewall.yml --limit "$(FIREWALL_HOST)"
+	$(one_host_given)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-podman-firewall.yml $(limit_args) \
+		-e podman_firewall_host=$(LIMIT) $(ANSIBLE_CHECK_ARGS)
+	$(if $(ANSIBLE_CHECK),@echo "Only a preview; nothing was changed.",$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-firewall.yml $(limit_args))
 
 podman-logs: ansible-keys-prepare
-	$(PINNED_ANSIBLE) podman_hosts --limit "$(ANSIBLE_LIMIT)" -b -m ansible.builtin.command -a "journalctl -u $(PODMAN_SERVICE).service -n 100 --no-pager"
+	$(PINNED_ANSIBLE) podman_hosts --limit "$(or $(LIMIT),podman_hosts)" -b -m ansible.builtin.command -a "journalctl -u $(PODMAN_SERVICE).service -n 100 --no-pager"
 
 # Private authoritative DNS servers from
 # metadata/config/private/dns-server.yaml; docs/runbooks/converge-dns-server.md.
 # Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
 # playbooks. The primary makes the update key itself.
-.PHONY: dns-server-converge ansible-validate-dns dhcp-server-converge
+.PHONY: dns-server-converge dhcp-server-converge
 # The DHCP servers, the inventory group dhcp_servers (docs/runbooks/converge-dhcp-server.md).
 dhcp-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-dhcp-server.yml \
-		$(DHCP_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		$(if $(LIMIT),-e "dhcp_server_limit=$(LIMIT)") $(ANSIBLE_CHECK_ARGS)
 
 # The foundational services the configuration lists (foundation.yaml), each with its
 # own target, in order, stopping at the first failure; ANSIBLE_CHECK=1 previews them all.
@@ -746,12 +720,7 @@ DNS_NEW_KEYS_ARGS = $(if $(DNS_NEW_SIGNING_KEYS),$(if $(filter command,$(origin 
 	make dns-server-converge DNS_NEW_SIGNING_KEYS=1)))
 dns-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-dns-server.yml \
-		$(DNS_LIMIT_ARGS) $(DNS_NEW_KEYS_ARGS) $(ANSIBLE_CHECK_ARGS)
-
-# Read-only checks on the DNS servers and their validation clients (uses become
-# on the servers).
-ansible-validate-dns: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-dns-server.yml $(DNS_LIMIT_ARGS)
+		$(if $(LIMIT),-e "dns_server_limit=$(LIMIT)") $(DNS_NEW_KEYS_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Each zone's serial on every DNS server, the outside ones too. Asks DNS only: no login, no secret, no change.
 .PHONY: dns-serials
@@ -761,10 +730,10 @@ dns-serials: venv
 # The ldap role of the same VMs (metadata/config/private/ldap/directory.yaml).
 # Tier 3 (live host); sandbox guests use `make sandbox-converge` with the same
 # playbooks.
-.PHONY: identity-server-converge ansible-validate-identity
+.PHONY: identity-server-converge
 identity-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-identity-server.yml \
-		$(LDAP_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		$(if $(LIMIT),-e "identity_server_limit=$(LIMIT)") $(ANSIBLE_CHECK_ARGS)
 
 # A new directory on servers that have none, or the end of such a run that was stopped: converge, certificates, the first entries,
 # backup, validation (docs/runbooks/converge-identity-server.md#a-new-directory). Tier 3, in a terminal of the operator's toolbox;
@@ -785,7 +754,7 @@ override define identity_bring_up_row
 	echo "The directory is up on every server. From now on this command refuses."
 endef
 identity-bring-up:
-	$(if $(LDAP_LIMIT)$(CERTIFICATES_ONLY),@echo "$@ takes no LDAP_LIMIT and no CERTIFICATES_ONLY: it is for every LDAP server" >&2; exit 1)
+	$(if $(CERTIFICATES_ONLY),@echo "$@ takes no CERTIFICATES_ONLY: it is for every LDAP server" >&2; exit 1)
 	@set -euo pipefail; plan="$$(mktemp)"; trap 'rm -f "$$plan"' EXIT; \
 	step() { $(MAKE) --no-print-directory "$$@"; }; \
 	word() { ansible-playbook -i localhost, orchestration/ansible/playbooks/ask-for-a-word.yml -e "asked_word=$$1" -e "asked_for='$$2'"; }; \
@@ -799,7 +768,7 @@ identity-bring-up:
 		done; }; \
 	load() { step identity-bring-up-load; }; \
 	finish() { step identity-bring-up-finish; }; \
-	validate() { step ansible-validate-identity; }; \
+	validate() { step validate SERVICE=identity; }; \
 	finished() { step identity-bring-up-finish IDENTITY_DONE=1; }; \
 $(identity_bring_up_row)
 
@@ -838,54 +807,40 @@ identity-bring-up-load: ansible-keys-prepare
 identity-bring-up-finish: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-finish.yml $(if $(IDENTITY_DONE),-e identity_bring_up_done=true) $(ANSIBLE_CHECK_ARGS)
 
-# Read-only checks on the LDAP servers (uses become on them).
-ansible-validate-identity: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-identity-server.yml $(LDAP_LIMIT_ARGS)
-
 # Each host's mail goes to the hub (role mail_relay), on the hosts of the inventory group mail_relays. Tier 3;
 # sandbox guests use `make sandbox-converge` with the same playbook.
-MAIL_RELAY_LIMIT ?=
 .PHONY: mail-relay-converge
 mail-relay-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-mail-relay.yml \
-		$(if $(MAIL_RELAY_LIMIT),-e "mail_relay_limit=$(MAIL_RELAY_LIMIT)") $(ANSIBLE_CHECK_ARGS)
+		$(if $(LIMIT),-e "mail_relay_limit=$(LIMIT)") $(ANSIBLE_CHECK_ARGS)
 
 # The mail hub (role mail_hub) on the host of the inventory group mail_hub. Tier 3; the sandbox as above.
-.PHONY: mail-hub-converge ansible-validate-mail-hub
+.PHONY: mail-hub-converge
 mail-hub-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-mail-hub.yml $(ANSIBLE_CHECK_ARGS)
 
-ansible-validate-mail-hub: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-mail-hub.yml
-
 # Directory logins on ordinary hosts (role ldap_client). Tier 3; sandbox guests use
 # `make sandbox-converge` with the same playbooks.
-.PHONY: ldap-client-converge ansible-validate-ldap-client
+.PHONY: ldap-client-converge
 ldap-client-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-ldap-client.yml \
-		$(LDAP_CLIENT_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+		$(if $(LIMIT),-e "ldap_client_limit=$(LIMIT)") $(ANSIBLE_CHECK_ARGS)
 
 # The lab watcher (role lab_watcher) on the host of the inventory group lab_watcher. Tier 3; sandbox
 # guests use `make sandbox-converge` with the same playbooks.
-.PHONY: watcher-converge ansible-validate-watcher
+.PHONY: watcher-converge
 watcher-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-watcher.yml $(ANSIBLE_CHECK_ARGS)
 
 # The package cache on the one host of the inventory group package_cache; the hosts' own setting comes with their base.
 # The removal takes the container, its definition and its firewall rules away, and with FOLDERS=1 its folders too.
 FOLDERS ?=
-.PHONY: package-cache-converge package-cache-remove ansible-validate-package-cache
+.PHONY: package-cache-converge package-cache-remove
 package-cache-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-package-cache.yml $(ANSIBLE_CHECK_ARGS)
 
 package-cache-remove: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/remove-package-cache.yml $(if $(filter 1,$(FOLDERS)),-e package_cache_folders_too=true) $(ANSIBLE_CHECK_ARGS)
-
-ansible-validate-package-cache: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-package-cache.yml
-
-ansible-validate-watcher: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-watcher.yml
 
 # What runs Ansible on the automation hosts (role playbook_runner). Tier 3; sandbox guests use
 # `make sandbox-converge` with the same playbook.
@@ -894,9 +849,6 @@ playbook-runner-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-playbook-runner.yml $(ANSIBLE_CHECK_ARGS)
 
 # Read-only checks on the directory clients (uses become on them).
-ansible-validate-ldap-client: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-ldap-client.yml $(LDAP_CLIENT_LIMIT_ARGS)
-
 # Certificates through the cert_get_put collection (docs/specifications/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
 # A Proxmox node in the list is reached as the agents' read-write account, with a sudo grant there (tasks/certificates-targets.yml).
@@ -958,20 +910,16 @@ recovery-bundles-check:
 # The hosts Claude Code sessions run on (metadata/config/private/agent-hosts.yaml);
 # docs/runbooks/converge-agent-host.md. Tier 3 (live host); sandbox guests use
 # `make sandbox-converge` with the same playbooks.
-.PHONY: agent-host-converge ansible-validate-agent-host
+.PHONY: agent-host-converge
 agent-host-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-agent-host.yml \
-		$(AGENT_HOST_LIMIT_ARGS) $(AGENT_HOST_MAIN_ARGS) $(ANSIBLE_CHECK_ARGS)
-
-# Read-only checks on the agent hosts (uses become on them).
-ansible-validate-agent-host: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-agent-host.yml $(AGENT_HOST_LIMIT_ARGS) $(AGENT_HOST_MAIN_ARGS)
+		$(limit_args) $(AGENT_HOST_MAIN_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Tier 1: each host's session status, which its own timer writes, read as agent-ro
 # with pinned host keys (scripts/agent-host-status). Changes nothing.
 .PHONY: agent-host-status
 agent-host-status: venv
-	$(PYTHON) scripts/agent-host-status $(AGENT_HOST_LIMIT)
+	$(PYTHON) scripts/agent-host-status $(LIMIT)
 
 # Asks each image's own registry, without a login (scripts/pinned_images.py). Changes nothing; fails when one is newer.
 .PHONY: pinned-images
@@ -1044,7 +992,7 @@ agent-access-bootstrap:
 	@$(PINNED_KEYS_THERE)
 	$(AGENT_RW_PUBLIC_KEY_ENV) AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-agent-access.yml \
-		--limit "$(AGENT_ACCESS_LIMIT)" -e agent_access_connect_user=$(AGENT_ACCESS_CONNECT_USER) \
+		--limit "$(or $(LIMIT),proxmox)" -e agent_access_connect_user=$(AGENT_ACCESS_CONNECT_USER) \
 		-e agent_sudo_hours=$(AGENT_SUDO_HOURS) $(AGENT_ACCESS_ARGS)
 
 # Only the agent accounts, on running VMs, as Ansible's login: for a VM built
@@ -1184,11 +1132,11 @@ node-first-login:
 	python3 scripts/node-first-login "$(NODE)" --inventory "$(abspath $(PRIVATE_INVENTORY))" --sudo-hours "$(AGENT_SUDO_HOURS)"
 
 proxmox-access-bootstrap:
-	@[[ -n "$(PROXMOX_ACCESS_LIMIT)" ]] || { echo "Usage: make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	@[[ -n "$(LIMIT)" ]] || { echo "Usage: make proxmox-access-bootstrap LIMIT=NODE[,NODE] [ANSIBLE_CHECK=1]" >&2; exit 1; }
 	@$(PINNED_KEYS_THERE)
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/bootstrap-proxmox-access.yml \
-		--limit "$(PROXMOX_ACCESS_LIMIT)" $(ANSIBLE_CHECK_ARGS)
+		--limit "$(LIMIT)" $(ANSIBLE_CHECK_ARGS)
 
 # SANDBOX_ARGS goes to scripts/sandbox through the environment as literal text,
 # so neither make nor a local shell expands it; in `sandbox-exec`, everything

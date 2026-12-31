@@ -276,7 +276,7 @@ ASK_CASES = [
     # Make.
     ("make vm-converge", "make-live"),
     ("make -C . vm-converge ANSIBLE_CHECK=1", "make-live"),
-    ("scripts/toolbox make dns-server-converge DNS_LIMIT=x", "make-live"),
+    ("scripts/toolbox make dns-server-converge LIMIT=x", "make-live"),
     ("make test vm-converge", "make-live"),
     ("make some-new-converge", "make-live"),
     ("make --no-print-directory vm-converge", "make-live"),
@@ -297,7 +297,7 @@ ASK_CASES = [
     ("make env-set ENV_SET_ARGS='fill'", "make-live"),
     ("make agent-access-sudo-grant AGENT_SUDO_HOSTS=x HOURS=1 DRY_RUN=1", "make-live"),
     # Not in the guard's lists: judged by its recipe, which logs in to the storage hosts.
-    ("make ansible-validate-nfs NFS_LIMIT=nas01", "make-live"),
+    ("make validate SERVICE=nfs LIMIT=nas01", "make-live"),
     # A live target in a nested shell, whatever comes before or after it.
     ("bash -lc 'cd /x && make bootstrap-recreate'", "make-live"),
     ("cd /x && bash -lc 'make bootstrap-recreate' 2>&1 | tail -15", "make-live"),
@@ -436,7 +436,7 @@ PASS_CASES = [
     "ansible-lint playbooks",
     "ansible localhost -m debug -a 'msg=hello there'",
     "make -n vm-converge",
-    "make -sn dns-server-converge DNS_LIMIT=x",
+    "make -sn dns-server-converge LIMIT=x",
     "make --dry-run agent-access-sudo-grant AGENT_SUDO_HOSTS=x HOURS=1",
     "bash -n scripts/seed-agent-root-key.sh",
     "shellcheck scripts/agent-access-sudo-grant.sh",
@@ -1519,7 +1519,7 @@ class TwoRepositoryTests(unittest.TestCase):
                     f"GRUMPYLAB_CONFIG_DIR={tree} make sandbox-exec SANDBOX_ARGS='sbx-web -- $(id)'",
                     # Host, secret and Tier 3 targets.
                     f"GRUMPYLAB_CONFIG_DIR={tree} make ansible-check",
-                    f"GRUMPYLAB_CONFIG_DIR={tree} make ansible-validate-dns",
+                    f"GRUMPYLAB_CONFIG_DIR={tree} make validate SERVICE=dns",
                     f"GRUMPYLAB_CONFIG_DIR={tree} make agent-host-converge",
                     f"GRUMPYLAB_CONFIG_DIR={tree} make env-set ENV_SET_ARGS='fill'",
                     f"GRUMPYLAB_CONFIG_DIR={tree} make bws-push",

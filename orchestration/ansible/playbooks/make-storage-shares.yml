@@ -2,7 +2,7 @@
 # Makes the shares that the storage appliance lacks (synology_shares in hosts/storage/nfs-server.yaml), with their NFS rules,
 # and keeps the clients of the pod layout's shares in line with podman_hosts. It changes nothing else that is there (role synology,
 # its README). Tier 3. The login needs sudo and Python 3.9 there.
-#   make storage-shares SHARE=<name>|all [NFS_LIMIT=nas01] [ANSIBLE_CHECK=1]
+#   make storage-shares SHARE=<name>|all [LIMIT=nas01] [ANSIBLE_CHECK=1]
 - name: Make the missing shares on the storage appliance
   hosts: synology
   gather_facts: false

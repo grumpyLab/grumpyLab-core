@@ -2,7 +2,7 @@
 # Validate the private LDAP servers. Runbook:
 # docs/runbooks/converge-identity-server.md.
 #
-#   make ansible-validate-identity [LDAP_LIMIT=infra01]
+#   make validate SERVICE=identity [LIMIT=infra01]
 #   make sandbox-converge SANDBOX_ARGS='sbx-ldap-a validate-identity-server.yml --group identity_servers \
 #     -e identity_server_peer=<other guest>:<its address>'
 #   make sandbox-converge SANDBOX_ARGS='sbx-ldap-b validate-identity-server.yml --group identity_clients \
@@ -33,7 +33,7 @@
       ansible.builtin.assert:
         that:
           - identity_server_limit in (identity_server_vms | map(attribute='name') | list)
-        fail_msg: "LDAP_LIMIT={{ identity_server_limit }} is not a VM with the ldap role in hosts/infra/infra-vms.yaml"
+        fail_msg: "LIMIT={{ identity_server_limit }} is not a VM with the ldap role in hosts/infra/infra-vms.yaml"
 
     - name: Add the VMs with the ldap role to identity_servers
       when: groups['identity_servers'] | default([]) | length == 0

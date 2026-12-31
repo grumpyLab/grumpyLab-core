@@ -3,7 +3,7 @@
 # metadata/config/private/agent-hosts.yaml. Runbook:
 # docs/runbooks/converge-agent-host.md.
 #
-#   make agent-host-converge [AGENT_HOST_LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3)
+#   make agent-host-converge [LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3)
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME converge-agent-host.yml -e agent_host_size_class=large'   (Tier 2)
 #
 # It installs no credential and signs in to nothing.

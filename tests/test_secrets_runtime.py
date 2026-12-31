@@ -194,7 +194,7 @@ class MakefileTests(unittest.TestCase):
                 self.assertRegex(self.text, rf"(?m)^([a-z0-9 -]* )?{re.escape(target)}( [a-z0-9 -]*)?:(?! private)", target)
             for name in re.findall(r"\b[A-Z][A-Z0-9_]+\*?", words.split("$(if")[0] + " " + words):
                 if name in ("GRUMPYLAB_SECRETS", "LDAP_IDS_ARGS", "LDAP_GROUP_ARGS", "TEMPLATE_TARGET", "ANSIBLE_PRIVATE_KEY_FILE",
-                            "BWS_ACCESS_TOKEN", "ANSIBLE_CHECK"):
+                            "BWS_ACCESS_TOKEN", "ANSIBLE_CHECK", "SERVICE"):
                     continue
                 if name.endswith("*"):
                     self.assertTrue(any(key.startswith(name[:-1]) for key in catalog), f"{targets}: {name}")

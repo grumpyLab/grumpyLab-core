@@ -17,6 +17,6 @@
         fail_msg: >-
           {{ inventory_hostname }}: the checked connection (tasks/proxmox-agent-rw-connection.yml) was not
           set, so nothing connects. A --limit must also name localhost, as the make targets do:
-          make ansible-validate-proxmox PROXMOX_LIMIT={{ inventory_hostname }}
+          make ansible-validate-proxmox LIMIT={{ inventory_hostname }}
         quiet: true
       when: proxmox_validate_hosts | default('proxmox') == 'proxmox'

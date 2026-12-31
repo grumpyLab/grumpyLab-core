@@ -25,11 +25,11 @@ scripts/toolbox make -s github-fetch
 It prints two lines, `CORE_MAIN=…` and `CONFIG_MAIN=…`. Paste both into the shell; the next commands use them.
 
 ```bash
-scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN" ANSIBLE_CHECK=1
+scripts/toolbox make agent-host-converge LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN" ANSIBLE_CHECK=1
 ```
 
 ```bash
-scripts/toolbox make agent-host-converge AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN"
+scripts/toolbox make agent-host-converge LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN"
 ```
 
 The guard and the hooks are compared with the core's main, the managed settings with the configuration's. Without the two values the converge asks GitHub from inside the toolbox, which works only for a public repository. A credential helper that an editor's Dev Container session left in the toolbox, whose `/tmp/vscode-remote-containers-*.js` is gone, is left out of that request.
@@ -46,10 +46,10 @@ Then start a fresh session on each host from claude.ai or the app, and check tha
 ## 3. Validate
 
 ```bash
-scripts/toolbox make ansible-validate-agent-host AGENT_HOST_LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN"
+scripts/toolbox make validate SERVICE=agent-host LIMIT=workbench01 AGENT_HOST_MAIN="$CORE_MAIN" AGENT_HOST_CONFIG_MAIN="$CONFIG_MAIN"
 ```
 
-After the second host is converged, run it once without `AGENT_HOST_LIMIT`, so that it compares the hosts.
+After the second host is converged, run it once without `LIMIT`, so that it compares the hosts.
 
 Then check that agents can log in. It must print `PASS` with the system logs readable:
 
@@ -57,10 +57,10 @@ Then check that agents can log in. It must print `PASS` with the system logs rea
 scripts/agent-login-check workbench01.lab.example.net
 ```
 
-**After a reboot,** and whenever a host seems off, read its session status. It is a Tier 1 read as `agent-ro` and changes nothing; without `AGENT_HOST_LIMIT` it reads every agent host:
+**After a reboot,** and whenever a host seems off, read its session status. It is a Tier 1 read as `agent-ro` and changes nothing; without `LIMIT` it reads every agent host:
 
 ```bash
-make agent-host-status AGENT_HOST_LIMIT=workbench01
+make agent-host-status LIMIT=workbench01
 ```
 
 It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook, the pending-prompt hook and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes and worktrees, tmux and the uptime. Under "waiting on" it shows each permission prompt a session waits on: the tool, the program and its subcommand (such as `make certificates-put`, never the arguments), how long it has waited, and the session and its folder. This is read when the prompt opens, not every two minutes. The host's own timer writes it every `agent_host_status_every` (two minutes by default), so it is at most that old; a status older than three of its runs means the timer stopped. What the host wrote is printed without control characters, so it can't steer your terminal. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.

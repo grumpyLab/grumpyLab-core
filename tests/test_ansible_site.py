@@ -122,7 +122,7 @@ class RunTests(unittest.TestCase):
     def test_it_runs_only_with_one_managed_host_as_the_limit(self):
         for limit, says in ((None, "not without a limit."), ("all", "not all."), ("managed_linux", "not managed_linux."), ("podman_hosts", "not podman_hosts."),
                             ("here,there", "not here,there."), ("here:there", "not here:there."), ("all:!there", "not all:!there."), ("he*", "not he*."),
-                            ("here,typo01", "not here,typo01."), ("fw", "not fw."), ("node", "make proxmox-converge PROXMOX_LIMIT=node")):
+                            ("here,typo01", "not here,typo01."), ("fw", "not fw."), ("node", "make proxmox-converge LIMIT=node")):
             with self.subTest(limit=limit):
                 status, said, raw = self.refused(*(["--limit", limit] if limit else []))
                 self.assertNotEqual(status, 0, raw)

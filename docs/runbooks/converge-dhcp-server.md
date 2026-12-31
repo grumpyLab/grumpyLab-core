@@ -16,7 +16,7 @@ Run from the core, with `GRUMPYLAB_CONFIG_DIR` naming the configuration.
    ```bash
    scripts/toolbox make dhcp-server-converge
    ```
-   `DHCP_LIMIT=<host>` narrows both to one server of the group.
+   `LIMIT=<host>` narrows both to one server of the group.
 3. Check on each server: `systemctl is-active udhcpd` prints `active`. A client gets a lease from the server's range, and the server logs it.
 
 **If a step fails:** the role stops before it installs anything when the ranges or reservations are wrong; the message names the server. Fix the configuration and run step 1 again.
