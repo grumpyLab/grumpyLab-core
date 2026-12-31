@@ -3,8 +3,8 @@
 
   make tf-plan-private REPLACE_VM=NAME
 
-It applies nothing. The saved plan is the one that `make tf-apply-private` shows and applies, so it is kept only when it
-replaces this VM and changes nothing besides; otherwise it is deleted, and every other change is named.
+It applies nothing. The saved plan is the one that `make tf-apply-private` shows and applies. An earlier one is deleted first,
+and the new one gets to that place only when it replaces this VM and changes nothing besides. Otherwise every other change is named.
 
 It plans twice (scripts/private-tf): the first plan finds the VM's address by its name, and shows whether something else
 is pending. What a plan holds is read here and never printed: only addresses and actions are.
@@ -19,7 +19,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -36,13 +35,20 @@ class Refused(Exception):
     """Why there is no plan to apply."""
 
 
+def actions(change: dict) -> set[str]:
+    """What the plan does to one thing. Terraform calls an import "no-op", although it takes something that is there into its care."""
+    found = set(change["actions"])
+    return (found - {"no-op"}) | {"import"} if change.get("importing") else found
+
+
 def changes(plan: dict) -> list[dict]:
     """[{address, type, actions, before}] of everything the plan names; what it can't be read from is no plan without changes."""
     found = plan.get("resource_changes")
     if not isinstance(found, list) or plan.get("errored"):
         raise Refused("the plan can't be read")
     try:
-        return [{"address": one["address"], "type": one["type"], "actions": set(one["change"]["actions"]), "before": one["change"].get("before") or {}} for one in found]
+        return [{"address": one["address"], "type": one["type"], "before": one["change"].get("before") or {}, "actions": actions(one["change"])}
+                for one in found]
     except (KeyError, TypeError) as error:
         raise Refused("the plan can't be read") from error
 
@@ -55,6 +61,17 @@ def others(plan: dict, address: str = "") -> list[dict]:
     """What the plan changes besides this address. An action that a provider runs changes something too, and names no resource."""
     asked = [{"address": str(one.get("address")), "actions": {"an action of the provider"}} for one in plan.get("action_invocations") or []]
     return [one for one in changes(plan) if one["address"] != address and one["actions"] not in NOTHING] + asked
+
+
+def records(plan: dict) -> list[str]:
+    """What changes in Terraform's own notes alone, and on no machine: another address for the same thing, and outputs."""
+    moved = [f"{one['address']} was {one['previous_address']}" for one in plan.get("resource_changes") or [] if one.get("previous_address")]
+    return moved + [f"the output {name}" for name, one in sorted((plan.get("output_changes") or {}).items()) if set(one.get("actions") or []) not in NOTHING]
+
+
+def beside(saved: Path) -> Path:
+    """Where a plan is until it has been checked: in the same folder, with an ending that Git and the guard know as a plan's."""
+    return saved.with_name(f"{saved.name.removesuffix('.tfplan')}.unchecked.tfplan")
 
 
 def address_of(plan: dict, name: str) -> str:
@@ -100,25 +117,26 @@ class Terraform:
         return found
 
 
-def replace(name: str, saved: Path, terraform) -> str:
-    """Leaves a plan at `saved` that replaces this VM alone, or none. Returns the VM's address."""
-    saved.unlink(missing_ok=True)  # an earlier one, which nobody shall apply for this one
-    with tempfile.TemporaryDirectory(prefix="vm-replace-") as folder:
-        first = str(Path(folder, "first.tfplan"))
-        terraform.plan(first)
-        found = terraform.read(first)
+def replace(name: str, saved: Path, terraform) -> tuple[str, list[str]]:
+    """Leaves a plan at `saved` that replaces this VM alone. Returns the VM's address, and what else the plan records.
+
+    Each plan is written and read under another name first, beside the place where an apply looks. So a run that is killed at any
+    moment leaves nothing there that nobody has checked."""
+    unchecked = beside(saved)
+    try:
+        terraform.plan(str(unchecked))
+        found = terraform.read(str(unchecked))
         address = address_of(found, name)
         if pending := others(found):
             raise Refused(f"something else is pending; apply or take it back first: {said(pending)}")
-    good = False
-    try:
-        terraform.plan(str(saved), f"-replace={address}")
-        check(terraform.read(str(saved)), address)
-        good = True
+        unchecked.unlink()
+        terraform.plan(str(unchecked), f"-replace={address}")
+        plan = terraform.read(str(unchecked))
+        check(plan, address)
+        os.replace(unchecked, saved)
+        return address, records(plan)
     finally:
-        if not good:
-            saved.unlink(missing_ok=True)
-    return address
+        unchecked.unlink(missing_ok=True)
 
 
 def main(argv: list[str], environment=os.environ, terraform=None) -> int:
@@ -128,17 +146,22 @@ def main(argv: list[str], environment=os.environ, terraform=None) -> int:
             raise Refused("usage: make tf-plan-private REPLACE_VM=NAME")
         if not argv[0].endswith(".tfplan"):  # an earlier file of this name is deleted
             raise Refused("the saved plan's name ends in .tfplan (PRIVATE_TF_PLAN)")
+        terraform = terraform or Terraform()
+        saved = Path(terraform.root, argv[0])
+        # First of all: whatever is refused below, nobody shall apply an earlier plan for this one.
+        for path in (saved, beside(saved)):
+            path.unlink(missing_ok=True)
         if not NAME.fullmatch(name):
             raise Refused("REPLACE_VM is the name of one VM, as in its description under hosts/")
         # Terraform adds them to its commands by itself, so the plan could be another one than the one that was asked for.
         if added := sorted(key for key in environment if key.startswith("TF_CLI_ARGS")):
             raise Refused(f"{', '.join(added)} is set; take it out")
-        terraform = terraform or Terraform()
-        saved = Path(terraform.root, argv[0])
-        address = replace(name, saved, terraform)
+        address, noted = replace(name, saved, terraform)
     except (Refused, ConfigError) as error:
         print(f"vm-replace-plan: no plan to apply: {error}", file=sys.stderr)
         return 1
+    if noted:
+        print(f"\nOnly in Terraform's own notes, the plan also changes: {'; '.join(noted)}.")
     print(f"\nThe saved plan replaces {address} and changes nothing else. The VM and everything on its disk are deleted when it is applied: make tf-apply-private (Tier 3).")
     return 0
 

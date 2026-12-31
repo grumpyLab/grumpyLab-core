@@ -191,7 +191,7 @@ def recipe_environment(caller: dict[str, str], file_values: dict[str, str], chec
         public = environment.get("ANSIBLE_PUBLIC_KEY", "")
         if not present(public):
             public = public_key_in(checkout / environment["ANSIBLE_PUBLIC_KEY_FILE"],
-                                   warn=any("private-tf" in word for word in command))
+                                   warn=any(name in word for word in command for name in ("private-tf", "vm_replace_plan")))
         if present(public):
             environment["TF_VAR_ssh_public_key"] = public
     # The token and the project settings from .env serve the fetch only.

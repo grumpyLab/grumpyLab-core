@@ -36,10 +36,11 @@ class Fake:
     """Terraform with two prepared plans; a plan is a file, as the real one's."""
 
     def __init__(self, root, first, second=None, fails=()):
-        self.root, self.plans, self.asked, self.fails = Path(root), [first, second], [], fails
+        self.root, self.plans, self.asked, self.fails, self.seen = Path(root), [first, second], [], fails, []
 
     def plan(self, path, *more):
         self.asked.append(more)
+        self.seen.append((Path(path).name, (self.root / "private.tfplan").exists()))
         Path(path).write_text(json.dumps(self.plans[len(self.asked) - 1]))
         if len(self.asked) in self.fails:
             raise VR.Refused("Terraform made no plan; the reason is above")
@@ -67,6 +68,9 @@ class ReplaceTests(unittest.TestCase):
             code, said = self.run_it(second=[change(APP, *actions, name="app01"), *CALM[1:]])
             self.assertEqual(code, 0, said)
             self.assertEqual(self.terraform.asked, [(), (f"-replace={APP}",)])
+            self.assertEqual(self.terraform.seen, [("private.unchecked.tfplan", False)] * 2)  # nothing lies where an apply looks
+            self.assertEqual([path.name for path in self.root.iterdir()], ["private.tfplan"])
+            self.assertNotIn("own notes", said)
             self.assertIn(f"replaces {APP} and changes nothing else", said)
             self.assertEqual(json.loads(self.saved.read_text())["resource_changes"][0]["address"], APP)
 
@@ -103,11 +107,55 @@ class ReplaceTests(unittest.TestCase):
     def test_a_wrong_name_or_an_addition_asks_terraform_nothing(self):
         for name in ("", "app01 db01", "*", "app01;x", "-replace=x", "App01", "app01.lab.example.net", "../x"):
             code, said = self.run_it(name=name)
-            self.assertEqual((code, self.terraform.asked, self.saved.read_text()), (1, [], "an earlier plan"), name)
-            self.assertIn("the name of one VM", said)
+            self.assertEqual((code, self.terraform.asked, self.saved.exists()), (1, [], False), name)
+            self.assertIn("no plan to apply: REPLACE_VM is the name of one VM", said)
         code, said = self.run_it(environment={"TF_CLI_ARGS_plan": "-target=x"})
-        self.assertEqual((code, self.terraform.asked), (1, []))
+        self.assertEqual((code, self.terraform.asked, self.saved.exists()), (1, [], False))
         self.assertIn("TF_CLI_ARGS_plan is set", said)
+
+    def test_a_run_that_is_killed_leaves_no_unchecked_plan_where_an_apply_looks(self):
+        """After each plan and each look, and just before the checked one gets its place."""
+        for step in range(1, 7):
+            self.saved.write_text("an earlier plan")
+            (self.root / "private.unchecked.tfplan").write_text("of an earlier run that was killed")
+            count, child = [0], os.fork()
+
+            def counted(real):
+                def work(*given, **more):
+                    count[0] += 1
+                    if count[0] == step:
+                        os._exit(9)
+                    return real(*given, **more)
+                return work
+            if not child:
+                terraform = Fake(self.root, {"resource_changes": CALM}, {"resource_changes": REPLACED})
+                terraform.read, real = counted(terraform.read), terraform.plan
+                terraform.plan = lambda *given: (real(*given), counted(lambda: None)())
+                with open(os.devnull, "w") as nowhere, contextlib.redirect_stdout(nowhere), mock.patch.object(VR.os, "replace", counted(os.replace)):
+                    VR.main(["private.tfplan"], {"REPLACE_VM": "app01"}, terraform)
+                os._exit(0)
+            ended = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+            self.assertEqual((ended, self.saved.exists()), (9, False) if step < 6 else (0, True), step)
+        self.assertEqual([path.name for path in self.root.iterdir()], ["private.tfplan"])
+
+    def test_an_import_goes_along_with_nothing(self):
+        """Terraform calls it "no-op"."""
+        imported = change("module.x.y", "no-op", name="x", kind="y")
+        imported["change"]["importing"] = {"id": "an-invented-id"}
+        code, said = self.run_it(second=[*REPLACED, imported])
+        self.assertEqual((code, self.saved.exists()), (1, False))
+        self.assertIn("touches more than this VM: module.x.y: import", said)
+        code, said = self.run_it(first=[*CALM, imported])
+        self.assertIn("something else is pending; apply or take it back first: module.x.y: import", said)
+        mine = change(APP, "delete", "create", name="app01")
+        mine["change"]["importing"] = {"id": "x"}
+        self.assertIn("doesn't replace", self.run_it(second=[mine, *CALM[1:]])[1])
+
+    def test_what_is_only_a_record_is_named(self):
+        moved = {**CALM[1], "previous_address": "module.old.vm"}
+        code, said = self.run_it(second=[REPLACED[0], moved], output_changes={"addresses": {"actions": ["update"], "after": SECRET}, "same": {"actions": ["no-op"]}})
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"Only in Terraform's own notes, the plan also changes: {DB} was module.old.vm; the output addresses.", said)
 
     def test_only_a_plan_file_is_ever_deleted(self):
         other = self.root / "vms.tf"
@@ -170,7 +218,7 @@ class CommandTests(unittest.TestCase):
         [recipe] = re.findall(r"(?m)^tf-plan-private: venv\n((?:\t[^\n]*\n)+)", (ROOT / "Makefile").read_text())
         makefile = f"PYTHON := python\nPRIVATE_TF_PLAN ?= private.tfplan\nvenv:\ntf-plan-private: venv\n{recipe}"
         for more, wanted in ((["REPLACE_VM=app01"], "python scripts/vm_replace_plan.py private.tfplan"), ([], "python scripts/private-tf plan -out=private.tfplan"),
-                             (["REPLACE_VM="], "python scripts/private-tf plan -out=private.tfplan")):
+                             (["REPLACE_VM="], "python scripts/vm_replace_plan.py private.tfplan"), (["REPLACE_VM=  "], "python scripts/vm_replace_plan.py private.tfplan")):
             done = subprocess.run(["make", "-n", "-f", "-", "tf-plan-private", *more], input=makefile, capture_output=True, text=True, check=True,
                                   env={key: value for key, value in os.environ.items() if key not in ("REPLACE_VM", "MAKEFLAGS", "MAKELEVEL")})
             self.assertEqual(done.stdout.strip(), wanted)

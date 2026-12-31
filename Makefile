@@ -560,9 +560,10 @@ tf-check: tf-fmt-check tf-validate-private tf-validate-sandbox
 tf-init-private:
 	$(PYTHON) scripts/private-tf init
 
-# With REPLACE_VM the saved plan replaces that one VM and nothing else, or there is none. The script takes the name from the environment.
+# With REPLACE_VM, also an empty one, the saved plan replaces that one VM and nothing else, or there is none. The script takes the name
+# from the environment.
 tf-plan-private: venv
-	$(if $(REPLACE_VM),$(PYTHON) scripts/vm_replace_plan.py $(PRIVATE_TF_PLAN),$(PYTHON) scripts/private-tf plan -out=$(PRIVATE_TF_PLAN))
+	$(if $(filter undefined,$(origin REPLACE_VM)),$(PYTHON) scripts/private-tf plan -out=$(PRIVATE_TF_PLAN),$(PYTHON) scripts/vm_replace_plan.py $(PRIVATE_TF_PLAN))
 
 tf-apply-private: venv
 	$(PYTHON) scripts/private-tf apply $(PRIVATE_TF_PLAN)

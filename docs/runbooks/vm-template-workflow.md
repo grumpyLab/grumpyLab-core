@@ -106,7 +106,7 @@ For a VM that is built again from its template. **Everything on its disk is lost
    scripts/toolbox make tf-apply-private
    ```
 
-   The first command plans twice: it looks for the VM by its name, then plans its replacement. It keeps the plan only when that replaces this VM and changes nothing else. If anything else is pending, it names it, and there is no plan to apply.
+   The first command plans twice: it looks for the VM by its name, then plans its replacement. An earlier saved plan is deleted first. The new one is there only when it replaces this VM and changes nothing else. If anything else is pending, the command names it, and there is no plan to apply.
 3. Pin the new host key: `make host-key-repin REPIN_HOST=app01.lab.example.net`, and merge that change. Then converge the VM, and put the protection back.
 
 ## Phase 3: Converge with Ansible
