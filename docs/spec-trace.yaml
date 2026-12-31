@@ -475,7 +475,7 @@ docs/specifications/technical-specification.md:
       names its places, and that the image works with a volume. That a value of an
       installation isn't in a quadlet of the core, beyond the names that make publication-check knows. That each cache/
       keeps its limit, and that the shares are in the storage's backup and have room. That an image brings no health
-      check of its own that waits for its storage: the test sees the core's quadlets and commands alone. The move to
+      check of its own that waits for its storage: the test sees the core's quadlets and commands alone. It refuses a quadlet's drop-in and a quadlet in another file. The move to
       another host (#466) is not built.
   a-service-without-a-note:
     files: [orchestration/ansible/roles/pod_layout]
