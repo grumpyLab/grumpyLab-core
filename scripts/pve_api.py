@@ -49,10 +49,10 @@ class Abandoned(KeyboardInterrupt):
 
 @contextlib.contextmanager
 def endings_as_interrupts():
-    """A closed terminal and a plain kill get the same clean-up as Ctrl-C."""
+    """A closed terminal and a plain kill get the same clean-up as Ctrl-C. What was ignored at the start, as with nohup, stays so."""
     def stop(number, frame):
         raise KeyboardInterrupt
-    before = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    before = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(number) != signal.SIG_IGN}
     try:
         yield
     finally:
@@ -61,8 +61,8 @@ def endings_as_interrupts():
 
 
 @contextlib.contextmanager
-def _held():
-    """Ctrl-C and its like wait until here: between the request and its answer nobody would know the task."""
+def held():
+    """Ctrl-C and its like wait until the end of this block, for steps that belong together."""
     before = signal.pthread_sigmask(signal.SIG_BLOCK, ENDINGS)
     try:
         yield
@@ -79,7 +79,7 @@ def run_to_end(api, method: str, node: str, path: str, params: dict | None = Non
     """
     started, result = False, None
     try:
-        with _held():
+        with held():  # between the request and its answer nobody would know the task
             result = api.request(method, path, params)
             started = True
         api.wait_task(node, result, timeout=timeout)

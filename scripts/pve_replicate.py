@@ -8,8 +8,9 @@ full test suite, which runs only on the source:
 
 1. dump the source's `current` template onto the transfer storage that both
    nodes mount (vzdump, with the source's identity);
-2. restore it into the target's block as a `candidate` and verify that its
-   `sha-` tag and digest match the source;
+2. restore it into the target's block, under a name that says that it is
+   unfinished, because it has the source's tags at first; verify that its
+   `sha-` tag and digest match the source, and make it a `candidate`;
 3. boot check: full-clone it, start the clone with cloud-init `ip=dhcp`, and
    pass when the guest agent answers; the clone is always destroyed;
 4. promote it, retiring the target's previous `current`.
@@ -33,7 +34,7 @@ from typing import Callable
 import cloud_images as ci
 from proxmox_config import REHEARSAL_BLOCK, REHEARSAL_TEST_BLOCK, Target
 from pve_api import Abandoned, Cut
-from pve_templates import Outcome, TemplateService, TemplateVm
+from pve_templates import SHOWS_FIRST, Outcome, TemplateService, TemplateVm, unfinished_name
 
 # A dump and its restore take an hour or two at most; stale_vm_hours may be set lower, for VMs.
 LEAST_DUMP_HOURS = 3
@@ -194,13 +195,29 @@ class Replicator:
             copy = self.restore(item, volid, vmid)
         except Abandoned:
             self.log(f"left on {self.storage}: dump {volid}, and on {self.target.node} VM {vmid}, which may still be restored. "
-                     f"Once restored it has its source's tags, `current` too, so it has to go: a person destroys VM {vmid} there")
+                     f"{self.left_copy}")
             raise
         except BaseException:
             self.delete_dump(volid)
             raise
         self.delete_dump(volid)
         return copy
+
+    @property
+    def left_copy(self) -> str:
+        """What becomes of a copy that this run can't remove any more."""
+        if self.target.target.vmid_block == REHEARSAL_BLOCK:
+            return f"It is a rehearsal's, and no other command sees it. When none is at work: {REMOVE_LEFT}"
+        return (f"No command counts it as a template. Once it is {self.target.target.stale_vm_hours:g} h old, this removes it: "
+                f"make template-prune TEMPLATE_TARGET={self.target.target.name}{SHOWS_FIRST}")
+
+    def _remove(self, vmid: int) -> None:
+        """Destroy a copy that isn't finished, or say that it is left."""
+        try:
+            self.target.destroy(vmid)
+        except BaseException:
+            self.log(f"VM {vmid} may be left on {self.target.node}. {self.left_copy}")
+            raise
 
     @property
     def note(self) -> str:
@@ -303,11 +320,12 @@ class Replicator:
                 "storage": self.target.target.template_storage,
                 "pool": self.target.target.template_pool,
                 "unique": 1,
+                "name": unfinished_name(source.name, self.now()),
             }, timeout=3600)
         except Cut as cut:
             if cut.done:
                 self.log(f"removing the copy {vmid}")
-                self.target.destroy(vmid)
+                self._remove(vmid)
             raise
         try:
             config = self.target.api.get(f"/nodes/{node}/qemu/{vmid}/config") or {}
@@ -322,18 +340,17 @@ class Replicator:
                 f"\n- replicated: {stamp:%Y-%m-%dT%H:%MZ} from {self.source.node} {source.vmid} ({source.name})"
                 + (f", base {item.base.vmid}" if item.base else ""))
             self.target.api.call("POST", node, f"/nodes/{node}/qemu/{vmid}/config",
-                                 {"tags": ci.tags_value(tags), "description": description})
+                                 {"name": source.name, "tags": ci.tags_value(tags), "description": description})
             if not (self.target.api.get(f"/nodes/{node}/qemu/{vmid}/config") or {}).get("template"):
                 self.target.run_to_end("POST", f"/nodes/{node}/qemu/{vmid}/template")
         except Abandoned:
             raise
         except BaseException:
             self.log(f"restore of {vmid} failed; destroying it")
-            self.target.destroy(vmid)
+            self._remove(vmid)
             raise
-        name = config.get("name") or source.name
-        self.log(f"restored candidate {name} ({vmid}) from {self.source.node} {source.vmid}")
-        return TemplateVm(vmid, name, tags, node)
+        self.log(f"restored candidate {source.name} ({vmid}) from {self.source.node} {source.vmid}")
+        return TemplateVm(vmid, source.name, tags, node)
 
     @staticmethod
     def verify_digest(source: TemplateVm, config: dict, vmid: int) -> None:
@@ -482,7 +499,7 @@ class Rehearsal:
     def clean(self) -> None:
         """Removes the rehearsal's VMs and dumps. Nothing but a rehearsal has these numbers and this note."""
         for vm in self.target._vms():
-            if self.target.vm_kind(vm) in ("template", "test", "copy"):
+            if self.target.vm_kind(vm) in ("template", "test", "copy", "unfinished"):
                 self.log(f"removing {vm.get('name')} ({vm['vmid']})")
                 self.target.destroy(int(vm["vmid"]))
         for volid in sorted(self.replicator._own_dumps()):

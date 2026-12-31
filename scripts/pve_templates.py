@@ -25,7 +25,7 @@ from urllib import parse
 import cloud_images as ci
 from checkout_paths import tree
 from proxmox_config import REHEARSAL_BLOCK, ROOT, Config, Target, of_a_rehearsal, ssh_env
-from pve_api import Cut, run_to_end
+from pve_api import Cut, held, run_to_end
 from pve_guest import read_host_key
 
 # On a VM that --keep or --keep-failed left, so that it doesn't look like a run at work.
@@ -33,6 +33,25 @@ KEPT = "kept"
 # The names that build() and test() give (cloud_images.template_name): only a VM with such a name is this tool's.
 BUILD_NAME = re.compile(r"tmpl-[a-z0-9.-]+-\d{8}-[0-9a-f]{8}")
 TEST_NAME = re.compile(r"test-tmpl-[a-z0-9.-]+")
+# A copy has this name from the request that restores it until it has tags of its own; before that it has its source's,
+# `current` too. The time is when the restore began, in UTC: such a VM's own creation time is its source's.
+UNFINISHED = re.compile(r"unfinished-(\d{8}-\d{6})-[a-z0-9.-]+")
+
+
+# Behind every `make template-prune` that a message names.
+SHOWS_FIRST = " (it removes at once; with TEMPLATE_ARGS=--dry-run it only shows what goes)"
+
+
+def unfinished_name(name: str, now: float) -> str:
+    return f"unfinished-{dt.datetime.fromtimestamp(now, dt.timezone.utc):%Y%m%d-%H%M%S}-{name}"[:63].rstrip(".-")
+
+
+def unfinished_since(name: str) -> float | None:
+    found = UNFINISHED.fullmatch(name)
+    try:
+        return dt.datetime.strptime(found[1], "%Y%m%d-%H%M%S").replace(tzinfo=dt.timezone.utc).timestamp() if found else None
+    except ValueError:
+        return None
 BUILDER_VERSION = "1"
 VENDOR_SNIPPET = "grumpylab-template-vendor.yaml"
 PROVISION_PLAYBOOK = ROOT / "orchestration/ansible/playbooks/build-cloud-template.yml"
@@ -278,7 +297,7 @@ class TemplateService:
         found = []
         for vm in self._vms():
             tags = ci.parse_tags(vm.get("tags"))
-            if "template" not in tags or not vm.get("template"):
+            if "template" not in tags or not vm.get("template") or unfinished_since(str(vm.get("name") or "")) is not None:
                 continue
             item = TemplateVm(int(vm["vmid"]), vm.get("name", ""), tags, self.node)
             if image_id is None or item.image == ci.tag_safe(image_id):
@@ -341,8 +360,11 @@ class TemplateService:
 
         "copy": it has a template's lifecycle tag and is none. A restored template is that until it is a template
         again, and so is a clone that somebody made of one. Its creation time can be its source's, so its age says nothing.
+        "unfinished": a restored copy that doesn't have its own tags yet. Its name says so, and since when.
         """
         tags, name = ci.parse_tags(vm.get("tags")), str(vm.get("name") or "")
+        if unfinished_since(name) is not None:  # never a template; while Proxmox is at work on it, nothing removes it
+            return "locked" if vm.get("lock") else "unfinished"
         if vm.get("template"):
             return "template"
         if KEPT in tags:
@@ -357,6 +379,9 @@ class TemplateService:
         return "copy" if tags & set(ci.LIFECYCLE) else "build" if not tags or "building" in tags else "foreign"
 
     def _age(self, vm: dict) -> float | None:
+        since = unfinished_since(str(vm.get("name") or ""))
+        if since is not None:
+            return max(0, self.now() - since)
         try:
             created = _created((self.api.get(f"/nodes/{self.node}/qemu/{vm['vmid']}/config") or {}).get("meta"))
         except Exception:  # it may be gone by now, or not be complete yet
@@ -366,7 +391,7 @@ class TemplateService:
     def _other_run(self, vm: dict) -> str:
         """Whose VM that probably is, and what to do."""
         kind, hours = self.vm_kind(vm), self.target.stale_vm_hours
-        prune = f"make template-prune TEMPLATE_TARGET={self.target.name}"
+        prune = f"make template-prune TEMPLATE_TARGET={self.target.name}{SHOWS_FIRST}"
         what = f"{vm.get('name') or 'without a name'} ({vm['vmid']}, {vm.get('status', 'unknown')}"
         if kind == "foreign":
             return (f"VM {what}) has the number of this template's test clone, and no test made it. "
@@ -377,7 +402,7 @@ class TemplateService:
                     "its age can't be told, so template-prune never removes it")
         if kind == "locked":
             return f"another run is probably at work: VM {what}, Proxmox is at work on it: {vm['lock']}) is there. Wait until it has ended, then run this again"
-        what = f"{'test clone' if kind == 'test' else 'build VM'} {what}"
+        what = f"{ {'test': 'test clone', 'unfinished': 'unfinished copy'}.get(kind, 'build VM')} {what}"
         age = self._age(vm)
         if age is not None and age > hours * 3600:
             return f"{what}, {age / 3600:.0f} h old) is left from a broken-off run; remove it with {prune}, then run this again"
@@ -930,9 +955,10 @@ class TemplateService:
         return self._move_current(image_id, chosen, self.current(image_id))
 
     def _move_current(self, image_id: str, chosen: TemplateVm, previous: TemplateVm | None) -> TemplateVm:
-        self._set_lifecycle(chosen, "current")
-        if previous and previous.vmid != chosen.vmid:
-            self._set_lifecycle(previous, "retired")
+        with held():  # an interruption between the two would leave two templates that are `current`
+            self._set_lifecycle(chosen, "current")
+            if previous and previous.vmid != chosen.vmid:
+                self._set_lifecycle(previous, "retired")
         self.log(f"{image_id}: current is now {chosen.name} ({chosen.vmid})"
                  + (f"; retired {previous.name} ({previous.vmid})" if previous else ""))
         return chosen
@@ -944,9 +970,10 @@ class TemplateService:
         if not retired:
             raise RuntimeError(f"{image_id}: no retired template to roll back to")
         chosen = max(retired, key=lambda t: t.order)
-        self._set_lifecycle(chosen, "current")
-        if current:
-            self._set_lifecycle(current, "failed")
+        with held():
+            self._set_lifecycle(chosen, "current")
+            if current:
+                self._set_lifecycle(current, "failed")
         self.log(f"{image_id}: rolled back to {chosen.name} ({chosen.vmid})"
                  + (f"; {current.name} ({current.vmid}) is now failed" if current else ""))
         return chosen
@@ -990,11 +1017,11 @@ class TemplateService:
         return found
 
     def stale_vms(self) -> list[tuple[int, str]]:
-        """Build and test VMs left behind by interrupted runs, older than the target's stale age. Never anybody else's."""
+        """Build and test VMs, and unfinished copies, left behind by interrupted runs, older than the target's stale age. Never anybody else's."""
         stale = []
         for vm in self._vms():
             vmid = int(vm["vmid"])
-            if (vmid in self.target.vmid_block or vmid in self.target.test_vmid_block) and self.vm_kind(vm) in ("build", "test"):
+            if (vmid in self.target.vmid_block or vmid in self.target.test_vmid_block) and self.vm_kind(vm) in ("build", "test", "unfinished"):
                 age = self._age(vm)
                 if age is not None and age > self.target.stale_vm_hours * 3600:
                     stale.append((vmid, vm.get("name", "")))

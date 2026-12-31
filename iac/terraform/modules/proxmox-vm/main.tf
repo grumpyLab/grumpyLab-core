@@ -26,8 +26,10 @@ data "proxmox_virtual_environment_vms" "template" {
 }
 
 locals {
-  # one() fails the plan if more than one template is tagged current.
-  template_vm_id = var.template_vm_id != null ? var.template_vm_id : one(data.proxmox_virtual_environment_vms.template[0].vms[*].vm_id)
+  # one() fails the plan if more than one template is tagged current. An unfinished copy has its source's tags, and a name that says so.
+  template_vm_id = var.template_vm_id != null ? var.template_vm_id : one([
+    for vm in data.proxmox_virtual_environment_vms.template[0].vms : vm.vm_id if !startswith(vm.name, "unfinished-")
+  ])
 }
 
 resource "proxmox_virtual_environment_vm" "vm" {
