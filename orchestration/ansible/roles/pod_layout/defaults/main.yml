@@ -15,6 +15,10 @@ pod_layout_mount_options: vers=3,hard,nolock,noatime
 #     parents: [/etc/demo]     # deleted with the old files once they are empty
 #     files: [{from: /etc/demo/demo.yaml, to: config/demo.yaml, settings: true}, {from: /var/lib/demo, to: data}]
 #       # settings: the converge writes it, so the way back takes the old one again, not today's
+#       # used_up: what is in it gets done and goes, as in a mail queue. It may be empty after the move, and what lay there at the move is
+#       # never taken a second time. Without it an empty place counts as a loss
+#       # fetched: its content can be fetched again from its source at any time, as a Git checkout. pod-remove-old doesn't ask then
+#       # whether each of its files is still there. Only in config/
 #     proof: {is: what has to have happened, new_file_in: data}  # optional; the old files stay until it is noted
 pod_layout_moves: {}
 # A service that another host ran, when that host is dead and a person has made sure that it is off: demo@app02

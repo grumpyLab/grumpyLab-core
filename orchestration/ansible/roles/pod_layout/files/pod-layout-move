@@ -105,10 +105,13 @@ class Machine:
 
     def succeeded_since(self, unit, moment):
         """Whether the last run of a job ended well, and after this moment."""
-        text = run("systemctl", "show", unit, "--timestamp=unix", "--property=Result,ExecMainExitTimestamp")
+        # In microseconds since the start of the machine, which every systemd says; the ways to write a date differ between the versions.
+        text = run("systemctl", "show", unit, "--property=Result,ExecMainExitTimestampMonotonic")
         found = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
-        ended = found.get("ExecMainExitTimestamp", "").removeprefix("@")
-        return found.get("Result") == "success" and ended.isdigit() and int(ended) > moment
+        ended = found.get("ExecMainExitTimestampMonotonic", "")
+        if found.get("Result") != "success" or not ended.isdigit() or not int(ended):  # 0: it hasn't run since then
+            return False
+        return time.time() - time.monotonic() + int(ended) / 1e6 > moment
 
 
 def below(path, folder):
@@ -172,6 +175,26 @@ def empty(path):
     return not os.path.lexists(path) or (os.path.isdir(path) and not os.path.islink(path) and not os.listdir(path))
 
 
+def which(path):
+    """This very file or folder: its number on the disk and the moment of its birth. A disk gives the number of a deleted one to the next."""
+    return run("env", "TZ=UTC", "stat", "--format=%i %w", path).strip()
+
+
+def kept(path, what):
+    """Whether there is still something here for what the move brought. A file has to be one with content; an empty folder in its place, or
+    a link that leads nowhere, is none."""
+    if what.startswith("file "):
+        return os.path.isfile(path) and (os.path.getsize(path) > 0 or what == "file " + hashlib.sha256().hexdigest())
+    return os.path.lexists(path)
+
+
+def nothing_left(path, noted):
+    """Whether this place has nothing any more of what the move brought there."""
+    if noted.get(".", "").startswith("file "):
+        return not kept(path, noted["."])
+    return empty(path) and len(noted) > 1
+
+
 def set_as(path, uid, gid, mode):
     os.chown(path, uid, gid, follow_symlinks=False)
     if not os.path.islink(path):
@@ -217,6 +240,14 @@ class Move:
         # Settings that a converge writes for one place, such as the number of its account. Going back, the old ones count again.
         self.settings = {pair["from"] for pair in move["files"] if pair.get("settings")}
         self.kept = {pair["from"] for pair in move["files"] if pair.get("modes") == "kept"}
+        # What is in them gets used up, as a mail queue: they may be empty, and what was in them once is never taken a second time.
+        self.used_up = {pair["from"] for pair in move["files"] if pair.get("used_up")}
+        # Their content can be fetched again from its source at any time, as a Git checkout: which files are in them changes rightly.
+        self.fetched = {pair["from"] for pair in move["files"] if pair.get("fetched")}
+        if wrong := [pair["to"] for pair in move["files"] if os.path.normpath(pair["to"]) != pair["to"] or pair["to"].startswith(("/", ".."))]:
+            raise Refused(f"{', '.join(wrong)} is no plain path in the folder of {service}")
+        if wrong := [pair["to"] for pair in move["files"] if pair.get("fetched") and pair["to"].split("/")[0] != "config"]:
+            raise Refused(f"{', '.join(wrong)} can't be `fetched`: nobody can fetch a secret or a service's data again")
         # How its own program lets nothing start: {hold: [command], release: [command], mark: what `hold` leaves}. And the programs that know the
         # old place, which the way back brings back too.
         self.pause, self.programs = move.get("pause"), move.get("programs", [])
@@ -276,9 +307,10 @@ class Move:
                     f"Or move in again: {command}")
         if self.phase == "back" or (self.phase is None and any(empty(new) for _, new, _ in self.there())):
             return f"the files of {self.service} are still in the old place; move them first: {command}"
-        if self.phase in ("done", "removing", "removed") and (lost := [new for old, new, _ in self.pairs if old in self.record.get("moved", [])
-                                                                       and (not os.path.lexists(new) or empty(new) and len(self.record.get("sums", {}).get(old, "")) > 1)]):
-            return f"{', '.join(lost)} is empty or gone, and {self.service} had moved there. Look what became of it before anything starts"
+        if self.record.get("taking"):
+            return f"the old files of {self.service} were being taken once more, and that was cut off; do it again: {command}"
+        if lost := self.lost():
+            return self.what_is_lost(lost)
         return ""
 
     def other_base(self):
@@ -288,6 +320,74 @@ class Move:
             return ""
         return (f"the files of {self.service} have moved to {noted}/{self.service}, and the settings name {self.layout} for the local base folder now. "
                 f"Nothing moves them there. Set it back to {noted}")
+
+    def lost(self):
+        """The new places where nothing is left of what the move brought there. Whether a folder is empty because everything in it is done
+        can only be so where the settings say it (`used_up`, a mail queue), and only in the very folder that the move made."""
+        if self.phase not in ("done", "removing", "removed"):
+            return []
+        found = []
+        for pair in self.pairs:
+            old, new, noted = pair[0], pair[1], self.record.get("sums", {}).get(pair[0], {})
+            if old not in self.record.get("moved", []):
+                continue
+            made = self.record.get("places", {}).get(old)  # a record from before this one doesn't say it
+            if not os.path.lexists(new) or nothing_left(new, noted) and (old not in self.used_up or made is not None and which(new) != made):
+                found.append(pair)
+        return found
+
+    def what_is_lost(self, lost):
+        """What a person does about it. Never a word of taking old files where they would be done a second time."""
+        command = f"make pod-move-in SERVICE={self.service}"
+        again, emptied = [pair for pair in lost if pair[0] not in self.used_up], [new for old, new, _ in lost if old in self.used_up]
+        said = f"{', '.join(new for _, new, _ in lost)} is empty or gone, and {self.service} had moved there. Look what became of it before anything starts. "
+        if again and not (self.phase == "done" and all(os.path.lexists(old) for old, _, _ in again)):
+            return f"{said}The old files are deleted, so only a backup or a copy in export/ can bring it back; then converge {self.service}"
+        if again:
+            said += (f"If it is lost: {command} takes the old files once more, as they were at the move on {self.record.get('time', 'that day')}. "
+                     f"What {self.service} wrote since then is not in them")
+        if emptied:
+            said += ". " if again else f"If it is lost: {command} makes it anew. "
+            said += f"{', '.join(emptied)} stays empty then: what waited there at the move may be done since, and would be done twice"
+        return said
+
+    def not_the_moves_own(self):
+        """[(old, why)] where nobody can say that the new place has everything, although something is there or it may rightly be empty."""
+        found = []
+        for old, new, _ in self.pairs:
+            if old not in self.record["moved"] or not os.path.lexists(old) or not os.path.isdir(new):  # a converge writes a single file anew
+                continue
+            made = self.record.get("places", {}).get(old)
+            if made is not None and which(new) != made:
+                found.append((old, f"{new} isn't the folder that the move made"))
+            elif made is None and nothing_left(new, self.record["sums"].get(old, {})):
+                found.append((old, f"{new} is empty, and the note of the move doesn't say whether it is the same folder"))
+        return found
+
+    def missing(self, but=()):
+        """{what a person is told: the files that it stands for}, as paths in the service's folder: what the move brought and is gone from
+        the new place, or has no content now. A folder that is gone stands for all that was in it. Then the old files may be the last copy.
+        `but`: files that a person has let go already."""
+        found, folder = {}, self.layout / self.service
+        for old, new, _ in self.pairs:
+            if old not in self.record.get("moved", []) or old in self.used_up | self.fetched or not os.path.lexists(old):  # deleted by hand: nothing to keep
+                continue
+            for name, what in self.record.get("sums", {}).get(old, {}).items():
+                path = at(new, name)
+                file = os.path.relpath(path, folder)
+                if what == "folder" or file in but or kept(path, what):
+                    continue
+                while path != new and not os.path.lexists(path) and not os.path.lexists(os.path.dirname(path)):
+                    path = os.path.dirname(path)
+                found.setdefault(os.path.relpath(path, folder), []).append(file)
+        return dict(sorted(found.items()))
+
+    def said_missing(self, found):
+        first = list(found)[:20]
+        more = f" and {len(found) - 20} more" if len(found) > 20 else ""
+        space = ". A name with a space can't be given through make" if any(" " in name for name in first) else ""
+        return (f"{', '.join(first)}{more} in {self.layout / self.service}: the move brought it, and it is gone or empty now, so the old files may be the last copy. "
+                f"Bring it back; or, if {self.service} has deleted it rightly, name it exactly so: make pod-remove-old SERVICE={self.service} WITHOUT='{' '.join(first)}'{space}")
 
     def going_on(self):
         """Whether a move of this service runs at this moment. The lock's file names it only as long as it holds the service."""
@@ -309,6 +409,8 @@ class Move:
             return f"its files are being moved at this moment; make pod-move-in or pod-move-back SERVICE={self.service} is running"
         if self.phase == "returning":
             return self.needed()
+        if self.phase in ("done", "removing", "removed") and (why := self.needed()):
+            return why
         if self.phase in ("done", "removing", "removed") and (found := self.names_the_old_place(self.record["moved"], self.own_units())):
             return f"its files have moved, and {found} still names the old place. Its converge comes first: {self.converge}"
         return ""
@@ -388,8 +490,8 @@ class Move:
 
     def move_in(self):
         if self.phase in ("done", "removing", "removed"):
-            if why := self.needed():
-                raise Refused(why)
+            if self.record.get("taking") or self.lost():
+                return self.once_more()
             return self.say(f"{self.service} has moved already")
         if self.phase == "returning":
             raise Refused(self.needed())
@@ -433,17 +535,79 @@ class Move:
                     erase(f"{new}.incoming")
                     erase(new)
                 raise
-            if self.record["account"]:
-                self.machine.set_account(self.account, wanted)
-            for old, _, _ in there:
-                set_as(old, 0, 0, 0o700 if os.path.isdir(old) else 0o600)
-            self.save(phase="done", sums=sums, moved=[old for old, _, _ in there], moved_at=int(time.time()), proven=None, proven_by=None)
+            try:
+                if self.record["account"]:
+                    self.machine.set_account(self.account, wanted)
+                for old, _, _ in there:
+                    set_as(old, 0, 0, 0o700 if os.path.isdir(old) else 0o600)
+                self.save(phase="done", sums=sums, moved=[old for old, _, _ in there], moved_at=int(time.time()), proven=None, proven_by=None,
+                          places={old: which(new) for old, new, _ in there})
+            except BaseException:
+                if self.read_record().get("phase") != "done":  # what the disk says counts: the old place, so it is opened before the service starts there
+                    for old, _, _ in there:
+                        set_as(old, *files[old]["."])
+                    if self.record["account"]:
+                        self.machine.set_account(self.account, self.record["account"])
+                raise
         print(f"{self.service} has moved. Its converge starts it in the new place; the old files stay, for root alone")
         return None
+
+    def once_more(self):
+        """What is gone from the new place comes from the old files again, as the move noted them, or nothing is done. A place whose content
+        gets used up is only made anew. The proof goes first: it was one for the files that are gone."""
+        taking = set(self.record.get("taking", []))  # of a run that was cut off
+        lost = [pair for pair in self.pairs if pair in self.lost() or pair[0] in taking]
+        again = [pair for pair in lost if pair[0] not in self.used_up]
+        if again and (self.phase != "done" or not all(os.path.lexists(old) for old, _, _ in again)):
+            raise Refused(self.what_is_lost(lost))
+        for old, new, _ in again:
+            now, noted = contents(old), self.record["sums"][old]
+            if differ := sorted(name for name in set(now) | set(noted) if now.get(name) != noted.get(name)):
+                raise Refused(f"{old} isn't as it was at the move ({', '.join(differ[:3])}), so it isn't taken, and {new} is gone. Take that change back in {old} and try again, "
+                              f"or bring {new} back from a backup or a copy in export/")
+            self.say(f"copy {old} to {new} once more, as it was at the move")
+        for old, new, _ in lost:
+            if old in self.used_up:
+                self.say(f"make {new} anew, and leave it empty")
+        with self.held([path for old, new, _ in lost for path in (old, new)]):
+            if self.check:
+                return None
+            self.save(taking=[old for old, _, _ in lost], moved_at=int(time.time()), proven=None, proven_by=None)
+            for old, new, part in lost:
+                if os.path.lexists(new) and not nothing_left(new, self.record["sums"].get(old, {})) and not empty(new):
+                    print(f"left as it is: {new} has files")  # this run's, before it was cut off, or somebody has brought them back
+                elif old in self.used_up:
+                    erase(new)
+                    self.folder_for(new, part)
+                    os.mkdir(new, 0o700)
+                    self.owners_again(new, part, old)
+                else:
+                    if os.path.isfile(new):
+                        erase(new)
+                    elif os.path.isdir(new) and not empty(new):  # where a file was
+                        raise Refused(f"{new} was a file at the move, and is a folder with files now. Look whose they are, and put it aside")
+                    self.bring(old, new, lambda incoming, part=part, old=old: self.owners_again(incoming, part, old), part)
+            os.sync()
+            # Only what is as the move noted it is the move's own again; anything else keeps the old files from being deleted.
+            own = {old: which(new) for old, new, _ in lost if old in self.used_up and empty(new) or contents(new) == self.record["sums"].get(old)}
+            self.save(places={**self.record.get("places", {}), **{old: "" for old, _, _ in lost}, **own}, taking=[])
+        print(f"{self.service} has its places again. Its converge starts it; nothing that it wrote since the move is in them")
+        return None
+
+    def owners_again(self, incoming, part, old):
+        """As at the move. The old folder itself is closed since then, so its own mode comes from the note."""
+        give(incoming, part, self.entry["uid"], old in self.kept)
+        if part[0] == "data" or part[:2] == ["secrets", "store"]:
+            set_as(incoming, self.entry["uid"], self.entry["uid"], self.record.get("files", {}).get(old, {}).get(".", [0, 0, 0o700])[2])
 
     def folder_for(self, target, part):
         """The folders between the service's part and the target, closed from the first moment."""
         path = self.layout / self.service
+        if not self.layout.is_dir():
+            raise Refused(f"{self.layout} is gone, and every service's files with it. Look whether its disk is mounted")
+        if not path.exists():  # as the role makes it
+            path.mkdir(mode=0o755)
+            set_as(path, 0, 0, 0o755)
         for number, name in enumerate(part[:-1]):
             path = path / name
             if not path.exists():
@@ -649,13 +813,27 @@ class Move:
                         return path
         return None
 
-    def remove(self):
+    def remove(self, without=()):
+        """`without`: what a person lets go, each by the very name that `missing` gives it. The record keeps the files that this meant, so that
+        a run after a cut doesn't ask again, and whatever goes missing later is asked about anew."""
         if self.phase == "removed":
             raise Refused("the old files are gone already")
         if self.phase not in ("done", "removing"):
             raise Refused(self.needed() or f"{self.service} hasn't moved, so its old files are the ones in use")
         if why := self.needed():
             raise Refused(why)
+        if doubts := self.not_the_moves_own():
+            raise Refused("; ".join(f"{why}, so nobody knows whether everything is in it, and {old} stays. Compare the two, and delete {old} by hand if nothing in it is needed"
+                                    for old, why in doubts))
+        agreed = set(self.record.get("without", [])) if self.phase == "removing" else set()
+        found, left = self.missing(), self.missing(agreed)
+        if unknown := [name for name in without if name not in found]:
+            raise Refused(f"{', '.join(unknown)} isn't one of the names of what is missing" + (f": {', '.join(list(found)[:20])}" if found else "; nothing is"))
+        if asked := {name: files for name, files in left.items() if name not in without}:
+            raise Refused(self.said_missing(asked))
+        for name, files in found.items():
+            self.say(f"go on without {name}, which is gone from the new place" + (f" with {len(files)} files" if files != [name] else "") + ": its last copy may be deleted")
+        agreed |= {file for files in left.values() for file in files}
         old = [path for path in self.record["moved"] if os.path.lexists(path)]
         aside = [path for path in self.record.get("aside", {}) if os.path.lexists(path)]
         halves = [f"{path}.incoming" for pair in self.pairs for path in pair[:2] if os.path.lexists(f"{path}.incoming")]
@@ -672,7 +850,7 @@ class Move:
         if self.timer and not self.machine.succeeded_since(f"{self.unit}.service", self.record["moved_at"]):
             raise Refused(f"{self.service} hasn't ended well since its move, so the new place isn't proven")
         if not self.check:
-            self.save(phase="removing")
+            self.save(phase="removing", without=sorted(agreed))
         left = []
         for top in old:
             left += self.delete(top, self.record["sums"][top])
@@ -713,6 +891,32 @@ class Move:
         return left
 
 
+def in_words(exc):
+    """The reason and the file. A copy of a whole folder collects its errors as (from, to, why), and has no reason of its own."""
+    if isinstance(exc, shutil.Error) and exc.args and isinstance(exc.args[0], list) and exc.args[0]:
+        first, more = exc.args[0][0], len(exc.args[0]) - 1
+        return f"{first[1]}: {first[2]}" + (f", and {more} more like it" if more else "")
+    return f"{type(exc).__name__}: {exc.strerror or exc}" + (f": {exc.filename}" if exc.filename else "")
+
+
+def every_missing(machine):
+    """For the validation: what has gone from a new place while the old files are still there. It only looks at names and sizes."""
+    code = 0
+    for path in sorted(RECORDS.glob("*.json")):
+        try:
+            here = described(path.stem)
+            if path.stem not in here["services"] or path.stem not in here.get("moves", {}):
+                continue  # another host has the service now, and nobody asks this one to delete its old files
+            move = Move(path.stem, machine=machine)
+            why = "" if move.phase not in ("done", "removing") else move.needed() or (move.said_missing(found) if (found := move.missing()) else "")
+        except Refused as exc:
+            why = str(exc)
+        if why:
+            print(f"{path.stem}: {why}")
+            code = NEEDED
+    return code
+
+
 def write_whole(path, text, mode):
     new = path.with_name(f".{path.name}.new")
     with open(new, "w") as file:
@@ -725,10 +929,15 @@ def write_whole(path, text, mode):
 
 def main(argv=None, machine=None):
     parser = argparse.ArgumentParser(prog="pod-layout-move", description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("needed", "may-start", "in", "back", "proven", "remove"))
-    parser.add_argument("service")
+    parser.add_argument("command", choices=("needed", "may-start", "missing", "in", "back", "proven", "remove"))
+    parser.add_argument("service", nargs="?", help="not for `missing`, which looks at every service that has moved")
+    parser.add_argument("--without", action="append", default=[], metavar="NAME", help="for remove: a file or folder that the service has deleted rightly, by its exact name in its folder")
     parser.add_argument("--check", action="store_true", help="only says what it would do")
     args = parser.parse_args(argv)
+    if (args.service is None) != (args.command == "missing") or args.without and args.command != "remove":
+        parser.error("every command but `missing` takes one service, and only `remove` takes --without")
+    if args.command == "missing":
+        return every_missing(machine)
     os.umask(0o077)  # nothing that is copied is open to others, not for a moment; the modes come after
     move = None
     try:
@@ -747,12 +956,14 @@ def main(argv=None, machine=None):
             move = Move(args.service, args.check, machine)
             if why := move.other_base():
                 raise Refused(why)
-            {"in": move.move_in, "back": move.move_back, "proven": move.proven, "remove": move.remove}[args.command]()
+            if wrong := [name for name in args.without if os.path.normpath(name) != name or name.startswith(("/", "..")) or name == "." or re.search(r"[*?\[\]]", name)]:
+                raise Refused(f"{', '.join(wrong)} is no exact name of a file or folder in the folder of {args.service}, such as secrets/login/user")
+            {"in": move.move_in, "back": move.move_back, "proven": move.proven, "remove": lambda: move.remove(args.without)}[args.command]()
         return 0
     except Refused as exc:
         print(f"pod-layout-move: {exc}", file=sys.stderr)
     except OSError as exc:
-        print(f"pod-layout-move: {type(exc).__name__}: {exc.strerror}: {exc.filename}", file=sys.stderr)
+        print(f"pod-layout-move: {in_words(exc)}", file=sys.stderr)
         if move and (why := move.needed()):
             print(f"pod-layout-move: {why}", file=sys.stderr)
     return 1

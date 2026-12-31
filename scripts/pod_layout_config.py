@@ -188,6 +188,14 @@ def size_errors(services: list, shares: dict) -> list[str]:
     return []
 
 
+def core_moves() -> dict:
+    """What the core says of its services' moves, and the playbook runner's role of its own."""
+    moves = yaml.safe_load((CORE / "orchestration/ansible/playbooks/vars/pod-moves.yml").read_text())["pod_moves"]
+    tasks = yaml.safe_load((CORE / "orchestration/ansible/roles/playbook_runner/tasks/moved.yml").read_text())
+    [described] = [task["vars"]["_described"]["moves"] for task in tasks if "_described" in (task.get("vars") or {})]
+    return {**moves, **described}
+
+
 def validate(root) -> tuple[list[str], list[str]]:
     errors, notes = [], []
     settings = _load(root, SERVICES)
@@ -210,6 +218,7 @@ def validate(root) -> tuple[list[str], list[str]]:
             if entry.get("uid") in gone:
                 errors.append(f"{where}: {entry['uid']} belonged to a service that is gone (podman_pod_numbers_gone)")
             errors += [f"{where}: {error}" for error in (name_errors(entry, records) if "dns_name" in entry else [])]
+    errors += rules.move_errors(core_moves())
     errors += certificate_job_errors(root, services) + own_service_errors(root, services)
     errors += secret_errors(settings.get("podman_bitwarden_secrets_entries") or [], services)
     for mount in _load(root, MOUNTS).get("autofs_client_mounts") or []:
