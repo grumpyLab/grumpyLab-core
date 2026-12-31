@@ -4,21 +4,24 @@
   found    [{account, name, state}]: running ones, from the processes that hold them, and those in an account's own list
   unknown  [{account, why}]: whose list nobody could look at. That isn't "none"
 
-It starts nothing as another account and changes nothing. In a home it reads one kind of file only, Podman's list of the account's
-containers, and of that only the names. A home can lie on network storage: each look has a limit, and all of them together too.
+It starts nothing as another account and changes nothing. In a home it reads one kind of file only, Podman's lists of the account's
+containers, and of those only the names. A home can lie on network storage: each look has a limit, and all of them together too.
 """
 
-import glob
+import errno
 import json
 import os
 import pwd
 import select
 import signal
+import stat
 import sys
 import time
 
 SECONDS, TOGETHER = 5, 60
-LISTS = ".local/share/containers/storage/*-containers/containers.json"  # the star is the storage driver, mostly overlay
+STORAGE = ".local/share/containers/storage"
+LISTS = ("containers.json", "volatile-containers.json")  # the second one has those that were started with --rm
+HOMES, NOT_THERE = "/home", os.strerror(errno.ENOENT)
 NO_SHELL = ("/nologin", "/false", "/sync")
 PROC, SUBUID, RUN_USER, LINGER = "/proc", "/etc/subuid", "/run/user", "/var/lib/systemd/linger"
 
@@ -30,6 +33,10 @@ def limited(work, seconds):
     if not child:
         try:
             os.close(read_end)
+            # One that is left behind would hold the output open, and Ansible waits until everybody has closed that.
+            nowhere = os.open(os.devnull, os.O_RDWR)
+            for number in range(3):
+                os.dup2(nowhere, number)
             try:
                 said = [work(), ""]
             except OSError as error:
@@ -59,19 +66,45 @@ def limited(work, seconds):
 
 
 def listed(home):
-    """The names in the account's lists; None if the home itself isn't there."""
+    """(the names in the account's lists, why one of them couldn't be read). An error if the home itself isn't there."""
     os.stat(home)
-    names = []
-    # Not glob for the first step: it says nothing of a folder that it may not enter.
-    storage = os.path.join(home, os.path.dirname(os.path.dirname(LISTS)))
+    names, why = [], ""
+    storage = os.path.join(home, STORAGE)
     try:
-        os.listdir(storage)
+        folders = [name for name in sorted(os.listdir(storage)) if name.endswith("-containers")]  # before it the storage driver, mostly overlay
     except (FileNotFoundError, NotADirectoryError):
-        return []
-    for path in sorted(glob.glob(os.path.join(glob.escape(home), LISTS))):
-        with open(path) as file:
-            names += [str((one.get("names") or [one.get("id", "")[:12]])[0]) for one in json.load(file) or []]
-    return names
+        return names, why
+    for path in (os.path.join(storage, folder, name) for folder in folders for name in LISTS):
+        try:
+            with open(path) as file:
+                names += [str((one.get("names") or [one.get("id", "")[:12]])[0]) for one in json.load(file) or []]
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            why = error.strerror or type(error).__name__
+        except (ValueError, AttributeError, TypeError):
+            why = "its list can't be read"
+    return names, why
+
+
+def homes_in(folder):
+    """[(account, home)] of the homes that are there, by their owners. So an account of a directory is found that isn't logged in,
+    and nobody has to ask the directory for all its accounts."""
+    found = []
+    for name in sorted(os.listdir(folder)):
+        home = os.path.join(folder, name)
+        try:
+            there = os.lstat(home)
+            if stat.S_ISLNK(there.st_mode):
+                there = os.stat(home)
+        except FileNotFoundError:
+            continue
+        if there.st_uid and stat.S_ISDIR(there.st_mode):
+            try:
+                found.append((pwd.getpwuid(there.st_uid).pw_name, home))
+            except KeyError:
+                found.append((str(there.st_uid), home))
+    return found
 
 
 def running():
@@ -128,18 +161,26 @@ def look():
     known, until = accounts(uid for uid, _ in active), time.monotonic() + TOGETHER
     found = [{"account": known.get(uid, (str(uid),))[0], "name": name, "state": "running"} for uid, name in active]
     there, unknown, homes = {(one["account"], one["name"]) for one in found}, [], {}
-    for name, home, could in sorted(known.values()):
-        if not home or home == "/":
-            continue
+
+    def within(work):
+        left = until - time.monotonic()
+        return limited(work, min(SECONDS, left)) if left > 0 else (None, f"not looked at, because the others took {TOGETHER} seconds")
+
+    look_at = [(name, home, could) for name, home, could in sorted(known.values()) if home and home != "/"]
+    named = {home.rstrip("/") for _, home, _ in look_at}
+    for folder in sorted({HOMES, *(os.path.dirname(home.rstrip("/")) for _, home, could in look_at if could)} - {"/"}):
+        more, why = within(lambda folder=folder: homes_in(folder))
+        if more is None and why != NOT_THERE:
+            unknown.append({"account": "whoever has a home there and isn't logged in", "why": f"{folder}: {why}"})
+        look_at += [(name, home, True) for name, home in more or [] if home not in named]
+    for name, home, could in look_at:
         if home not in homes:
-            left = until - time.monotonic()
-            homes[home] = limited(lambda home=home: listed(home), min(SECONDS, left)) if left > 0 else (None, f"not looked at, because the others took {TOGETHER} seconds")
-        names, why = homes[home]
-        if names is None:
-            # Most accounts of the system have no home, and start nothing.
-            if could or why != "No such file or directory":
-                unknown.append({"account": name, "why": f"{home}: {why}"})
-            continue
+            homes[home] = within(lambda home=home: listed(home))
+        answer, why = homes[home]
+        names, why = answer or ([], why)
+        # Most accounts of the system have no home, and start nothing.
+        if why and (could or why != NOT_THERE):
+            unknown.append({"account": name, "why": f"{home}: {why}"})
         found += [{"account": name, "name": one, "state": "stopped"} for one in names if (name, one) not in there]
     return {"found": sorted(found, key=lambda one: (one["account"], one["name"])), "unknown": unknown}
 

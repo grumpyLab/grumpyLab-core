@@ -8,6 +8,7 @@ from pathlib import Path
 import pwd
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -29,7 +30,7 @@ class LookTests(unittest.TestCase):
         for name in ("proc", "homes", "run", "linger"):
             (self.root / name).mkdir()
         (self.root / "subuid").write_text("ann:100000:65536\nsvc:165536:65536\n")
-        for name, place in (("PROC", "proc"), ("SUBUID", "subuid"), ("RUN_USER", "run"), ("LINGER", "linger")):
+        for name, place in (("PROC", "proc"), ("SUBUID", "subuid"), ("RUN_USER", "run"), ("LINGER", "linger"), ("HOMES", "homes")):
             self.enterContext(mock.patch.object(OC, name, str(self.root / place)))
         self.people = {"root": (0, "/bin/bash"), "daemon": (1, "/usr/sbin/nologin"), "ann": (1000, "/bin/bash"), "svc": (999, "/usr/sbin/nologin")}
         self.enterContext(mock.patch.object(OC.pwd, "getpwall", lambda: [self.entry(name) for name in self.people]))
@@ -38,14 +39,22 @@ class LookTests(unittest.TestCase):
         self.enterContext(mock.patch.object(OC.pwd, "getpwnam", lambda name: self.entry(name)))
         for name in ("root", "ann", "svc"):
             (self.root / "homes" / name).mkdir()
+        self.owners, real = {}, os.lstat  # {home: number} of those that the lists above don't tell
+
+        def owned(path, *more, **options):
+            found, name = real(path, *more, **options), Path(path).name
+            if Path(path).parent != self.root / "homes":
+                return found
+            return mock.Mock(st_uid={**{one: number for one, (number, _) in {**self.people, **self.directory}.items()}, **self.owners}[name], st_mode=found.st_mode)
+        self.enterContext(mock.patch.object(OC.os, "lstat", owned))
 
     def entry(self, name):
         number, shell = {**self.directory, **self.people}[name]
         return pwd.struct_passwd((name, "x", number, number, "", str(self.root / "homes" / name), shell))
 
-    def containers(self, account, *names, driver="overlay"):
-        path = self.root / "homes" / account / STORAGE / f"{driver}-containers/containers.json"
-        path.parent.mkdir(parents=True)
+    def containers(self, account, *names, driver="overlay", file="containers.json"):
+        path = self.root / "homes" / account / STORAGE / f"{driver}-containers" / file
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps([{"id": f"{number:064x}", "names": [name] if name else None, "metadata": "an invented secret"} for number, name in enumerate(names, 10)]))
         return path
 
@@ -77,6 +86,29 @@ class LookTests(unittest.TestCase):
         # One without a name is called by the beginning of its number.
         self.assertEqual(self.look()[0], [("ann", f"{12:064x}"[:12], "stopped"), ("ann", "mine", "running"), ("ann", "older", "stopped"), ("svc", "job", "stopped")])
 
+    def test_one_that_was_started_with_rm_is_in_a_list_of_its_own(self):
+        self.containers("ann", "kept")
+        self.containers("ann", "for-once", file="volatile-containers.json")
+        self.assertEqual(self.look()[0], [("ann", "for-once", "stopped"), ("ann", "kept", "stopped")])
+        # A damaged list hides nothing of the other one.
+        self.containers("ann", "kept").write_text("half a li")
+        found, unknown = self.look()
+        self.assertEqual((found, list(unknown)), ([("ann", "for-once", "stopped")], ["ann"]))
+
+    def test_an_account_of_the_directory_that_is_not_logged_in(self):
+        """By the owner of its home. One whose owner nobody knows is called by its number."""
+        self.directory = {"bob": (5000, "/bin/bash")}
+        for name in ("bob", "gone", "roots-folder"):
+            (self.root / "homes" / name).mkdir()
+            self.containers(name, f"in-{name}")
+        self.owners = {"gone": 6000, "roots-folder": 0}
+        self.assertEqual(self.look(), ([("6000", "in-gone", "stopped"), ("bob", "in-bob", "stopped")], {}))
+
+    def test_homes_that_nobody_can_list_are_named(self):
+        real = os.listdir
+        with mock.patch.object(OC.os, "listdir", side_effect=lambda path: (_ for _ in ()).throw(PermissionError(13, "Permission denied")) if str(path) == str(self.root / "homes") else real(path)):
+            self.assertEqual(self.look(), ([], {"whoever has a home there and isn't logged in": f"{self.root}/homes: Permission denied"}))
+
     def test_one_that_runs_is_seen_wherever_its_list_is(self):
         """Of an account that only the directory knows, and of one that nobody knows."""
         self.directory = {"bob": (5000, "/bin/bash")}
@@ -97,13 +129,17 @@ class LookTests(unittest.TestCase):
         self.assertEqual(self.look()[0], [("bob", "bobs", "stopped"), ("eve", "eves", "stopped")])
 
     def test_what_nobody_could_look_at_is_not_none(self):
-        shutil.rmtree(self.root / "homes/svc")
+        (self.root / "homes/svc").rmdir()
         self.containers("ann", "x").write_text("half a li")
         found, unknown = self.look()
         self.assertEqual(found, [])
         self.assertEqual(unknown, {"ann": f"{self.root}/homes/ann: its list can't be read", "svc": f"{self.root}/homes/svc: No such file or directory"})  # daemon starts nothing
         real = os.listdir
         with mock.patch.object(OC.os, "listdir", side_effect=lambda path: (_ for _ in ()).throw(PermissionError(13, "Permission denied")) if "/ann/" in str(path) else real(path)):
+            self.assertIn("Permission denied", self.look()[1]["ann"])
+        # The folder of the lists alone is closed.
+        opened = open
+        with mock.patch.object(OC, "open", lambda path, *more, **options: (_ for _ in ()).throw(PermissionError(13, "Permission denied")) if "/ann/" in str(path) else opened(path, *more, **options), create=True):
             self.assertIn("Permission denied", self.look()[1]["ann"])
 
     def test_a_silent_home_holds_nothing_up(self):
@@ -120,6 +156,21 @@ class LookTests(unittest.TestCase):
         self.assertEqual(sorted(unknown), ["ann", "svc"])
         self.assertIn("no answer within 0.5 seconds", unknown["ann"])
 
+    def test_a_look_that_cannot_be_ended_does_not_hold_the_output_open(self):
+        """Whoever started the program, as Ansible does, waits until everybody has closed its output."""
+        program = f"""
+import importlib.util, os, time
+spec = importlib.util.spec_from_file_location("oc", {str(PLAYBOOKS / "files/others-containers.py")!r})
+oc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(oc)
+oc.os.kill = lambda *given: None  # as with a process that waits for storage
+print(oc.limited(lambda: time.sleep(20), 0.5))
+"""
+        began = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, check=True)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn("no answer within 0.5 seconds", done.stdout)
+
     def test_it_reads_only_the_list(self):
         self.containers("ann", "mine")
         (self.root / "homes/ann/private").write_text("x")
@@ -129,8 +180,8 @@ class LookTests(unittest.TestCase):
             opened.append(str(path))
             return real(path, *more, **options)
         with mock.patch.object(OC, "open", noted, create=True):
-            self.assertEqual(OC.listed(str(self.root / "homes/ann")), ["mine"])
-        self.assertEqual(opened, [f"{self.root}/homes/ann/{STORAGE}/overlay-containers/containers.json"])
+            self.assertEqual(OC.listed(str(self.root / "homes/ann")), (["mine"], ""))
+        self.assertEqual(opened, [f"{self.root}/homes/ann/{STORAGE}/overlay-containers/{name}" for name in ("containers.json", "volatile-containers.json")])
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible")
