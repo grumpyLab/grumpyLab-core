@@ -21,6 +21,7 @@ ldap_client_max_id: 99999
 ldap_client_cache_credentials: true
 # The people's homes, where the directory puts them on a share: mountpoint and source. The mount waits for a silent storage
 # server (hard), so that no write is lost, and ends when nobody has used it for a minute: then a login doesn't wait, and starts in /.
+# File locks stay on this host (nolock): the programs for locks over NFS listen on ports of their own, which the host's firewall closes.
 ldap_client_homes: {}
 ldap_client_packages:
   - sssd-ldap

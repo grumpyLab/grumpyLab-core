@@ -30,8 +30,9 @@ ufw_firewall_rules: []
 # How long a firewall that came on for the first time stays on without a check that passed (tasks/way-back.yml).
 ufw_firewall_way_back_minutes: 15
 # TCP ports that listen for other machines and may be closed all the same (tasks/listeners.yml):
+# 111 is rpcbind, which comes with the programs for NFS; a host that only mounts shares needs nobody to reach it.
 # 5355 is the name service for a link (LLMNR) of systemd-resolved.
-ufw_firewall_closed_ports: [5355]
+ufw_firewall_closed_ports: [111, 5355]
 # In a preview only: the ports whose rules this playbook would add, which aren't there yet.
 ufw_firewall_planned_ports: []
 # When set, port rules carrying exactly this comment that are no longer in

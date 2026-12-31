@@ -54,7 +54,7 @@
     name: autofs_client
   vars:
     autofs_client_mounts: ["{{ ldap_client_homes }}"]
-    autofs_client_default_options: --timeout=60,-fstype=nfs,nfsvers=3,rw,hard,retry=0,proto=tcp,local_lock=posix
+    autofs_client_default_options: --timeout=60,-fstype=nfs,nfsvers=3,rw,hard,nolock,retry=0,proto=tcp
 
 - name: Install sssd and its LDAP, NSS and PAM parts
   ansible.builtin.apt:
@@ -62,6 +62,7 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
+  register: ldap_client_installed
 
 # It holds the bind password: root only, and never shown. Group root may read
 # it: Debian's sssd.service adds g+r under /etc/sssd at every start, so 0600
@@ -147,6 +148,7 @@
     state: absent
 
 - name: Start sssd now and at boot
+  when: not (ansible_check_mode and ldap_client_installed is changed)  # a preview has no service yet
   ansible.builtin.systemd_service:
     name: sssd
     state: started
