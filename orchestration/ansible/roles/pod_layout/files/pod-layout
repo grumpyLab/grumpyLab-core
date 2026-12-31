@@ -484,6 +484,8 @@ def why_no_note(host, service, empty=False):
     if host.has_folder(service):
         if host.held_without_a_note(service):  # whose files these are, nobody knows
             return OTHERS.format(service=service)
+        if why := whose(host, service):
+            return why
         with contextlib.suppress(Silent):  # nobody can look into it: then it is only a missing note
             if left_by_drop(host, service):
                 return CUT_OFF.format(service=service)
@@ -638,6 +640,18 @@ def as_account(uid, work, seconds=20):
     return limited(inside, seconds, missing_is_none=False)
 
 
+def of_another(path, now, owner, group):
+    return f"{path} belongs to {now.st_uid}:{now.st_gid}, not {owner}:{group}" if (now.st_uid, now.st_gid) != (owner, group) else ""
+
+
+def whose(host, service):
+    """That the service's folder on the share belongs to another account, or an empty text, also when nobody can say."""
+    path, uid = f"{PLACES['pods']}/{service}", host.services[service]["uid"]
+    with contextlib.suppress(Silent):
+        return as_account(uid, lambda: of_another(path, os.stat(path), uid, uid))
+    return ""
+
+
 def make_folder(path, owner, group, mode, check):
     """What had to change, or None. A folder with files of another owner is never taken over."""
     try:
@@ -649,8 +663,13 @@ def make_folder(path, owner, group, mode, check):
                 os.chown(path, owner, group)
             os.chmod(path, mode)
         return "made"
-    if (now.st_uid, now.st_gid) != (owner, group):
-        raise PermissionError(f"{path} belongs to {now.st_uid}:{now.st_gid}, not {owner}:{group}")
+    except PermissionError:  # as the service's account, in a folder of its own that a preview leaves closed
+        above = os.stat(os.path.dirname(path))
+        if check and above.st_uid == owner and not above.st_mode & 0o100:
+            return "looked at, once the mode of the folder above it is right"
+        raise
+    if why := of_another(path, now, owner, group):
+        raise PermissionError(why)
     if now.st_mode & 0o7777 != mode:
         if not check:
             os.chmod(path, mode)
@@ -719,22 +738,41 @@ def clear_empty_note(folder):
             put_back(folder)
 
 
-def make_service(service, uid, name, check, held=False, first=False):
+def left_there(folder, name):
+    """Whether nothing is in it but what a cut-off run of this host leaves of a note."""
+    return not os.path.islink(folder) and all(left.startswith(".holder.") and left[len(".holder."):].rpartition(".")[0] == name for left in os.listdir(folder))
+
+
+def make_service(service, uid, name, check, held=False, first=False, again=False):
     """A service's folder on the share with its note, both at once. So a folder without a note is one that lost it.
 
+    The order counts: whose folder it is, then its mode, and only then what is in it. In a closed folder nobody finds the note, and `take` can't either.
+
+    `again`: this host had it, and everything in it can be made again. Then an empty folder is what a `drop` that was cut off has left.
     `first`: this host ran the service when there was no share. Then nothing of it may be there yet, but the note of a run that was cut off."""
     folder = f"{PLACES['pods']}/{service}"
     if first and os.path.lexists(folder) and (os.listdir(folder) != ["holder"] or Path(folder, "holder").read_text().strip() != name):
         raise LookupError(OTHERS.format(service=service))
     if os.path.lexists(folder):
         done = make_folder(folder, uid, uid, 0o711, check)
+        mode = "" if not done else ". The converge sets the folder's mode right first" if check else ". The folder's mode was wrong, and is right now"
         try:
             with open(f"{folder}/holder") as file:
                 if file.read().strip():
                     return done
+            why = EMPTY
         except FileNotFoundError:
-            raise LookupError(NO_NOTE.format(service=service)) from None
-        raise LookupError(EMPTY.format(service=service))
+            try:
+                why = CUT_OFF if again and left_there(folder, name) else NO_NOTE
+            except PermissionError:
+                if not (check and done):
+                    raise
+                why = NO_NOTE
+        except PermissionError:
+            if not (check and done):
+                raise
+            return f"{done}, and nobody can see before that whether its note is there"
+        raise LookupError(why.format(service=service) + mode)
     if held:  # no first time: an empty or a wrong share looks the same
         raise LookupError(GONE.format(service=service, **PLACES))
     if not check:
@@ -777,11 +815,10 @@ def folders(host, check):
                 if not check:
                     host.remember(service, True, note=False)
             elif not missing:
-                if left_by_drop(host, service):
-                    raise LookupError(CUT_OFF.format(service=service))
                 first = host.held_without_a_note(service)
                 held = host.held_last(service) and not first
-                tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check, held, first)))
+                again = held and not not_made_again(entry)
+                tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check, held, first, again)))
                 if not check:  # from the first moment on, not only from its first start
                     host.remember(service, host.note(service) == host.name)
             for path, owner, group, mode, shared in folders_of(service, entry):
@@ -872,7 +909,7 @@ def why_not_here(host, service, *places):
     try:
         holder = host.note(service)
     except Silent as exc:
-        return f"its note can't be read ({exc})"
+        return whose(host, service) or f"its note can't be read ({exc})"
     return "" if holder == host.name else f"the note names {holder}" if holder else why_no_note(host, service, holder is not None)
 
 
@@ -969,16 +1006,17 @@ def a_link(path):
 
 def left_by_drop(host, service):
     """Whether only the empty folder is left of a `drop` that was cut off behind the note, or while it wrote the note again: this host
-    remembers that the service was here."""
+    remembers that the service was here. A folder of another account doesn't count; the converge names whose it is."""
     if not_made_again(host.services[service]) or not host.held_last(service) or host.held_without_a_note(service):
         return False
-    if not host.has_folder(service) or host.note(service) is not None:
+    if not host.has_folder(service):
         return False
+    uid = host.services[service]["uid"]
 
-    def look():  # root may not list it there
+    def look():  # root may not list it there, nor read a note in a closed folder. A note is no `.holder.…`, so it is seen here too
         folder = Path(PLACES["pods"], service)
-        return not folder.is_symlink() and all(left.startswith(".holder.") and left[len(".holder."):].rpartition(".")[0] == host.name for left in os.listdir(folder))
-    return as_account(host.services[service]["uid"], look)
+        return folder.exists() and folder.stat().st_uid == uid and left_there(folder, host.name)
+    return as_account(uid, look)
 
 
 def drop(host, service, check=False, state=unit_state):

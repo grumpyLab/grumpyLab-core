@@ -261,6 +261,101 @@ class TryAgainTests(unittest.TestCase):
         self.assertEqual(self.started(machine), [])
 
 
+@unittest.skipUnless(os.getuid() == 0, "needs root, to work as other accounts")
+class ModeTests(unittest.TestCase):
+    """The service's folder on a share, with real accounts: root is nobody there. Each mode by each note by each owner."""
+
+    MODES, OURS, FOREIGN = (0o711, 0o755, 0o700, 0o311, 0o111, 0o000), 1501, 1502  # a container has no higher numbers than 65535
+    NOTES = {"whole": {"holder": "app01\n"}, "empty": {"holder": ""}, "cut off": {".holder.app01.0a": "app"}, "missing": {}}
+
+    def setUp(self):
+        self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.top.chmod(0o755)
+        self.enterContext(mock.patch.object(PL, "PLACES", {place: str(self.top / place) for place in PL.PLACES}))
+        self.folder = self.top / "pods/demo"
+
+    def as_nobody(self, work):
+        def inside():
+            os.setgroups([])
+            os.setgid(1503)
+            os.setuid(1503)
+            return work()
+        return PL.limited(inside)
+
+    def start(self, mode, note, owner, held=True):
+        for place in ("pods", "scratch", "local"):
+            PL.shutil.rmtree(self.top / place, ignore_errors=True)
+            (self.top / place).mkdir()
+            (self.top / place).chmod(0o777)
+        self.machine = Machine(entry(uid=self.OURS, parts=["config", "cache"], cache_max_gb=5), held=held)
+        self.machine.note = lambda service: (lambda text: text if text is None else text.strip())(self.as_nobody(lambda: (self.folder / "holder").read_text()))
+        self.machine.has_folder = lambda service: self.as_nobody(lambda: os.path.lexists(self.folder))
+        self.folder.mkdir()
+        for name, text in self.NOTES[note].items():
+            (self.folder / name).write_text(text)
+            os.chown(self.folder / name, owner, owner)
+        os.chown(self.folder, owner, owner)
+        self.folder.chmod(mode)
+
+    def mode(self):
+        return self.folder.stat().st_mode & 0o7777
+
+    def run_it(self, work, *given):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return work(self.machine, *given), out.getvalue(), err.getvalue()
+
+    def test_our_own_folder(self):
+        wrong = {"empty": PL.EMPTY, "cut off": PL.CUT_OFF, "missing": PL.CUT_OFF}
+        for mode in self.MODES:
+            for note in self.NOTES:
+                with self.subTest(mode=oct(mode), note=note):
+                    self.start(mode, note, self.OURS)
+                    code, out, err = self.run_it(PL.folders, True)
+                    self.assertEqual(self.mode(), mode)  # a preview changes nothing
+                    self.assertNotIn("Permission", err)
+                    self.assertEqual("mode" in out + err, mode != 0o711, out + err)
+                    if mode & 0o100 and mode & 0o400:  # else the account itself can't see it before the mode is right
+                        self.assertEqual(code, int(note != "whole"), err)
+                    code, out, err = self.run_it(PL.folders, False)
+                    self.assertNotIn("Permission", err)
+                    self.assertEqual(self.mode(), 0o711)
+                    if note != "whole":
+                        self.assertEqual(code, 1)
+                        self.assertIn(wrong[note].format(service="demo"), err)
+                        self.assertEqual("mode was wrong" in err, mode != 0o711)
+                        # What it says works, and then the converge is content.
+                        code, _, err = self.run_it(PL.take, "demo")
+                        self.assertEqual((code, err), (0, ""))
+                        code, out, err = self.run_it(PL.folders, False)
+                    self.assertEqual((code, err, (self.folder / "holder").read_text()), (0, "", "app01\n"))
+                    self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["config", "holder"])
+                    self.assertEqual(self.run_it(PL.folders, False), (0, "", ""))
+                    self.assertTrue(PL.decide(self.machine, "demo")[0])
+
+    def test_the_other_way_that_it_names(self):
+        for mode in self.MODES:
+            for note in ("cut off", "missing"):
+                with self.subTest(mode=oct(mode), note=note):
+                    self.start(mode, note, self.OURS)
+                    self.assertIn("sudo pod-layout drop demo", self.run_it(PL.folders, False)[2])
+                    stopped = lambda unit: {"ActiveState": "inactive"}  # noqa: E731
+                    self.assertEqual(self.run_it(PL.drop, "demo", False, stopped)[0], 0)
+                    self.assertFalse(self.folder.exists())
+
+    def test_a_foreign_folder(self):
+        for mode in self.MODES:
+            for note in self.NOTES:
+                for held in (True, False):
+                    with self.subTest(mode=oct(mode), note=note, held=held):
+                        self.start(mode, note, self.FOREIGN, held)
+                        for check in (True, False):
+                            code, out, err = self.run_it(PL.folders, check)
+                            self.assertEqual((code, out), (1, ""))
+                            self.assertIn(f"{self.folder} belongs to {self.FOREIGN}:{self.FOREIGN}, not {self.OURS}:{self.OURS}", err)
+                        self.assertEqual((self.mode(), sorted(os.listdir(self.folder))), (mode, sorted(self.NOTES[note])))
+
+
 @unittest.skipUnless(os.getuid() == os.getgid(), "needs an account whose group has the same number")
 class FolderTests(unittest.TestCase):
     """As the account that runs the tests: its number stands for the service's."""
@@ -825,6 +920,78 @@ class FolderTests(unittest.TestCase):
             self.assertIn(PL.NO_NOTE.format(service="demo"), self.folders()[2])
         self.assertEqual(self.said("take")[0], 0)
         self.assertEqual(self.folders()[0], 0)
+
+    def test_a_folder_of_another_account_without_a_note_is_called_that(self):
+        """Neither root nor the service's account may look into it on a share, and that is not what a person has to hear."""
+        self.folders()
+        note = self.as_on_the_share()
+        self.on_a_share(note.parent, whose=os.getuid())
+        (note.parent / "config").rmdir()
+        me, there = os.getuid(), note.parent
+        wanted = f"{there} belongs to {me}:{os.getgid()}, not {me + 1}:{me + 1}"
+        for left in ("a note", "nothing", "a file", "a link"):
+            if left == "nothing":
+                note.unlink()
+            elif left == "a file":
+                (there / "settings").write_text("x")
+            elif left == "a link":
+                there.rename(self.top / "elsewhere")
+                there.symlink_to(self.top / "elsewhere")
+                self.closed.append(str(self.top / "elsewhere"))
+            with self.subTest(left=left), mock.patch.dict(self.machine.services["demo"], {"uid": me + 1}):
+                self.machine.held = True
+                for check in (False, True):
+                    said = self.folders(check=check)[2]
+                    self.assertIn(wanted, said)
+                    self.assertNotIn("Permission denied", said)
+                code, said = self.heard(PL.drop, False, self.stopped)  # and nobody deletes it
+                self.assertEqual(code, 1)
+                self.assertNotIn("pod-layout take", said)
+                self.assertIn(wanted if left != "a link" else "is a link", said)
+            self.assertTrue(there.is_dir())
+
+    def test_our_own_closed_folder_without_a_whole_note(self):
+        """On a share root can't read a note in a folder with the mode 0700. The service's account can, and sets the mode right."""
+        self.folders()
+        note = self.as_on_the_share()
+        self.on_a_share(note.parent, whose=os.getuid())
+        (note.parent / "config").rmdir()
+        for left, wanted in (("", PL.EMPTY), (None, PL.CUT_OFF)):
+            note.write_text(left) if left is not None else note.unlink()
+            note.parent.chmod(0o700)
+            self.machine.held = True
+            for check in (True, False):
+                said = self.folders(check=check)[2]
+                self.assertIn(wanted.format(service="demo"), said)
+                self.assertNotIn("Permission denied", said)
+
+    def on_a_share(self, folder, whose):
+        """Root is nobody there: only the account `whose` may list the closed folders or read a file in them."""
+        self.closed, account = [str(folder)], []
+        there = self.machine.note
+        self.machine.note = lambda service: PL.limited(lambda: there(service))  # a refusal is an answer, as with the real one
+        listdir, read_text, opened = os.listdir, Path.read_text, open
+
+        def refused(path):
+            if any(f"{path}/".startswith(f"{one}/") for one in self.closed) and account != [whose]:
+                raise PermissionError(13, "Permission denied", str(path))
+
+        def listed(path=".", *given):
+            refused(path)
+            return listdir(path, *given)
+
+        def read(path, *given, **more):
+            refused(path)
+            return read_text(path, *given, **more)
+
+        def open_it(path, *given, **more):
+            if isinstance(path, (str, Path)):
+                refused(path)
+            return opened(path, *given, **more)
+        self.enterContext(mock.patch.object(PL.os, "listdir", listed))
+        self.enterContext(mock.patch.object(PL.Path, "read_text", read))
+        self.enterContext(mock.patch.object(PL, "open", open_it, create=True))
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work, seconds=20: PL.limited(lambda: account.append(uid) or work(), seconds, missing_is_none=False)))
 
     def test_a_link_in_place_of_the_folder(self):
         self.folders()
