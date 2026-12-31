@@ -52,3 +52,33 @@
       ansible.builtin.systemd_service:
         name: lab-watcher-copy.service
         state: started
+
+# The share is gone, or this host never had one: without this the copy would go on, and fail every hour.
+- name: Look for a copy from before
+  when: lab_watcher_copy | length == 0
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop: [/etc/systemd/system/lab-watcher-copy.timer, /etc/systemd/system/lab-watcher-copy.service, /etc/systemd/system/lab-watcher-copy.service.d, /usr/local/sbin/lab-watcher-copy]
+  register: lab_watcher_copy_left
+
+- name: End it
+  when: lab_watcher_copy | length == 0 and lab_watcher_copy_left.results | selectattr('stat.exists') | length > 0
+  block:
+    - name: Stop its timer
+      when: lab_watcher_copy_left.results[0].stat.exists
+      ansible.builtin.systemd_service:
+        name: lab-watcher-copy.timer
+        state: stopped
+        enabled: false
+
+    - name: Take its units and its program away
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ lab_watcher_copy_left.results | selectattr('stat.exists') | map(attribute='item') }}"
+
+    - name: Let systemd forget them
+      when: not ansible_check_mode
+      ansible.builtin.systemd_service:
+        daemon_reload: true
