@@ -150,6 +150,9 @@ class RightsTests(unittest.TestCase):
         for path in ("/volume1/vms", "/volume1/vms/"):
             twice = [self.ENTRY, {"path": path, "clients": ["node01.lab.example.net"]}, LISTED[1]]
             self.assertEqual(nfs.nfs_rights_errors(twice), ["/volume1/vms is listed twice; one entry holds all of its clients"])
+        for path in ("/volume1/VMs", "/volume1//vms", "//volume1/vms/"):
+            twice = [self.ENTRY, {"path": path, "clients": ["node01.lab.example.net"]}, LISTED[1]]
+            self.assertEqual(nfs.nfs_rights_errors(twice), [f"/volume1/vms is listed twice, also as {path.rstrip('/')}; one entry holds all of its clients"])
         self.assertEqual(nfs.nfs_rights_errors([self.ENTRY, {**self.ENTRY, "path": "/volume1/vms2"}, *LISTED[1:]]), [])
 
     def test_a_described_share_is_compared_with_its_rules(self):
