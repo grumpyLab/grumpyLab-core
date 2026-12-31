@@ -6,7 +6,10 @@
 #   make identity-bring-up ANSIBLE_CHECK=1        only looks and shows the plan
 #   make sandbox-identity-bring-up SANDBOX_ARGS='sbx-ldap-a sbx-ldap-b'   (Tier 2: every step on two guests)
 #
-# For make it writes the plan to identity_bring_up_plan: "new" or "finish", then the servers' certificates, one on each line.
+# With -e identity_bring_up_from=FILE (FROM=FILE) the entries come from an export instead of the new base.
+#
+# For make it writes the plan to identity_bring_up_plan: "new" or "finish", or "export" and a
+# line with what it holds and its age; then the servers' certificates, one on each line.
 - name: Find the LDAP servers
   hosts: localhost
   gather_facts: false
@@ -27,11 +30,18 @@
     identity_bring_up_certificates: "{{ cert_get_put_certificates | default([], true) | directory_certificates(groups['identity_servers']) }}"
     # The names of the variables, as directory.yaml gives them; the administrator's is the same everywhere.
     identity_bring_up_passwords: "{{ [identity_server.reader_password_env, identity_bring_up_bind_env, 'LDAP_ADMIN_PASSWORD'] }}"
+    identity_bring_up_holds: >-
+      {{ '' if identity_bring_up_export is not defined else 'The export has ' ~ identity_bring_up_export.entries ~ ' entries, ' ~ identity_bring_up_export.people
+         ~ ' of them in ou=People. ' ~ identity_bring_up_export.age }}
     identity_bring_up_do:
       new: >-
         Converge {{ groups['identity_servers'] | join(', then ') }}. Then their certificates from Let's Encrypt, each after a word of its own.
         Then the base, ou=People, ou=Groups and the service accounts on {{ groups['identity_servers'] | first }}, which the others copy.
-        Then a first backup on each, and the validation.
+        Nobody else is in it. Then a first backup on each, and the validation.
+      export: >-
+        Converge {{ groups['identity_servers'] | join(', then ') }}. Then their certificates from Let's Encrypt, each after a word of its own.
+        Then the export on {{ groups['identity_servers'] | first }}, which the others copy. {{ identity_bring_up_holds }}.
+        The three service accounts get the passwords that are stored now. Then a first backup on each, and the validation.
       finish: Wait until every server has copied the directory. Then a first backup on each, and the validation. No converge and no loading.
   tasks:
     - name: Look at every directory
@@ -59,10 +69,14 @@
           {{ 'Without a value: ' ~ _missing | join(', ') ~ '. ' if _missing else '' }}{{ identity_bring_up_certificates.problems | join('; ') }}
         quiet: true
 
+    - name: Read the export
+      when: identity_bring_up.do == 'new' and identity_bring_up_from | default('') | length > 0
+      ansible.builtin.include_tasks: tasks/identity-bring-up-export.yml
+
     - name: Show the plan
       run_once: true
       ansible.builtin.debug:
-        msg: "{{ [identity_bring_up.why ~ '.', identity_bring_up_do[identity_bring_up.do]] }}"
+        msg: "{{ [identity_bring_up.why ~ '.', identity_bring_up_do['export' if identity_bring_up_export is defined else identity_bring_up.do]] }}"
 
     - name: Write the plan for make
       run_once: true
@@ -72,6 +86,6 @@
       check_mode: false
       changed_when: false
       ansible.builtin.copy:
-        content: "{{ ([identity_bring_up.do] + identity_bring_up_certificates.names) | join('\n') }}\n"
+        content: "{{ ((['export', identity_bring_up_holds] if identity_bring_up_export is defined else [identity_bring_up.do]) + identity_bring_up_certificates.names) | join('\n') }}\n"
         dest: "{{ identity_bring_up_plan }}"
         mode: "0600"

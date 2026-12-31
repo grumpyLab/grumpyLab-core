@@ -5,5 +5,7 @@ identity_server_vms: "{{ infra_vms | selectattr('roles', 'contains', 'ldap') | l
 identity_bring_up_agent_set: >-
   {{ (lookup('ansible.builtin.env', 'GRUMPYLAB_AGENT_SECRETS') | regex_replace('^[$][{].*', '')) or '/run/grumpylab-agent/secrets' }}
 identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+# The service accounts, in the order of tasks/identity-server-hashes.yml.
+identity_bring_up_accounts: "{{ ['cn=admin,' ~ ldap.base_dn, identity_server.reader_dn, identity_server.bind_dn] }}"
 # directory.yaml names it only where hosts are clients of the directory.
 identity_bring_up_bind_env: "{{ (identity_client | default({}, true)).bind_password_env | default('LDAP_BIND_PASSWORD', true) }}"

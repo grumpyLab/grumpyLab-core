@@ -2,14 +2,16 @@
 on one without OpenLDAP, changes nothing, and prints JSON without a name or a value of any entry:
 
   entries  how many there are, in all databases together
+  people   how many of them are in ou=People
   csn      the marks of the last change that each server made (contextCSN), sorted
-  note     what the bring-up's own loading left there ({time, csn}), or null
+  note     what the bring-up's own loading left there ({time, csn, entries, people}), or null
   why      why nobody knows, or "". Then the other three say nothing: it isn't "empty"
 
 Empty is a server without slapd or without a configuration for it, and with no file where a database would lie. With a configuration
 it is one whose every database was read and has no entry. Anything else that can't be read is said, with slapcat's own words.
 """
 
+import base64
 import json
 import os
 import re
@@ -32,7 +34,7 @@ def note():
             found = json.load(file)
     except FileNotFoundError:
         return None
-    return {"time": str(found["time"]), "csn": sorted(map(str, found["csn"]))}
+    return {"time": str(found["time"]), "csn": sorted(map(str, found["csn"])), "entries": int(found["entries"]), "people": int(found["people"])}
 
 
 def read(program, number):
@@ -63,6 +65,12 @@ def databases(lines):
     return found
 
 
+def in_people(line):
+    """Whether this line is the DN of somebody in ou=People."""
+    dn = base64.b64decode(line[4:].strip()) if line.startswith(b"dn::") else line[3:]
+    return b",ou=people," in b",".join(part.strip() for part in dn.lower().split(b","))
+
+
 def left_files(folder, known=()):
     """A database file that no configuration names."""
     path = os.path.join(folder, FILE)
@@ -71,14 +79,14 @@ def left_files(folder, known=()):
 
 
 def state():
-    empty = {"entries": 0, "csn": [], "note": None, "why": ""}
+    empty = {"entries": 0, "people": 0, "csn": [], "note": None, "why": ""}
     program = shutil.which("slapcat", path="/usr/sbin:/usr/bin:/sbin:/bin")
     if program is None or not any(map(os.path.lexists, CONFIGURATIONS)):
         left_files(DATABASES)
         return {**empty, "note": note()}
     found = databases(read(program, 0))
     left_files(DATABASES, [os.path.normpath(folder) for _, folder in found])
-    entries, marks = 0, []
+    entries, people, marks = 0, 0, []
     for number, folder in found:
         path = os.path.join(folder, FILE)
         # A loading that was killed leaves a file of root's, and slapd, which has an account of its own, can't start with it.
@@ -86,16 +94,17 @@ def state():
             raise Unknown(f"{path} doesn't belong to slapd's account, so slapd can't open it. A loading was probably killed: "
                           "see \"A bring-up that was killed\" in docs/runbooks/converge-identity-server.md")
         lines = read(program, number)
-        entries += sum(line.startswith(b"dn:") for line in lines)
+        names = [line for line in lines if line.startswith(b"dn:")]
+        entries, people = entries + len(names), people + sum(map(in_people, names))
         marks += [line.partition(b":")[2].strip().decode() for line in lines if line.startswith(b"contextCSN:")]
-    return {"entries": entries, "csn": sorted(marks), "note": note(), "why": ""}
+    return {"entries": entries, "people": people, "csn": sorted(marks), "note": note(), "why": ""}
 
 
 if __name__ == "__main__":
     try:
         answer = state()
     except Unknown as error:
-        answer = {"entries": 0, "csn": [], "note": None, "why": str(error)}
+        answer = {"entries": 0, "people": 0, "csn": [], "note": None, "why": str(error)}
     except (OSError, ValueError, KeyError, TypeError) as error:
-        answer = {"entries": 0, "csn": [], "note": None, "why": f"{type(error).__name__} while reading it"}
+        answer = {"entries": 0, "people": 0, "csn": [], "note": None, "why": f"{type(error).__name__} while reading it"}
     json.dump(answer, sys.stdout)

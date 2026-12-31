@@ -36,7 +36,7 @@ Kept: syncrepl for the data in both directions, a read-only replication account,
 | `/etc/ldap/tls/` | `server.crt` (certificate and chain) and `server.key` (`root:openldap`, `0640`), from `cert_get_put` |
 | `/var/backups/ldap` | Daily exports in a local Git repository. They hold password hashes: root only, no remote. |
 | `grumpylab-ldap-config` | Rebuilds `cn=config` when the file changed; restores the old one if slapd does not start |
-| `grumpylab-ldap-load` | Loads an export or a backup, or empties the directory so that it copies the other server's. With `--note` it leaves `/var/lib/grumpylab-ldap-bring-up.json`, by which [`make identity-bring-up`](../../../../docs/runbooks/converge-identity-server.md#a-new-directory) knows its own unfinished run |
+| `grumpylab-ldap-load` | Loads an export or a backup, or empties the directory so that it copies the other server's. With `--note ENTRIES PEOPLE` it leaves `/var/lib/grumpylab-ldap-bring-up.json`, by which [`make identity-bring-up`](../../../../docs/runbooks/converge-identity-server.md#a-new-directory) knows its own unfinished run |
 | `grumpylab-ldap-compare` | Compares two exports; names entries and attributes, never values |
 | `grumpylab-ldap-backup` | Runs daily from its timer |
 
