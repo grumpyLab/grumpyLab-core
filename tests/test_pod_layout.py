@@ -826,6 +826,26 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(self.said("take")[0], 0)
         self.assertEqual(self.folders()[0], 0)
 
+    def test_a_folder_of_another_account_without_a_note_is_called_that(self):
+        """The service's account may not look into it, and that is not what a person has to hear."""
+        self.folders()
+        note = self.as_on_the_share()
+        (note.parent / "config").rmdir()
+        note.unlink()
+        me, real = os.getuid(), os.listdir
+
+        def closed(path=".", *given):
+            if str(path) == str(note.parent):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *given)
+        with mock.patch.dict(self.machine.services["demo"], {"uid": me + 1}), mock.patch.object(PL.os, "listdir", closed):
+            for check in (False, True):
+                said = self.folders(check=check)[2]
+                self.assertIn(f"{note.parent} belongs to {me}:{os.getgid()}, not {me + 1}:{me + 1}", said)
+                self.assertNotIn("Permission denied", said)
+            self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 1)  # and nobody deletes it
+        self.assertTrue(note.parent.is_dir())
+
     def test_a_link_in_place_of_the_folder(self):
         self.folders()
         self.as_on_the_share()

@@ -969,16 +969,19 @@ def a_link(path):
 
 def left_by_drop(host, service):
     """Whether only the empty folder is left of a `drop` that was cut off behind the note, or while it wrote the note again: this host
-    remembers that the service was here."""
+    remembers that the service was here. A folder of another account doesn't count; the converge names whose it is."""
     if not_made_again(host.services[service]) or not host.held_last(service) or host.held_without_a_note(service):
         return False
     if not host.has_folder(service) or host.note(service) is not None:
         return False
+    uid = host.services[service]["uid"]
 
     def look():  # root may not list it there
         folder = Path(PLACES["pods"], service)
-        return not folder.is_symlink() and all(left.startswith(".holder.") and left[len(".holder."):].rpartition(".")[0] == host.name for left in os.listdir(folder))
-    return as_account(host.services[service]["uid"], look)
+        if folder.is_symlink() or folder.stat().st_uid != uid:
+            return False
+        return all(left.startswith(".holder.") and left[len(".holder."):].rpartition(".")[0] == host.name for left in os.listdir(folder))
+    return as_account(uid, look)
 
 
 def drop(host, service, check=False, state=unit_state):
