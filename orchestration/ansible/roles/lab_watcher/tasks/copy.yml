@@ -1,13 +1,4 @@
 ---
-- name: Install the program that copies it
-  when: lab_watcher_copy | length > 0
-  ansible.builtin.copy:
-    src: lab-watcher-copy
-    dest: /usr/local/sbin/lab-watcher-copy
-    owner: root
-    group: root
-    mode: "0755"
-
 - name: Define the copy and its timer
   when: lab_watcher_copy | length > 0
   ansible.builtin.template:

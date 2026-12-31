@@ -496,6 +496,23 @@ class CopyTests(unittest.TestCase):
             self.assertEqual(self.copy.read_bytes(), before)
         self.assertFalse((self.folder / "none.db").exists())
 
+    def test_a_host_without_a_database_takes_the_copy_and_only_a_whole_one(self):
+        def back():
+            return subprocess.run([sys.executable, str(ROLE / "files/lab-watcher-copy"), "--back", str(new), str(self.copy)], capture_output=True, text=True, check=False)
+        new = self.folder / "data/gatus.db"
+        new.parent.mkdir()
+        self.assertEqual(self.run_it().returncode, 0)
+        good = self.copy.read_bytes()
+        self.copy.write_bytes(b"no database at all" * 500)
+        self.assertNotEqual(back().returncode, 0)
+        self.assertEqual(list(new.parent.iterdir()), [])
+        self.copy.write_bytes(good)
+        self.assertEqual(back().returncode, 0)
+        with contextlib.closing(sqlite3.connect(new)) as found:
+            self.assertEqual(found.execute("SELECT count(*) FROM results").fetchone()[0], 100)
+        self.assertIn("already", back().stderr)  # never over a database that is there
+        self.assertEqual(self.copy.read_bytes(), good)
+
     def test_the_unit_asks_before_it_copies_and_a_missing_share_is_a_failure(self):
         text = (ROLE / "templates/lab-watcher-copy.service.j2").read_text()
         self.assertLess(text.index("ExecStartPre=/usr/local/sbin/pod-layout export-ready lab-watcher"), text.index("ExecStart=/usr/local/sbin/lab-watcher-copy"))

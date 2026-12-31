@@ -2,6 +2,7 @@
 """A whole copy of the lab watcher's running database, for its export/ on the share.
 
   lab-watcher-copy DATABASE COPY
+  lab-watcher-copy --back DATABASE COPY    the other way, for a host that has no database yet
 
 Written by Ansible (role lab_watcher); lab-watcher-copy.service runs it as the watcher's account, after `pod-layout export-ready`.
 SQLite's own backup makes the copy beside the database, on the local disk. Only a finished one that SQLite finds whole goes to
@@ -17,14 +18,20 @@ import sys
 import tempfile
 
 
-def main(database, target):
+def main(database, target, back=False):
+    local = Path(database).parent
+    if back and os.path.lexists(database):
+        print(f"lab-watcher-copy: there is a {database} already", file=sys.stderr)
+        return 1
+    if back:
+        database, target = target, database
     if not Path(database).is_file():
         print(f"lab-watcher-copy: there is no {database}", file=sys.stderr)
         return 1
     new = f"{target}.new"
-    with tempfile.TemporaryDirectory(dir=Path(database).parent, prefix=".copy-") as folder:
+    with tempfile.TemporaryDirectory(dir=local, prefix=".copy-") as folder:
         made = Path(folder, "copy.db")
-        with contextlib.closing(sqlite3.connect(f"file:{database}?mode=rw", uri=True, timeout=60)) as source, contextlib.closing(sqlite3.connect(made)) as copy:
+        with contextlib.closing(sqlite3.connect(f"file:{database}?mode={'ro&immutable=1' if back else 'rw'}", uri=True, timeout=60)) as source, contextlib.closing(sqlite3.connect(made)) as copy:
             source.backup(copy)
             copy.execute("PRAGMA journal_mode=DELETE")  # one file, without a log beside it
             if (said := copy.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
@@ -40,10 +47,11 @@ def main(database, target):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: lab-watcher-copy DATABASE COPY")
+    backwards = sys.argv[1:2] == ["--back"]
+    if len(sys.argv) != 3 + backwards:
+        sys.exit("usage: lab-watcher-copy [--back] DATABASE COPY")
     os.umask(0o077)
     try:
-        sys.exit(main(*sys.argv[1:]))
+        sys.exit(main(*sys.argv[-2:], back=backwards))
     except (OSError, sqlite3.Error) as exc:
         sys.exit(f"lab-watcher-copy: {type(exc).__name__}: {exc}")

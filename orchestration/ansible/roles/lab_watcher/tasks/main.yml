@@ -107,6 +107,10 @@
     state: absent
   notify: Reload nginx for the watcher
 
+- name: Go on with the copy of its database, where there is a share for it
+  when: lab_watcher_copy | length > 0
+  ansible.builtin.include_tasks: copy-back.yml
+
 - name: Say what a preview on a new host can't show
   when: ansible_check_mode and lab_watcher_nginx is changed
   ansible.builtin.debug:
