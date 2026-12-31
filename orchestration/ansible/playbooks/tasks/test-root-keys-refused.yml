@@ -1,0 +1,54 @@
+---
+# One fault of test-root-keys.yml: the role has to stop with `fault.says`, and both files stay as they were.
+- name: "Read both files, and since when sshd has its settings: {{ fault.says }}"
+  ansible.builtin.shell:
+    # Neither a journal without a reload nor a missing file is a failure here.
+    cmd: &state >-
+      set -o pipefail; cat {{ files | join(' ') }}; stat -c '%U %a' {{ files | join(' ') }};
+      { journalctl -q -u ssh -u sshd --grep 'Reloaded|Reloading' || true; } | wc -l;
+      ls /var/lib/grumpylab/root-keys.earlier 2>&1 || true
+    executable: /bin/bash
+  register: rehearsal_good
+  changed_when: false
+
+- name: "Break the settings in a file of somebody else's: {{ fault.says }}"
+  when: fault.broken | length > 0
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/99-broken.conf
+    content: "{{ fault.broken }}"
+    mode: "0644"
+
+- name: "Converge with another list: {{ fault.says }}"
+  block:
+    - name: "Converge: {{ fault.says }}"
+      ansible.builtin.include_role:
+        name: root_keys
+      vars:
+        root_keys_list: ["{{ two }}"]
+        root_keys_sshd_program: "{{ fault.program }}"
+
+    - name: "It went on: {{ fault.says }}"
+      ansible.builtin.set_fact:
+        rehearsal_said: it went on
+  rescue:
+    - name: "It stopped: {{ fault.says }}"
+      ansible.builtin.set_fact:
+        rehearsal_said: "{{ ansible_failed_result.msg }}"
+
+- name: "Repair the settings: {{ fault.says }}"
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d/99-broken.conf
+    state: absent
+
+- name: "Read both files again: {{ fault.says }}"
+  ansible.builtin.shell:
+    cmd: *state
+    executable: /bin/bash
+  register: rehearsal_refused
+  changed_when: false
+
+- name: "Require the message, and all as it was: {{ fault.says }}"
+  ansible.builtin.assert:
+    that:
+      - fault.says in rehearsal_said
+      - rehearsal_refused.stdout == rehearsal_good.stdout

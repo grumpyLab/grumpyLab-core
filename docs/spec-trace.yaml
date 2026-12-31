@@ -602,6 +602,16 @@ docs/specifications/access-specification.md:
     unchecked: >-
       That the operator stores the sudo password nowhere else, and a directory person whose operator account is
       there already.
+  roots-own-keys:
+    files:
+      - scripts/root_keys_config.py
+      - orchestration/ansible/roles/root_keys
+      - orchestration/ansible/playbooks/validate-root-keys.yml
+      - scripts/agent-access-sudo
+    checks: [tests/test_root_keys.py, make config-check, make ansible-validate-root-keys]
+    unchecked: >-
+      That the name of an entry is really the host with the private half, on which the warning at a sudo grant depends,
+      that no listed address is a gateway's, and that every host was converged after a key left the list.
   ansibles-login-and-rundeck:
     files:
       - scripts/env_set.py

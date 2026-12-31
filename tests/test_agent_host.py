@@ -62,12 +62,18 @@ class TemplateTests(unittest.TestCase):
         self.assertIn(f'\nfrom="192.0.2.1,192.0.2.2",no-agent-forwarding,no-X11-forwarding {KEY}\n', text)
 
     def test_ssh_server_settings(self):
-        text = render("sshd.conf.j2", agent_host_user="agent", agent_host_ssh_users=["agent", "deploy"])
+        text = render("sshd.conf.j2", agent_host_user="agent", agent_host_ssh_users=["agent", "deploy"], agent_host_root_from=[])
         general, match = text.split("Match User agent\n")
         for line in ("PasswordAuthentication no", "PermitRootLogin no", "AllowAgentForwarding no",
                      "AllowUsers agent deploy"):
             self.assertIn(line, general.splitlines())
         self.assertIn("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u", match)
+
+    def test_root_comes_in_with_a_listed_key_from_its_addresses_alone(self):
+        text = render("sshd.conf.j2", agent_host_user="agent", agent_host_ssh_users=["agent", "deploy"], agent_host_root_from=["192.0.2.47", "198.51.100.47"])
+        lines = text.split("Match User agent\n")[0].splitlines()
+        for line in ("PasswordAuthentication no", "PermitRootLogin prohibit-password", "AllowUsers agent deploy root@192.0.2.47 root@198.51.100.47"):
+            self.assertIn(line, lines)
 
 
 class ConfigTests(unittest.TestCase):

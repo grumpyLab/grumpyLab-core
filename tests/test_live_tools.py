@@ -36,6 +36,7 @@ WITHOUT = {
     "agent_access_config.py": READS_FILES,
     "agent_secrets.py": ON_THE_HOST,
     "ansible_login_keys.py": READS_FILES,
+    "root_keys_config.py": READS_FILES,
     "bootstrap-agent-jump-host.sh": ON_THE_HOST,
     "bootstrap.sh": "looks at what is installed on this machine",
     "bootstrap_levels.py": READS_FILES,

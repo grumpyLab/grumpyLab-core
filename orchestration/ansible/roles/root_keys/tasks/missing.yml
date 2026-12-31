@@ -1,0 +1,15 @@
+---
+# The configuration has no root-keys.yaml (root_keys_list is null). The rules for root begin with that file, so nothing is
+# changed and nothing compared. A missing file must not look like an empty list, or root's keys would silently stay or go.
+- name: Look for keys that an earlier run wrote
+  ansible.builtin.stat:
+    path: "{{ root_keys_file }}"
+  register: root_keys_there
+
+- name: Stop on a host that has such keys when nobody said which
+  ansible.builtin.assert:
+    that: not root_keys_there.stat.exists
+    fail_msg: >-
+      {{ inventory_hostname }} has root's keys from an earlier run ({{ root_keys_file }}), and the configuration has no
+      metadata/config/private/root-keys.yaml. Root's keys and sshd's settings are as they were. Bring the file back; `root_keys: []` in it says that there are none.
+    quiet: true

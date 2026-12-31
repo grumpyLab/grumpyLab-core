@@ -13,6 +13,9 @@ agent_host_authorized_keys: []
 agent_host_key_sources: []
 # Everyone who may log in over SSH. Must include Ansible's own login.
 agent_host_ssh_users: []
+# The addresses that one of root's listed keys is accepted from (role root_keys). Root logs in from these alone, by key, and
+# without any not at all.
+agent_host_root_from: []
 
 # Guest swap file in MiB, from the VM's size class.
 agent_host_swap_mb: 0

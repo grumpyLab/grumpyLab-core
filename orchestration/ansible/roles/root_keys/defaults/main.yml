@@ -1,0 +1,32 @@
+---
+# Root's public keys for this host, from the configuration's root-keys.yaml (playbooks/filter_plugins/root_keys.py): entries
+# with `name`, `public_key` and `addresses`. An empty list means none, and takes away those an earlier run wrote. Null means
+# that nobody said: the role then stops on a host that has such keys, and otherwise does nothing.
+root_keys_list: null
+
+# How root may log in over SSH: at most by key, and a host that is stricter stays so. The caller gives "" for a Proxmox node,
+# whose first login and sudo grants use root's password, and then nothing is said about it; and "no" where root has no business at all.
+root_keys_permit: prohibit-password
+
+# Whether root's own key files are read beside the listed keys, for the listed addresses. The caller says false for an agent
+# host, whose own converge reads none of them, so that this role writes the final state at once.
+root_keys_own_files: true
+
+# The command that handles root's keys on this host, when it isn't the run that calls the role. Then the role only says so.
+root_keys_elsewhere: ""
+
+root_keys_file: /etc/ssh/authorized_keys.d/root
+# sshd takes the first value that it reads, so this comes before the settings of every other role and of the distribution.
+# The file and the program: only the tests set others.
+root_keys_sshd_file: /etc/ssh/sshd_config.d/00-grumpylab-root-keys.conf
+root_keys_sshd_program: /usr/sbin/sshd
+# How sshd is asked what holds for root from an address, which comes last. Without the other parts it refuses to answer where
+# a block for another user names one of them.
+root_keys_from_where: "user=root,host=localhost,laddr=127.0.0.1,lport=22,rdomain=none,addr="
+# What the converge and the validation say where the role doesn't decide (tasks/own.yml).
+root_keys_left_says: >-
+  The base leaves root's login over SSH on {{ inventory_hostname }} as it is, and a person has to decide: {{ root_keys_left }}.
+  {{ "What the base set for the listed keys is still in place: PermitRootLogin prohibit-password for root from " ~ root_keys_opening | join(', ') ~ ", whatever the host itself says there."
+     if root_keys_opening else "" }}
+# What the two files held before a change, until sshd has taken the change in. Root's alone.
+root_keys_earlier: /var/lib/grumpylab/root-keys.earlier

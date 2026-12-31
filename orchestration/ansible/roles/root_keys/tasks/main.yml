@@ -1,0 +1,15 @@
+---
+- name: Say which command handles root's keys here
+  when: root_keys_elsewhere | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      Root's keys and logins on {{ inventory_hostname }} are left as they are: only {{ root_keys_elsewhere }} handles them there.
+      When root-keys.yaml has changed, run that too.
+
+- name: Leave root alone while the configuration has no list
+  when: root_keys_list is none and root_keys_elsewhere | length == 0
+  ansible.builtin.import_tasks: missing.yml
+
+- name: Install root's keys as listed
+  when: root_keys_list is not none and root_keys_elsewhere | length == 0
+  ansible.builtin.import_tasks: keys.yml

@@ -28,6 +28,7 @@
   vars:
     base_hosts: agent_hosts
     base_serial: 1
+    base_of_an_agent_host: true  # root's keys are handled here (role root_keys)
 
 # The settings above are facts of the host, and go before vars_files.
 - name: Converge the agent host
@@ -39,6 +40,12 @@
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
   vars:
+    # As the base takes them (converge-base.yml). Without the file root doesn't log in here.
+    agent_host_root_keys_file: "{{ lookup('grumpylab_path', 'metadata/config/private/root-keys.yaml') }}"
+    agent_host_root_from: >-
+      {{ (base_root_keys | default([], true) if sandbox_guest | default(false) | bool
+          else lookup('ansible.builtin.file', agent_host_root_keys_file) | root_keys_read if agent_host_root_keys_file is exists else [])
+         | root_keys_for(inventory_hostname, group_names) | root_keys_from }}
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
     agent_host_guard_src: "{{ agent_host_repo }}/scripts/agent-guard"
     agent_host_session_title_src: "{{ agent_host_repo }}/scripts/session-title"

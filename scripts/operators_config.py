@@ -31,8 +31,9 @@ RESERVED_NAMES = {"root", "agent", "agent-ro", "agent-rw", "nobody"}
 ID_RANGES = ((1001, 59999), (65536, 99999))
 # Each of these is another way to root, without sudo's password.
 ROOT_GROUPS = {"root", "docker", "lxd", "incus", "incus-admin", "libvirt", "kvm", "disk", "shadow", "podman"}
-KEY_TYPES = {"ssh-ed25519", "sk-ssh-ed25519@openssh.com", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
-             "ecdsa-sha2-nistp521", "sk-ecdsa-sha2-nistp256@openssh.com", "ssh-rsa"}
+# Each type, and of how many fields its public half consists.
+KEY_TYPES = {"ssh-ed25519": 2, "sk-ssh-ed25519@openssh.com": 3, "ecdsa-sha2-nistp256": 3, "ecdsa-sha2-nistp384": 3,
+             "ecdsa-sha2-nistp521": 3, "sk-ecdsa-sha2-nistp256@openssh.com": 4, "ssh-rsa": 3}
 
 
 def load(root) -> list:
@@ -96,7 +97,8 @@ def key_problem(key) -> str | None:
             return "is damaged"
         fields.append(blob[4:4 + length])
         blob = blob[4 + length:]
-    return None if len(fields) > 1 and fields[0] == parts[0].encode() else "is damaged"
+    # A form with one more field than the public key has can hold the private half.
+    return None if fields and fields[0] == parts[0].encode() and len(fields) == KEY_TYPES[parts[0]] else "is damaged"
 
 
 def where(operator: dict, groups: dict[str, set[str]]) -> set[str]:

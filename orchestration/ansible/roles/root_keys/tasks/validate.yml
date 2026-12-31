@@ -1,0 +1,93 @@
+---
+# Read-only. It fails while the host accepts one of the listed keys from another address than the listed ones, takes a
+# password for root where it may not, or hasn't the list as it is now. Other keys of root's are named.
+- name: Leave root alone while the configuration has no list
+  when: root_keys_list is none
+  block:
+    - name: Require that no keys from a list are left
+      ansible.builtin.import_tasks: missing.yml
+
+    - name: Say that nothing was compared
+      ansible.builtin.debug:
+        msg: >-
+          Nothing was compared: the configuration has no metadata/config/private/root-keys.yaml, and the rules for root's logins begin
+          with that file. `root_keys: []` in it says that there are no keys.
+
+- name: Compare the host with the list
+  when: root_keys_list is not none
+  block:
+    - name: Check the list
+      ansible.builtin.import_tasks: list.yml
+
+    - name: Ask what the host says by itself
+      ansible.builtin.import_tasks: own.yml
+
+    - name: Read what an earlier run set
+      ansible.builtin.slurp:
+        src: "{{ root_keys_sshd_file }}"
+      register: root_keys_set
+      failed_when: root_keys_set.content is not defined and 'not found' not in root_keys_set.msg | default('') | lower
+
+    - name: Require that the base decides here
+      ansible.builtin.assert:
+        that: root_keys_left | length == 0
+        fail_msg: "{{ root_keys_left_says }}"
+        quiet: true
+      vars:
+        root_keys_opening: "{{ root_keys_set.content | default('') | b64decode | root_keys_opening }}"
+
+    # The last one is an address that can't be listed.
+    - name: Ask sshd what it does for root, from each address
+      ansible.builtin.command:
+        argv: ["{{ root_keys_sshd_program }}", -T, -C, "{{ root_keys_from_where ~ item }}"]
+      loop: "{{ root_keys_list | root_keys_from + ['127.0.0.1'] }}"
+      register: root_keys_answers
+      changed_when: false
+      check_mode: false
+
+    - name: Read the file with the listed keys
+      ansible.builtin.slurp:
+        src: "{{ root_keys_file }}"
+      register: root_keys_now
+      failed_when: root_keys_now.content is not defined and 'not found' not in root_keys_now.msg | default('') | lower
+
+    - name: Require the list as it is, and no password for root
+      ansible.builtin.assert:
+        that:
+          - (root_keys_now.content | default('') | b64decode) == root_keys_list | root_keys_text
+          - not root_keys_permit or not item.stdout | root_keys_password
+        fail_msg: >-
+          {{ inventory_hostname }} doesn't have root's keys as root-keys.yaml lists them, or it takes a password for root from {{ item.item }}.
+          Run {{ 'make agent-host-converge' if 'agent_hosts' in group_names else 'make base-converge BASE_LIMIT=' ~ inventory_hostname }}.
+        quiet: true
+      loop: "{{ root_keys_answers.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Require that sshd lets root in with a listed key
+      ansible.builtin.assert:
+        that: _why | length == 0
+        fail_msg: >-
+          sshd on {{ inventory_hostname }} keeps root out from {{ item.item }}, a listed address: {{ _why }}. When a converge of the base
+          (or of the agent host) says the same, change that setting of the host's, or take the host out of the entry.
+        quiet: true
+      vars:
+        _why: "{{ item.stdout | root_keys_shut_out(item.item, root_keys_file) }}"
+      loop: "{{ root_keys_answers.results[:-1] }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Name root's other keys
+      ansible.builtin.include_tasks: others.yml
+      vars:
+        root_keys_other_files: "{{ root_keys_answers.results | map(attribute='stdout') | map('root_keys_files') | flatten | unique | root_keys_paths }}"
+
+    - name: Require that no listed key is accepted from elsewhere
+      ansible.builtin.assert:
+        that: _open | length == 0
+        fail_msg: >-
+          A listed key also stands in root's own file on {{ inventory_hostname }}, where addresses beside the listed ones may use it:
+          {{ _open | map(attribute='what') | join('; ') }}. Take that line out by hand, once the login from the listed address works.
+        quiet: true
+      vars:
+        _open: "{{ root_keys_by_hand | selectattr('open') | list }}"

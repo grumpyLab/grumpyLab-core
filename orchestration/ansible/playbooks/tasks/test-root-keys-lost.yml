@@ -1,0 +1,42 @@
+---
+# One changed entry of test-root-keys.yml, on a guest where the role doesn't decide: with it no listed key would work, so the
+# role has to stop before it changes anything, and name the entry. The key as it was installed goes on working.
+- name: "Read both files before: {{ lost.why }}"
+  ansible.builtin.command: "cat {{ files | join(' ') }}"
+  register: rehearsal_good
+  changed_when: false
+
+- name: "Converge with the changed entry: {{ lost.why }}"
+  block:
+    - name: "Converge: {{ lost.why }}"
+      ansible.builtin.include_role:
+        name: root_keys
+      vars:
+        root_keys_list: ["{{ lost.entry }}"]
+
+    - name: "It went on: {{ lost.why }}"
+      ansible.builtin.set_fact:
+        rehearsal_said: it went on
+  rescue:
+    - name: "It stopped: {{ lost.why }}"
+      ansible.builtin.set_fact:
+        rehearsal_said: "{{ ansible_failed_result.msg }}"
+
+- name: "Read both files again: {{ lost.why }}"
+  ansible.builtin.command: "cat {{ files | join(' ') }}"
+  register: rehearsal_same
+  changed_when: false
+  failed_when: rehearsal_same.stdout != rehearsal_good.stdout
+
+- name: "Log in with the key as it was: {{ lost.why }}"
+  ansible.builtin.command:
+    argv: [ssh, -i, "{{ folder }}/a", -o, BatchMode=yes, -o, IdentitiesOnly=yes, -o, StrictHostKeyChecking=accept-new, "root@{{ own }}", id, -u]
+  register: rehearsal_login
+  changed_when: false
+  failed_when: rehearsal_login.stdout != '0'
+
+- name: "Require the message: {{ lost.why }}"
+  ansible.builtin.assert:
+    that:
+      - "lost.says in rehearsal_said and 'are as they were' in rehearsal_said and 'a person has to decide' in rehearsal_said and 'The run ends here' in rehearsal_said"
+      - rehearsal_said is not search('Nothing was changed')

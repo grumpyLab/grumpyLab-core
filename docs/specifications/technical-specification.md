@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-29  
+**Last updated:** 2026-12-30  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -298,6 +298,7 @@ Every Linux host in the configuration's inventory (`metadata/inventory/private/h
 | Common packages, sshguard, the time zone, the `at` scheduler; no snap on Ubuntu, where the configuration's `common_baseline_remove_packages` names `snapd` | `common_baseline` | — | A second run reports no changes |
 | Automatic updates | `common_baseline` | Proxmox nodes, which are patched in stages, and the sandbox host (`testbed01`), which the [weekly patch test](#patch-test) updates. | A second run reports no changes |
 | The [operators](./access-specification.md#operators) listed for the host: login by key, sudo with their own password. Other extra local accounts: none today, and never one for emergencies ([rule](./access-specification.md#logins-on-hosts)) | `local_users` | Agent VMs | `make config-check`; `tests/test_operators.py`; `test-operators.yml` on a sandbox guest |
+| [Root's own keys](./access-specification.md#roots-own-keys), as listed for the host, each from its addresses alone; no password for root over SSH, once the configuration has the list | `root_keys` | The sandbox host and its guests get none; Proxmox nodes keep root's password; on an agent host only `make agent-host-converge` handles root's keys, and the base alone leaves them | `make config-check`; `make ansible-validate-root-keys`; `tests/test_root_keys.py`; `test-root-keys.yml` on a sandbox guest |
 | The [extra keys](./access-specification.md#extra-ansible-keys) for Ansible's login, one for each automation host | `ansible_login_keys` | Proxmox nodes, which don't have that login; the sandbox host; the groups named in the configuration's `ansible_login_keys_not_on` | `make config-check`; `tests/test_ansible_login_keys.py`; `test-ansible-login-keys.yml` on a sandbox guest |
 | Guest agent, with its [file reads blocked](./access-specification.md#guest-file-reads) | `qemu_guest_agent` | Physical hosts; the block also on sandbox guests | A second run reports no changes. `make pve-host-key` for the VM says that file reads are blocked |
 | A boot menu that waits 3 seconds, so the boot line can be changed at the console ([runbook](../runbooks/vm-without-ssh.md#3-the-console-with-a-changed-boot-line)) | `common_baseline` | Physical hosts and containers | A second run reports no changes |

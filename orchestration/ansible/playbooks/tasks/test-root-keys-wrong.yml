@@ -1,0 +1,42 @@
+---
+# One wrong list of test-root-keys.yml: the role and its validation both stop with `wrong.says`, by the entry's place and
+# field, and neither shows what stands there (`secret`).
+- name: "Neither takes it: {{ wrong.says }}"
+  vars:
+    root_keys_list: ["{{ one | combine(wrong.change) }}"]
+  block:
+    - name: "Converge: {{ wrong.says }}"
+      block:
+        - name: "Converge with it: {{ wrong.says }}"
+          ansible.builtin.include_role:
+            name: root_keys
+
+        - name: "The converge took it: {{ wrong.says }}"
+          ansible.builtin.set_fact:
+            rehearsal_converge: it went on
+      rescue:
+        - name: "The converge stopped: {{ wrong.says }}"
+          ansible.builtin.set_fact:
+            rehearsal_converge: "{{ ansible_failed_result.msg }}"
+
+    - name: "Validate: {{ wrong.says }}"
+      block:
+        - name: "Validate with it: {{ wrong.says }}"
+          ansible.builtin.include_role:
+            name: root_keys
+            tasks_from: validate
+
+        - name: "The validation took it: {{ wrong.says }}"
+          ansible.builtin.set_fact:
+            rehearsal_validation: it went on
+      rescue:
+        - name: "The validation stopped: {{ wrong.says }}"
+          ansible.builtin.set_fact:
+            rehearsal_validation: "{{ ansible_failed_result.msg }}"
+
+- name: "Require both messages: {{ wrong.says }}"
+  ansible.builtin.assert:
+    that:
+      - wrong.says in rehearsal_converge
+      - wrong.says in rehearsal_validation
+      - secret not in rehearsal_converge ~ rehearsal_validation

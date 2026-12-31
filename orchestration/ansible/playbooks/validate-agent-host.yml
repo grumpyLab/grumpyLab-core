@@ -17,6 +17,12 @@
   vars:
     agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
     agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
+    # As the base takes them (converge-base.yml). Without the file root doesn't log in here.
+    agent_host_root_keys_file: "{{ lookup('grumpylab_path', 'metadata/config/private/root-keys.yaml') }}"
+    agent_host_root_from: >-
+      {{ (base_root_keys | default([], true) if sandbox_guest | default(false) | bool
+          else lookup('ansible.builtin.file', agent_host_root_keys_file) | root_keys_read if agent_host_root_keys_file is exists else [])
+         | root_keys_for(inventory_hostname, group_names) | root_keys_from }}
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
     agent_host_guard: /usr/local/lib/grumpylab/agent-guard
     agent_host_session_title: /usr/local/lib/grumpylab/session-title
@@ -75,22 +81,24 @@
       register: agent_host_sshd
       changed_when: false
 
-    - name: Assert keys only, no root login and no agent forwarding
+    - name: Assert keys only, root at most with a listed key, and no agent forwarding
       ansible.builtin.assert:
         that:
-          - item in (agent_host_sshd.stdout_lines | map('lower') | list)
+          - item in (agent_host_sshd.stdout_lines | map('lower') | map('replace', 'without-password', 'prohibit-password') | list)
         fail_msg: "sshd does not report: {{ item }}"
         quiet: true
       loop: >-
-        {{ ['passwordauthentication no', 'kbdinteractiveauthentication no', 'permitrootlogin no',
+        {{ ['passwordauthentication no', 'kbdinteractiveauthentication no',
+            'permitrootlogin ' ~ ('prohibit-password' if agent_host_root_from else 'no'),
             'allowagentforwarding no', 'x11forwarding no',
             'authorizedkeysfile /etc/ssh/authorized_keys.d/%u'] }}
 
     - name: Assert that only the listed accounts may log in over SSH
       ansible.builtin.assert:
-        that: _allowed | sort == agent_host_ssh_users | sort
-        fail_msg: "sshd allows {{ _allowed | join(', ') }}; expected {{ agent_host_ssh_users | join(', ') }}."
+        that: _allowed | sort == _wanted | sort
+        fail_msg: "sshd allows {{ _allowed | join(', ') }}; expected {{ _wanted | join(', ') }}."
       vars:
+        _wanted: "{{ agent_host_ssh_users + (['root@'] | product(agent_host_root_from) | map('join') | list) }}"
         _allowed: "{{ agent_host_sshd.stdout_lines | select('match', '(?i)allowusers ') | map('regex_replace', '(?i)^allowusers ', '') | list }}"
 
     - name: Read the swap size in bytes

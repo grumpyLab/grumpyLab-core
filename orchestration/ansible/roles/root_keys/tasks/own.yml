@@ -1,0 +1,44 @@
+---
+# What the host says by itself about root, in each run anew: a setting that somebody makes stricter counts from the next one
+# on. sshd sees an empty file in the place of this role's settings, through a mount of its own that ends with the program;
+# the host sees no change.
+- name: Ask sshd without this role's settings
+  vars:
+    _alone: [unshare, --mount, sh, -c, '[ ! -e "$1" ] || mount --bind /dev/null "$1" || exit; shift; exec "$@"', sh, "{{ root_keys_sshd_file }}", "{{ root_keys_sshd_program }}"]
+  block:
+    - name: Ask which files it reads
+      ansible.builtin.command:
+        argv: "{{ _alone + ['-t', '-dd'] }}"
+      register: root_keys_reads
+      changed_when: false
+      failed_when: false
+      check_mode: false  # read-only
+
+    - name: Stop when it can't be asked
+      ansible.builtin.assert:
+        that: root_keys_reads.rc | default(1) == 0
+        fail_msg: >-
+          {{ inventory_hostname }}, before any change to root's keys or sshd's settings by this run:
+          {{ (root_keys_reads.stderr | default('', true) or root_keys_reads.msg | default('')) | root_keys_fault }}. Both are as they were.
+        quiet: true
+
+    - name: Read those files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ root_keys_reads.stderr | root_keys_read_files(root_keys_sshd_file) }}"
+      register: root_keys_texts
+      failed_when: false  # one that can't be read counts as one that decides by address
+
+    # The address doesn't matter: where it would, the role doesn't decide.
+    - name: Ask what it does for root
+      ansible.builtin.command:
+        argv: "{{ _alone + ['-T', '-C', root_keys_from_where ~ '127.0.0.1'] }}"
+      register: root_keys_own_answer
+      changed_when: false
+      check_mode: false  # read-only
+
+- name: Note whether the role decides here
+  ansible.builtin.set_fact:
+    root_keys_left: "{{ _blocks | root_keys_left(root_keys_own_answer.stdout, root_keys_permit, root_keys_list) }}"
+  vars:
+    _blocks: "{{ root_keys_texts.results | map(attribute='item') | zip(root_keys_texts.results | map(attribute='content', default=none)) | list | root_keys_blocks }}"

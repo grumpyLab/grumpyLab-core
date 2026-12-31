@@ -1,0 +1,27 @@
+---
+# Keys in root's own files, which somebody or a tool added. They are only named: taking one away could lock somebody out.
+- name: Read root's own key files
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ root_keys_other_files }}"
+  register: root_keys_own
+  failed_when: root_keys_own.content is not defined and 'not found' not in root_keys_own.msg | default('') | lower
+
+- name: Look which keys they hold
+  ansible.builtin.set_fact:
+    root_keys_by_hand: "{{ _texts | root_keys_others(root_keys_list | default([], true)) }}"
+  vars:
+    _texts: "{{ root_keys_own.results | map(attribute='item') | zip(root_keys_own.results | map(attribute='content', default='') | map('b64decode')) | list }}"
+
+- name: Name the keys that aren't from the list
+  when: root_keys_by_hand | length > 0
+  ansible.builtin.debug:
+    msg: "Root's own files hold these keys too. They aren't from root-keys.yaml, and this changes none of them: {{ root_keys_by_hand | map(attribute='what') | join('; ') }}"
+
+- name: Name a listed key that more addresses may use
+  when: root_keys_by_hand | selectattr('open') | list | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: a listed key also stands in root's own file, where addresses beside the listed ones may use it:
+      {{ root_keys_by_hand | selectattr('open') | map(attribute='what') | join('; ') }}. Take that line out by hand once the login
+      from the listed address works; until then make ansible-validate-root-keys fails.

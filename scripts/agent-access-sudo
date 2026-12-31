@@ -62,6 +62,7 @@ KNOWN_HOSTS = TREE / "metadata/config/private/ssh/known_hosts"
 INVENTORY = TREE / "metadata/inventory/private/hosts.yml"
 ACCESS = TREE / "metadata/config/private/agent-access.yaml"
 INFRA_VMS = TREE / "hosts/infra/infra-vms.yaml"
+ROOT_KEYS = TREE / "metadata/config/private/root-keys.yaml"
 GRANT_SCRIPT = TREE / "scripts/agent-access-sudo-grant.sh"
 PLAYBOOK = TREE / "orchestration/ansible/playbooks/agent-rw-sudo.yml"
 OWN_CONNECTIONS = TREE / "orchestration/ansible/playbooks/vars/own-connections.yml"
@@ -204,6 +205,18 @@ def directory_holders(hosts: list[Host]) -> list[str]:
     return [host.name for host in hosts if host.name in holders]
 
 
+def root_key_holders(hosts: list[Host], text: str | None = None) -> list[str]:
+    """The named hosts that have the private half of one of root's listed keys (root-keys.yaml, where an entry's name says so).
+
+    Read without PyYAML, which the operator's machine may not have; the tests hold the result to PyYAML's.
+    """
+    if text is None:
+        text = ROOT_KEYS.read_text() if ROOT_KEYS.exists() else ""
+    lines = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    names = set(re.findall(r"""(?m)(?:^[ \t]*(?:-[ \t]+)?\{?|[{,])[ \t]*name:[ \t]*["']?([a-z0-9][a-z0-9-]*)""", lines))
+    return [host.name for host in hosts if host.name in names]
+
+
 def check_hours(text: str) -> int:
     if not re.fullmatch(r"[1-9][0-9]?", text) or int(text) > MAX_HOURS:
         raise UsageError(f"hours must be a whole number from 1 to {MAX_HOURS}, not {text!r}")
@@ -305,6 +318,17 @@ def confirm_directory(holders: list[str]) -> None:
         raise UsageError("not confirmed; nothing was changed on the VMs")
 
 
+def confirm_root_keys(holders: list[str]) -> None:
+    """A grant on a host with one of root's keys reaches every host that accepts the key; the operator says yes each time."""
+    from typed_confirmation import ask
+
+    one = len(holders) == 1
+    print(f"{', '.join(holders)} {'has' if one else 'have'} a key that root logs in with elsewhere (root-keys.yaml). Whoever is root there "
+          "is root on every host that accepts it, the agent hosts and what limits the agents there too, not only on this host.", flush=True)
+    if (ask("Type 'everywhere' to grant sudo there anyway: ") or "").strip() != "everywhere":
+        raise UsageError("not confirmed; nothing was changed")
+
+
 def hand_to_toolbox(action: str, hosts: list[Host], args: argparse.Namespace) -> int:
     """Run the VM part in the toolbox, where Ansible and its key are."""
     argv = [str(TOOLBOX), "make", "--no-print-directory", f"agent-access-sudo-{action}",
@@ -350,6 +374,11 @@ def change(action: str, hosts: list[Host], script_args: list[str], args: argpars
             holders = directory_holders(by_ansible)
             if holders:
                 confirm_directory(holders)
+    if action == "grant" and "--dry-run" not in script_args:
+        # The VMs are asked about in the toolbox, which gets them in a run of its own.
+        holders = root_key_holders(hosts if in_toolbox else by_ssh)
+        if holders:
+            confirm_root_keys(holders)
     script = GRANT_SCRIPT.read_text()
     terminal = sys.stdin.isatty()
     ssh_env = {name: os.environ[name] for name in SSH_ENVIRONMENT if name in os.environ}

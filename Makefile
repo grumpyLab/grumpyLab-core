@@ -94,7 +94,7 @@ override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-
 	agent-host-status ansible-keys-prepare ansible-keys-check ansible-keys-clean ansible-ping-private \
 	ansible-validate-agent-host ansible-validate-dns ansible-validate-identity ansible-validate-ldap-client \
 	ansible-validate-mail-hub ansible-validate-nfs ansible-validate-opnsense ansible-validate-package-cache \
-	ansible-validate-podman-firewall ansible-validate-proxmox ansible-validate-watcher automation-host-key-read \
+	ansible-validate-podman-firewall ansible-validate-proxmox ansible-validate-root-keys ansible-validate-watcher automation-host-key-read \
 	certificates-check certificates-store certificates-token-check dns-migrate dns-serials dns-validate env-set \
 	podman-logs podman-validate preflight pve-host-key pve-notes-check pve-read secrets-check template-list tf-init-private \
 	sandbox-baseline sandbox-converge sandbox-copy sandbox-create sandbox-destroy sandbox-down sandbox-exec sandbox-extend \
@@ -398,6 +398,7 @@ help:
 	@echo "  make dns-serials [WAIT=30]   (Tier 1: each zone's serial on every DNS server; WAIT: seconds until they have to be equal)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
+	@echo "  make ansible-validate-root-keys [BASE_LIMIT=app01]   (which keys root accepts on each host, against root-keys.yaml; read-only)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
 	@echo "  make site-converge SITE_HOST=<one host> [ANSIBLE_CHECK=1]   (Tier 3: every layer in order; it lists what the host gets first)"
 	@echo "  make package-cache-converge [ANSIBLE_CHECK=1]   (Tier 3: the package cache, from package-cache.yaml)"
@@ -637,6 +638,11 @@ proxmox-ldap-realm:
 	AGENT_RW_SSH_PRIVATE_KEY_FILE="$(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))" \
 	ansible-playbook -i $(PRIVATE_INVENTORY) $(ANSIBLE_PLAYBOOK_DIR)/set-proxmox-ldap-realm.yml \
 		$(PROXMOX_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# Root's keys as each host has them, against root-keys.yaml (docs/specifications/access-specification.md#roots-own-keys). It changes nothing.
+.PHONY: ansible-validate-root-keys
+ansible-validate-root-keys: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-root-keys.yml $(if $(BASE_LIMIT),--limit "$(BASE_LIMIT)")
 
 # Read-only NFS checks: the storage hosts' export table against hosts/storage/nfs-server.yaml, both ways
 # (configure-synology.yml changes nothing). It logs in with the inventory's login and the
@@ -1359,6 +1365,7 @@ config-check:
 	python3 scripts/settings_files.py check
 	python3 scripts/operators_config.py
 	python3 scripts/ansible_login_keys.py
+	python3 scripts/root_keys_config.py
 	python3 scripts/address_plan.py
 	python3 scripts/pod_layout_config.py
 	python3 scripts/storage_config.py

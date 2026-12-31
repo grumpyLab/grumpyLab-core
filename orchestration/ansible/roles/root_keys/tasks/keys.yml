@@ -1,0 +1,273 @@
+---
+# Two files: the keys, which only root can change, and the settings by which sshd reads them for root. Both change
+# together or not at all: when sshd refuses the whole, wherever the fault is, both go back to what they were, and nothing
+# is reloaded.
+#
+# From before the first change until sshd has taken the new settings, what both held is kept in root_keys_earlier. A run
+# that finds it follows one that was broken off, or whose reload failed. It takes the kept text as the earlier one, and
+# tests and reloads also when it has nothing to change.
+- name: Check the list
+  ansible.builtin.import_tasks: list.yml
+
+- name: Read both files as they are, and what an unfinished run kept
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: ["{{ root_keys_file }}", "{{ root_keys_sshd_file }}", "{{ root_keys_earlier }}"]
+  register: root_keys_now
+  failed_when: root_keys_now.content is not defined and 'not found' not in root_keys_now.msg | default('') | lower
+
+- name: Ask what the host says by itself
+  ansible.builtin.import_tasks: own.yml
+
+- name: Work out what both files should hold
+  ansible.builtin.set_fact:
+    root_keys_wanted: "{{ _wanted }}"
+    root_keys_before: "{{ _before }}"
+    root_keys_due: "{{ _kept | length > 0 or _wanted != _now }}"
+    root_keys_opening: "{{ _wanted.sshd | root_keys_opening }}"
+    root_keys_going: "{{ _now['keys'] | root_keys_gone(root_keys_list) }}"
+    root_keys_lost: "{{ _now | root_keys_would_lose(_wanted, root_keys_list, root_keys_own_answer.stdout, root_keys_file) if root_keys_left else {'changed': [], 'withdrawn': []} }}"
+    root_keys_opened: "{{ '' if root_keys_left else _settings.opened }}"
+    # Said once: later runs find the password refused already.
+    root_keys_stops: "{{ not root_keys_left and _settings.stops and 'PasswordAuthentication no' not in _before.sshd }}"
+    root_keys_other_files: "{{ root_keys_own_answer.stdout | root_keys_files | root_keys_paths }}"
+  vars:
+    _now:
+      keys: "{{ root_keys_now.results[0].content | default('') | b64decode }}"
+      sshd: "{{ root_keys_now.results[1].content | default('') | b64decode }}"
+    _kept: "{{ root_keys_now.results[2].content | default('') | b64decode }}"
+    _before: "{{ _kept | from_json if _kept else _now }}"
+    _settings: "{{ root_keys_list | root_keys_settings(root_keys_own_answer.stdout, root_keys_permit, root_keys_file, root_keys_own_files) }}"
+    _wanted: >-
+      {{ _now | root_keys_leave(root_keys_list) if root_keys_left
+         else {'keys': root_keys_list | root_keys_text, 'sshd': _settings.text} }}
+
+- name: Stop before a change that would leave no listed key that works
+  ansible.builtin.assert:
+    that: (root_keys_lost.changed + root_keys_lost.withdrawn) | length == 0
+    fail_msg: >-
+      Root's keys and sshd's settings on {{ inventory_hostname }} are as they were.
+      {{ "The entry for " ~ root_keys_lost.changed | join(', ') ~ " in root-keys.yaml has changed. The new one can't work here before a person has decided, while the old one still does."
+         if root_keys_lost.changed else "" }}
+      {{ "The key of " ~ root_keys_lost.withdrawn | join(', ') ~ " has left root-keys.yaml and STILL WORKS here: without it no listed key would work before a person has decided. If it has to go at once, take every entry for this host out of root-keys.yaml for one converge. It goes then, and the run says which way in is left."
+         if root_keys_lost.withdrawn else "" }}
+      {{ root_keys_left_says }}
+      The run ends here. What it did before root's keys is done, what comes after them isn't, and hosts that come after this one weren't reached.
+    quiet: true
+
+- name: Name root's other keys
+  ansible.builtin.import_tasks: others.yml
+
+- name: Work out which ways in root has afterwards
+  ansible.builtin.set_fact:
+    root_keys_ways_left: "{{ root_keys_wanted | root_keys_remain(root_keys_own_answer.stdout, root_keys_by_hand, root_keys_file, root_keys_own_files) }}"
+
+# These before the change, and in a preview too.
+- name: Say that the role doesn't decide here
+  when: root_keys_left | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ root_keys_left_says }} A key that the list no longer has goes all the same, and with it what the base had opened for it alone. A changed entry is changed, but from an added address that no other listed key here comes from it works only after the decision, and no key is added.
+
+- name: Name the keys that go
+  when: root_keys_going | length > 0
+  ansible.builtin.debug:
+    msg: "Root's keys that the list no longer has, and that go from {{ inventory_hostname }}: {{ root_keys_going | join('; ') }}"
+
+- name: Say where a listed key opens root's login on a host that refuses it
+  when: root_keys_opened | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} itself keeps root out (PermitRootLogin {{ root_keys_opened }}). For the listed keys root's login is open from
+      {{ root_keys_list | root_keys_from | join(', ') }}; from elsewhere all stays as it was.
+      {{ "Keys in root's own files that begin to work from there too: " ~ _begin | join('; ') if _begin else "No key in root's own files begins to work." }}
+      {{ 'What the host has set beside them holds from there too: ' ~ _ways | join(', ') ~ '.' if _ways else '' }}
+  vars:
+    # With "no" its own files aren't read there; with forced-commands-only they are, since a key with a command works today.
+    _begin: "{{ root_keys_by_hand | rejectattr('command') | map(attribute='what') | list if root_keys_opened == 'forced-commands-only' else [] }}"
+    _ways: "{{ root_keys_own_answer.stdout | root_keys_other_ways }}"
+
+- name: Say that root's password stops working, and which way in is left
+  when: root_keys_stops | bool and root_keys_ways_left | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} lets root in with a password over SSH today, and that stops now. What is left, as far as the base can see: {{ root_keys_ways_left | join('; ') }}.
+
+# Also when an earlier run has refused the password, and the last key goes now.
+- name: Say that no way in is left that the base can see
+  when: (root_keys_stops | bool or root_keys_going | length > 0) and root_keys_ways_left | length == 0
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: after this the base can see NO way in over SSH for root on {{ inventory_hostname }}: no password, no listed key and none of root's
+      own. It asked sshd about one address that isn't listed; a block for others may still let root in. Otherwise only the console is left, or sudo with another login.
+
+- name: Change root's keys, and let sshd take the settings in
+  when: root_keys_due | bool
+  block:
+    - name: Create the folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: ["{{ root_keys_file | dirname }}", "{{ root_keys_earlier | dirname }}"]
+      register: root_keys_folders
+
+    - name: Keep what both held until sshd has taken the new settings
+      when: not (ansible_check_mode and root_keys_folders is changed)  # a preview has no folder to look into
+      ansible.builtin.copy:
+        dest: "{{ root_keys_earlier }}"
+        content: "{{ root_keys_before | to_json }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Write both and ask sshd, or put the earlier ones back
+      block:
+        - name: Write the keys
+          when: root_keys_wanted['keys'] | length > 0
+          ansible.builtin.copy:
+            dest: "{{ root_keys_file }}"
+            content: "{{ root_keys_wanted['keys'] }}"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Remove the keys' file, because this host gets none
+          when: root_keys_wanted['keys'] | length == 0
+          ansible.builtin.file:
+            path: "{{ root_keys_file }}"
+            state: absent
+
+        - name: Let sshd read them beside root's own
+          when: root_keys_wanted['sshd'] | length > 0
+          ansible.builtin.copy:
+            dest: "{{ root_keys_sshd_file }}"
+            content: "{{ root_keys_wanted['sshd'] }}"
+            owner: root
+            group: root
+            mode: "0644"
+            validate: "{{ root_keys_sshd_program }} -t -f %s"
+
+        - name: Remove the settings, because there is nothing to say
+          when: root_keys_wanted['sshd'] | length == 0
+          ansible.builtin.file:
+            path: "{{ root_keys_sshd_file }}"
+            state: absent
+
+        - name: Test the whole SSH server configuration
+          ansible.builtin.command:
+            argv: ["{{ root_keys_sshd_program }}", -t]
+          changed_when: false
+          check_mode: false  # read-only
+
+        - name: Ask sshd what it does for root now
+          ansible.builtin.command:
+            argv: ["{{ root_keys_sshd_program }}", -T, -C, "{{ root_keys_from_where ~ item }}"]
+          loop: "{{ root_keys_list | root_keys_from + ['127.0.0.1'] }}"
+          register: root_keys_answers
+          changed_when: false
+
+        # A host whose sshd doesn't read sshd_config.d would pass the test, and nothing would have changed.
+        - name: Require that it reads the keys, and takes no password for root where it may not
+          when: not ansible_check_mode and root_keys_left | length == 0
+          ansible.builtin.assert:
+            that:
+              - item.item == '127.0.0.1' or root_keys_file in (item.stdout | root_keys_files)
+              - not root_keys_permit or not item.stdout | root_keys_password
+            fail_msg: "it doesn't take in {{ root_keys_sshd_file }}, or another setting comes before it"
+            quiet: true
+          loop: "{{ root_keys_answers.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+      rescue:
+        - name: Put the earlier files back
+          when: root_keys_before[item.what] | length > 0
+          ansible.builtin.copy:
+            dest: "{{ item.path }}"
+            content: "{{ root_keys_before[item.what] }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop: &both
+            - {what: keys, path: "{{ root_keys_file }}"}
+            - {what: sshd, path: "{{ root_keys_sshd_file }}"}
+          loop_control: &named
+            label: "{{ item.path }}"
+
+        - name: Remove the new files where there was none
+          when: root_keys_before[item.what] | length == 0
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: *both
+          loop_control: *named
+
+        - name: Forget what this run kept, because it is back in its place
+          when: root_keys_now.results[2].content is not defined
+          ansible.builtin.file:
+            path: "{{ root_keys_earlier }}"
+            state: absent
+
+        - name: Stop here
+          ansible.builtin.fail:
+            msg: >-
+              sshd on {{ inventory_hostname }} refuses its settings: {{ (ansible_failed_result.stderr | default('', true)) or _of_one or (ansible_failed_result.msg | default('no reason given', true)) }}.
+              Root's keys and their settings are as they were before, and sshd was not reloaded. Repair sshd's settings (sshd -t names the
+              fault), then run this again.
+          vars:
+            # A task with a loop only says that one of its items failed.
+            _of_one: "{{ ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='msg') | first | default('') }}"
+
+    # The settings are good now, so a reload that fails is no reason to take them away.
+    - name: Reload the SSH server
+      block:
+        # The unit is ssh.service on Debian and sshd.service on Red Hat.
+        - name: Find the SSH server's unit
+          ansible.builtin.command:
+            argv: [systemctl, list-unit-files, --no-legend, ssh.service, sshd.service]
+          register: root_keys_units
+          changed_when: false
+          check_mode: false  # read-only
+
+        - name: Reload it
+          ansible.builtin.systemd_service:
+            name: "{{ root_keys_units.stdout_lines | map('split') | map('first') | first }}"
+            state: reloaded
+      rescue:
+        - name: Say what a failed reload leaves
+          ansible.builtin.fail:
+            msg: >-
+              sshd on {{ inventory_hostname }} was not reloaded: {{ ansible_failed_result.msg | default('no reason given', true) }}
+              Its new settings are in place and pass its test, but the running sshd still has the old ones. Run this again once the SSH
+              server's unit is well; it reloads then, also when nothing else changes.
+
+    - name: Forget what was kept, because sshd has the new settings
+      ansible.builtin.file:
+        path: "{{ root_keys_earlier }}"
+        state: absent
+
+# A preview has changed nothing yet, so sshd's answer would be the older one.
+- name: Ask sshd whether it lets root in with a listed key
+  when: not (ansible_check_mode and root_keys_due | bool) and root_keys_left | length == 0
+  ansible.builtin.command:
+    argv: ["{{ root_keys_sshd_program }}", -T, -C, "{{ root_keys_from_where ~ item }}"]
+  loop: "{{ root_keys_list | root_keys_from }}"
+  register: root_keys_result
+  changed_when: false
+  check_mode: false  # read-only
+
+# No reason to stop the whole base: the key is in place, and who may log in here is the host's own setting.
+- name: Say when it doesn't
+  when: item is not skipped and _why | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: the listed key is installed on {{ inventory_hostname }}, and sshd keeps root out from {{ item.item }} all the same: {{ _why }}.
+      {{ "The agent host's own converge changes that; it follows the base." if 'agent_hosts' in group_names
+         else "Change that setting of the host's, or take the host out of the entry; until then make ansible-validate-root-keys fails." }}
+  vars:
+    _why: "{{ item.stdout | default('') | root_keys_shut_out(item.item, root_keys_file) }}"
+  loop: "{{ root_keys_result.results }}"
+  loop_control:
+    label: "{{ item.item }}"

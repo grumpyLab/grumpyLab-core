@@ -17,6 +17,7 @@
 - `package_cache_client/` — lets apt and dnf ask the package cache first, and the distribution's own servers when it doesn't answer
 - `qemu_guest_agent/`
 - `local_users/`
+- `root_keys/` — root's public keys from the configuration's list, each accepted from its own addresses; part of the base
 - `ansible_login_keys/` — extra keys for Ansible's login, each accepted from its own address; part of the base
 - `ufw_firewall/` — the host firewall on Debian-family hosts
 - `firewalld_firewall/` — the host firewall on RedHat-family hosts

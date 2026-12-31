@@ -1,0 +1,314 @@
+---
+# Sandbox rehearsal of root's keys (role root_keys): each logs in from its own address and from no other, goes when it
+# leaves the list, a key added by hand stays and is named, and an sshd that refuses its settings leaves all as it was.
+# Runs only on a disposable sandbox guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-root-keys.yml'
+# The guest logs in to itself: by its own address it comes from there, by 127.0.0.1 from another one. Two invented addresses
+# on its loopback stand for the other networks: one is listed, the other isn't.
+- name: Rehearse root's keys on a sandbox guest
+  hosts: sandbox_guests
+  become: true
+  gather_facts: true
+  vars:
+    own: "{{ ansible_facts.default_ipv4.address }}"
+    one: {name: bastion01, public_key: "{{ rehearsal_public.results[0].stdout | default('') }}", addresses: ["{{ own }}", 192.0.2.47]}
+    two: {name: bastion02, public_key: "{{ rehearsal_public.results[1].stdout | default('') }}", addresses: [192.0.2.48]}
+    # Looks like the beginning of a private key's text, and is none.
+    secret: "{{ ('openssh-key-v1' ~ 'an invented text' * 4) | b64encode }}"
+    folder: /root/root-keys-test
+    files: [/etc/ssh/authorized_keys.d/root, /etc/ssh/sshd_config.d/00-grumpylab-root-keys.conf]
+  pre_tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+  tasks:
+    - name: Take away what an earlier run of this left, if it was broken off
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ files + ['/etc/ssh/sshd_config.d/99-broken.conf', '/etc/ssh/sshd_config.d/10-host.conf', '/etc/ssh/sshd_config.d/00-first.conf', '/var/lib/grumpylab/root-keys.earlier', folder, '/root/.ssh/authorized_keys'] }}"
+
+    - name: Give the guest the two invented addresses
+      ansible.builtin.command: "ip address replace {{ item }}/32 dev lo"
+      loop: [192.0.2.47, 192.0.2.99]
+      changed_when: true
+
+    - name: Make throwaway keys
+      ansible.builtin.shell:
+        cmd: mkdir -p -m 700 {{ folder }} && cd {{ folder }} && ssh-keygen -q -t ed25519 -N '' -C 'made by hand' -f {{ item }}
+        creates: "{{ folder }}/{{ item }}"
+      loop: [a, b, c]
+
+    - name: Read their public halves
+      ansible.builtin.command: "cat {{ folder }}/{{ item }}.pub"
+      loop: [a, b, c]
+      register: rehearsal_public
+      changed_when: false
+
+    # As somebody adds one: without an address, so accepted from everywhere.
+    - name: Add the third one to root's own file by hand
+      ansible.builtin.shell:
+        cmd: mkdir -p -m 700 /root/.ssh && cat {{ folder }}/c.pub >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
+      changed_when: true
+
+    - name: Read root's own file before
+      ansible.builtin.command: cat /root/.ssh/authorized_keys
+      register: rehearsal_before
+      changed_when: false
+
+    - name: Each list in turn
+      ansible.builtin.include_tasks: tasks/test-root-keys-try.yml
+      loop:
+        # The guest takes a password for root by itself, so that it is this role that refuses it.
+        - round: None yet
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\n"
+          list: []
+          stops: true
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: c, to: "{{ own }}", works: true}]
+        - round: Two keys, one of them for another address
+          list: ["{{ one }}", "{{ two }}"]
+          logins:
+            - {key: a, to: "{{ own }}", works: true}
+            - {key: a, to: "{{ own }}", from: 192.0.2.47, works: true}  # the entry's second address
+            - {key: a, to: "{{ own }}", from: 192.0.2.99, works: false}
+            - {key: a, to: 127.0.0.1, works: false}
+            - {key: b, to: "{{ own }}", works: false}
+            - {key: c, to: 127.0.0.1, works: true}
+        - round: The addresses change
+          list: ["{{ one | combine({'addresses': ['192.0.2.47']}) }}", "{{ two | combine({'addresses': [own]}) }}"]
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: b, to: "{{ own }}", works: true}]
+        - round: One leaves the list
+          list: ["{{ one }}"]
+          logins: [{key: a, to: "{{ own }}", works: true}, {key: b, to: "{{ own }}", works: false}]
+      loop_control:
+        loop_var: attempt
+        label: "{{ attempt.round }}"
+
+    # --- a host that is stricter by itself stays so: a listed key opens root's login from its own addresses alone, and what
+    # was shut is shut again when the key leaves. The third key, added by hand, has no address of its own.
+    - name: Each stricter host in turn
+      ansible.builtin.include_tasks: tasks/test-root-keys-try.yml
+      loop:
+        - round: The host says no, and no key is listed
+          no_way: true
+          host: "PermitRootLogin no\n"
+          list: []
+          permits: [{at: "{{ own }}", is: "no"}, {at: 127.0.0.1, is: "no"}]
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: c, to: "{{ own }}", works: false}, {key: c, to: 127.0.0.1, works: false}]
+        - round: The host says no, and a key is listed
+          list: ["{{ one }}"]
+          opened: true
+          permits: [{at: "{{ own }}", is: prohibit-password}, {at: 192.0.2.47, is: prohibit-password}, {at: 192.0.2.99, is: "no"}, {at: 127.0.0.1, is: "no"}]
+          logins:
+            - {key: a, to: "{{ own }}", works: true}
+            - {key: a, to: "{{ own }}", from: 192.0.2.47, works: true}
+            - {key: a, to: "{{ own }}", from: 192.0.2.99, works: false}
+            - {key: c, to: "{{ own }}", works: false}
+            - {key: c, to: 127.0.0.1, works: false}
+        - round: The host says no, and the last key has left
+          no_way: true
+          list: []
+          permits: [{at: "{{ own }}", is: "no"}, {at: 192.0.2.47, is: "no"}, {at: 127.0.0.1, is: "no"}]
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: c, to: "{{ own }}", works: false}]
+        - round: The host asks for a command, and no key is listed
+          host: "PermitRootLogin forced-commands-only\n"
+          list: []
+          permits: [{at: "{{ own }}", is: forced-commands-only}, {at: 127.0.0.1, is: forced-commands-only}]
+          logins: [{key: c, to: "{{ own }}", works: false, says: &cut "reset by peer|[Cc]losed|Broken pipe"}]  # sshd takes the key, and then ends it
+        - round: The host asks for a command, and a key is listed
+          list: ["{{ one }}"]
+          opened: true
+          permits: [{at: "{{ own }}", is: prohibit-password}, {at: 192.0.2.99, is: forced-commands-only}]
+          logins: [{key: a, to: "{{ own }}", works: true}, {key: c, to: "{{ own }}", works: true}, {key: c, to: 127.0.0.1, works: false, says: *cut}]
+        - round: The host keeps root out from one listed address
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\nDenyUsers root@{{ own }}\n"
+          list: ["{{ one }}"]
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: a, to: "{{ own }}", from: 192.0.2.47, works: true}]
+          fails_validation: true
+        # --- where the role doesn't decide. In blocks for root alone, or for addresses that nobody here comes from, so that
+        # Ansible's own login goes on working.
+        - round: The password was refused, and then the host stops taking keys
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\nMatch User root\n    PubkeyAuthentication no\n"
+          list: ["{{ one }}"]
+          left: PubkeyAuthentication is no
+          open: true
+          permits: [{at: 127.0.0.1, is: "yes"}]
+          logins: [{key: a, to: "{{ own }}", works: false}]
+        - round: The same on a host that never had the role
+          fresh: true
+          list: []
+          left: PubkeyAuthentication is no
+          logins: [{key: c, to: "{{ own }}", works: false}]
+        - round: A password beside the key, and from other addresses a password alone
+          fresh: true
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\nMatch Address 172.16.0.0/12\n    AuthenticationMethods any\nMatch User root\n    AuthenticationMethods publickey,password\n"
+          list: []
+          left: "line 3 (Match Address 172.16.0.0/12)"
+          logins: [{key: c, to: "{{ own }}", works: false}]
+        - round: Keys alone, and from other addresses a password
+          fresh: true
+          host: "PermitRootLogin prohibit-password\nPasswordAuthentication no\nMatch Address 172.16.0.0/12\n    PermitRootLogin yes\n    PasswordAuthentication yes\n"
+          list: []
+          left: "line 3 (Match Address 172.16.0.0/12)"
+          logins: [{key: c, to: "{{ own }}", works: true}]
+        - round: A block for a listed address alone
+          fresh: true
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\nMatch Address 192.0.2.47\n    PubkeyAuthentication no\n"
+          list: ["{{ one }}"]
+          left: "line 3 (Match Address 192.0.2.47)"
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: c, to: "{{ own }}", works: true}]
+        - round: A block that comes before the role's settings, by the server's own port
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\n"
+          first: "Match LocalPort 2222\n    PasswordAuthentication yes\n"
+          list: ["{{ one }}"]
+          left: "00-first.conf, line 1 (Match LocalPort 2222)"
+          logins: [{key: a, to: "{{ own }}", works: false}]
+        - round: Blocks that don't matter here
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\nMatch User somebody LocalPort 2222\n    PasswordAuthentication yes\nMatch Address 172.16.0.0/12\n    X11Forwarding no\n"
+          list: ["{{ one }}"]
+          stops: true
+          logins: [{key: a, to: "{{ own }}", works: true}]
+        - round: An entry changes where the role doesn't decide any more
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\nMatch Group nobody Address 172.16.0.0/12\n    PermitRootLogin no\n"
+          list: ["{{ one | combine({'name': 'bastion09', 'addresses': [own, '192.0.2.99']}) }}", "{{ two | combine({'addresses': [own]}) }}"]
+          left: "line 3 (Match Group nobody Address 172.16.0.0/12)"
+          changes: true
+          open: true
+          logins:
+            - {key: a, to: "{{ own }}", works: true}
+            - {key: a, to: "{{ own }}", from: 192.0.2.47, works: false}  # taken back
+            - {key: a, to: "{{ own }}", from: 192.0.2.99, works: false}  # added, and it waits for a person
+            - {key: b, to: "{{ own }}", works: false}  # a new key does too
+            - {key: c, to: 127.0.0.1, works: true}
+      loop_control: &by_attempt
+        loop_var: attempt
+        label: "{{ attempt.round }}"
+
+    - name: Each change that would cost root its last listed key there
+      ansible.builtin.include_tasks: tasks/test-root-keys-lost.yml
+      loop:
+        - {why: withdrawn, says: "The key of bastion09 has left root-keys.yaml and STILL WORKS here", entry: "{{ two | combine({'name': 'bastion03', 'addresses': [own]}) }}"}
+        - {why: another address, says: &changed "The entry for bastion09 in root-keys.yaml has changed", entry: "{{ one | combine({'name': 'bastion09', 'addresses': ['192.0.2.47']}) }}"}
+        - {why: another key, says: *changed, entry: "{{ one | combine({'name': 'bastion09', 'public_key': two.public_key, 'addresses': [own]}) }}"}
+      loop_control:
+        loop_var: lost
+        label: "{{ lost.why }}"
+
+    - name: The stricter hosts go on
+      ansible.builtin.include_tasks: tasks/test-root-keys-try.yml
+      loop:
+        # As the message about a withdrawn key says: no entry for the host, and it goes.
+        - round: The key leaves the list there
+          list: []
+          left: "line 3 (Match Group nobody Address 172.16.0.0/12)"
+          changes: true
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: c, to: "{{ own }}", works: true}]
+        - round: The role opens root's login
+          fresh: true
+          host: "PermitRootLogin forced-commands-only\n"
+          list: ["{{ one }}"]
+          opened: true
+          logins: [{key: a, to: "{{ own }}", works: true}, {key: c, to: "{{ own }}", works: true}]
+        - round: Then it doesn't decide any more, and the key is still listed
+          host: "PermitRootLogin forced-commands-only\nMatch Group nobody Address 172.16.0.0/12\n    PermitRootLogin yes\n"
+          list: ["{{ one }}"]
+          left: "line 2 (Match Group nobody Address 172.16.0.0/12)"
+          open: true
+          logins: [{key: a, to: "{{ own }}", works: true}]
+        - round: And the key leaves, so the opening goes too
+          no_way: true
+          list: []
+          left: "line 2 (Match Group nobody Address 172.16.0.0/12)"
+          changes: true
+          permits: [{at: "{{ own }}", is: forced-commands-only}, {at: 192.0.2.47, is: forced-commands-only}]
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: c, to: "{{ own }}", works: false, says: *cut}]
+        - round: The host as it was
+          host: "PermitRootLogin yes\nPasswordAuthentication yes\n"
+          list: ["{{ one }}"]
+          logins: [{key: a, to: "{{ own }}", works: true}, {key: c, to: 127.0.0.1, works: true}]
+      loop_control: *by_attempt
+
+    # --- a list that make config-check would refuse too, and what stands in it isn't shown
+    - name: Each wrong list in turn
+      ansible.builtin.include_tasks: tasks/test-root-keys-wrong.yml
+      loop:
+        - {change: {addresses: ["{{ secret }}"]}, says: "addresses[0]: must be exactly one IPv4 address"}
+        - {change: {public_key: "ssh-ed25519 {{ secret }}"}, says: "public_key: is damaged"}
+        - {change: {public_key: "{{ one.public_key }} {{ secret }}"}, says: "public_key: the words after the key"}
+      loop_control:
+        loop_var: wrong
+        label: "{{ wrong.says }}"
+
+    - name: Require root's own file as it was
+      ansible.builtin.command: cat /root/.ssh/authorized_keys
+      register: rehearsal_after
+      changed_when: false
+      failed_when: rehearsal_after.stdout != rehearsal_before.stdout
+
+    # --- sshd refuses its settings: already before, or only with the new files
+    - name: Write a program that refuses only the test of the whole
+      ansible.builtin.copy:
+        dest: "{{ folder }}/refuses"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          [ "$*" != "-t" ] || { echo "an invented fault" >&2; exit 1; }
+          exec /usr/sbin/sshd "$@"
+
+    - name: Each fault in turn
+      ansible.builtin.include_tasks: tasks/test-root-keys-refused.yml
+      loop:
+        - {broken: "NoSuchSetting yes\n", program: /usr/sbin/sshd, says: before any change to root's keys}
+        - {broken: "", program: "{{ folder }}/refuses", says: "refuses its settings: an invented fault"}
+      loop_control:
+        loop_var: fault
+        label: "{{ fault.says }}"
+
+    # --- a run that was broken off after it had written its files, before sshd took them in
+    - name: Leave what such a run leaves
+      ansible.builtin.copy:
+        dest: /var/lib/grumpylab/root-keys.earlier
+        content: '{"keys": "", "sshd": ""}'
+        mode: "0600"
+
+    - name: The next run goes on, and a listed key that somebody also added by hand is named
+      ansible.builtin.include_tasks: tasks/test-root-keys-try.yml
+      vars:
+        attempt:
+          round: After a broken-off run, with the third key in the list
+          stops: true  # what it kept had no settings yet
+          list: ["{{ one }}", {name: bastion03, public_key: "{{ rehearsal_public.results[2].stdout }}", addresses: ["{{ own }}"]}]
+          logins: [{key: a, to: "{{ own }}", works: true}, {key: c, to: "{{ own }}", works: true}]
+          fails_validation: true
+
+    - name: Require that the kept text is gone, and the warning
+      ansible.builtin.command: ls /var/lib/grumpylab/root-keys.earlier
+      register: rehearsal_kept
+      changed_when: false
+      failed_when: rehearsal_kept.rc == 0 or root_keys_by_hand | selectattr('open') | list | length != 1
+
+    - name: Take the line out by hand, as the message says
+      ansible.builtin.shell:
+        cmd: grep -vF "$(cut -d' ' -f2 {{ folder }}/c.pub)" /root/.ssh/authorized_keys > {{ folder }}/kept; cat {{ folder }}/kept > /root/.ssh/authorized_keys
+      changed_when: true
+
+    - name: Now it is accepted from its address alone, and then none is left
+      ansible.builtin.include_tasks: tasks/test-root-keys-try.yml
+      loop:
+        - round: The third key from the list alone
+          list: [{name: bastion03, public_key: "{{ rehearsal_public.results[2].stdout }}", addresses: ["{{ own }}"]}]
+          logins: [{key: c, to: "{{ own }}", works: true}, {key: c, to: 127.0.0.1, works: false}]
+        - round: None any more
+          list: []
+          no_way: true  # the password was refused long before
+          logins: [{key: a, to: "{{ own }}", works: false}, {key: c, to: "{{ own }}", works: false}]
+      loop_control:
+        loop_var: attempt
+        label: "{{ attempt.round }}"
+
+    - name: Require that no file with keys is left
+      ansible.builtin.stat:
+        path: /etc/ssh/authorized_keys.d/root
+      register: rehearsal_left
+      failed_when: rehearsal_left.stat.exists

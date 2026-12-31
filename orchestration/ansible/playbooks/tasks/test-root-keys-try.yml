@@ -1,0 +1,145 @@
+---
+# One round of test-root-keys.yml: `attempt` has the list, and the logins to try after it. The list goes on twice: the second
+# time nothing may change.
+#
+# `host` changes the guest's own settings, and `first` what one of them says before the role's; `fresh` takes away what
+# earlier rounds wrote. `stops`: the run has to say that the password stops, and
+# `no_way` that no way in is left. `left`: it has to say that a person decides,
+# with these words, and change nothing in how root gets in, unless the round `changes` the listed keys there. `permits` is what sshd has to say for root afterwards at each
+# address, and `opened` for how many addresses the role says that it opens root's login.
+- name: "Begin as on a host without the role: {{ attempt.round }}"
+  when: attempt.fresh | default(false)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ files }}"
+
+- name: "Give the guest settings of its own: {{ attempt.round }}"
+  when: attempt.host is defined
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-host.conf
+    content: "{{ attempt.host }}"
+    mode: "0600"
+
+- name: "And one that sshd reads before the role's: {{ attempt.round }}"
+  when: attempt.host is defined
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-first.conf
+    content: "{{ attempt.first | default('') }}"
+    mode: "0600"
+
+- name: "Let its server take them in: {{ attempt.round }}"
+  when: attempt.host is defined
+  ansible.builtin.systemd_service:
+    name: "{{ 'sshd' if ansible_facts.os_family == 'RedHat' else 'ssh' }}"
+    state: reloaded
+
+- name: "What root's ways in are before: {{ attempt.round }}"
+  ansible.builtin.shell:
+    cmd: &ways >-
+      cat {{ files[1] }} 2>/dev/null; for a in {{ own }} 192.0.2.47 192.0.2.99 172.16.0.9 127.0.0.1; do
+      /usr/sbin/sshd -T -C user=root,host=localhost,laddr=127.0.0.1,lport=22,rdomain=none,addr=$a; done
+  register: rehearsal_ways_before
+  changed_when: false
+
+- name: "Apply the list: {{ attempt.round }}"
+  ansible.builtin.include_role:
+    name: root_keys
+  vars:
+    root_keys_list: "{{ attempt.list }}"
+
+# Only the first run says it.
+- name: "Keep whether it said that the password stops: {{ attempt.round }}"
+  ansible.builtin.set_fact:
+    rehearsal_stops: "{{ root_keys_stops }}"
+    rehearsal_no_way: "{{ (root_keys_stops or root_keys_going | length > 0) and root_keys_ways_left | length == 0 }}"
+
+- name: "Note the files: {{ attempt.round }}"
+  ansible.builtin.shell:
+    cmd: "stat -c '%n %i %Y' {{ files | join(' ') }} 2>/dev/null || true"
+  register: rehearsal_first
+  changed_when: false
+
+- name: "Apply it again: {{ attempt.round }}"
+  ansible.builtin.include_role:
+    name: root_keys
+  vars:
+    root_keys_list: "{{ attempt.list }}"
+
+- name: "Nothing changed the second time: {{ attempt.round }}"
+  ansible.builtin.shell:
+    cmd: "stat -c '%n %i %Y' {{ files | join(' ') }} 2>/dev/null || true"
+  register: rehearsal_second
+  changed_when: false
+  failed_when: rehearsal_second.stdout != rehearsal_first.stdout or root_keys_due | bool
+
+- name: "What sshd says for root: {{ attempt.round }}"
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T, -C, "user=root,host=localhost,laddr=127.0.0.1,lport=22,rdomain=none,addr={{ item.at }}"]
+  loop: "{{ attempt.permits | default([]) }}"
+  register: rehearsal_permits
+  changed_when: false
+  failed_when: "('permitrootlogin ' ~ item.is) not in rehearsal_permits.stdout | lower | replace('without-password', 'prohibit-password')"
+
+- name: "And after: {{ attempt.round }}"
+  ansible.builtin.shell:
+    cmd: *ways
+  register: rehearsal_ways_after
+  changed_when: false
+
+- name: "The role said what it does: {{ attempt.round }}"
+  ansible.builtin.assert:
+    that:
+      - (root_keys_opened | length > 0) == attempt.opened | default(false)
+      - rehearsal_stops == attempt.stops | default(false)
+      - not root_keys_stops
+      - rehearsal_no_way == attempt.no_way | default(false)
+      - attempt.left | default('') in root_keys_left
+      - (root_keys_left | length > 0) == (attempt.left is defined)
+      - attempt.left is not defined or attempt.changes | default(false) or rehearsal_ways_after.stdout == rehearsal_ways_before.stdout
+
+- name: "Try each login as root: {{ attempt.round }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['ssh', '-i', folder ~ '/' ~ item.key, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new']
+         + (['-b', item['from']] if 'from' in item else []) + ['root@' ~ item.to, 'id', '-u'] }}
+  loop: "{{ attempt.logins }}"
+  register: rehearsal_tries
+  changed_when: false
+  failed_when: >-
+    (rehearsal_tries.rc == 0 and rehearsal_tries.stdout == '0') != item.works
+    or (not item.works and rehearsal_tries.stderr is not search(item.says | default('Permission denied')))
+
+# The answer lists the ways that sshd still offers: a password may not be one of them.
+- name: "No password for root: {{ attempt.round }}"
+  when: attempt.left is not defined
+  ansible.builtin.command:
+    argv: [ssh, -o, PreferredAuthentications=none, -o, StrictHostKeyChecking=accept-new, "root@{{ own }}", "true"]
+  register: rehearsal_password
+  changed_when: false
+  failed_when: rehearsal_password.rc == 0 or 'Permission denied' not in rehearsal_password.stderr or 'password' in rehearsal_password.stderr
+
+- name: "The validation says the same: {{ attempt.round }}"
+  block:
+    - name: "Validate: {{ attempt.round }}"
+      ansible.builtin.include_role:
+        name: root_keys
+        tasks_from: validate
+      vars:
+        root_keys_list: "{{ attempt.list }}"
+
+    - name: "It passed: {{ attempt.round }}"
+      ansible.builtin.set_fact:
+        rehearsal_valid: true
+  rescue:
+    - name: "It failed: {{ attempt.round }}"
+      ansible.builtin.set_fact:
+        rehearsal_valid: false
+        rehearsal_said: "{{ ansible_failed_result.msg }}"
+
+- name: "Require the validation's answer: {{ attempt.round }}"
+  ansible.builtin.assert:
+    that:
+      - rehearsal_valid == (not (attempt.fails_validation | default(false) or attempt.left is defined))
+      - attempt.left is not defined or ('a person has to decide' in rehearsal_said and attempt.left in rehearsal_said
+                                        and ('is still in place' in rehearsal_said) == attempt.open | default(false))

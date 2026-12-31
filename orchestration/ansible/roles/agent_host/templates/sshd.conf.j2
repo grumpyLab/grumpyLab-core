@@ -1,8 +1,8 @@
 # Managed by Ansible (agent_host).
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-PermitRootLogin no
-AllowUsers {{ agent_host_ssh_users | join(' ') }}
+PermitRootLogin {{ 'prohibit-password' if agent_host_root_from else 'no' }}
+AllowUsers {{ agent_host_ssh_users | join(' ') }}{{ ' root@' ~ agent_host_root_from | join(' root@') if agent_host_root_from else '' }}
 # A forwarded agent would lend the operator's own keys to every session here.
 AllowAgentForwarding no
 X11Forwarding no

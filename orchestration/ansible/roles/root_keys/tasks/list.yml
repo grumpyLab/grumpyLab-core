@@ -1,0 +1,8 @@
+---
+- name: Refuse a list with anything but a public key and exact addresses
+  ansible.builtin.assert:
+    that: _refused | length == 0
+    fail_msg: "root-keys.yaml, the entries for {{ inventory_hostname }}, counted from 0: {{ _refused | join('; ') }}. Root's keys and sshd's settings are as they were."
+    quiet: true
+  vars:
+    _refused: "{{ root_keys_list | root_keys_refused }}"

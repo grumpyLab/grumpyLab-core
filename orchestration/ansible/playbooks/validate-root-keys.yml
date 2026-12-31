@@ -1,0 +1,23 @@
+---
+# Which keys root accepts on each host, against the configuration's root-keys.yaml
+# (docs/specifications/access-specification.md#roots-own-keys). It changes nothing.
+#   make ansible-validate-root-keys [BASE_LIMIT=app01]
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME validate-root-keys.yml -e "{\"base_root_keys\": [...]}"'
+- name: Validate root's keys
+  hosts: managed_linux
+  become: true
+  gather_facts: false
+  vars:
+    base_root_keys_file: "{{ lookup('grumpylab_path', 'metadata/config/private/root-keys.yaml') }}"
+    # As converge-base.yml takes them; -e gives a sandbox guest its own.
+    base_root_keys: >-
+      {{ [] if sandbox_guest | default(false) | bool
+         else lookup('ansible.builtin.file', base_root_keys_file) | root_keys_read if base_root_keys_file is exists else none }}
+  tasks:
+    - name: Look at root's keys
+      ansible.builtin.include_role:
+        name: root_keys
+        tasks_from: validate
+      vars:
+        root_keys_list: "{{ none if base_root_keys is none else base_root_keys | root_keys_for(inventory_hostname, group_names) }}"
+        root_keys_permit: "{{ '' if 'proxmox' in group_names else 'no' if 'agent_hosts' in group_names and not base_root_keys | default([], true) | root_keys_for(inventory_hostname, group_names) else 'prohibit-password' }}"
