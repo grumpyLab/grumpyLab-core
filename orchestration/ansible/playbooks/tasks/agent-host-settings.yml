@@ -170,7 +170,7 @@
   block:
     - name: Read the key of the guest's login
       ansible.builtin.slurp:
-        src: "/home/{{ ansible_facts.env.SUDO_USER }}/.ssh/authorized_keys"
+        src: "~{{ ansible_facts.env.SUDO_USER }}/.ssh/authorized_keys"
       register: agent_host_sandbox_keys
 
     - name: Set the stand-ins

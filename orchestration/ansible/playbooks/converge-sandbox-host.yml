@@ -94,5 +94,5 @@
     - name: Remove the bootstrap login's key
       when: ansible_user == outer.bootstrap_user
       ansible.builtin.file:
-        path: "/home/{{ outer.bootstrap_user }}/.ssh/authorized_keys"
+        path: "~{{ outer.bootstrap_user }}/.ssh/authorized_keys"
         state: absent

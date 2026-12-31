@@ -103,6 +103,34 @@
   ansible.builtin.command: dnf clean all
   changed_when: true
 
+- name: Create the folder for the homes of local accounts
+  ansible.builtin.file:
+    path: "{{ template_provision_home_base }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# As the role agent_access does. Without it sshd can't read the login's keys at the first start.
+- name: Label it like /home for SELinux (dnf)
+  when: template_provision_package_manager == 'dnf' and template_provision_home_base != '/home'
+  block:
+    - name: Install the SELinux policy tools
+      ansible.builtin.package:
+        name: policycoreutils-python-utils
+        state: present
+
+    - name: Set the label
+      community.general.sefcontext:
+        target: "{{ template_provision_home_base }}"
+        substitute: /home
+        state: present
+
+    - name: Apply it
+      ansible.builtin.command:
+        argv: [restorecon, -R, "{{ template_provision_home_base }}"]
+      changed_when: true
+
 # Every clone's cloud-init creates this login, with the clone's SSH keys and
 # sudo, instead of the image's own default user. Where system_info belongs
 # (cloud-init 24.2+ deprecates it in user-data and vendor-data); lists in it,
@@ -118,6 +146,7 @@
       system_info:
         default_user:
           name: {{ template_provision_login_user }}
+          homedir: {{ template_provision_home_base }}/{{ template_provision_login_user }}
           gecos: Cloud-init login
           lock_passwd: true
           shell: /bin/bash

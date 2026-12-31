@@ -5,6 +5,8 @@
   hosts: all
   become: true
   gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
   vars:
     template_test_services: []
     template_test_os_family: ""
@@ -91,6 +93,11 @@
           | reject('match', '^(#|$)') | map('split') | map('first') | unique | list
           == [template_test_login_user]
         fail_msg: "/etc/sudoers.d/90-cloud-init-users names other users than {{ template_test_login_user }}"
+      when: template_test_login_user | length > 0
+
+    - name: Check that the login's home is below the base folder of local accounts
+      ansible.builtin.command: "test -d {{ agent_access_home_base }}/{{ template_test_login_user }}/.ssh"
+      changed_when: false
       when: template_test_login_user | length > 0
 
     - name: Check the clone has its own machine-id and host keys

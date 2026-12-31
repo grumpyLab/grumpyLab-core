@@ -72,6 +72,7 @@
     shell: "{{ item.shell | default('/bin/bash') }}"
     home: "{{ item.home | default(omit) }}"
     create_home: "{{ item.create_home | default(true) }}"
+    move_home: "{{ item in local_users_moves }}"
     password: "{{ item.password_hash | default(omit) }}"
     state: present
   vars:
