@@ -25,7 +25,7 @@
     base_agent_access: "{{ lookup('ansible.builtin.file', agent_accounts_private_file) | from_yaml }}"
     # Every agent login comes from these; sshd must never penalize them. On a jump host
     # they come from the agents' own networks (the agent_accounts role).
-    common_baseline_ssh_penalty_exempt: >-
+    sshd_penalty_exempt: >-
       {{ base_agent_access.agent_access_key_sources
          + ((base_agent_access.agent_access_jump_host_sources | default({}, true)).values() | flatten | unique
             if agent_accounts_is_jump_host | bool else []) }}
@@ -33,6 +33,12 @@
     base_login_keys_file: "{{ lookup('grumpylab_path', 'metadata/config/private/ansible-login-keys.yaml') }}"
     base_login_keys: "{{ lookup('ansible.builtin.file', base_login_keys_file) | from_yaml }}"
     base_operators: "{{ (lookup('ansible.builtin.file', base_operators_file) | from_yaml).operators }}"
+    # sshd's settings and root's listed keys. An agent host's stricter ones are the role agent_host's, and this one's file
+    # would come before them, so it holds nothing there but the exemption above.
+    base_sshd_file: "{{ lookup('grumpylab_path', 'metadata/config/private/sshd.yaml') }}"
+    base_sshd: >-
+      {{ (lookup('ansible.builtin.file', base_sshd_file) | from_yaml if base_sshd_file is exists and 'agent_hosts' not in group_names else {})
+         | sshd_for_host(inventory_hostname, group_names) }}
     # The package cache, where the installation has one. A sandbox guest can't reach it, so it gets none unless a test
     # gives its own (-e with base_package_cache).
     base_package_cache_file: "{{ lookup('grumpylab_path', 'metadata/config/private/package-cache.yaml') }}"
@@ -102,6 +108,10 @@
         {{ none if base_login_keys_file is not exists
            else [] if base_login_keys.ansible_login_keys_not_on | default([], true) | intersect(group_names)
            else base_login_keys.ansible_login_keys }}
+    - role: sshd  # after the roles that make accounts
+      tags: [baseline, sshd]
+      sshd_settings: "{{ base_sshd.settings }}"
+      sshd_root_keys: "{{ base_sshd.root_keys }}"
     - role: qemu_guest_agent  # does nothing on a physical host
       tags: [baseline, qemu_guest_agent]
       # The sandbox's tools read every guest's key again each time, and its guests hold no secret.

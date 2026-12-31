@@ -1,0 +1,16 @@
+---
+# This host's values of sshd's own options, for example {PasswordAuthentication: no}. Without any, sshd keeps its own.
+sshd_settings: {}
+# Root's listed keys for this host: name, public_key, addresses.
+sshd_root_keys: []
+# Addresses that sshd never penalizes for failed logins: the jump hosts, from which every agent login comes.
+sshd_penalty_exempt: []
+# Without a new login after a change, the host puts the old files back by itself after this time.
+sshd_way_back_seconds: 600
+# Files whose lines are in this role's file now. They go after the new login.
+sshd_replaces: [/etc/ssh/sshd_config.d/20-grumpylab-penalty-exempt.conf]
+
+# Only the tests set others.
+sshd_folder: /etc/ssh
+sshd_program: /usr/sbin/sshd
+sshd_kept: /var/lib/grumpylab/sshd-before

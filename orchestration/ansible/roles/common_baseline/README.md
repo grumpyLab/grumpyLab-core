@@ -21,7 +21,6 @@ Active migration-oriented baseline role derived from the SaltStack transition wo
 - on Ubuntu, when that list names `snapd`: removes snap completely, with its folders and mounts, and keeps it away with an apt preference, so that a package that needs it fails to install and says so. It stops before any change, and names them, when somebody installed snaps of their own, when a removed snap's saved copy is still in `/var/lib/snapd/snapshots`, or when its data is still in `/var/snap`: the package's own purge would delete all of that. Of what the purge leaves behind it deletes only empty folders
 - installs and enables `sshguard` when requested (from EPEL on RHEL-family hosts)
 - deploys the `sshguard` whitelist and points `WHITELIST_FILE` at it
-- exempts the jump hosts (`common_baseline_ssh_penalty_exempt`) from sshd's per-source penalties, where sshd has them (OpenSSH 9.8 and later, such as Debian 13), so that failed logins can't lock every agent out
 - sets the system timezone when `timezone_name` is defined
 - sets up automatic updates when enabled: `unattended-upgrades` on Debian-family hosts, and `dnf-automatic` applying security updates on RHEL-family hosts
 

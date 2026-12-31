@@ -1,0 +1,6 @@
+---
+sshd_unit: "{{ 'ssh.service' if ansible_facts.os_family == 'Debian' else 'sshd.service' }}"
+sshd_login: "{{ ansible_user | default(ansible_facts.env.SUDO_USER | default('root')) }}"  # of this run
+sshd_files:
+  - {name: settings, path: "{{ sshd_folder }}/sshd_config.d/00-grumpylab.conf"}
+  - {name: root-keys, path: "{{ sshd_folder }}/authorized_keys.d/root"}

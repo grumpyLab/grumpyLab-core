@@ -1,0 +1,126 @@
+---
+# The host never loses its last way in: from before the first change until a new login has worked, a timer on the host
+# stands ready to put the old files back. So a run that is killed, or cut off by its own change, ends with the old ones.
+- name: Make the folder for the files as they are
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ '0700' if item == sshd_kept else '0755' }}"
+  loop: ["{{ sshd_kept | dirname }}", "{{ sshd_kept }}", "{{ sshd_folder }}/authorized_keys.d"]
+
+- name: Keep them
+  ansible.builtin.shell: "rm -f reloaded {{ item.name }}; [ ! -e {{ item.path }} ] || cp -p {{ item.path }} {{ item.name }}"
+  args:
+    chdir: "{{ sshd_kept }}"
+  loop: "{{ sshd_files }}"
+  changed_when: true
+
+- name: Write the way back
+  ansible.builtin.template:
+    src: back.sh.j2
+    dest: "{{ sshd_kept }}/back"
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Let the host go back by itself
+  ansible.builtin.command:
+    argv: [systemd-run, --unit=grumpylab-sshd-back, "--on-active={{ sshd_way_back_seconds }}", --collect, /bin/sh, "{{ sshd_kept }}/back"]
+  changed_when: true
+
+- name: Write the new files, and require that sshd does what they say
+  block:
+    - name: Write them
+      ansible.builtin.template:
+        src: "{{ item.name }}.j2"
+        dest: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ sshd_files }}"
+
+    - name: Test the whole SSH server configuration
+      ansible.builtin.command:
+        argv: ["{{ sshd_program }}", -t]
+      changed_when: false
+
+    # Root and the login of this run, from elsewhere, and root from each listed key's addresses.
+    - name: Ask sshd what it would do now
+      ansible.builtin.command:
+        argv: ["{{ sshd_program }}", -T, -C, "user={{ item.0 }},host=check.invalid,addr={{ item.1 }}"]
+      loop: "{{ [['root', '192.0.2.1'], [sshd_login, '192.0.2.1']] + (['root'] | product(sshd_root_keys | map(attribute='addresses') | flatten | unique) | list) }}"
+      register: sshd_then
+      changed_when: false
+
+    - name: Require the values, and that root's listed keys can work
+      ansible.builtin.assert:
+        that:
+          - _wanted | difference(_lines) | length == 0
+          - >-
+            item.item == ['root', '192.0.2.1'] or
+            ('pubkeyauthentication yes' in _lines
+             and ('allowusers ' ~ item.item.0 in _lines or _lines | select('match', 'allowusers ') | length == 0))
+          - >-
+            item.item.1 == '192.0.2.1' or
+            ('permitrootlogin no' not in _lines and _lines | select('match', 'authorizedkeysfile .*/authorized_keys.d/root$') | length == 1)
+        fail_msg: "{{ _wanted | difference(_lines) | join(', ') or 'a login by key' }} (for {{ item.item | join(' from ') }})"
+        quiet: true
+      loop: "{{ sshd_then.results }}"
+      loop_control:
+        label: "{{ item.item | join(' from ') }}"
+      vars:
+        # An older sshd shows prohibit-password by its former name.
+        _lines: "{{ item.stdout | lower | replace('without-password', 'prohibit-password') | split('\n') }}"
+        _wanted: >-
+          {{ sshd_settings | dict2items | map(attribute='key') | map('lower')
+             | zip(sshd_settings.values() | map('string') | map('lower') | map('replace', 'false', 'no') | map('replace', 'true', 'yes'))
+             | map('join', ' ') | list }}
+  rescue:
+    - name: Put the old files back
+      ansible.builtin.include_tasks: back.yml
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: >-
+          sshd on {{ inventory_hostname }} doesn't do what the configuration wants: {{ ansible_failed_result.stderr | default('', true)
+          or (ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='msg') | first | default(ansible_failed_result.msg, true)) }}.
+          Probably a line of the host's own comes first, or closes the way. sshd's files are as they were, and nothing else was changed. A person has to decide.
+
+- name: Let sshd take them in, and log in anew
+  block:
+    - name: Note that the way back has to reload it too
+      ansible.builtin.file:
+        path: "{{ sshd_kept }}/reloaded"
+        state: touch
+        mode: "0600"
+
+    - name: Reload the SSH server
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_unit }}"
+        state: reloaded
+
+    - name: Drop the connection of this run
+      ansible.builtin.meta: reset_connection
+
+    - name: Log in anew
+      ansible.builtin.wait_for_connection:
+        timeout: 60
+        connect_timeout: 10
+  rescue:
+    - name: Stop here, because the host goes back by itself
+      ansible.builtin.fail:
+        msg: >-
+          No new login to {{ inventory_hostname }} worked with sshd's new settings. Within {{ sshd_way_back_seconds }} seconds the host puts the
+          old ones back by itself, also without this run. Then look at what the settings close.
+
+- name: Stop the way back, because the new login worked
+  ansible.builtin.command:
+    argv: [systemctl, stop, grumpylab-sshd-back.timer]
+  changed_when: true
+
+- name: Forget the old files
+  ansible.builtin.file:
+    path: "{{ sshd_kept }}"
+    state: absent

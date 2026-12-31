@@ -1,0 +1,12 @@
+# Managed by Ansible (sshd). sshd takes the first value that it reads, so this file comes first.
+{% for option, value in sshd_settings | dictsort %}
+{{ option }} {{ value | ternary('yes', 'no') if value is boolean else value }}
+{% endfor %}
+{% if sshd_penalty_exempt and 'persourcepenaltyexemptlist ' in sshd_now.stdout %}
+PerSourcePenaltyExemptList {{ sshd_penalty_exempt | join(',') }}
+{% endif %}
+{% if sshd_root_keys %}
+
+Match User root
+    AuthorizedKeysFile {{ (sshd_own_files + [sshd_folder ~ '/authorized_keys.d/root']) | join(' ') }}
+{% endif %}

@@ -604,6 +604,14 @@ docs/specifications/access-specification.md:
     unchecked: >-
       That the operator stores the sudo password nowhere else, and a directory person whose operator account is
       there already.
+  ssh-settings:
+    files:
+      - orchestration/ansible/roles/sshd
+      - orchestration/ansible/playbooks/filter_plugins/sshd_for_host.py
+      - scripts/sshd_config.py
+    checks: [tests/test_sshd.py, make config-check]
+    unchecked: >-
+      A key in root's own file, a listed one too, and what a host does that was restarted while its way back was armed.
   ansibles-login-and-rundeck:
     files:
       - scripts/env_set.py

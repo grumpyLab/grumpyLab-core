@@ -18,6 +18,7 @@
 - `qemu_guest_agent/`
 - `local_users/`
 - `ansible_login_keys/` — extra keys for Ansible's login, each accepted from its own address; part of the base
+- `sshd/` — sshd's settings in one file, and root's listed keys; part of the base
 - `ufw_firewall/` — the host firewall on Debian-family hosts
 - `firewalld_firewall/` — the host firewall on RedHat-family hosts
 - `service_addresses/` — extra IPv4 addresses a VM carries for a service, such as `ns1`'s

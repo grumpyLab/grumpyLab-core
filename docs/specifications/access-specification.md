@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-30  
+**Last updated:** 2026-12-31  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -57,6 +57,16 @@ An operator is a person with their own local login on managed hosts. It doesn't 
 - **When sshd refuses its settings,** wherever the fault is, the operators' settings file goes back to what it was before the run, and nothing is reloaded. Who could log in still can, also after a restart of sshd. Who left the list in that run can't: the key is gone and the account has expired. The run stops and names the fault; repair it and run it again. After a reload that failed, or a run that was broken off, the next run tests and reloads sshd in any case, also when the list hasn't changed; until then a new operator may not be able to log in.
 - Only `operators: []` says that there are none. With nothing after `operators:` the converge stops. It also stops when the file is missing and the host has operators.
 - `make operators-converge` applies only the operators' accounts to running hosts.
+
+### SSH settings
+
+The configuration's `metadata/config/private/sshd.yaml` says what sshd does on every managed host. The [base](./technical-specification.md#base-configuration) writes it into one file that sshd reads first, and changes nothing else of sshd's.
+
+- **The order:** `all`, then the host's groups, then the host; the later one wins, and `null` leaves an option to the host. `make config-check` refuses an option that isn't one of the settings.
+- **SSH takes no password,** for `root` neither. The exception today is a Proxmox node, for `root`'s password.
+- **Root's listed keys** (`root_keys`): each has a name, the public key, the one or two addresses that it is accepted from, and its hosts or groups. The base writes them to a file of their own, so a key that left the list is gone after the host's next converge; until then the host accepts it. Root's own `authorized_keys` **MUST NOT** be changed.
+- **Agent hosts are stricter,** by the role `agent_host`: `root` doesn't log in there at all, with a listed key neither.
+- **A host MUST NOT lose its last way in.** When sshd doesn't do what the file says, because a line of the host's own comes first for example, the old files go back and the converge stops; a person decides. From before the change until a new login has worked, a timer on the host stands ready to put the old files back.
 
 ### Ansible's login and Rundeck
 

@@ -53,7 +53,7 @@ class JumpHostAccountsTests(unittest.TestCase):
                          "agent_accounts_shared_file": str(folder / "config/shared/defaults/agent-access.yaml"),
                          "agent_accounts_private_file": str(folder / "config/private/agent-access.yaml"),
                          "base_agent_access": base["vars"]["base_agent_access"],
-                         "exempt": base["vars"]["common_baseline_ssh_penalty_exempt"]},
+                         "exempt": base["vars"]["sshd_penalty_exempt"]},
                 "tasks": [
                     named(tasks, "Require a list of networks that each account's key is accepted from"),
                     {"ansible.builtin.copy": {
