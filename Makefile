@@ -45,7 +45,7 @@ unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR REPO TITLE 
 # does an example for any goal not in OFFLINE_TARGETS: a new target counts as one
 # that reaches a live system until it is listed here.
 OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox tf-check \
-	test ansible-syntax ansible-lint yaml-lint secret-scan identity-check check check-fast test-changed bootstrap-order config-validate \
+	test ansible-syntax ansible-lint yaml-lint secret-scan identity-check check check-without-tests check-fast test-changed bootstrap-order config-validate \
 	config-check settings-compare dns-install venv show-venv clean-venv certificates-collection \
 	bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up \
 	bootstrap-quickstart bootstrap-recreate
@@ -53,7 +53,7 @@ OFFLINE_TARGETS := help show-tree tf-fmt tf-fmt-check tf-validate-private tf-val
 # test data, so `make help` works on a fresh clone. Every other goal stops there.
 NO_CONFIG_TARGETS := help venv show-venv clean-venv tf-fmt tf-fmt-check tf-validate-private tf-validate-sandbox \
 	tf-check test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check check \
-	check-fast test-changed bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up \
+	check-without-tests check-fast test-changed bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up \
 	bootstrap-quickstart bootstrap-recreate
 # make check, the validation gate, has its own lookup: the checkout's own
 # configuration, or the core's test data. It ignores GRUMPYLAB_CONFIG_DIR, so a
@@ -1220,9 +1220,10 @@ tb:
 	@[[ -n "$(CMD)" ]] || { echo "Usage: make tb CMD='<command>'" >&2; exit 1; }
 	@scripts/toolbox $(CMD)
 
-# The unit tests, one module per CPU (tests/run.py).
+# The unit tests, one module per CPU (tests/run.py). TEST_PART=2/3 runs the second of three parts, for three machines side by side.
+TEST_PART ?= 1/1
 test:
-	python3 tests/run.py
+	python3 tests/run.py --part "$(TEST_PART)"
 
 # All playbooks in one Ansible start; an error names its playbook.
 # The certificates playbooks import the collection's, so it must be there, also
@@ -1329,10 +1330,16 @@ work-file: venv
 # The full gate (docs/specifications/technical-specification.md#validation-gates). tf-check first, alone,
 # since some tests use the same Terraform roots; then the other parts side by side,
 # each part's output printed whole when it ends, and every part run even if one fails.
-CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check
+CHECK_OTHERS := ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check
+CHECK_PARTS := test $(CHECK_OTHERS)
 check: tf-check
 	@$(MAKE) --no-print-directory -j$(words $(CHECK_PARTS)) --keep-going --output-sync=target PUBLICATION_FLAGS=--allow-example $(CHECK_PARTS)
 	@echo "All local validation gates passed."
+
+# For CI, where other machines run the tests in parts (make check CHECK_PARTS=test TEST_PART=1/3).
+.PHONY: check-without-tests
+check-without-tests:
+	@$(MAKE) --no-print-directory check CHECK_PARTS="$(CHECK_OTHERS)"
 
 # While working: the parts that take seconds, and the tests related to what changed
 # since origin/main, slow modules left out (tests/run.py --changed --skip-slow).

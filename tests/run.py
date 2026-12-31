@@ -10,12 +10,13 @@ The tests never get the operator's Secrets Manager settings, which Make and the
 toolbox pass on, nor an agent host's fetched set: a test that misses a key must
 fail, not fetch the real one.
 
-Usage: tests/run.py [-j JOBS] [--slowest N] [--changed] [--skip-slow] [PATTERN]
+Usage: tests/run.py [-j JOBS] [--slowest N] [--changed] [--skip-slow] [--part N/COUNT] [PATTERN]
 
 --changed runs only the modules related to what changed since the branch left
 origin/main (committed or not): a module that changed itself, or whose text names
 a changed file by its path or file name. --skip-slow leaves out the modules
 marked SLOW_MARK, and says which. `make check-fast` uses both; `make check` neither.
+--part runs one of COUNT parts of about the same length, for as many machines side by side. Together they run each test once.
 """
 from __future__ import annotations
 
@@ -44,6 +45,8 @@ TESTS = ROOT / "tests"
 # `make check-fast` can leave it out and `make check`, which always runs it, starts the longest ones first.
 SLOW_MARK = "# check-fast: slow"
 MARKED_SECONDS = re.compile(re.escape(SLOW_MARK) + r" \((\d+) s\)")
+# With --part a module that takes longer than this is divided, so that no part waits for one module.
+PIECE_SECONDS, UNMARKED_SECONDS = 40, 5
 
 
 class GitError(Exception):
@@ -93,6 +96,27 @@ def longest_first(module: Path) -> tuple[int, int, str]:
     return (-int(marked[1]) if marked else 0, -module.stat().st_size, module.name)
 
 
+def seconds(module: Path) -> int:
+    marked = MARKED_SECONDS.match(module.read_text(errors="replace"))
+    return int(marked[1]) if marked else UNMARKED_SECONDS
+
+
+def parts(modules: list[Path], count: int) -> list[list[tuple[str, int, int]]]:
+    """Every module in pieces (module, number, of how many), the longest first, each to the part that has the least so far."""
+    pieces = [(seconds(module) / of, (str(module), number, of)) for module in modules
+              for of in [-(-seconds(module) // PIECE_SECONDS)] for number in range(of)]
+    found, load = [[] for _ in range(count)], [0.0] * count
+    for length, piece in sorted(pieces, key=lambda one: (-one[0], one[1])):
+        least = load.index(min(load))
+        found[least].append(piece)
+        load[least] += length
+    return found
+
+
+def each_test(suite) -> list:
+    return [test for one in suite for test in each_test(one)] if isinstance(suite, unittest.TestSuite) else [suite]
+
+
 def related(module: Path, changed: list[str], names: set[str]) -> bool:
     """Whether a test module changed itself or names one of the changed files."""
     if f"tests/{module.name}" in changed:
@@ -110,13 +134,16 @@ def drop_operator_settings(environ: MutableMapping[str, str]) -> None:
     environ["GRUMPYLAB_AGENT_SECRETS"] = os.path.join(os.devnull, "grumpylab-agent-secrets")
 
 
-def run_module(path: str) -> tuple[str, int, int, int, int, float, str]:
+def run_module(piece: tuple[str, int, int]) -> tuple[str, int, int, int, int, float, str]:
+    path, number, of = piece
     start = time.perf_counter()
     stream = io.StringIO()
     suite = unittest.defaultTestLoader.discover(str(TESTS), pattern=Path(path).name)
+    if of > 1:
+        suite = unittest.TestSuite(each_test(suite)[number::of])
     result = unittest.TextTestRunner(stream=stream, verbosity=1).run(suite)
     return (
-        Path(path).stem,
+        Path(path).stem + (f" ({number + 1} of {of})" if of > 1 else ""),
         result.testsRun,
         len(result.failures) + len(result.unexpectedSuccesses),
         len(result.errors),
@@ -135,8 +162,12 @@ def main() -> int:
                         help="then list the N slowest modules with their seconds")
     parser.add_argument("--changed", action="store_true", help="only the modules related to what changed")
     parser.add_argument("--skip-slow", action="store_true", help=f"leave out modules marked {SLOW_MARK!r}")
+    parser.add_argument("--part", default="1/1", metavar="N/COUNT", help="only this one of COUNT parts of about the same length")
     parser.add_argument("pattern", nargs="?", default="test*.py")
     args = parser.parse_args()
+    wanted = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", args.part)
+    if not wanted or int(wanted[1]) > int(wanted[2]):
+        parser.error(f"--part {args.part}: write it as 2/3, the second of three parts")
 
     modules = sorted(TESTS.glob(args.pattern), key=longest_first)
     if args.changed:
@@ -162,6 +193,7 @@ def main() -> int:
         print(f"no test modules match {args.pattern}", file=sys.stderr)
         return 1
 
+    pieces = [(str(module), 0, 1) for module in modules] if args.part == "1/1" else parts(modules, int(wanted[2]))[int(wanted[1]) - 1]
     drop_operator_settings(os.environ)
     # Outside the toolbox make refuses every target that reaches the lab (HOST_TARGETS); the tests run such targets with
     # stand-ins. tests/test_toolbox_only.py takes it out again for the refusal itself.
@@ -172,7 +204,7 @@ def main() -> int:
     # Unlike multiprocessing.Pool, this fails when a worker dies, and does not wait forever.
     try:
         with ProcessPoolExecutor(max(1, args.jobs), mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1) as pool:
-            results = list(pool.map(run_module, [str(p) for p in modules]))
+            results = list(pool.map(run_module, pieces))
     except BrokenProcessPool:
         print("FAILED: a test process died before it reported. Run the modules one by one (-j 1 PATTERN) to find it.")
         return 1
@@ -193,7 +225,7 @@ def main() -> int:
         print(f"The {args.slowest} slowest modules:")
         for name, count, _, _, _, seconds, _ in sorted(results, key=lambda r: -r[5])[:args.slowest]:
             print(f"  {seconds:7.1f} s  {name} ({count} tests)")
-    print(f"Ran {ran} tests in {elapsed:.3f}s ({len(modules)} modules, {args.jobs} jobs)")
+    print(f"Ran {ran} tests in {elapsed:.3f}s ({len(pieces)} modules, {args.jobs} jobs)" + (f", part {args.part}" if args.part != "1/1" else ""))
     if failed:
         print(f"FAILED (failures={failures}, errors={errors}): {', '.join(failed)}")
         return 1

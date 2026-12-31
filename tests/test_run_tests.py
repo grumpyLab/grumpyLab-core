@@ -83,6 +83,24 @@ class SelectionTests(unittest.TestCase):
                 self.assertTrue(run_tests.MARKED_SECONDS.match(path.read_text()), "the mark needs its seconds, as MARKED_SECONDS reads them")
 
 
+class PartTests(unittest.TestCase):
+    def test_every_test_is_in_exactly_one_part_and_no_part_is_much_longer(self):
+        modules = sorted((ROOT / "tests").glob("test*.py"))
+        parts = run_tests.parts(modules, 3)
+        pieces = [piece for part in parts for piece in part]
+        self.assertEqual(len(pieces), len(set(pieces)))
+        for module in modules:
+            numbers = sorted((number, of) for path, number, of in pieces if path == str(module))
+            self.assertEqual(numbers, [(number, len(numbers)) for number in range(len(numbers))], module.name)
+        lengths = [sum(run_tests.seconds(Path(path)) / of for path, _, of in part) for part in parts]
+        self.assertLess(max(lengths) - min(lengths), run_tests.PIECE_SECONDS)
+        # The tests of a module that is divided: each in one piece, whatever class it is in.
+        suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+        every = [test.id() for test in run_tests.each_test(suite)]
+        self.assertGreater(len(every), 5)
+        self.assertEqual(sorted(name for number in range(3) for name in every[number::3]), sorted(every))
+
+
 class ProcessTests(unittest.TestCase):
     """What one module leaves in memory never reaches the next one."""
 
@@ -150,7 +168,8 @@ class T(unittest.TestCase):
 
 class TargetTests(unittest.TestCase):
     def test_check_still_runs_every_part(self):
-        self.assertEqual(make_variable("CHECK_PARTS") | {"tf-check"}, EVERY_PART)
+        self.assertEqual(make_variable("CHECK_OTHERS") | {"test", "tf-check"}, EVERY_PART)
+        self.assertEqual(make_variable("CHECK_PARTS"), {"test", "$(CHECK_OTHERS)"})
         self.assertIn("check: tf-check\n", (ROOT / "Makefile").read_text())
 
     def test_check_fast_leaves_out_only_ansible_lint_and_takes_the_related_tests(self):
