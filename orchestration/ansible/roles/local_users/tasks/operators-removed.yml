@@ -7,7 +7,7 @@
   ansible.builtin.file:
     path: "/etc/ssh/authorized_keys.d/{{ item }}"
     state: absent
-  loop: "{{ local_users_operators_gone }}"
+  loop: "{{ local_users_keys_gone }}"
 
 - name: Take their groups and password, and expire the account
   ansible.builtin.user:

@@ -110,6 +110,7 @@ class HostTests(unittest.TestCase):
         self.assertEqual(pick("infra01", ["managed_linux"]), ["opone"])
         self.assertEqual(pick("node01", ["managed_linux", "proxmox"]), ["optwo"])
         self.assertEqual(pick("sbx-test", []), [])
+        self.assertEqual([[o.get("directory") for o in operators_filter.operators_for_host([ONE], "infra01", groups)] for groups in ([], ["ldap_clients"])], [[None], [True]])
         self.assertEqual(operators_filter.operators_for_host([], "infra01", []), [])
         for nothing in (None, "", {}):  # `operators:` with nothing after it
             with self.assertRaisesRegex(ValueError, "must be a list"):

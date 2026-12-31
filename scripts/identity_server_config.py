@@ -111,6 +111,11 @@ def _client(client) -> tuple[list[str], list[str]]:
         pending.append("identity_client.admin_group is not set (DECIDE; \"\" gives nobody sudo)")
     elif group != "" and not GROUP_NAME.fullmatch(str(group)):
         errors.append(f"identity_client.admin_group: invalid group name {group!r}")
+    lowest, homes = client.get("min_id", 65536), client.get("homes", {})
+    if type(lowest) is not int or not 1000 < lowest <= 65536:
+        errors.append("identity_client.min_id: must be a number from 1001 to 65536")
+    if homes != {} and not (isinstance(homes, dict) and set(homes) == {"mountpoint", "source"} and str(homes["mountpoint"]).startswith("/")):
+        errors.append("identity_client.homes: must have mountpoint, a whole path, and source, server:/export")
     # Inventory group or host name -> the directory groups that may log in there.
     logins = client.get("login_groups")
     if logins is None:

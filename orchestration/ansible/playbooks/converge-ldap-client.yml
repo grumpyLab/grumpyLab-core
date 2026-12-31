@@ -40,8 +40,15 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
   vars:
     identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+    ldap_client_homes: "{{ {} if sandbox_guest | default(false) | bool else (identity_client | default({}, true)).homes | default({}, true) }}"
   pre_tasks:
     - name: Load the directory client settings
       ansible.builtin.import_tasks: tasks/ldap-client-settings.yml
   roles:
+    # The people's homes, where the directory puts them on a share. It waits for a silent storage server (hard), so that no
+    # write is lost, and is unmounted when nobody has used it for a minute: then a login doesn't wait, and starts in /.
+    - role: autofs_client
+      when: ldap_client_homes | length > 0
+      autofs_client_mounts: ["{{ ldap_client_homes }}"]
+      autofs_client_default_options: --timeout=60,-fstype=nfs,nfsvers=3,rw,hard,retry=0,proto=tcp,local_lock=posix
     - role: ldap_client

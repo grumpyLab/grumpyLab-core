@@ -47,6 +47,7 @@
     ldap_client_bind_dn: "{{ identity_server.bind_dn }}"
     ldap_client_bind_password: "{{ lookup('ansible.builtin.env', identity_client.bind_password_env) }}"
     ldap_client_admin_group: "{{ identity_client.admin_group }}"
+    ldap_client_min_id: "{{ identity_client.min_id | default(65536) }}"
     ldap_client_ca_file: /etc/ssl/certs/ca-certificates.crt
   no_log: true
 

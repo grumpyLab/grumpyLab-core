@@ -44,6 +44,20 @@
         loop_var: refusal
         label: "{{ refusal.round }}"
 
+    - name: A person of the directory, with only the key from the list
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: A person of the directory
+        rehearsal_operators: ["{{ one | combine({'name': 'sbx1', 'directory': true}) }}"]
+        rehearsal_logins: [{user: sbx1, key: a, works: true, groups: [sbx1]}]
+
+    - name: The same person, no longer in the list
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The person of the directory is gone from the list
+        rehearsal_operators: []
+        rehearsal_logins: [{user: sbx1, key: a, works: false}]
+
     - name: Somebody whom the directory doesn't know
       ansible.builtin.include_tasks: tasks/test-operators-try.yml
       vars:
@@ -83,8 +97,8 @@
         - name: The operator who is here already
           ansible.builtin.include_tasks: tasks/test-operators-try.yml
           vars:
-            round: The operator who is here already, without the directory
-            rehearsal_operators: ["{{ one }}"]
+            round: The operator who is here already, and a new key for a person of the directory, without the directory
+            rehearsal_operators: ["{{ one }}", "{{ one | combine({'name': 'sbx4', 'directory': true}) }}"]
             rehearsal_logins:
               - {user: opone, key: a, works: true, groups: [opone, adm]}
 

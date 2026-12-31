@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-15  
+**Last updated:** 2026-12-31  
 **Status:** Active runbook (not yet used in an outage; the recovery steps it links are tested in the agent sandbox)  
 **Scope:** What stops when the LDAP servers can't be reached, how to get onto the hosts anyway, and the order in which to bring the directory back
 
@@ -24,6 +24,7 @@ While one server answers, nothing stops; this runbook is for when neither does, 
 | Both fail on the certificate | It has expired: [renew it](converge-identity-server.md#5-certificates) before anything else |
 | Both fail to connect, but slapd runs | The network or the firewall between clients and servers, not LDAP |
 | `contextCSN` differs and stays different | Replication stopped; both may still answer, each with its own changes |
+| A person's login on another host hangs after the key was accepted | Not LDAP: the storage server with their home is silent. The login goes on when the storage is back. Until then, use Ansible's login, or go [through the VM's node](vm-without-ssh.md) ([homes on a share](../specifications/technical-specification.md#ldap-clients)) |
 
 ## 2. Get onto a server that doesn't answer
 
