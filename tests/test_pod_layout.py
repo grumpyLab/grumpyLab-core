@@ -827,24 +827,76 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(self.folders()[0], 0)
 
     def test_a_folder_of_another_account_without_a_note_is_called_that(self):
-        """The service's account may not look into it, and that is not what a person has to hear."""
+        """Neither root nor the service's account may look into it on a share, and that is not what a person has to hear."""
         self.folders()
         note = self.as_on_the_share()
+        self.on_a_share(note.parent, whose=os.getuid())
         (note.parent / "config").rmdir()
-        note.unlink()
-        me, real = os.getuid(), os.listdir
+        me, there = os.getuid(), note.parent
+        wanted = f"{there} belongs to {me}:{os.getgid()}, not {me + 1}:{me + 1}"
+        for left in ("a note", "nothing", "a file", "a link"):
+            if left == "nothing":
+                note.unlink()
+            elif left == "a file":
+                (there / "settings").write_text("x")
+            elif left == "a link":
+                there.rename(self.top / "elsewhere")
+                there.symlink_to(self.top / "elsewhere")
+                self.closed.append(str(self.top / "elsewhere"))
+            with self.subTest(left=left), mock.patch.dict(self.machine.services["demo"], {"uid": me + 1}):
+                self.machine.held = True
+                for check in (False, True):
+                    said = self.folders(check=check)[2]
+                    self.assertIn(wanted, said)
+                    self.assertNotIn("Permission denied", said)
+                code, said = self.heard(PL.drop, False, self.stopped)  # and nobody deletes it
+                self.assertEqual(code, 1)
+                self.assertNotIn("pod-layout take", said)
+                self.assertIn(wanted if left != "a link" else "is a link", said)
+            self.assertTrue(there.is_dir())
 
-        def closed(path=".", *given):
-            if str(path) == str(note.parent):
-                raise PermissionError(13, "Permission denied", str(path))
-            return real(path, *given)
-        with mock.patch.dict(self.machine.services["demo"], {"uid": me + 1}), mock.patch.object(PL.os, "listdir", closed):
-            for check in (False, True):
+    def test_our_own_closed_folder_without_a_whole_note(self):
+        """On a share root can't read a note in a folder with the mode 0700. The service's account can, and sets the mode right."""
+        self.folders()
+        note = self.as_on_the_share()
+        self.on_a_share(note.parent, whose=os.getuid())
+        (note.parent / "config").rmdir()
+        for left, wanted in (("", PL.EMPTY), (None, PL.CUT_OFF)):
+            note.write_text(left) if left is not None else note.unlink()
+            note.parent.chmod(0o700)
+            self.machine.held = True
+            for check in (True, False):
                 said = self.folders(check=check)[2]
-                self.assertIn(f"{note.parent} belongs to {me}:{os.getgid()}, not {me + 1}:{me + 1}", said)
+                self.assertIn(wanted.format(service="demo"), said)
                 self.assertNotIn("Permission denied", said)
-            self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 1)  # and nobody deletes it
-        self.assertTrue(note.parent.is_dir())
+
+    def on_a_share(self, folder, whose):
+        """Root is nobody there: only the account `whose` may list the closed folders or read a file in them."""
+        self.closed, account = [str(folder)], []
+        there = self.machine.note
+        self.machine.note = lambda service: PL.limited(lambda: there(service))  # a refusal is an answer, as with the real one
+        listdir, read_text, opened = os.listdir, Path.read_text, open
+
+        def refused(path):
+            if any(f"{path}/".startswith(f"{one}/") for one in self.closed) and account != [whose]:
+                raise PermissionError(13, "Permission denied", str(path))
+
+        def listed(path=".", *given):
+            refused(path)
+            return listdir(path, *given)
+
+        def read(path, *given, **more):
+            refused(path)
+            return read_text(path, *given, **more)
+
+        def open_it(path, *given, **more):
+            if isinstance(path, (str, Path)):
+                refused(path)
+            return opened(path, *given, **more)
+        self.enterContext(mock.patch.object(PL.os, "listdir", listed))
+        self.enterContext(mock.patch.object(PL.Path, "read_text", read))
+        self.enterContext(mock.patch.object(PL, "open", open_it, create=True))
+        self.enterContext(mock.patch.object(PL, "as_account", lambda uid, work, seconds=20: PL.limited(lambda: account.append(uid) or work(), seconds, missing_is_none=False)))
 
     def test_a_link_in_place_of_the_folder(self):
         self.folders()
