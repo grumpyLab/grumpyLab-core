@@ -1064,7 +1064,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 3. Whoever calls such a check from outside, a validation or a monitor, sets a limit of its own on the host, where a kill works.
 4. A container whose image can't do that has no health check on its storage. Its service is asked over the network instead, as the lab watcher does.
 
-**One host at a time.** A service **MUST NOT** run on two hosts at once. Its entry names its host, and the note `/vol/pods/<service>/holder` names the one that may run it now. Before each start of a container the note **MUST** be read, and that **MUST NOT** wait for a silent storage server. Where a name leads is asked of the DNS servers themselves: `/etc/hosts` and a loopback address prove nothing, and no answer means that the name doesn't lead here. The first row that fits decides:
+**One host at a time.** A service **MUST NOT** run on two hosts at once. Its entry names its host, and the note `/vol/pods/<service>/holder` names the one that may run it now. Before each start of a container the note **MUST** be read, and that **MUST NOT** wait for a silent storage server. Where a name leads is asked of the DNS servers themselves: `/etc/hosts` and a loopback address prove nothing, and no answer means that the name doesn't lead here. The first server with a whole answer decides, also when it knows no address, because the next one may still have an old one. The first row that fits decides:
 
 | It finds | It does |
 |---|---|

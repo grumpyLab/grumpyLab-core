@@ -779,6 +779,74 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 0)
         self.assertFalse(note.parent.exists())
 
+    def test_a_note_that_is_written_anew_and_cut_off(self):
+        """The account may write in the share's top folder, but the server refuses to remove the service's: then the note is written again."""
+        real, rmdir = os.link, os.rmdir
+        for ending in ("0a", "ff"):
+            self.machine.held = False
+            self.folders()
+            note = self.as_on_the_share()
+            pods = note.parent
+
+            def killed(source, target):
+                os._exit(1)
+
+            def denied(path, *given, **more):
+                if str(path) == str(pods):
+                    raise PermissionError(13, "Permission denied", str(path))
+                return rmdir(path, *given, **more)
+            with mock.patch.multiple(PL.os, rmdir=denied, link=killed), mock.patch.object(PL.secrets, "token_hex", lambda _, ending=ending: ending):
+                self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 1)
+            self.assertEqual((os.link, os.listdir(pods), self.machine.held), (real, [f".holder.app01.{ending}"], True))
+            self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 0)
+            self.assertEqual((pods.exists(), self.machine.held), (False, False))
+        # Another host's half of a note, or one of a host whose name only begins the same, isn't this host's to delete.
+        self.folders()
+        for left in (".holder.app02.0a", ".holder.app01.lab.0a", ".holder-aside.0a", "settings"):
+            for path in pods.iterdir():
+                path.rmdir() if path.is_dir() else path.unlink()
+            (pods / left).write_text("x")
+            self.machine.held = True
+            self.assertEqual(self.heard(PL.drop, False, self.stopped)[0], 1, left)
+            self.assertTrue((pods / left).exists())
+
+    def test_the_converge_names_both_ways_after_a_deletion_that_was_cut_off(self):
+        self.folders()
+        note = self.as_on_the_share()
+        (note.parent / "config").rmdir()
+        note.unlink()
+        wanted = PL.CUT_OFF.format(service="demo")
+        for said in (self.folders()[2], self.folders(check=True)[2], PL.decide(self.machine, "demo")[2]):
+            self.assertIn(wanted, said)
+        self.assertIn("sudo pod-layout drop demo. If the service stays on this host: sudo pod-layout take demo, then converge", wanted)
+        self.assertEqual(os.listdir(note.parent), [])
+        # One with files that nobody can make again is never deleted, so only `take` is named.
+        with mock.patch.dict(self.machine.services["demo"]["parts"], {"data": "pods"}):
+            self.assertIn(PL.NO_NOTE.format(service="demo"), self.folders()[2])
+        self.assertEqual(self.said("take")[0], 0)
+        self.assertEqual(self.folders()[0], 0)
+
+    def test_a_link_in_place_of_the_folder(self):
+        self.folders()
+        self.as_on_the_share()
+        outside = self.top / "outside"
+        self.machine.has_folder = lambda service: os.path.lexists(self.top / "pods/demo")
+        for place in ("scratch", "pods"):
+            at = self.top / place / "demo"
+            PL.shutil.rmtree(at)
+            at.symlink_to(outside)
+            for there in (False, True):  # it leads nowhere, and somewhere
+                with self.subTest(place=place, there=there):
+                    outside.mkdir() if there else None
+                    self.machine.held = True
+                    for check in (True, False):
+                        self.assertEqual(self.heard(PL.drop, check, self.stopped), (1, f"pod-layout: demo: nothing was deleted: {at} is a link, and leads to {outside}. Look who made it, and delete the link\n"))
+                    self.assertTrue(at.is_symlink())
+            outside.rmdir()
+            at.unlink()
+            self.machine.held = False
+            self.folders()
+
     def test_a_folder_that_the_account_may_not_remove_stays_with_its_note(self):
         """Where the storage server doesn't allow the services to make their folders, a person has made them."""
         pods, scratch = self.top / "pods/demo", self.top / "scratch/demo"
@@ -957,7 +1025,7 @@ class NewShareTests(unittest.TestCase):
         code, err, [call] = look(PL.THERE, " demo\n")
         self.assertEqual((code, call[-3:]), (1, ("nas:/volume1/pods", "app01", f"demo:{os.getuid()}")))
         self.assertIn("demo: this host ran it without the share, and the share has a folder of it already", err)
-        self.assertIn("move /vol/pods/demo away, then converge. Nothing of the pod layout was changed", err)
+        self.assertIn("rename demo/ in the share's folder on the storage server, then converge. Nothing of the pod layout was changed", err)
         self.assertEqual(look()[:2], (0, ""))
         # Mounted already.
         share = self.top / "pods"
@@ -969,7 +1037,8 @@ class NewShareTests(unittest.TestCase):
         (share / "demo/holder").write_text("app01\n")
         code, err, calls = look(folder=str(share))
         self.assertEqual((code, calls), (1, []))
-        self.assertIn(f"move {share}/demo away", err)
+        self.assertIn("rename demo/ in the share's folder on the storage server", err)
+        self.assertNotIn(f"{share}/demo", err)  # the share may not be mounted at that moment
         self.assertNotIn("other", err)
         (share / "demo/export").rmdir()
         self.assertEqual(look(folder=str(share))[0], 0)  # what a cut-off run of this host left
@@ -1175,7 +1244,9 @@ class PointsHereTests(unittest.TestCase):
     def test_the_next_server_is_asked_when_one_says_nothing(self):
         name = "demo.lab.example.net"
         self.assertGreaterEqual(PL.DNS_SECONDS, 3 * PL.DNS_SERVER_SECONDS)  # three are the most that a host has
-        for first in (NameServer({name: ["192.0.2.5"]}, wait=30), NameServer({name: 2}), NameServer({name: 5})):
+        # The last three give a whole answer, or half of one: a name without its address.
+        for first, wanted in ((NameServer({name: ["192.0.2.5"]}, wait=30), ["192.0.2.5"]), (NameServer({name: 2}), ["192.0.2.5"]), (NameServer({name: 5}), ["192.0.2.5"]),
+                              (NameServer({name: ["app01.lab.example.net"]}), ["192.0.2.5"]), (NameServer({name: []}), []), (NameServer({name: 3}), [])):
             second = NameServer({name: ["192.0.2.5"]})
             self.addCleanup(first.line.close)
             self.addCleanup(second.line.close)
@@ -1185,7 +1256,8 @@ class PointsHereTests(unittest.TestCase):
             def connect(line, where):
                 return real(line, ("127.0.0.1", ports[where[0]]))
             with mock.patch.object(PL, "DNS_SERVER_SECONDS", 0.5), mock.patch.object(PL, "nameservers", lambda: list(ports)), mock.patch.object(PL.socket.socket, "connect", connect):
-                self.assertEqual(PL.ask_dns(name), ["192.0.2.5"])
+                self.assertEqual(PL.ask_dns(name), wanted)
+                self.assertEqual(len(second.asked), len(wanted))
         with mock.patch.object(PL, "nameservers", lambda: []), self.assertRaises(LookupError):
             PL.ask_dns(name)
 
