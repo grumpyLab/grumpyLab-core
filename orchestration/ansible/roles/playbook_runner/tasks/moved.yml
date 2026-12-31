@@ -30,8 +30,8 @@
           pause: {hold: [/usr/local/sbin/run-playbook, --hold], release: [/usr/local/sbin/run-playbook, --release], mark: /var/lib/playbook-runner/converging}
           programs: [/usr/local/sbin/run-playbook]
           files:
-            - {from: /var/lib/playbook-runner/core, to: config/core, modes: kept}
-            - {from: /var/lib/playbook-runner/config, to: config/config, modes: kept}
+            - {from: /var/lib/playbook-runner/core, to: config/core, modes: kept, fetched: true}
+            - {from: /var/lib/playbook-runner/config, to: config/config, modes: kept, fetched: true}
             - {from: /etc/playbook-runner/key, to: secrets/key}
 
 - name: Install the program that moves them

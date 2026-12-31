@@ -95,6 +95,20 @@
       ansible.builtin.debug:
         msg: "{{ _files.old + (['still there: ' ~ _folders | join(', ')] if _folders else []) }}"
 
+    # Names and sizes only. A host without the program, or with an older one, has nothing to say here.
+    - name: Ask what has gone from a new place since a move, while the old files are still there
+      ansible.builtin.command:
+        argv: "{{ within_10_minutes + ['/usr/local/sbin/pod-layout-move', 'missing'] }}"
+      register: podman_moved_files
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Say what has gone
+      when: podman_moved_files.rc == 3
+      ansible.builtin.debug:
+        msg: "{{ podman_moved_files.stdout_lines }}"
+
     - name: Name each database without a copy, because there is no share for it
       vars:
         _bare: "{{ podman_pod_services | default([], true) | selectattr('host', 'equalto', inventory_hostname) | selectattr('database', 'defined') | map(attribute='name') | list }}"

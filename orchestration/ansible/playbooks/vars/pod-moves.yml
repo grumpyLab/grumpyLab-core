@@ -33,7 +33,7 @@ pod_moves:
       - {from: /etc/mail-hub/exim.conf, to: config/exim.conf, settings: true}  # it names the account's number
       - {from: /etc/mail-hub/log, to: config/log, settings: true}
       - {from: /etc/mail-hub/login, to: secrets/login}
-      - {from: /var/lib/mail-hub, to: data}
+      - {from: /var/lib/mail-hub, to: data, used_up: true}  # the queue: what has been sent is never taken from the old files again
 # The certificate job's entry on a sandbox guest. An installation has its own in podman/services.yaml; make config-check compares it.
 certificate_job_entry:
   name: cert-get-put

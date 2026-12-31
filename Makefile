@@ -385,7 +385,7 @@ help:
 	@echo "  make podman-converge [ANSIBLE_LIMIT=app01] [ANSIBLE_CHECK=1]"
 	@echo "  make podman-deploy [ANSIBLE_LIMIT=app01]"
 	@echo "  make podman-validate [ANSIBLE_LIMIT=app01]"
-	@echo "  make pod-move-in|pod-move-back|pod-remove-old SERVICE=<name> [ANSIBLE_CHECK=1]   (a service's files into the pod layout, back, or the old ones deleted)"
+	@echo "  make pod-move-in|pod-move-back|pod-remove-old SERVICE=<name> [ANSIBLE_CHECK=1]   (a service's files into the pod layout, back, or the old ones deleted; the last one with WITHOUT='data/a-file' for what the service has deleted rightly)"
 	@echo "  make pod-run-job SERVICE=<name> [ANSIBLE_CHECK=1] [TIMER_IS_OFF=1]   (Tier 3: starts a job that a timer starts, once, and shows its log)"
 	@echo "  make podman-firewall-converge FIREWALL_HOST=app01 [ANSIBLE_CHECK=1]   (Tier 3: turns one container host's firewall on, and checks it)"
 	@echo "  make ansible-validate-podman-firewall FIREWALL_HOST=app01   (that check alone; without it a new firewall goes off again)"
@@ -672,6 +672,8 @@ podman-validate: ansible-keys-prepare
 # (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout). The last one only after a clean validation.
 .PHONY: pod-move-in pod-move-back pod-remove-old
 SERVICE ?=
+WITHOUT ?=
+pod_without_given = @[[ -z "$${WITHOUT-}" || "$${WITHOUT-}" =~ ^[A-Za-z0-9_.@+/\ -]+$$ ]] || { echo "WITHOUT names files or folders exactly, as pod-remove-old has named them, with a space between two" >&2; exit 1; }
 pod_service_given = @[[ "$(SERVICE)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make $@ SERVICE=<a name in podman_pod_services> [ANSIBLE_CHECK=1]" >&2; exit 1; }
 pod-move-in: ansible-keys-prepare
 	$(pod_service_given)
@@ -681,8 +683,9 @@ pod-move-back: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE) -e pod_move=back $(ANSIBLE_CHECK_ARGS)
 pod-remove-old: ansible-keys-prepare
 	$(pod_service_given)
+	$(pod_without_given)
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-podman-services.yml
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE) -e pod_move=remove $(ANSIBLE_CHECK_ARGS)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/move-pod-files.yml -e pod_service=$(SERVICE) -e pod_move=remove -e "pod_without='$(WITHOUT)'" $(ANSIBLE_CHECK_ARGS)
 
 # Starts one job once, waits until it has ended and shows this run's log. Tier 3. With its timer off it stops and says so,
 # because somebody may have stopped it on purpose; TIMER_IS_OFF=1 starts it all the same.

@@ -86,6 +86,18 @@ class PodLayoutConfigTests(unittest.TestCase):
         self.assertIn("no other service has", "; ".join(self.result(ENTRY, {**ENTRY, "name": "other"})[0]))
         self.assertIn("is a list of entries", "; ".join(self.result("demo")[0]))
 
+    def test_what_the_moves_may_say_of_a_place(self):
+        moves = pod_layout_config.core_moves()
+        self.assertEqual(pod_layout_config.rules.move_errors(moves), [])
+        self.assertEqual(sorted((service, pair["to"]) for service, move in moves.items() for pair in move["files"] if pair.get("fetched")),
+                         [("playbook-runner", "config/config"), ("playbook-runner", "config/core")])  # nothing else can be fetched again
+        self.assertEqual([(service, pair["to"]) for service, move in moves.items() for pair in move["files"] if pair.get("used_up")], [("mail-hub", "data")])
+        for pair, why in (({"to": "secrets/login", "fetched": True}, "nobody can fetch a secret or a service's data again"), ({"to": "data", "fetched": True}, "nobody can fetch"),
+                          ({"to": "secrets/store", "used_up": True}, "only data can be used up"), ({"to": "config/x", "used_up": True}, "only data"), ({"to": "data", "usedup": True}, "unknown usedup"),
+                          ({"to": "config/../secrets/x", "fetched": True}, "without .. in it")):
+            with self.subTest(pair=pair), mock.patch.object(pod_layout_config, "core_moves", lambda pair=pair: {"demo": {"files": [{"from": "/x", **pair}]}}):
+                self.assertIn(why, "; ".join(self.result()[0]))
+
     def test_the_caches_fit_into_the_disposable_share(self):
         def cached(number, limit):
             return {"name": f"cached{number}", "host": "app01", "uid": 70600 + number, "dns_name": "demo.lab.example.net", "parts": ["cache"], "cache_max_gb": limit}

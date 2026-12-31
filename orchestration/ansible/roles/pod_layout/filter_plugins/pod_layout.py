@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 
 PARTS = ("config", "secrets", "data", "cache", "export", "tmp")
@@ -199,6 +200,23 @@ def pod_layout_settings(services: list, shares: dict, host: str, moves: dict | N
         "reasons": {part: why["reason"] for part, why in (entry.get("local") or {}).items()},
         "twice_is_harmless": bool(entry.get("twice_is_harmless", False)),
     } for entry in services if entry["host"] == host}}
+
+
+def move_errors(moves: dict) -> list[str]:
+    """What is wrong with what the services' moves say about a place. The core's own, so an installation sees none; make config-check asks all the same."""
+    errors = []
+    for service, move in sorted(moves.items()):
+        for pair in move["files"]:
+            where, part = f"the move of {service}, {pair['to']}", pair["to"].split("/")[0]
+            if unknown := sorted(set(pair) - {"from", "to", "settings", "modes", "used_up", "fetched"}):
+                errors.append(f"{where}: unknown {', '.join(unknown)}")
+            if posixpath.normpath(pair["to"]) != pair["to"] or pair["to"].startswith(("/", "..")):
+                errors.append(f"{where}: it is a plain path in the service's folder, without .. in it")
+            if pair.get("fetched") and part != "config":
+                errors.append(f"{where}: it can't be fetched, because nobody can fetch a secret or a service's data again: the old files would be deleted without a look at what is missing")
+            if pair.get("used_up") and part != "data":
+                errors.append(f"{where}: only data can be used up, as a mail queue")
+    return errors
 
 
 def moved_parts(before: dict, now: dict) -> list[dict]:

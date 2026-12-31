@@ -144,10 +144,37 @@ back)
     ;;
 remove)
     sleep 2
+    # The job's store gets lost, and a folder of the same name is made anew.
+    expect "the job runs in the new place after the second round" job_runs
+    systemctl stop job.timer
+    cp -a "$store" /run/lost-store
+    find "$store" -mindepth 1 -delete
+    refuse "with an empty store the old files stay" "is empty or gone, and job had moved there" "$move" remove job
+    [[ $(systemctl start job.service 2>&1; systemctl is-active job.service) != active && -z $(ls -A "$store") ]] && ok "and the job doesn't start on it" || fail "it started on an empty store"
+    systemctl reset-failed job.service 2>/dev/null
+    rmdir "$store"
+    install -d -m 0700 "$store"
+    [[ $("$move" needed job; echo $?) == *"make pod-move-in SERVICE=job takes the old files once more"*3 ]] && ok "a lost store stops the converge, which names the command" || fail "the lost store"
+    [[ $("$move" in job --check) == *"once more"* && -z $(ls -A "$store") ]] && ok "a preview takes nothing" || fail "preview of the second taking"
+    "$move" in job || fail "the old files once more"
+    sums "$store" | diff -q /run/store.sums - >/dev/null && ok "the store is as it was at the move" || fail "the store differs after it was taken once more"
+    [[ $(stat -c '%u:%g %a' "$store") == "0:0 700" && $("$move" needed job; echo $?) == 0 ]] && ok "and nothing needs a move" || fail "needed after the second taking"
+    systemctl start job.timer
+    refuse "the old files stay until the job has run well with them" "hasn't ended well since its move" "$move" remove job
+    expect "it finds nothing due" job_runs
     podman run -d --rm --name old-user --network none -v /var/lib/old-watch:/x docker.io/library/python:3.13-slim sleep 60 >/dev/null
     refuse "nothing is deleted while a container uses the old place" "old-user still uses" "$move" remove watch
     podman kill old-user >/dev/null; sleep 2
     lines $local/watch/data/results > /run/before-remove
+    # One file of the store is lost, and the job has run well since the move all the same.
+    [[ $("$move" missing; echo $?) == 0 ]] && ok "nothing of a move is missing" || fail "missing: $("$move" missing)"
+    mv "$store/archive/web/cert1.pem" /run/kept.pem
+    for check in "" --check; do
+        refuse "a file that is gone from the new place keeps the old ones${check:+, in the preview too}" "secrets/store/production/archive/web/cert1.pem in" "$move" remove job $check
+    done
+    [[ $("$move" missing; echo $?) == *"job: secrets/store/production/archive/web/cert1.pem"*3 ]] && ok "and the validation would name it" || fail "missing"
+    refuse "a name that isn't missing is no way past it" "isn't one of the names of what is missing" "$move" remove job --without=secrets/store/production/archive/web/privkey1.pem
+    mv /run/kept.pem "$store/archive/web/cert1.pem"
     echo "whose?" > /var/lib/old-job/production/later
     [[ $("$move" remove job) == *"left, because it isn't known: /var/lib/old-job/production/later"* ]] && ok "an unknown file stays" || fail "unknown file"
     [[ ! -e /var/lib/old-job/production/archive && ! -e /etc/old-job && -e /var/lib/old-job/installed-elsewhere ]] && ok "the rest of the old store and the token are gone" || fail "old store after remove"

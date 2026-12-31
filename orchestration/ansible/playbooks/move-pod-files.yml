@@ -3,7 +3,7 @@
 # (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout). The converge has put the program there.
 #   make pod-move-in SERVICE=lab-watcher [ANSIBLE_CHECK=1]
 #   make pod-move-back SERVICE=lab-watcher [ANSIBLE_CHECK=1]
-#   make pod-remove-old SERVICE=lab-watcher [ANSIBLE_CHECK=1]
+#   make pod-remove-old SERVICE=lab-watcher [ANSIBLE_CHECK=1] [WITHOUT='data/a-file']   what the service has deleted rightly, by its exact name
 # SERVICE=playbook-runner has no entry: that moves on every automation host, one after the other.
 - name: Require a host for the service
   hosts: localhost
@@ -51,7 +51,8 @@
 
     - name: Move
       ansible.builtin.command:
-        argv: "{{ ['/usr/local/sbin/pod-layout-move', pod_move, pod_service] + (['--check'] if ansible_check_mode else []) }}"
+        argv: "{{ ['/usr/local/sbin/pod-layout-move', pod_move, pod_service] + (['--check'] if ansible_check_mode else []) + (_without | map('regex_replace', '^', '--without=') | list) }}"
+      vars: {_without: "{{ (pod_without | default('')).split() if pod_move == 'remove' else [] }}"}
       check_mode: false  # the program has its own preview
       register: pod_moved
       changed_when: not ansible_check_mode and 'has moved already' not in pod_moved.stdout
