@@ -190,6 +190,11 @@ docs/specifications/ansible-specification.md:
     checks: []
     unchecked: >-
       All of it. The plan's fourth step brings a test that a variable begins with its role's name.
+  when-to-change-this-document:
+    files: []
+    checks: []
+    unchecked: >-
+      That a new rule about Ansible names its check, or says that it has none. Reviewers look for it.
 docs/specifications/technical-specification.md:
   the-core-and-a-configuration:
     files: [scripts/checkout_paths.py, Makefile, scripts/toolbox, scripts/config_check.py]

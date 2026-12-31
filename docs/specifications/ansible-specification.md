@@ -9,9 +9,18 @@
 
 ## Purpose
 
-There is one way to configure a host. A new service adds a role and a line of data, and no playbook, no `make` target and no loader of its own.
+The aim is one way to configure a host: a new service adds a role and a line of data, and no playbook, no `make` target and no loader of its own.
 
-**New work follows these rules from the start.** What was there before follows step by step, by the [plan](https://github.com/grumpyLab/grumpyLab-core/issues/646). A rule that waits for a step says so, and nothing new may be built in the old way meanwhile.
+**Some rules begin with a step** of the [plan](https://github.com/grumpyLab/grumpyLab-core/issues/646) and name it. Such a rule binds new work from the merge of its step on. Until then the way of today is the permitted one:
+
+| Step | Until then |
+|---|---|
+| 1, one loader | A playbook loads the settings files that it needs with `vars_files`, and in the base with a lookup |
+| 2, three folders | Every playbook is in `playbooks/`, and `layers.yml` lists each one, also those outside the layers with their reason |
+| 3, the main playbook | A new platform or service gets a playbook of its own and a `make` target for its converge |
+| 4, each role's check | A service is checked by a playbook of its own, `validate-<service>.yml` |
+
+A rule without a step holds now.
 
 ## Borders
 
@@ -29,29 +38,32 @@ There is one way to configure a host. A new service adds a role and a line of da
 | Place under `orchestration/ansible/` | What belongs there |
 |---|---|
 | `roles/<name>/` | Everything about one program or one duty of a host |
-| `playbooks/` | Normal runs: the main playbook and the base. Until the plan's step 3 also one playbook for each service |
+| `playbooks/` | Normal runs: the base and one playbook for each platform and service; from step 3 on the main playbook in their place |
 | `playbooks/operations/` | One-time and occasional work: a rotation, a move, a first login, an image build (step 2) |
 | `playbooks/tests/` | Rehearsals on sandbox guests (step 2) |
-| `layers.yml` | Which group gets which roles, in which layer and order; and the exceptions |
+| `playbooks/tasks/`, `vars/`, `templates/`, `files/`, `filter_plugins/` | What playbooks share. A task file that several share is a sign that a role is missing |
+| `layers.yml` | Which layer each role and playbook belongs to; from step 3 on, which group gets which roles, in which order; and the exceptions |
+| `plugins/`, `inventories/`, `ansible.cfg`, `requirements.yml` | Ansible's own settings, plugins, the inventory's reader and the pinned collections |
 
-- A file **MUST NOT** lie elsewhere. A task file that several playbooks share is a sign that a role is missing.
-- `layers.yml` **MUST** stay readable: at most one screen for each layer. It **MUST NOT** list the playbooks of the other two folders; the folder says what they are, and each gives its reason in its first comment.
+- A role or a playbook **MUST NOT** lie elsewhere.
+- `layers.yml` **MUST** stay readable: at most one screen for each layer. From step 2 on it **MUST NOT** list the playbooks of `operations/` and `tests/`; the folder says what they are, and each gives its reason in its first comment.
 
 ## Settings
 
-- **One loader.** A playbook or a role **MUST NOT** load a settings file itself, with `vars_files`, `include_vars` or a lookup. The vars plugin `grumpylab_settings` gives every play the settings in the [order of the data specification](./data-specification.md#inheritance-and-override-order): shared, scope, group, host, and the later one wins (step 1).
+- **One loader (step 1).** A playbook or a role **MUST NOT** load a settings file itself, with `vars_files`, `include_vars` or a lookup. The vars plugin `grumpylab_settings` gives every play the settings in the [order of the data specification](./data-specification.md#inheritance-and-override-order): shared, scope, group, host, and the later one wins.
 - **Where Ansible's usual folders are:** `metadata/config/<scope>/groups/` is what Ansible calls `group_vars`, and `metadata/config/<scope>/hosts/` is `host_vars`. They are in the configuration, which has a repository of its own, so Ansible doesn't find them by itself.
-- **The description of a machine** (`hosts/`) is no setting. A playbook that needs one loads it by its path, through `lookup('grumpylab_path', 'hosts/...')`. A fixed path **MUST NOT** be used, because the configuration may be in another checkout.
+- **Every path goes through the lookup,** `lookup('grumpylab_path', '...')`. A fixed path **MUST NOT** be used, because the configuration may be in another checkout.
+- **The description of a machine** (`hosts/`) is no setting. A playbook that needs one loads it, also after step 1.
 - **A difference between hosts MUST be a setting** or a condition, never a copied list of roles or a branch on a host's name.
-- **A role gets everything from its variables.** It **MUST NOT** read the configuration or look up a path. The one exception is `cloud_init_base`, whose default reads Ansible's login.
-- **A secret MUST NOT be in a settings file.** A role gets it from the environment through the play, with `no_log`.
+- **A role gets everything from its variables.** It **MUST NOT** look up a path in the configuration itself; it is given the path. The one exception is `cloud_init_base`, whose default reads Ansible's login. From step 1 on a role **MUST NOT** read a settings file by a given path either, as `agent_accounts` does today.
+- **A secret MUST NOT be in a settings file,** and a task that handles one has `no_log`. It comes from the environment, or it is made on the hosts themselves, as the DNS keys are. A new role gets it from the play; `podman_bitwarden_secrets` and `proxmox_access` read the environment themselves.
 
 ## A run
 
-- **One main playbook** takes each host's roles from `layers.yml`, by the host's groups and in the layers' order. A run names its host with `LIMIT`, and one service with `SERVICE` if it isn't for all (step 3).
+- **One main playbook (step 3)** takes each host's roles from `layers.yml`, by the host's groups and in the layers' order. A run names its host with `LIMIT`, and one service with `SERVICE` if it isn't for all.
 - **What can refuse a host comes first,** before the first task that changes it: a missing setting, an unknown name, a state that nobody expected.
 - **A preview MUST work** (`--check`), also on a new host, and say what it couldn't preview. A second run **MUST** report no changes.
-- **It says before it acts** what the host gets and what is left out.
+- **It says before it acts** what the host gets and what is left out: `site.yml` today, every converge from step 3 on.
 - A limit **MUST** hold for every play of a run, imported ones too.
 
 <a id="converge-layers"></a>
@@ -68,7 +80,8 @@ They are not the platform layers L0-L9 of the [architecture specification](./arc
 1. A role **MUST** belong to exactly one layer. Image builds, one-time work and appliances are outside.
 2. A role **MUST NOT** depend on a higher layer.
 3. A run of a layer **MUST** bring the lower layers that the host has, before its own roles.
-4. Until step 3, each service's playbook imports the next lower layer, uses only roles of its own layer, and is in one of the two lists under `site` in `layers.yml`. `site.yml` runs them for one host, and refuses any other limit.
+4. Until step 3, a platform or service playbook uses only roles of its own layer and imports the next lower layer that its hosts have. One for hosts of several platforms imports the base.
+5. Until step 3, `site.yml` runs everything that needs no input of its own, in order, on one host, and refuses any other limit. It imports only playbooks that take their hosts from an inventory group and need no input. Each platform or service playbook **MUST** be in one of the two lists under `site` in `layers.yml`: the ones that run, or the ones left out, each with its reason.
 
 <a id="ssh-host-keys-in-ansible-runs"></a>
 ### SSH host keys
@@ -102,10 +115,10 @@ They are not the platform layers L0-L9 of the [architecture specification](./arc
 | New | Allowed when | Not when |
 |---|---|---|
 | Role | A program or duty that no role has | A variable of an existing role does it |
-| Playbook | One-time work or a rehearsal that isn't a normal run | A service is converged or checked: that is a role and a line in `layers.yml` |
+| Playbook | One-time work or a rehearsal that isn't a normal run; until step 3 also a new platform or service, until step 4 its check | From then on for a service: that is a role and a line in `layers.yml` |
 | Setting | Two hosts or two installations need different values | Only one value was ever wanted: then it is the role's own |
 | Group | It says what a host is, and a role goes by it | It has one host's exception: that is the host's own setting |
-| `make` target | By the orchestration specification | It would only start one playbook with one service |
+| `make` target | By the orchestration specification; until step 3 also for a new service's converge | It only checks a service: that is a line for `make validate` |
 | Test | By the validation gates | It looks for a wording in a source file |
 
 An exception **MUST** stand in `layers.yml` with its reason and what ends it.
@@ -113,7 +126,7 @@ An exception **MUST** stand in `layers.yml` with its reason and what ends it.
 ## Names
 
 - A role is named for the program or the duty, in words with `_`: `openldap_server`, `mail_relay`.
-- A variable of a role **MUST** begin with the role's name, also in the settings files. A variable that only a play uses begins with the playbook's name.
+- A new variable of a role **MUST** begin with the role's name, also in the settings files; from step 4 on every one. A variable that only a play uses begins with the playbook's name.
 - A group says what its hosts are, in the plural where there can be several: `podman_hosts`, `ldap_clients`.
 - A service has one name everywhere: in `SERVICE`, in the settings and in the documents.
 - An old name is refused with the new one in the message. Both **MUST NOT** work side by side.
@@ -123,17 +136,24 @@ An exception **MUST** stand in `layers.yml` with its reason and what ends it.
 | Rule | Check |
 |---|---|
 | Each role in one layer, no higher layer, limits bind every play, exceptions have a reason and are used | `tests/test_ansible_layers.py` |
-| One host at a time through every layer (until step 3) | `tests/test_ansible_site.py` |
+| `site.yml`: one host, the layers' order, every playbook in one of the two lists, says first what it does | `tests/test_ansible_site.py` |
 | No fixed path; every file through the lookup | `tests/test_ansible_config_lookup.py` |
-| One place for each setting, the order in which they win | `tests/test_settings_order.py`, `make config-check` |
+| One place for each setting | `make config-check` |
+| The order in which settings win | `tests/test_settings_order.py` tries the plugin, which no run uses before step 1 |
 | Pinned keys, a connection of one's own | `tests/test_makefile_host_keys.py` |
 | Syntax and style of every playbook and role | `make ansible-syntax`, `make ansible-lint` |
 | No settings file loaded by a playbook or role | To come with step 1, in `test_ansible_config_lookup.py` |
 | Playbooks only in the three folders, and in the first only the named ones | To come with step 2, in `test_ansible_layers.py` |
 | Every role of a layer has `tasks/check.yml`; a variable begins with its role's name | To come with step 4, in `test_ansible_layers.py` |
 
-**What only a review sees:** that a new role, playbook, setting or group was needed; that a role is one duty; that what can refuse comes first; that a README sets no rule; that a second run changes nothing. The review asks first: *could a line of data have done this?*
+**What only a review sees (unchecked).** It asks first: *could a line of data have done this?*
+- A new role, playbook, setting or group was needed, and a role is one duty.
+- A difference between hosts is a setting or a condition. The tests find only a base role outside the base.
+- A role looks up no path itself, and no secret is shown.
+- What can refuse a host comes first; a preview works; a second run changes nothing.
+- A role puts back what was there when its program refuses. A restart that others notice is in the README, and a README sets no rule.
+- An old name is refused with the new one. The tests see it for the names of `make` only.
 
 ## When to change this document
 
-In a pull request of its own, before the first use of the new way, and merged by the maintainer. A change that needs an exception here first asks whether the rule is wrong. Whoever adds a rule names its check, or puts it into the list for the review.
+In a pull request of its own, before the first use of the new way, and merged by the maintainer. A change that needs an exception here first asks whether the rule is wrong. Every **MUST** about Ansible in the specifications, also in the others, **MUST** name the check that enforces it, or say that it is unchecked. Here that is the section above.
