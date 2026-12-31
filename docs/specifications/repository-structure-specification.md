@@ -35,44 +35,7 @@ The root holds only what a tool or a reader looks for there, such as `README.md`
 
 ## Configuration management vs orchestration
 
-These concepts are related, but they are not the same.
-
-### Configuration management
-
-Configuration management is about making a **single host** or **reusable host role** converge to a desired state.
-
-Typical examples:
-
-- installing packages
-- creating users
-- rendering config files
-- enabling services
-- hardening a node
-- applying common baselines to Proxmox, Synology-adjacent Linux hosts, Kubernetes nodes, or Podman hosts
-
-In `grumpyLab`, this is primarily represented by:
-
-- `orchestration/ansible/roles/`
-- Ansible task logic that configures a node or role idempotently
-- host and VM facts from `hosts/` and `metadata/`
-
-### Orchestration
-
-Orchestration is about coordinating **when**, **where**, and **in what order** changes happen across systems.
-
-Typical examples:
-
-- bootstrapping infrastructure in stages
-- sequencing multi-host playbooks
-- coordinating GitOps deployment waves
-- running patch and maintenance jobs
-- handling operational workflows over time
-
-In `grumpyLab`, this is primarily represented by:
-
-- `orchestration/argocd/`
-- `orchestration/rundeck/`
-- `orchestration/ansible/playbooks/` when they coordinate multiple systems or ordered workflows
+Configuration management brings a **single host** to its state: packages, accounts, settings, services. It is `orchestration/ansible/roles/` and the converge playbooks ([rules](./technical-specification.md#configuration-management)). Orchestration says **when, where and in which order** changes run over several systems ([rules](./orchestration-specification.md)).
 
 ## Repo-specific tool mapping
 

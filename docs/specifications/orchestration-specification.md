@@ -1,0 +1,103 @@
+# Orchestration
+
+**Kind:** specification  
+**Audience:** Agents, and people who start or schedule changes  
+**Last updated:** 2026-12-31  
+**Status:** Proposed  
+**Scope:** When, where and in which order changes run over several systems: the order, runs over several hosts, reboots, patch rounds, the scheduler, and make targets as the operator's entry  
+**Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
+
+Orchestration says which change runs when, where, and in which order. It changes no host by itself. Names here are those of the invented [example lab](../example-lab.yaml).
+
+## Purpose and borders
+
+| Concern | Question | Where |
+|---|---|---|
+| Provisioning | What exists? | [Infrastructure as code](./infrastructure-as-code-specification.md) |
+| Configuration management | How does one host look? Which roles, in which layers? | [Converge layers](./technical-specification.md#converge-layers) |
+| **Orchestration** | What runs when, where, and in which order, over several hosts or over time? | Here |
+
+- A playbook that orchestrates **MUST** only call what the other two define: import a converge playbook, start a target, reboot, wait, check. A task that configures a host belongs in a role.
+- A step that one host needs in its own converge is configuration management, also when it has an order.
+
+## Layout
+
+| Means | For | Where |
+|---|---|---|
+| `make`, in the toolbox | A person or an agent starts it | The core's `Makefile` |
+| The scheduler ([L9](./architecture-specification.md#layered-operating-model)) | Time starts it | The automation hosts; its jobs in `orchestration/rundeck/` |
+| Argo CD | A merge starts it, for Kubernetes | `orchestration/argocd/` |
+
+All of them **MUST** run the same playbooks. A job or a target **MUST NOT** hold steps that no playbook has.
+
+## The order
+
+- What the lab depends on, layer by layer, and the steps of a build and of a recovery are in the [bootstrap order](./bootstrap-order-specification.md), and nowhere else.
+- **A build ends in this order:** the VM exists, the base, its platform, its service, its check. `make site-converge` does that for one host.
+- <a id="foundation-converge"></a>**The foundational services** go in the order that the configuration's `foundation.yaml` lists (`dns`, `dhcp`, `identity`), each by its own target: `make foundation-converge`. The run **MUST** stop at the first service that fails, and refuse an unknown name before anything runs.
+
+## A run over several hosts
+
+1. **A preview first** (`ANSIBLE_CHECK=1`), on the same hosts, for every run on real hosts that can show one.
+2. **A new change goes to one host first,** the one whose failure costs least, and its check passes before the next.
+3. **Two that serve together,** such as two DNS servers, **MUST NOT** change in the same step. The second follows only when the first serves again.
+4. **A run MUST stop at the first host that fails,** and say which hosts it has done, and which not.
+5. A run **MUST** be repeatable: started again after a stop, it changes nothing on a host that is done.
+
+A limit names hosts or groups of the inventory. An orchestrating playbook **MUST** take its hosts from one inventory group or a limit, never from a list of its own.
+
+## Reboots and patch rounds
+
+- **Rings.** Maintenance goes in rings and **MUST** refuse both members of a pair in one run: first a test copy with its checks, then one member of each pair, then, after a pause, the other (not built: [core#106](https://github.com/grumpyLab/grumpyLab-core/issues/106)).
+- **A reboot MUST have one home,** a playbook that restarts a host only when it asks for it, one at a time, and goes on only after its check passed. A role **MUST NOT** reboot a host that is in use. As a job of the scheduler it isn't built ([core#51](https://github.com/grumpyLab/grumpyLab-core/issues/51)).
+- **Proxmox nodes** get exactly the versions that passed the [weekly patch test](./technical-specification.md#patch-test), one node at a time.
+- **A stateless host** is built again from a newer template instead of being patched for long ([disposable hosts](./architecture-specification.md#disposable-hosts)).
+
+<a id="ansible-on-the-automation-hosts"></a>
+## The scheduler and the automation hosts
+
+The hosts in the inventory group `automation_hosts` run playbooks with one command, `run-playbook`, by the role [`playbook_runner`](../../orchestration/ansible/roles/playbook_runner/README.md) (`make playbook-runner-converge`). Who may use its key is in the [access specification](./access-specification.md#ansibles-login-and-rundeck).
+
+- **A job is a playbook, a schedule and a group of hosts,** and nothing more. It **MUST** preview unless the operator has decided that it may apply (`--apply`).
+- **The toolbox's Ansible:** the container **MUST** have the same Ansible, collections and Python packages as the toolbox, from one list with exact versions, and nothing more: no Terraform, no client of the secrets manager.
+- **The right core:** a run **MUST** use the core at the configuration's `core.ref`, and refuse another commit and an edited checkout.
+- **Read-only, and no secret:** the container sees the key and both checkouts read-only. Each secret that a job needs is a decision of its own. Host keys are pinned, and no option changes that.
+- **One run at a time** on each automation host. A converge of that host stops while a run is going on, and no run starts until it has ended well.
+- **The output is kept** on the host for 90 days, for root only, because a preview can show what a file holds. Without a terminal it **MUST NOT** be printed anywhere else.
+- **Security updates:** each host **MUST** build the image again every week. After a failed build the old one stays in use, and the runs say so once it is 14 days old.
+- **Its files** follow the paths of the [pod layout](./technical-specification.md#the-pod-layout), but nothing else of it. With a key in an old place and none in the new one, the converge **MUST NOT** make a new one: every host would refuse it.
+
+## Make targets
+
+`make` is the one entry for people and agents. A target **MUST** be named for a task, not for a host, a service or an option.
+
+**A new target is allowed only when at least one of these is true.** Otherwise the task is an argument of a target that is there:
+
+1. It needs other secrets than every target that is there.
+2. It has another [access tier](./access-specification.md#access-tiers), or asks a person for another confirmation.
+3. It is another task, one that a person would look for by another name in `make help`.
+
+**Arguments have one name everywhere:** `LIMIT` for hosts, `ANSIBLE_CHECK=1` for a preview, `TAGS` for a part. A target **MUST NOT** bring a new name for one of these. Today several have their own; they change together, not one by one (the plan is on [core#643](https://github.com/grumpyLab/grumpyLab-core/issues/643)).
+
+- A target **MUST** be in `make help` with its arguments and its tier.
+- A target **MUST** call a playbook or a script, and hold no logic of its own beyond checking its arguments.
+- It counts as one that changes something and needs the toolbox until it is listed otherwise in the `Makefile`.
+- **When a new target makes an old one unnecessary,** the old one goes in the same change.
+
+## What is checked
+
+| Rule | By |
+|---|---|
+| Every playbook has its place; a limit binds every play | `tests/test_ansible_layers.py`, `tests/test_ansible_site.py` |
+| The foundational services: order, first failure, unknown names | `tests/test_foundation_converge.py` |
+| The automation hosts' command | `tests/test_playbook_runner.py` |
+| Real nodes get only tested versions | `tests/test_proxmox_patch_apply.py` |
+| A target reaches the lab only from the toolbox, and at the tested core | `tests/test_toolbox_only.py`, `tests/test_core_commit.py` |
+| Every target is in `make help` | Not built: [core#644](https://github.com/grumpyLab/grumpyLab-core/issues/644). Review: look for the target there |
+| A new target is needed; its name and its arguments | Review: the pull request names which of the three points holds |
+| No task that configures a host in an orchestrating playbook; no host list of its own | Review of the playbook |
+| Rings, one host first, never both of a pair | Review of the run's plan, until core#106 is built |
+
+## When to change this specification
+
+A new way to start a change beside the three means, a new kind of run over several hosts, or an exception that comes a second time. An exception **MUST** stand beside the code with its reason and its ticket.
