@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-29
 
-The page that shows which hosts and services of the lab fail: [Gatus](https://github.com/TwiN/gatus) in a container, with nginx and TLS in front. The rules are in the [technical specification](../../../../docs/technical-specification.md#lab-watcher); the playbooks are `converge-watcher.yml` and `validate-watcher.yml`, and the filters that make the checks are in `playbooks/filter_plugins/lab_watcher.py`.
+The page that shows which hosts and services of the lab fail: [Gatus](https://github.com/TwiN/gatus) in a container, with nginx and TLS in front. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#lab-watcher); the playbooks are `converge-watcher.yml` and `validate-watcher.yml`, and the filters that make the checks are in `playbooks/filter_plugins/lab_watcher.py`.
 
 | Variable | Default | Meaning |
 |---|---|---|

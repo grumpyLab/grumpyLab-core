@@ -9,14 +9,14 @@
   coordinator_github.py check                the key is the App's and gets a token; writes nothing
                                              (make coordinator-github-check)
 
-The coordinator's sessions run on the operator's workstation (docs/ai-pdlc-specification.md#identity).
+The coordinator's sessions run on the operator's workstation (docs/specifications/ai-pdlc-specification.md#identity).
 Like an agent host's (orchestration/ansible/roles/agent_host), the App's key
 signs a short JWT, GitHub gives an installation token of at most an hour,
 narrowed to the agents' permissions, and gh and Git get only that token.
 
 - The key is a file in the checkout's key folder (checkout_paths.secrets_dir,
   gitignored, mode 0600), named by the setting key_file, and nowhere else: a
-  lost key is replaced, not restored (docs/access-specification.md#reissuable-secrets).
+  lost key is replaced, not restored (docs/specifications/access-specification.md#reissuable-secrets).
   Only `mint` and `check`, in the toolbox, read it.
 - The token is kept in the checkout's key folder (checkout_paths.secrets_dir,
   gitignored) under github-coordinator/, mode 0600, with a status file. gh and
@@ -271,7 +271,7 @@ def key_from(key_file: Path) -> bytes:
         key = key_file.read_bytes()
     except FileNotFoundError:
         raise CoordinatorError(f"no key at {key_file} "
-                               "(docs/bootstrap-order.md#path-1-build-from-scratch, step 4)") from None
+                               "(docs/specifications/bootstrap-order-specification.md#path-1-build-from-scratch, step 4)") from None
     except OSError as exc:
         raise CoordinatorError(f"cannot read {key_file}: {type(exc).__name__}") from None
     if b"PRIVATE KEY" not in key:

@@ -40,7 +40,7 @@ SANDBOX_ARGS ?=
 unexport SANDBOX_ARGS
 # The same for the texts of work-claim, work-block, work-release, work-priority and work-file.
 unexport TICKET NEED NEED_FILE FOR BY BRANCH NOTE NOTE_FILE OPERATOR REPO TITLE BODY_FILE PRIORITY WHO
-# The configuration tree (docs/data-specification.md#configuration-tree), asked
+# The configuration tree (docs/specifications/data-specification.md#configuration-tree), asked
 # once and exported. Unset, it is this checkout. A wrong value stops make, and so
 # does an example for any goal not in OFFLINE_TARGETS: a new target counts as one
 # that reaches a live system until it is listed here.
@@ -64,7 +64,7 @@ ifneq ($(and $(filter check,$(MAKECMDGOALS)),$(filter-out check,$(MAKECMDGOALS))
 $(error make check runs alone while GRUMPYLAB_CONFIG_DIR is set: it ignores the variable, another goal would not)
 endif
 GOALS := $(or $(MAKECMDGOALS),help)
-# What may run outside the toolbox (docs/technical-specification.md#operator-toolbox-prerequisites): what makes the
+# What may run outside the toolbox (docs/specifications/technical-specification.md#operator-toolbox-prerequisites): what makes the
 # toolbox, the tickets, the offline checks, and commands that ask GitHub or a registry, not the lab. The last line starts
 # the toolbox itself where it needs it. A new target counts as one that runs only in the toolbox until it is listed here.
 HOST_TARGETS := $(filter-out dns-install,$(OFFLINE_TARGETS)) certificates-collection example-names example-names-check \
@@ -87,7 +87,7 @@ $(error The configuration lookup failed (see above); nothing falls back to anoth
 endif
 override GRUMPYLAB_CONFIG_DIR := $(CONFIG_DIR)
 export GRUMPYLAB_CONFIG_DIR
-# The core's commit (docs/technical-specification.md#the-core-commit). A goal that changes a live system needs the core
+# The core's commit (docs/specifications/technical-specification.md#the-core-commit). A goal that changes a live system needs the core
 # that this configuration was tested with, core.ref, or CORE_COMMIT with the full commit that is checked out. What is
 # listed here changes none; a new target counts as one that does until it is listed (tests/test_core_commit.py).
 override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-grant agent-access-sudo-revoke,$(HOST_TARGETS)) \
@@ -131,7 +131,7 @@ REPIN_HOST ?=
 REPIN_ARGS ?=
 # The Terraform roots are in the configuration tree; their modules stay in the
 # core, which each root finds through TF_VAR_core_dir, relative to the root
-# (docs/technical-specification.md#terraform-roots-and-modules).
+# (docs/specifications/technical-specification.md#terraform-roots-and-modules).
 PRIVATE_TF_DIR := $(CONFIG_DIR)/iac/terraform/environments/private
 SANDBOX_TF_DIR := $(CONFIG_DIR)/iac/terraform/environments/agent-sandbox
 # terraform in the root $(1), with TF_VAR_core_dir; a failed lookup stops the recipe.
@@ -170,7 +170,7 @@ CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$
 # From the toolbox: the CA's environment, and the one certificate by name. Not
 # cert_get_put_only, which as an extra variable would win over the due selection.
 CERTIFICATES_ACME ?= staging
-# The store is in the configuration's key folder (docs/toolbox-structure.md#first-case-the-certificate-store).
+# The store is in the configuration's key folder (docs/specifications/toolbox-structure-specification.md#first-case-the-certificate-store).
 CERTIFICATES_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
 CERTIFICATES_STORE ?= $(CERTIFICATES_KEY_DIR)/certificates
 CERTIFICATES_BOOTSTRAP_ARGS = -e @$(ANSIBLE_PLAYBOOK_DIR)/vars/certificates-bootstrap.yml -e certificates_acme=$(CERTIFICATES_ACME) \
@@ -282,7 +282,7 @@ $(eval $(call restore_operator_environment,BWS_ACCESS_TOKEN))
 # settings scripts/operator_env.py lists (grumpyLab-config-private#341).
 # Whatever neither the environment nor .env holds is fetched from Secrets
 # Manager with the read token before each recipe line
-# (docs/technical-specification.md#runtime-retrieval). KEY@FILEVAR: only when the file in
+# (docs/specifications/technical-specification.md#runtime-retrieval). KEY@FILEVAR: only when the file in
 # FILEVAR is missing. PREFIX*: every .env name with that start, never fetched.
 # `private` keeps prerequisites from inheriting them. A caller can neither widen
 # a declaration: the variable is set here, whatever the environment or the
@@ -360,7 +360,7 @@ help:
 	@echo "  make secret-scan"
 	@echo "  make publication-check       [PUBLICATION_ARGS=<file>...]   (no value of the installation in the core; needs its configuration)"
 	@echo "  make work-next [WORK_ARGS='--who agent|operator --limit N --json | --ticket REPO#N']   (on the host: the next tickets, read-only through gh)"
-	@echo "  make work-claim|work-block|work-release TICKET=REPO#N [NEED_FILE=.ticket-text/NAME.txt | NEED='question' | BY=REPO#M] [NOTE_FILE=... | NOTE=...] [BRANCH=...]   (on the host: docs/work-priority.md)"
+	@echo "  make work-claim|work-block|work-release TICKET=REPO#N [NEED_FILE=.ticket-text/NAME.txt | NEED='question' | BY=REPO#M] [NOTE_FILE=... | NOTE=...] [BRANCH=...]   (on the host: docs/specifications/work-priority-specification.md)"
 	@echo "  make work-priority TICKET=REPO#N PRIORITY=1-4 NOTE_FILE=.ticket-text/NAME.txt | NOTE='why'   (on the host: another level for an open ticket)"
 	@echo "  make work-file REPO=NAME TITLE='...' BODY_FILE=.ticket-text/NAME.md PRIORITY=1-4 WHO=agent|operator|both [BY=REPO#M,...]   (on the host: a new ticket, complete)"
 	@echo "  make publication-list [PUBLICATION_ARGS=<file>...]    (the same, showing the values: for the screen only)"
@@ -569,7 +569,7 @@ tf-apply-private: venv
 ansible-ping-private: ansible-keys-prepare
 	$(PINNED_ANSIBLE) all -m ping
 
-# The base alone (docs/technical-specification.md#base-configuration), on one
+# The base alone (docs/specifications/technical-specification.md#base-configuration), on one
 # host, a group, or managed_linux for all. Tier 3: run with ANSIBLE_CHECK=1 first.
 base-converge: ansible-keys-prepare
 	@[[ -n "$(BASE_LIMIT)" ]] || { echo "Usage: make base-converge BASE_LIMIT=<host, group, or managed_linux for all> [ANSIBLE_CHECK=1]" >&2; exit 1; }
@@ -590,7 +590,7 @@ vm-converge: ansible-keys-prepare
 		-e base_hosts=cloud_vms $(VM_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # Check mode (--check --diff) against the primary converge playbooks. A live read: Tier 3 until it connects as agent-ro (Tier 1 catalog in
-# docs/access-specification.md). Not a validation gate and
+# docs/specifications/access-specification.md). Not a validation gate and
 # not part of `make check`. converge-dns-server.yml is left out until the first
 # production DNS converge, because check mode can't model a first install; use
 # `make dns-server-converge ANSIBLE_CHECK=1` for the DNS servers.
@@ -667,7 +667,7 @@ podman-validate: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) orchestration/ansible/playbooks/validate-podman-services.yml --limit "$(ANSIBLE_LIMIT)"
 
 # One service's files into the pod layout, back, or the old ones deleted, on the host that its entry names
-# (docs/technical-specification.md#moving-an-installation-into-the-layout). The last one only after a clean validation.
+# (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout). The last one only after a clean validation.
 .PHONY: pod-move-in pod-move-back pod-remove-old
 SERVICE ?=
 pod_service_given = @[[ "$(SERVICE)" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { echo "Usage: make $@ SERVICE=<a name in podman_pod_services> [ANSIBLE_CHECK=1]" >&2; exit 1; }
@@ -728,7 +728,7 @@ dns-key-rotate: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/rotate-dns-key.yml $(ANSIBLE_CHECK_ARGS)
 
 # DNS_NEW_SIGNING_KEYS=1 lets named make new DNSSEC keys for this one run, when the kept ones are lost or nobody trusts them
-# (docs/technical-specification.md#dnssec-signing-keys). It counts only on the command line: from the environment or .env it would
+# (docs/specifications/technical-specification.md#dnssec-signing-keys). It counts only on the command line: from the environment or .env it would
 # outlast that run, so the target stops there.
 DNS_NEW_KEYS_ARGS = $(if $(DNS_NEW_SIGNING_KEYS),$(if $(filter command,$(origin DNS_NEW_SIGNING_KEYS)),$(if \
 	$(filter 1,$(DNS_NEW_SIGNING_KEYS)),-e bind9_server_dnssec_new_keys=true,$(error DNS_NEW_SIGNING_KEYS takes only 1)),$(error \
@@ -815,7 +815,7 @@ playbook-runner-converge: ansible-keys-prepare
 ansible-validate-ldap-client: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/validate-ldap-client.yml $(LDAP_CLIENT_LIMIT_ARGS)
 
-# Certificates through the cert_get_put collection (docs/technical-specification.md#certificates).
+# Certificates through the cert_get_put collection (docs/specifications/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
 # A Proxmox node in the list is reached as the agents' read-write account, with a sudo grant there (tasks/certificates-targets.yml).
 # With := on the targets' line, make 3.81 (macOS) stops for every target. The path has a name of its own, so that the line can
@@ -842,7 +842,7 @@ certificates-put-files: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-put-files.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
 
 # From the toolbox: request what the targets serve as due, install and check it
-# (docs/technical-specification.md#bootstrap-from-the-toolbox). Tier 3 but a preview.
+# (docs/specifications/technical-specification.md#bootstrap-from-the-toolbox). Tier 3 but a preview.
 certificates-bootstrap: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-bootstrap.yml $(CERTIFICATES_BOOTSTRAP_ARGS) $(ANSIBLE_CHECK_ARGS)
 
@@ -859,7 +859,7 @@ certificates-store:
 certificates-check: certificates-collection ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-check.yml $(CERTIFICATES_ONLY_ARGS)
 
-# Recovery copies as Git bundles (docs/bootstrap-order.md#recovery-copies).
+# Recovery copies as Git bundles (docs/specifications/bootstrap-order-specification.md#recovery-copies).
 # The folder must be new or empty, and outside every checkout or ignored by Git.
 BUNDLE_DIR ?= recovery-bundles
 .PHONY: recovery-bundles recovery-bundles-check
@@ -927,7 +927,7 @@ coordinator-github-check:
 	python3 scripts/coordinator_github.py check
 
 # The whole way of a command's own token once, reading only: made for one repository,
-# used by gh, revoked (docs/access-specification.md#github-from-the-toolbox).
+# used by gh, revoked (docs/specifications/access-specification.md#github-from-the-toolbox).
 .PHONY: command-token-check github-fetch github-update pins-pr
 command-token-check:
 	@[[ -n "$(REPOSITORY)" ]] || { echo "Usage: make command-token-check REPOSITORY=NAME" >&2; exit 1; }
@@ -1206,7 +1206,7 @@ yaml-lint:
 	yamllint .
 
 # The identity rules on this branch's own commits, against origin/main
-# (docs/ai-pdlc-specification.md#identity): here as well as in CI, which skips drafts.
+# (docs/specifications/ai-pdlc-specification.md#identity): here as well as in CI, which skips drafts.
 # Git only: no network and no token.
 identity-check:
 	python3 scripts/commit_identity.py
@@ -1215,7 +1215,7 @@ secret-scan:
 	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$(WORKDIR)" \
 		gitleaks git --config .gitleaks.toml --redact=100 --no-banner .
 
-# No value of an installation in the public core (docs/data-specification.md#publication).
+# No value of an installation in the public core (docs/specifications/data-specification.md#publication).
 # The values come from the installation's configuration at run time: without a real one in
 # GRUMPYLAB_CONFIG_DIR this fails. Only as a part of make check, check-fast and config-check
 # may it be an example (PUBLICATION_FLAGS); it then still refuses a configuration's files. It
@@ -1243,17 +1243,17 @@ else
 	python3 scripts/example_names.py check $(EXAMPLE_NAMES_CONFIG)
 endif
 
-# The next tickets to pull (docs/work-priority.md). Reads the GitHub Project through
+# The next tickets to pull (docs/specifications/work-priority-specification.md). Reads the GitHub Project through
 # gh, so it runs on the host: WORK_ARGS='--who agent --limit 5 --json' or '--ticket REPO#N'.
 work-next: venv
 	@$(PYTHON) scripts/work_next.py $(WORK_ARGS)
 
 # Compare the GitHub setup recorded in metadata/config/private/github.yaml with GitHub
-# (docs/technical-specification.md#the-github-organization). Read-only.
+# (docs/specifications/technical-specification.md#the-github-organization). Read-only.
 github-check: venv
 	@$(PYTHON) scripts/github_check.py
 
-# Claim, block or release one ticket (docs/work-priority.md#pulling-a-ticket). These, work-priority
+# Claim, block or release one ticket (docs/specifications/work-priority-specification.md#pulling-a-ticket). These, work-priority
 # and work-file are the only commands that write to the Project. On the host too. The texts go through
 # the environment as they are, like SANDBOX_ARGS.
 .PHONY: work-claim work-block work-release
@@ -1269,7 +1269,7 @@ work-claim work-block work-release: export WORK_OPERATOR := $(value OPERATOR)
 work-claim work-block work-release: venv
 	@$(PYTHON) scripts/work_ticket.py $(patsubst work-%,%,$@)
 
-# Another level for an open ticket, with the reason on it (docs/work-priority.md#changing-a-level). On the host.
+# Another level for an open ticket, with the reason on it (docs/specifications/work-priority-specification.md#changing-a-level). On the host.
 .PHONY: work-priority
 work-priority: export WORK_TICKET := $(value TICKET)
 work-priority: export WORK_PRIORITY := $(value PRIORITY)
@@ -1280,7 +1280,7 @@ work-priority: venv
 	@$(PYTHON) scripts/work_ticket.py priority
 
 # A new ticket, complete: the issue, its item in the Project with Status, Priority and Who,
-# and the tickets it waits for (docs/work-priority.md#filing-a-ticket). On the host.
+# and the tickets it waits for (docs/specifications/work-priority-specification.md#filing-a-ticket). On the host.
 .PHONY: work-file
 work-file: export WORK_REPO := $(value REPO)
 work-file: export WORK_TITLE := $(value TITLE)
@@ -1292,7 +1292,7 @@ work-file: export WORK_OPERATOR := $(value OPERATOR)
 work-file: venv
 	@$(PYTHON) scripts/work_ticket.py file
 
-# The full gate (docs/technical-specification.md#validation-gates). tf-check first, alone,
+# The full gate (docs/specifications/technical-specification.md#validation-gates). tf-check first, alone,
 # since some tests use the same Terraform roots; then the other parts side by side,
 # each part's output printed whole when it ends, and every part run even if one fails.
 CHECK_PARTS := test ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check example-names-check
@@ -1312,7 +1312,7 @@ test-changed:
 	python3 tests/run.py --changed --skip-slow
 
 bootstrap-order:
-	@cat docs/bootstrap-order.md
+	@cat docs/specifications/bootstrap-order-specification.md
 
 # BWS_PROMPT=KEY pushes only that key, typed in at a hidden prompt.
 bws-push: venv
@@ -1322,7 +1322,7 @@ bws-push-force: venv
 	$(PYTHON) scripts/push-secrets-manager.py --env-file $(ROOT_ENV_FILE) --force
 
 # Operator changes to the root .env: backup first, names only, hidden token
-# prompt, safe to re-run (docs/access-specification.md#secrets-manager-integration).
+# prompt, safe to re-run (docs/specifications/access-specification.md#secrets-manager-integration).
 env-set: venv
 	@[[ -n "$(ENV_SET_ARGS)" ]] || { echo "Usage: make env-set ENV_SET_ARGS='[--dry-run] from-token|rename|fill|push|agent-keys|ansible-key ...' (see scripts/env-set --help)" >&2; exit 1; }
 	$(PYTHON) scripts/env-set --env-file "$(GRUMPYLAB_ENV_FILE)" $(ENV_SET_ARGS)

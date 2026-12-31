@@ -40,7 +40,7 @@
          | map(attribute='targets') | flatten(levels=1) | map(attribute='hosts') | flatten | unique }}
 
 # Ansible's login isn't on a node, by the rules, so the inventory's login can't get in there
-# (docs/access-specification.md#first-login-on-a-node). The nodes' own playbooks connect in this way too.
+# (docs/specifications/access-specification.md#first-login-on-a-node). The nodes' own playbooks connect in this way too.
 - name: Load the agents' accounts for a Proxmox node among the targets
   when: groups['cert_get_put_targets'] | default([]) | intersect(groups['proxmox'] | default([])) | length > 0
   ansible.builtin.include_vars:

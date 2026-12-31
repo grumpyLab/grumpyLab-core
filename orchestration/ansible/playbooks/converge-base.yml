@@ -1,6 +1,6 @@
 ---
 # The base of every Linux host that grumpyLab manages, and the only list of its
-# roles (docs/technical-specification.md#base-configuration). Platform and
+# roles (docs/specifications/technical-specification.md#base-configuration). Platform and
 # service playbooks import this one for their own hosts before their own roles.
 #
 #   make base-converge BASE_LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3; a host, a group, or managed_linux for all)
@@ -88,7 +88,7 @@
       tags: [baseline, common_baseline]
     - role: local_users
       tags: [baseline, local_users]
-      # The people with their own login here (docs/access-specification.md#operators).
+      # The people with their own login here (docs/specifications/access-specification.md#operators).
       # Without the file nothing is said about them (null), which is not the same as none.
       local_users_operators: >-
         {{ base_operators | operators_for_host(inventory_hostname, group_names) if base_operators_file is exists else none }}

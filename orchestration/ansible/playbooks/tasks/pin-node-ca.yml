@@ -8,7 +8,7 @@
 #
 # The node's own CA stays pinned also when the API has a certificate of the public CA (node_ca_public): after a
 # rebuild the node has only its own again. The public roots then stand beside it, all of them and no other
-# (scripts/node_pins.py, docs/access-specification.md#tls-to-a-proxmox-node).
+# (scripts/node_pins.py, docs/specifications/access-specification.md#tls-to-a-proxmox-node).
 #
 # Needs: node_ca_pin (absolute path on the controller), and for a node with api_public_ca: true also
 # node_ca_public and node_ca_roots (the file with the public roots). Tests set node_ca_dir.

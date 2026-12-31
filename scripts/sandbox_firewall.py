@@ -1,6 +1,6 @@
 """The sandbox's test firewall: an OPNsense template and guests from it (Tier 2).
 
-docs/technical-specification.md#sandbox-firewall. `build` makes the template
+docs/specifications/technical-specification.md#sandbox-firewall. `build` makes the template
 from the pre-installed image, `test` starts a guest from it, asks its API and
 removes it. The firewall's LAN is on an isolated bridge of the sandbox host
 (agent-sandbox.yaml inner.test_bridge), its WAN on the NAT bridge; only a client

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check offline what a configuration says about its containers' files (docs/technical-specification.md#the-pod-layout).
+"""Check offline what a configuration says about its containers' files (docs/specifications/technical-specification.md#the-pod-layout).
 
 The entries in metadata/config/private/podman/services.yaml, against the rules that the role pod_layout has, the inventory and
 the zones; and every setting that names the place of a container's file itself. `validate(root)` returns the errors, and

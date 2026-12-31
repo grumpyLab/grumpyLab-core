@@ -6,15 +6,15 @@
 **Status:** Active runbook (the playbook is tested on a nested Proxmox VE guest in the agent sandbox)  
 **Scope:** The first login on a freshly installed standalone Proxmox VE hypervisor, and converging and validating its base with [`converge-proxmox-node.yml`](../../orchestration/ansible/playbooks/converge-proxmox-node.yml). Patching the node is a separate runbook: [Test Proxmox VE updates](test-proxmox-patches.md).
 
-What the playbook does, how it connects and what the validation checks: [technical specification, Proxmox VE nodes](../technical-specification.md#proxmox-ve-nodes). Names here are examples: `node01` stands for a node in the `proxmox` group of the private inventory. Tiers are in the [access specification](../access-specification.md#access-tiers).
+What the playbook does, how it connects and what the validation checks: [technical specification, Proxmox VE nodes](../specifications/technical-specification.md#proxmox-ve-nodes). Names here are examples: `node01` stands for a node in the `proxmox` group of the private inventory. Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Have it rehearsed in the sandbox (Tier 2)
 
-An agent runs the playbook on a nested Proxmox VE guest first ([specification](../technical-specification.md#proxmox-ve-nodes)). Read its result before converging a real node.
+An agent runs the playbook on a nested Proxmox VE guest first ([specification](../specifications/technical-specification.md#proxmox-ve-nodes)). Read its result before converging a real node.
 
 ## 2. Log in to a new node for the first time (Tier 3, the operator)
 
-For a node that was just installed, or installed again. The rule, and what this creates: [first login on a node](../access-specification.md#first-login-on-a-node). You need the node's console and the `root` password from its installer.
+For a node that was just installed, or installed again. The rule, and what this creates: [first login on a node](../specifications/access-specification.md#first-login-on-a-node). You need the node's console and the `root` password from its installer.
 
 1. **The node is in the configuration:** in the `proxmox` group of the private inventory with its address as `ansible_host`, in `proxmox-standalone-nodes.yaml` with an `api_ca_file`, and with a section in `proxmox-access.yaml`. Storage that this section names is set up on the node.
 2. **At the node's console,** show the fingerprint: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
@@ -43,9 +43,9 @@ For a node that was just installed, or installed again. The rule, and what this 
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ```
 
-   Compare that fingerprint with the one of the line that you add to the configuration's `metadata/config/private/ssh/known_hosts`, in a pull request ([rule](../access-specification.md#agent-access-requirements)).
+   Compare that fingerprint with the one of the line that you add to the configuration's `metadata/config/private/ssh/known_hosts`, in a pull request ([rule](../specifications/access-specification.md#agent-access-requirements)).
 3. **Read-only checks pass first:** `make ansible-validate-proxmox PROXMOX_LIMIT=node01`. A failure here means the metadata or the node is wrong. Settle which before converging.
-4. **Open an elevated-access grant** for the node: `make agent-access-sudo-grant` ([rule](../access-specification.md#elevated-access)).
+4. **Open an elevated-access grant** for the node: `make agent-access-sudo-grant` ([rule](../specifications/access-specification.md#elevated-access)).
 
 ## 4. Converge (Tier 3)
 
@@ -76,9 +76,9 @@ Then check that agents can log in with `scripts/agent-login-check node01.lab.exa
 
 ## 6. Let directory admins log in (optional)
 
-The members of one directory group can log in to the node's web interface as admins ([how it works](../technical-specification.md#directory-logins-on-proxmox)). `root@pam` stays as it is, and is the way in while the directory is down.
+The members of one directory group can log in to the node's web interface as admins ([how it works](../specifications/technical-specification.md#directory-logins-on-proxmox)). `root@pam` stays as it is, and is the way in while the directory is down.
 
-0. The group has to be in the directory, with at least one member. Make it, or change its members, in the toolbox: `plan` shows it, `set` asks before it writes (Tier 3). The list is exact: who isn't named goes out. The number of a new group is a free one of the [managed block](../access-specification.md#account-uid-and-gid-allocation).
+0. The group has to be in the directory, with at least one member. Make it, or change its members, in the toolbox: `plan` shows it, `set` asks before it writes (Tier 3). The list is exact: who isn't named goes out. The number of a new group is a free one of the [managed block](../specifications/access-specification.md#account-uid-and-gid-allocation).
 
    ```bash
    make ldap-group LDAP_GROUP_ARGS='plan lab-admins --gid 70010 --member LOGIN --member LOGIN'
@@ -102,7 +102,7 @@ The members of one directory group can log in to the node's web interface as adm
      bind_password_env: LDAP_BIND_PASSWORD
    ```
 
-   The section's other settings are for [directory logins on ordinary hosts](../technical-specification.md#ldap-clients), and can wait.
+   The section's other settings are for [directory logins on ordinary hosts](../specifications/technical-specification.md#ldap-clients), and can wait.
 3. With an elevated-access grant for the node, preview it, then set it (Tier 3). The password is `LDAP_BIND_PASSWORD` in the operator's `.env`:
 
    ```bash

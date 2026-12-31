@@ -24,7 +24,7 @@ services:
       - ../../../../:/workspace/grumpyLab
       # The configuration tree beside the core: its main checkout, which
       # scripts/toolbox-up finds, passes here and checks. Called without it, compose
-      # mounts the core checkout again (docs/technical-specification.md#the-core-and-a-configuration).
+      # mounts the core checkout again (docs/specifications/technical-specification.md#the-core-and-a-configuration).
       - ${GRUMPYLAB_CONFIG_HOST_DIR:-../../../../}:/workspace/config
       - grumpylab-bootstrap-home:/root
       # An agent host's fetched secrets (scripts/agent_secrets.py): the folder

@@ -6,7 +6,7 @@ a run through PINNED_PLAYBOOK or PINNED_ANSIBLE, or its playbook names it itself
 task it includes), or it never logs in over SSH (connection: local).
 
 A strict run also shares no SSH connection with another run, because a key is checked only
-when a connection is opened (docs/technical-specification.md#ssh-host-keys-in-ansible-runs).
+when a connection is opened (docs/specifications/technical-specification.md#ssh-host-keys-in-ansible-runs).
 """
 
 import configparser

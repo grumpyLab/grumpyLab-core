@@ -14,7 +14,7 @@ automation-host-key), ask for one that may write, and all of them show the chang
 before that. What they do with it is written here and nowhere else: push one new branch, open
 one pull request on hold. Nothing here merges, or pushes to main; in a private repository
 without branch rules GitHub would allow the token both
-(docs/access-specification.md#github-from-the-toolbox).
+(docs/specifications/access-specification.md#github-from-the-toolbox).
 """
 
 from __future__ import annotations

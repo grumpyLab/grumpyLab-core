@@ -182,7 +182,7 @@ def mark(folder: Path, example: bool) -> Path:
 
 
 class ConfigLookupTests(unittest.TestCase):
-    """GRUMPYLAB_CONFIG_DIR (docs/data-specification.md#configuration-tree)."""
+    """GRUMPYLAB_CONFIG_DIR (docs/specifications/data-specification.md#configuration-tree)."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

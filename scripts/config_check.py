@@ -31,7 +31,7 @@ from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outs
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
 OLD_NAMES = CORE / "orchestration/ansible/playbooks/files/old-variable-names.yml"
-# As in /etc/shadow (docs/access-specification.md#logins-on-hosts), and OpenLDAP's schemes.
+# As in /etc/shadow (docs/specifications/access-specification.md#logins-on-hosts), and OpenLDAP's schemes.
 PASSWORD_HASH = re.compile(rb"\$(?:y|gy|7|6|5|2[aby]|1)\$[^\s\"']{20}|\{(?:S?SHA(?:256|384|512)?|S?MD5|CRYPT|ARGON2)\}[A-Za-z0-9+/$=]{16}")
 
 

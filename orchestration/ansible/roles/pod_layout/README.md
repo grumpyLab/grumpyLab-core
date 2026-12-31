@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-29
 
-Sets up the [pod layout](../../../../docs/technical-specification.md#the-pod-layout) on a Podman host: the two shares, each service's folders, and the check before each start. `make podman-converge` runs it on the hosts in `podman_hosts` once `podman/services.yaml` has a share or a service.
+Sets up the [pod layout](../../../../docs/specifications/technical-specification.md#the-pod-layout) on a Podman host: the two shares, each service's folders, and the check before each start. `make podman-converge` runs it on the hosts in `podman_hosts` once `podman/services.yaml` has a share or a service.
 
 ## What it does
 

@@ -10,7 +10,7 @@
 - **You can't log in to Bitwarden:** [part 3](#3-with-the-offline-copy-only).
 - **You can, but a token is lost, or somebody may have seen it:** [part 1](#1-the-workstations-token) for the workstation, [part 2](#2-the-agent-hosts-tokens) for an agent host.
 
-The rules are in the [access specification](../access-specification.md#secrets-manager-integration): a lost token is replaced, never restored, and this way back has to be tried. Everyday work with secrets is in [Store and change secrets](./manage-secrets.md), at `https://github.com/grumpyLab/grumpyLab-core/blob/main/docs/runbooks/manage-secrets.md`.
+The rules are in the [access specification](../specifications/access-specification.md#secrets-manager-integration): a lost token is replaced, never restored, and this way back has to be tried. Everyday work with secrets is in [Store and change secrets](./manage-secrets.md), at `https://github.com/grumpyLab/grumpyLab-core/blob/main/docs/runbooks/manage-secrets.md`.
 
 **Keep a printed or offline copy of this page with the recovery code.** You need it when nothing else is there. Print it again when it changes.
 
@@ -117,7 +117,7 @@ This is the way back when the usual device and the password manager are gone.
 | The recovery code for two-step login | The usual device is gone |
 | The way into the mailbox without the password manager | The code for a new device goes there |
 | A spare security key, or a phone that can take over as the second factor | Two-step login has to be on again, and the usual device is gone |
-| Every secret that can't be made again: root passwords of physical devices, the recovery codes of other accounts, encryption keys of backups, a CA's private key ([all classes](../access-specification.md#classes-of-secret)) | If the account itself is gone |
+| Every secret that can't be made again: root passwords of physical devices, the recovery codes of other accounts, encryption keys of backups, a CA's private key ([all classes](../specifications/access-specification.md#classes-of-secret)) | If the account itself is gone |
 | This page, printed | The links in it lead nowhere without GitHub |
 
 **No token belongs in it.** With the account back, a new one takes a minute.
@@ -128,7 +128,7 @@ Without the master password there is no way back into it. [Bitwarden's page](htt
 
 1. Make a new account, organization, projects and machine accounts ([steps](./manage-secrets.md#1-set-up-bitwarden)).
 2. Store the secrets that can't be made again, from the offline copy.
-3. Make every other secret new where it is issued, and store it ([classes of secret](../access-specification.md#classes-of-secret)). What is still in `.env` or on a running host can be read there first.
+3. Make every other secret new where it is issued, and store it ([classes of secret](../specifications/access-specification.md#classes-of-secret)). What is still in `.env` or on a running host can be read there first.
 4. Take parts 1 and 2.
 
 **A second owner of the organization avoids all this.** Bitwarden recommends a backup owner, and promotes nobody without a request from the owner's own e-mail address.

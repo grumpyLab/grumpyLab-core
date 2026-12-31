@@ -23,7 +23,7 @@ class WorkflowEventTests(unittest.TestCase):
         self.assertEqual(job["if"], "github.event_name != 'pull_request' || !github.event.pull_request.draft")
 
     def test_secret_scan_runs_on_every_push_and_pull_request(self):
-        # docs/access-specification.md, "Leakage prevention": drafts included.
+        # docs/specifications/access-specification.md, "Leakage prevention": drafts included.
         workflow = yaml.safe_load((WORKFLOWS / "secret-scan.yml").read_text())
         self.assertEqual(workflow[True], {"push": None, "pull_request": None})
         self.assertNotIn("if", workflow["jobs"]["gitleaks"])
@@ -36,7 +36,7 @@ class WorkflowEventTests(unittest.TestCase):
 
 
 class IdentityCheckTests(unittest.TestCase):
-    """docs/ai-pdlc-specification.md#identity."""
+    """docs/specifications/ai-pdlc-specification.md#identity."""
 
     def test_every_pull_request_is_checked_without_its_texts_in_the_shell(self):
         steps = yaml.safe_load((WORKFLOWS / "validate.yml").read_text())["jobs"]["check"]["steps"]

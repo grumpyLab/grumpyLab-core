@@ -6,7 +6,7 @@
   grumpylab-sandbox-idle reopen    remove the port block, unless the host is going down
 
 Run by grumpylab-sandbox-idle.timer. The rules are in grumpyLab's
-docs/technical-specification.md#agent-sandbox, the settings in
+docs/specifications/technical-specification.md#agent-sandbox, the settings in
 /etc/grumpylab/sandbox-idle.json. Installed by the sandbox_host Ansible role.
 
 In use means: a sandbox guest has time left, a Proxmox VE task or another VM (a

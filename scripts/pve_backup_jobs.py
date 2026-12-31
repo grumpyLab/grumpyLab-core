@@ -17,7 +17,7 @@ compares the jobs with metadata/config/private/proxmox/backup-jobs.yaml. Prints 
   no_job     permanent VMs that are in no job afterwards
 
 It connects to nothing. orchestration/ansible/playbooks/set-proxmox-backup-jobs.yml
-runs the calls (docs/technical-specification.md#backup-jobs).
+runs the calls (docs/specifications/technical-specification.md#backup-jobs).
 """
 
 from __future__ import annotations

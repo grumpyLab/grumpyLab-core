@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extra keys for Ansible's login (docs/access-specification.md#ansibles-login-and-rundeck), from
+"""Extra keys for Ansible's login (docs/specifications/access-specification.md#ansibles-login-and-rundeck), from
 metadata/config/private/ansible-login-keys.yaml, which may be missing.
 
 `validate(root)` returns the errors in the list. `python3 scripts/ansible_login_keys.py` prints

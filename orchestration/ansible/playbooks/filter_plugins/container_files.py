@@ -1,4 +1,4 @@
-"""Where a container's files may lie on a Podman host (docs/technical-specification.md#the-pod-layout).
+"""Where a container's files may lie on a Podman host (docs/specifications/technical-specification.md#the-pod-layout).
 
 One judgment for three places: the core's own quadlets (tests/test_container_files.py), a configuration's settings
 (scripts/pod_layout_config.py) and the containers on a host (validate-podman-services.yml).

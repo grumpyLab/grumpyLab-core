@@ -11,7 +11,7 @@ elsewhere, as on an agent host, through gh's own login. It changes nothing: REST
 requests are GETs and the GraphQL request is a query. It prints each difference and exits 1
 if there is one. What the file marks `unread`, which an App can't read, is not
 compared. It also checks that the tickets of the bootstrap's tactical steps are
-open, and that a mature step links none that is (docs/bootstrap-order.md#levels).
+open, and that a mature step links none that is (docs/specifications/bootstrap-order-specification.md#levels).
 """
 
 from __future__ import annotations
@@ -253,7 +253,7 @@ def main(argv: list[str]) -> int:
             print(f"  {line}")
     for line in steps:
         print(line)
-    print(f"github-check: {len(steps)} level(s) of docs/bootstrap-order.md don't fit their tickets"
+    print(f"github-check: {len(steps)} level(s) of docs/specifications/bootstrap-order-specification.md don't fit their tickets"
           if steps else "github-check: the bootstrap's levels fit their tickets")
     return 1 if differences or steps else 0
 

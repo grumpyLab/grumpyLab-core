@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-20
 
-Personal directory logins on an ordinary host: sssd over LDAPS, local accounts first, and sudo for one directory group. The rules are in the [technical specification](../../../../docs/technical-specification.md#ldap-clients); the playbooks are `converge-ldap-client.yml` and `validate-ldap-client.yml`.
+Personal directory logins on an ordinary host: sssd over LDAPS, local accounts first, and sudo for one directory group. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#ldap-clients); the playbooks are `converge-ldap-client.yml` and `validate-ldap-client.yml`.
 
 It refuses a directory server or an agent host, by inventory group (`ldap_client_refused_groups`) and by what is on the host (slapd, or the agent host's status settings).
 

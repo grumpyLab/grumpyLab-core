@@ -1,6 +1,6 @@
 ---
 # Sandbox rehearsal of the day when the network shares come to a Podman host that had none
-# (docs/technical-specification.md#a-service-without-a-note). The guest serves both shares to itself, with root squashed.
+# (docs/specifications/technical-specification.md#a-service-without-a-note). The guest serves both shares to itself, with root squashed.
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-pod-layout-shares.yml --group sandbox_guests'      a Debian guest
 - name: Rehearse the first converge with shares
   hosts: all

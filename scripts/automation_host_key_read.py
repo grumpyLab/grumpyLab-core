@@ -30,7 +30,7 @@ SEGMENTS = "metadata/networks/segments.yaml"
 PUBLIC = [f"/usr/local/share/playbook-runner/{name}.pub" for name in ("ansible-login", "deploy-key")]
 NEW_LIST = """---
 # Keys of the automation hosts for Ansible's login, each accepted from its host's own address only
-# (the core's docs/access-specification.md#extra-ansible-keys). `make automation-host-key` adds them.
+# (the core's docs/specifications/access-specification.md#extra-ansible-keys). `make automation-host-key` adds them.
 ansible_login_keys:
 """
 

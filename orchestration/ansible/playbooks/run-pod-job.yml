@@ -1,6 +1,6 @@
 ---
 # Starts one job of the pod layout once, as its timer would, waits until it has ended, and shows the log of this run
-# (docs/technical-specification.md#the-pod-layout). Tier 3. Only a service whose entry says `started_by: timer`.
+# (docs/specifications/technical-specification.md#the-pod-layout). Tier 3. Only a service whose entry says `started_by: timer`.
 #   make pod-run-job SERVICE=cert-get-put [ANSIBLE_CHECK=1] [TIMER_IS_OFF=1]
 # A job that runs already isn't started a second time. When its timer is off, somebody may have stopped it on purpose: then it
 # stops and says so, unless pod_job_timer_is_off is given. While its files are moved, or its unit still names their old place,

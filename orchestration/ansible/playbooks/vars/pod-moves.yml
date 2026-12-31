@@ -1,6 +1,6 @@
 ---
 # What the core's own containers need of the pod layout, for converge-podman-host.yml
-# (docs/technical-specification.md#moving-an-installation-into-the-layout).
+# (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout).
 #
 # Where each service's files lay before (role pod_layout, pod_layout_moves). The last one of a list gets its name last.
 # `settings: true`: its converge writes it, so the way back takes the old one again and not today's.

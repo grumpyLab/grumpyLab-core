@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-26
 
-Tells root by mail when a service that runs by a timer fails, and once more when it works again. The rule is in the [technical specification](../../../../docs/technical-specification.md#mail).
+Tells root by mail when a service that runs by a timer fails, and once more when it works again. The rule is in the [technical specification](../../../../docs/specifications/technical-specification.md#mail).
 
 | Variable | Default | Meaning |
 |---|---|---|

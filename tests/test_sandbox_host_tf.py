@@ -1,4 +1,4 @@
-"""Checks for scripts/sandbox-host-tf (docs/agent-sandbox.md#rebuild-the-sandbox-host)."""
+"""Checks for scripts/sandbox-host-tf (docs/runbooks/agent-sandbox.md#rebuild-the-sandbox-host)."""
 
 import contextlib
 import io

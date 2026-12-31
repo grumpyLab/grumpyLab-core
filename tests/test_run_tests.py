@@ -2,7 +2,7 @@
 
 `make check` runs every part, as before, now side by side; `make check-fast` runs
 the quick parts and the test modules related to what changed
-(docs/technical-specification.md#validation-gates).
+(docs/specifications/technical-specification.md#validation-gates).
 """
 
 import contextlib

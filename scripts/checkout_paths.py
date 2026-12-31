@@ -8,11 +8,11 @@ the two folders. It fails closed: a set value that is empty, relative or wrong,
 or a tree whose grumpylab-config.yaml is missing or unclear, raises ConfigError,
 which is a SystemExit so that no `except Exception` can fall back to another
 tree. `require_live` refuses a tree marked `example: true` for anything that
-reaches a live system (docs/data-specification.md#configuration-tree).
+reaches a live system (docs/specifications/data-specification.md#configuration-tree).
 
 The core's commit. `require_core_commit` refuses a core at another commit than the
 configuration's core.ref for anything that changes a live system
-(docs/technical-specification.md#the-core-commit). The Makefile asks it for every
+(docs/specifications/technical-specification.md#the-core-commit). The Makefile asks it for every
 target that it doesn't list as free, and so do the scripts that are started without make.
 
 Keys.
@@ -64,7 +64,7 @@ RUNTIME = Path("secrets/runtime")
 CORE = Path(__file__).resolve().parents[1]
 CONFIG_VARIABLE = "GRUMPYLAB_CONFIG_DIR"
 MARKER = "grumpylab-config.yaml"
-# The configuration's paths (docs/data-specification.md#configuration-tree).
+# The configuration's paths (docs/specifications/data-specification.md#configuration-tree).
 # Everything else is the core's.
 CONFIG_PATHS = (
     MARKER,

@@ -12,7 +12,7 @@
 | [`grumpyLab-config-public`](https://github.com/grumpyLab/grumpyLab-config-public) | An example configuration with invented names and addresses, to try the core with and to start your own from | Everyone |
 | Your own configuration | One installation's facts: inventory, hosts, settings, Terraform roots. It stays private | Its members |
 
-The core reads exactly one configuration: the folder that `GRUMPYLAB_CONFIG_DIR` names ([configuration tree](./data-specification.md#configuration-tree)).
+The core reads exactly one configuration: the folder that `GRUMPYLAB_CONFIG_DIR` names ([configuration tree](./specifications/data-specification.md#configuration-tree)).
 
 ## The folder
 
@@ -80,4 +80,4 @@ scripts/toolbox make check
 2. `config-check` checks the configuration against the core, and ends with a warning for each agent SSH key that expires within 14 days. The warning never fails it, and an example configuration gives none.
 3. `check` runs the core's own gates.
 
-What comes next is in the [bootstrap order](./bootstrap-order.md).
+What comes next is in the [bootstrap order](./specifications/bootstrap-order-specification.md).

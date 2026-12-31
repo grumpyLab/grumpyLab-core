@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check offline what a configuration says about the storage appliance's shares (hosts/storage/nfs-server.yaml, role synology).
 
-The two shares of the pod layout (podman_pod_shares) have rules of their own (docs/technical-specification.md#the-pod-layout),
+The two shares of the pod layout (podman_pod_shares) have rules of their own (docs/specifications/technical-specification.md#the-pod-layout),
 where synology_shares describes them. `validate(root)` returns the errors. `make config-check` runs this.
 """
 

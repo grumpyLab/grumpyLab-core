@@ -176,7 +176,7 @@ def shares_as_exports(shares):
     return [{"path": f"{share['volume']}/{share['name']}", "confirms_early": False, "clients": [dict(rule) for rule in share["nfs"]]} for share in shares if share.get("nfs")]
 
 
-# The pod layout's shares: root is guest there, and a write is confirmed when it is stored (docs/technical-specification.md#the-pod-layout).
+# The pod layout's shares: root is guest there, and a write is confirmed when it is stored (docs/specifications/technical-specification.md#the-pod-layout).
 POD_RULE = {"access": "rw", "root_is": "guest"}
 
 

@@ -77,7 +77,7 @@ metadata/config/private/ssh/generated/
 # Recovery bundles that make recovery-bundles writes; they hold the configuration.
 recovery-bundles/
 
-# Texts for tickets that make work-block and work-release read (docs/work-priority.md).
+# Texts for tickets that make work-block and work-release read (docs/specifications/work-priority-specification.md).
 .ticket-text/
 
 # Python

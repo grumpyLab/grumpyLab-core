@@ -1,4 +1,4 @@
-"""No container of the core has a file outside the pod layout (docs/technical-specification.md#the-pod-layout), but those in OLD_PLACES."""
+"""No container of the core has a file outside the pod layout (docs/specifications/technical-specification.md#the-pod-layout), but those in OLD_PLACES."""
 
 import base64
 import importlib.machinery
@@ -85,7 +85,7 @@ def started_in(name: str) -> list[list[str]]:
 
 
 # A health check of a container with folders, and why it never waits for their storage itself
-# (docs/technical-specification.md#the-pod-layout, "Health checks"). {service: (the command, the reason)}
+# (docs/specifications/technical-specification.md#the-pod-layout, "Health checks"). {service: (the command, the reason)}
 HEALTH_CHECKS = {
     "package-cache": ("/usr/local/bin/healthcheck", "the image's own check, which only reads what another program in the background heard last from the storage, "
                                                      "and fails when that is too old (grumpyLab-container-apt-cacher-ng#14)"),

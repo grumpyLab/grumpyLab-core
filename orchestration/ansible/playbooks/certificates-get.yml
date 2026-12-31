@@ -1,7 +1,7 @@
 ---
 # The get host (inventory group cert_get): request or renew what is due, through
 # the cert_get_put collection, and install its renewal timer
-# (docs/technical-specification.md#certificates). Touches no service.
+# (docs/specifications/technical-specification.md#certificates). Touches no service.
 #
 #   make certificates-get ANSIBLE_CHECK=1      what would be requested (Tier 1)
 #   make certificates-get [CERTIFICATES_ONLY=<name>]

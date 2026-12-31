@@ -1,4 +1,4 @@
-"""The more specific setting wins (docs/data-specification.md#inheritance-and-override-order), and what a switch would change."""
+"""The more specific setting wins (docs/specifications/data-specification.md#inheritance-and-override-order), and what a switch would change."""
 
 import os
 from pathlib import Path

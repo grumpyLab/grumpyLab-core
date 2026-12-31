@@ -6,11 +6,11 @@
 **Status:** Active runbook  
 **Scope:** Copies of the Git repositories for a rebuild without GitHub or the internet
 
-What has to exist outside GitHub, and what the bundles hold, is in the [bootstrap order](../bootstrap-order.md#recovery-copies). `<core>` and `<configuration>` are the two checkouts; the commands run in `<core>`.
+What has to exist outside GitHub, and what the bundles hold, is in the [bootstrap order](../specifications/bootstrap-order-specification.md#recovery-copies). `<core>` and `<configuration>` are the two checkouts; the commands run in `<core>`.
 
 ## 1. Make the bundles
 
-1. Fetch `main` of both clones ([how it gets its token](../access-specification.md#github-from-the-toolbox)):
+1. Fetch `main` of both clones ([how it gets its token](../specifications/access-specification.md#github-from-the-toolbox)):
 
    ```bash
    scripts/toolbox make github-fetch
@@ -68,4 +68,4 @@ What has to exist outside GitHub, and what the bundles hold, is in the [bootstra
    ```
 
    Each of them installs the collection again, and without the setting it asks GitHub.
-7. Go on with [step 3 of the build](../bootstrap-order.md#path-1-build-from-scratch).
+7. Go on with [step 3 of the build](../specifications/bootstrap-order-specification.md#path-1-build-from-scratch).

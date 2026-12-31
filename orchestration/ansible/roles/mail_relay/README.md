@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-25
 
-A host's own mail program, which hands everything to the lab's mail hub: the mail of cron, at, the package updates and the host's containers. The rules are in the [technical specification](../../../../docs/technical-specification.md#mail); the playbook is `converge-mail-relay.yml`, and the settings are in the configuration's `mail.yaml`. The other end is the role [`mail_hub`](../mail_hub/README.md).
+A host's own mail program, which hands everything to the lab's mail hub: the mail of cron, at, the package updates and the host's containers. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#mail); the playbook is `converge-mail-relay.yml`, and the settings are in the configuration's `mail.yaml`. The other end is the role [`mail_hub`](../mail_hub/README.md).
 
 **Status:** tried in the sandbox on Debian, Rocky and Proxmox VE. It has not run on a real host.
 

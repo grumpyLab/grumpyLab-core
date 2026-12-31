@@ -57,7 +57,7 @@ module "sandbox_host" {
   ssh_public_key  = var.bootstrap_ssh_public_key
   on_boot         = false
   tags            = ["agent-sandbox", "nested-pve"]
-  description     = "Agent sandbox host (nested Proxmox VE). Managed by iac/terraform/environments/agent-sandbox; see docs/agent-sandbox.md."
+  description     = "Agent sandbox host (nested Proxmox VE). Managed by iac/terraform/environments/agent-sandbox; see docs/runbooks/agent-sandbox.md."
 }
 
 resource "proxmox_virtual_environment_firewall_ipset" "blocked" {

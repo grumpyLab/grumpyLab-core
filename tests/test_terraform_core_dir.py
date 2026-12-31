@@ -1,5 +1,5 @@
 """The Terraform roots in a configuration tree of their own find the core's modules
-through TF_VAR_core_dir (docs/technical-specification.md#terraform-roots-and-modules).
+through TF_VAR_core_dir (docs/specifications/technical-specification.md#terraform-roots-and-modules).
 
 The roots and the configuration files they read are copied, as git tracks them,
 into a folder outside the checkout; `make tf-check` then runs against that copy.

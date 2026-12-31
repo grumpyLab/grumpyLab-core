@@ -1,7 +1,7 @@
 """What the comments of a ticket say: who holds it, and whether the operator has answered.
 
 Shared by work_next.py and work_ticket.py; plain functions of what GitHub
-returned, without access to it. The rules are in docs/work-priority.md.
+returned, without access to it. The rules are in docs/specifications/work-priority-specification.md.
 """
 
 from __future__ import annotations

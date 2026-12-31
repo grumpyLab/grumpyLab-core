@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which files of a configuration are settings, and in which order they win (docs/data-specification.md#inheritance-and-override-order).
+"""Which files of a configuration are settings, and in which order they win (docs/specifications/data-specification.md#inheritance-and-override-order).
 
   scripts/settings_files.py check [FOLDER]    refuse a name that would be set in two places, and list the very general names
 
@@ -135,7 +135,7 @@ def problems(config: Path, marked: list[re.Pattern] | None = None, plugin: bool 
             for path in sorted((config / BASE / scope / kind).glob("*")):
                 here = path.relative_to(config).as_posix()
                 if not plugin:
-                    found.append(f"{here}: nobody reads a {kind[:-1]}'s own settings yet (docs/data-specification.md#inheritance-and-override-order)")
+                    found.append(f"{here}: nobody reads a {kind[:-1]}'s own settings yet (docs/specifications/data-specification.md#inheritance-and-override-order)")
                     continue
                 if path.suffix != ".yaml" or path.stem not in known:
                     found.append(f"{here}: the inventory of {scope} has no such {kind[:-1]}, so no host would get it; the file is called NAME.yaml")

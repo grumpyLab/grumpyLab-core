@@ -8,7 +8,7 @@
 
 ## Purpose
 
-Installs the extra keys for Ansible's login, so that an automation host can run Ansible with a key of its own. The rules are in the [access specification](../../../../docs/access-specification.md#ansibles-login-and-rundeck). Part of the [base](../../../../docs/technical-specification.md#base-configuration), which passes in the list from the configuration's `ansible-login-keys.yaml`.
+Installs the extra keys for Ansible's login, so that an automation host can run Ansible with a key of its own. The rules are in the [access specification](../../../../docs/specifications/access-specification.md#ansibles-login-and-rundeck). Part of the [base](../../../../docs/specifications/technical-specification.md#base-configuration), which passes in the list from the configuration's `ansible-login-keys.yaml`.
 
 ## What it does
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the sandbox host from the current pve-9 template (docs/agent-sandbox.md#rebuild-the-sandbox-host).
+"""Rebuild the sandbox host from the current pve-9 template (docs/runbooks/agent-sandbox.md#rebuild-the-sandbox-host).
 
   sandbox-rebuild [--from STEP]   run the steps, from STEP on
   sandbox-rebuild --steps         list the steps

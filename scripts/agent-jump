@@ -5,7 +5,7 @@
   agent-jump --identity KEY --known-hosts FILE HOST PORT USER
 
 The jump hosts are those in agent-access.yaml, tried in their order
-(docs/access-specification.md#agent-jump-hosts: agents use whichever is up).
+(docs/specifications/access-specification.md#agent-jump-hosts: agents use whichever is up).
 A jump host counts as up when its SSH port accepts a connection within a few
 seconds. A jump host whose name does not resolve, as while DNS is down, is
 tried at its address from agent_access_jump_addresses, if one is set; ssh then

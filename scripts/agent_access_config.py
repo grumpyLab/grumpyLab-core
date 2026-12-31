@@ -70,7 +70,7 @@ def jump_hosts(access: dict) -> list[str]:
     """The agent jump hosts, in the order to try them.
 
     agent_access_jump_host names one; agent_access_jump_hosts lists one or more
-    (docs/access-specification.md#agent-jump-hosts). Exactly one of the two.
+    (docs/specifications/access-specification.md#agent-jump-hosts). Exactly one of the two.
     """
     one, several = access.get("agent_access_jump_host"), access.get("agent_access_jump_hosts")
     if one and several:

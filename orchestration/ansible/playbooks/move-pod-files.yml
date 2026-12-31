@@ -1,6 +1,6 @@
 ---
 # Moves one service's files into the pod layout, back, or deletes the old ones, on the host that its entry names
-# (docs/technical-specification.md#moving-an-installation-into-the-layout). The converge has put the program there.
+# (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout). The converge has put the program there.
 #   make pod-move-in SERVICE=lab-watcher [ANSIBLE_CHECK=1]
 #   make pod-move-back SERVICE=lab-watcher [ANSIBLE_CHECK=1]
 #   make pod-remove-old SERVICE=lab-watcher [ANSIBLE_CHECK=1]

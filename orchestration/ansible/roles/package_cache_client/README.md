@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-25
 
-Lets a host ask the [package cache](../../../../docs/technical-specification.md#package-cache) first, and the distribution's own servers when the cache doesn't answer. It is part of the base.
+Lets a host ask the [package cache](../../../../docs/specifications/technical-specification.md#package-cache) first, and the distribution's own servers when the cache doesn't answer. It is part of the base.
 
 | Variable | Default | Meaning |
 |---|---|---|

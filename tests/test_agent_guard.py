@@ -1729,7 +1729,7 @@ class MessageTests(unittest.TestCase):
         self.assertNotIn("given by name", reason)
 
     def test_the_sections_that_the_messages_name_are_there(self):
-        text = (ROOT / "docs/ai-pdlc-specification.md").read_text()
+        text = (ROOT / "docs/specifications/ai-pdlc-specification.md").read_text()
         for heading in ("### A file edit after a refusal", "### One retry of a harmless step"):
             self.assertIn(f"\n{heading}\n", text)
 

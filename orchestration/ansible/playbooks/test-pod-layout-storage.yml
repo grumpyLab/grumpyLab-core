@@ -1,6 +1,6 @@
 ---
 # Sandbox rehearsal of the days on which the network storage is silent, empty or without a service's note
-# (docs/technical-specification.md#what-the-check-decides). Two guests: one is the storage server, with root squashed, the other
+# (docs/specifications/technical-specification.md#what-the-check-decides). Two guests: one is the storage server, with root squashed, the other
 # the Podman host. One step at a time, between runs of the real converge-podman-host.yml:
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAS test-pod-layout-storage.yml --group sandbox_guests -e rehearsal_step=serve -e rehearsal_client=<address>'
 #   make sandbox-converge SANDBOX_ARGS='sbx-POD test-pod-layout-storage.yml --group sandbox_guests -e rehearsal_step=units'

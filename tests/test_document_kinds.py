@@ -1,6 +1,6 @@
 """Every document says its kind, and runbooks and specifications keep to theirs (grumpyLab-core#128).
 
-The kinds are defined in the data specification (docs/data-specification.md#document-kinds).
+The kinds are defined in the data specification (docs/specifications/data-specification.md#document-kinds).
 A document still being reviewed says so in its Kind line, "(in review)", and the
 content rules skip it until its review is done.
 """
@@ -13,10 +13,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 KINDS = ("specification", "runbook", "explanation", "README", "record", "retire")
+SPECIFICATION_PLACE = re.compile(r"docs/specifications/[a-z][a-z-]*-specification\.md")
+# Where tools look for it, beside the names it governs, and with the other templates.
+SPECIFICATIONS_ELSEWHERE = {"AGENTS.md", "metadata/naming/standards.md", "docs/templates/specification.md"}
 KIND_LINE = re.compile(r"^\*\*Kind:\*\* (?P<kind>\S+)(?P<review> \(in review\))?\s*$")
 # Tool entry points that only point to AGENTS.md.
 ENTRY_POINTS = {"CLAUDE.md", ".github/copilot-instructions.md"}
-# The header block (docs/data-specification.md#document-kinds): Kind, Audience and Last updated
+# The header block (docs/specifications/data-specification.md#document-kinds): Kind, Audience and Last updated
 # on every document, then Status and Scope where present, in this order. A specification has
 # Status and Scope, and states that it is normative.
 COMMON = ("Kind", "Audience", "Last updated")
@@ -132,6 +135,22 @@ class DocumentKindTests(unittest.TestCase):
                 self.assertIsNotNone(match, f"{path}: needs one line '**Kind:** <{'|'.join(KINDS)}>' at the top")
                 self.assertIn(match.group("kind"), KINDS, path)
 
+    def test_a_specification_is_in_its_folder_with_its_name_and_nothing_else_is(self):
+        # grumpyLab-core#293: the place, the name and the Kind line say the same.
+        kinds = {path: match.group("kind") for path, _, match in self.kinds() if match}
+        self.assertGreater(sum(kind == "specification" for kind in kinds.values()), 5)
+        for path in self.docs:
+            if path in SPECIFICATIONS_ELSEWHERE:
+                continue
+            with self.subTest(path=path):
+                self.assertEqual(kinds.get(path) == "specification", bool(SPECIFICATION_PLACE.fullmatch(path)),
+                                 f"{path}: a specification is docs/specifications/<name>-specification.md, and nothing else is there")
+        # Of any kind of file, not only Markdown.
+        listed = subprocess.run(["git", "-c", "safe.directory=*", "ls-files", "-z", "docs/specifications"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        there = [path for path in listed.split("\0") if path]
+        self.assertGreater(len(there), 5)
+        self.assertEqual([path for path in there if not SPECIFICATION_PLACE.fullmatch(path)], [], "only specifications are in this folder")
+
     def test_every_document_has_the_common_header(self):
         for path, text, match in self.kinds():
             if not match or match.group("review"):
@@ -170,7 +189,7 @@ class DocumentKindTests(unittest.TestCase):
         # AGENTS.md requires following the specifications; every tool's entry point only points there.
         agents = (ROOT / "AGENTS.md").read_text()
         self.assertIn("agents **MUST** follow them", agents)
-        self.assertIn("docs/data-specification.md#document-kinds", agents)
+        self.assertIn("docs/specifications/data-specification.md#document-kinds", agents)
         self.assertEqual((ROOT / "CLAUDE.md").read_text().strip(), "@AGENTS.md")
         guidelines = [".github/copilot-instructions.md"] + [path for path in self.docs if path.endswith("/SKILL.md")]
         for path in guidelines:

@@ -6,7 +6,7 @@
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
-Extra IPv4 addresses that a VM carries for a service, beside its own address, so that the address can move from one VM to another while the service's name stays the same. Today the DNS converge (`converge-dns-server.yml`) uses it for the `service_addresses` of a VM in the configuration's `hosts/infra/infra-vms.yaml`. `ns1`, `ns2`, … are given those addresses ([technical specification](../../../../docs/technical-specification.md#private-dns-servers)).
+Extra IPv4 addresses that a VM carries for a service, beside its own address, so that the address can move from one VM to another while the service's name stays the same. Today the DNS converge (`converge-dns-server.yml`) uses it for the `service_addresses` of a VM in the configuration's `hosts/infra/infra-vms.yaml`. `ns1`, `ns2`, … are given those addresses ([technical specification](../../../../docs/specifications/technical-specification.md#private-dns-servers)).
 
 What it does:
 

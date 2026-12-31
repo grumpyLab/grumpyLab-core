@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Changing records, undoing a change, and bringing a zone in from an existing BIND server
 
-How the zones are kept, which provider serves which, and what each command does: [technical specification, DNS](../technical-specification.md#dns). Names here are examples. Applying is Tier 3.
+How the zones are kept, which provider serves which, and what each command does: [technical specification, DNS](../specifications/technical-specification.md#dns). Names here are examples. Applying is Tier 3.
 
 ## Change records
 

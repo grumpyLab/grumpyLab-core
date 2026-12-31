@@ -4,7 +4,7 @@
 # connects. Run on localhost before the plays for the nodes, and then
 # validate-proxmox-connection.yml, which stops a run that skipped this; the account has root only
 # while an elevated-access grant is open, so each converge stays Tier 3
-# (docs/access-specification.md#elevated-access). A sandbox guest keeps the
+# (docs/specifications/access-specification.md#elevated-access). A sandbox guest keeps the
 # connection that `make sandbox-converge` gave it.
 #
 # Needs the agent-access settings (vars_files) and AGENT_RW_SSH_PRIVATE_KEY_FILE.

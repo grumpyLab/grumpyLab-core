@@ -5,7 +5,7 @@
 # The get host's converge (converge-podman-host.yml, also in site.yml) places it, and
 # make certificates-get runs it again as its first step, so the file is current at
 # every get. Their targets declare CERT_GET_PUT_DNS_TOKEN, which is stored in the
-# secrets manager (docs/technical-specification.md#runtime-retrieval).
+# secrets manager (docs/specifications/technical-specification.md#runtime-retrieval).
 #
 # A scoped API token only, with DNS edit on the certificates' zones, and never a
 # provider's global key or an email address. The value goes only into the file:

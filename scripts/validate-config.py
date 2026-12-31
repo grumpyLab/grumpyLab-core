@@ -98,7 +98,7 @@ def validate_agent_hosts(root: Path | Tree) -> tuple[list[str], list[str]]:
 
 
 # A service that runs somewhere carries its operational posture
-# (docs/data-specification.md#required-operational-metadata).
+# (docs/specifications/data-specification.md#required-operational-metadata).
 OPERATIONAL_FIELDS = ("owner", "fqdn", "health_check", "logging", "metrics", "backup", "runbook")
 
 
@@ -207,7 +207,7 @@ def main() -> int:
     except yaml.YAMLError:
         size_pending = []  # validate() above already reported the file
     for item in size_pending:
-        print(f"pending (DISCOVER, see docs/technical-specification.md#vm-size-classes): {item}")
+        print(f"pending (DISCOVER, see docs/specifications/technical-specification.md#vm-size-classes): {item}")
     try:
         ldap_errors, ldap_pending = identity_server_config.validate(root)
         ldap_warnings = identity_server_config.unknown_logins(root)

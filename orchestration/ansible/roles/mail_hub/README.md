@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-29
 
-The lab's one way out for mail: exim in a container takes mail from the lab's hosts and hands it to an outside provider. The rules are in the [technical specification](../../../../docs/technical-specification.md#mail); the playbooks are `converge-mail-hub.yml` and `validate-mail-hub.yml`. The hosts' side is the role [`mail_relay`](../mail_relay/README.md).
+The lab's one way out for mail: exim in a container takes mail from the lab's hosts and hands it to an outside provider. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#mail); the playbooks are `converge-mail-hub.yml` and `validate-mail-hub.yml`. The hosts' side is the role [`mail_relay`](../mail_relay/README.md).
 
 **Status:** tried in the sandbox with an invented provider. It has not run on a real host or with a real provider.
 

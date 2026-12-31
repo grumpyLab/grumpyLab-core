@@ -31,7 +31,7 @@
       register: podman_layout_there
   roles:
     - podman_runtime
-    # The containers' files (docs/technical-specification.md#the-pod-layout), once the configuration has an entry or a share.
+    # The containers' files (docs/specifications/technical-specification.md#the-pod-layout), once the configuration has an entry or a share.
     - role: pod_layout
       when: podman_layout_shares | length + podman_layout_services | length > 0 or podman_layout_there.stat.exists
       vars:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An installation's address plan (docs/data-specification.md#address-plan): what the last octet of an address says.
+"""An installation's address plan (docs/specifications/data-specification.md#address-plan): what the last octet of an address says.
 
 `address_plan` in metadata/networks/segments.yaml is optional. `validate(root)` returns (errors, warnings):
 a plan that contradicts itself and a fixed address that DHCP also hands out are errors; an address in no range,

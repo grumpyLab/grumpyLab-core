@@ -1,7 +1,7 @@
 ---
 # Install what the get host has in its store on the list's targets, one host
 # after the other, then check every certificate: the cert_get_put collection's
-# put_and_check (docs/technical-specification.md#certificates). It runs from the
+# put_and_check (docs/specifications/technical-specification.md#certificates). It runs from the
 # toolbox, which reaches the get host and the targets with Ansible's login.
 #
 #   make certificates-put ANSIBLE_CHECK=1      preview (Tier 1)

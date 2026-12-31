@@ -1,6 +1,6 @@
-# The paths a configuration tree has (docs/data-specification.md#configuration-tree), for make config-check.
+# The paths a configuration tree has (docs/specifications/data-specification.md#configuration-tree), for make config-check.
 # path<TAB>required|optional. A path may be a pattern: * within one folder, ** across folders.
-# A third word, settings, marks the files with settings for every host (docs/data-specification.md#inheritance-and-override-order).
+# A third word, settings, marks the files with settings for every host (docs/specifications/data-specification.md#inheritance-and-override-order).
 # A file in the tree that matches no line is unknown, and a required path that is missing is refused.
 # Kept sorted by path. Names here are the core's, never an installation's.
 **/README.md	optional

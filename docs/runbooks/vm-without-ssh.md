@@ -49,7 +49,7 @@ Terraform sees a difference until the disk is back, so run no plan in between. A
 
 ## 3. The console with a changed boot line
 
-**Works only on a VM that has had the base since its boot menu waits.** Cloud images start the system at once and ignore the keyboard: Debian's sets `GRUB_TIMEOUT=0`, Ubuntu's hides the menu. The [base](../technical-specification.md#base-configuration) makes the menu of every VM wait 3 seconds. A VM built before that waits only after its next base converge.
+**Works only on a VM that has had the base since its boot menu waits.** Cloud images start the system at once and ignore the keyboard: Debian's sets `GRUB_TIMEOUT=0`, Ubuntu's hides the menu. The [base](../specifications/technical-specification.md#base-configuration) makes the menu of every VM wait 3 seconds. A VM built before that waits only after its next base converge.
 
 With the menu waiting it works, and needs nothing that runs in the VM. Use two terminals on the node. The root shell opens on the VM's **serial** console, which `qm terminal <VMID>` shows.
 
