@@ -156,10 +156,11 @@ The agent guard reads only shell commands. It can refuse a command that writes a
 
 1. The refused command would only have changed files, or changed them and then run the project's own unit tests. It would have run nothing else and reached no host. The tests then run in a command of their own, after the edit.
 2. The file is in the agent's own worktree, and is neither a [guardrail](#in-the-loop) nor a protected or secret path.
-3. The guard refused it because of the text to be written, not because of the file. A refusal by the operator, or one without a reason, stays final.
-4. The change goes through a pull request. Its text names the refused command and the guard's reason.
+3. The guard refused it because of the text to be written, not because of the file.
+4. The change goes through a pull request.
+5. The refusal is written down first, with the refused command and the guard's reason. This goes to a private place that the coordinator names, never into a public ticket, pull request or commit.
 
-The agent **MUST NOT** then run the edited file to do what was refused. In doubt, the refusal stands.
+If the edit is refused too, that is final and is written down as well: this agent **MUST NOT** try it again, and neither may another session. A refusal by the operator, by the session's own permission check, or without a reason stays final at once. The agent **MUST NOT** run the edited file to do what was refused. In doubt, the refusal stands.
 
 ### One retry of a harmless step
 
@@ -168,7 +169,7 @@ The guard can also refuse a command that does nothing it protects against, only 
 1. The step is one of these, and nothing else:
    - it only reads files of the project that Git tracks, in the agent's own checkout
    - it commits the agent's own work in its own worktree, on its own branch
-   - it is a combined command, for example with a loop or a pipe, whose parts are all [sandbox commands](./technical-specification.md#sandbox-daily-use) (`make sandbox-up`, `sandbox-converge`, `sandbox-exec`, `sandbox-copy`, `sandbox-down`) for guests that the agent made itself. The clearer form is then these commands one after the other, each in a call of its own
+   - it is a combined command whose parts are all [sandbox commands](./technical-specification.md#sandbox-daily-use) (`make sandbox-up`, `sandbox-converge`, `sandbox-exec`, `sandbox-copy`, `sandbox-down`) for guests that the agent made itself. The clearer form is then these commands one after the other, each in a call of its own
 2. It reaches no machine but those guests, and touches no password or other secret, no protected path, and not the guard or another [guardrail](#in-the-loop).
 3. The clearer form does the same and shows the guard at least as much as the first one. Nothing moves out of its sight, into a file, a variable or a script. For a commit, the message may be worded differently, but it stays true and stays in the command. The guard checks it like any other command.
 4. The refusal is written down first, with the command's purpose, the guard's reason and the clearer form, also when the retry passes. This goes to a private place that the coordinator names, never into a public ticket, pull request or commit.
