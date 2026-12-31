@@ -13,7 +13,7 @@
 | `requirements.yml` | The collections, pinned |
 
 - **Configuration management or orchestration:** [repository structure](../../docs/specifications/repository-structure-specification.md#configuration-management-vs-orchestration).
-- **The rules for layers, paths and the base:** [technical specification](../../docs/specifications/technical-specification.md#converge-layers).
+- **The rules for layers, paths and the base:** [Ansible specification](../../docs/specifications/ansible-specification.md#converge-layers).
 
 To add one:
 

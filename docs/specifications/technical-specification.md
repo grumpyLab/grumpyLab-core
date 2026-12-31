@@ -250,42 +250,7 @@ What configuration management and orchestration are, and where each lives, is in
 
 A converge rebuilds a [disposable](./architecture-specification.md#disposable-hosts) VM or container from the repositories and the configuration, its secrets included.
 
-#### Converge layers
-
-Ansible configures a host in layers. They are not the platform layers L0-L9 of the [architecture specification](./architecture-specification.md#layered-operating-model), which say what the lab depends on.
-
-| Converge layer | Question it answers | Examples |
-|---|---|---|
-| **Base** | Is it a managed Linux host? | `converge-base.yml` |
-| **Platform** | What kind of host is it? | `converge-proxmox-node.yml`, `converge-podman-host.yml`, `converge-agent-host.yml` |
-| **Service** | What does it do? | `converge-dns-server.yml`, `converge-identity-server.yml`, `deploy-podman-services.yml` |
-| **Site** | Everything that needs no input of its own, in order, on one host | `site.yml` (`make site-converge`) |
-
-[`layers.yml`](../../orchestration/ansible/layers.yml) lists each role and playbook with its layer, and the exceptions with their reasons. [`tests/test_ansible_layers.py`](../../tests/test_ansible_layers.py) enforces these rules:
-
-1. A role **MUST** belong to exactly one layer. Image builds, day-2 operations and appliances are outside the layers.
-2. A playbook **MUST** use only roles of its own layer, and **MUST** import the next lower layer that its hosts have, before its own roles. A playbook for hosts of several platforms imports the base.
-3. A limit of a playbook **MUST** also bind the layers it imports.
-4. A role **MUST NOT** depend on a higher layer.
-5. `site.yml` **MUST** refuse a run whose limit is not the name of one managed Linux host, and **MUST** say what the host gets, and what is left out, before anything changes. It imports only playbooks that take their hosts from an inventory group and need no input of their own, so a host gets nothing there that it doesn't get from those playbooks' own targets. A platform or service playbook **MUST** be in one of the two lists under `site` in `layers.yml`: the ones that run, or the ones left out, each with its reason. [`tests/test_ansible_site.py`](../../tests/test_ansible_site.py) enforces this rule.
-
-A playbook **MUST** name every repository path through `lookup('grumpylab_path', 'metadata/...')`, because the configuration may be in another checkout ([configuration tree](./data-specification.md#configuration-tree)). A role **MUST** get its repository paths passed in, and **MUST NOT** look them up itself. The one exception is `cloud_init_base`, whose default reads Ansible's login from the configuration's `defaults/hosts.yaml`. `tests/test_ansible_config_lookup.py` checks the playbooks, and that neither they nor the roles hold a fixed path; a role's own lookup is unchecked.
-
-A difference between hosts **MUST** be a setting or a condition, never a copied role list (the tests find a base role outside the base playbook; other copies are unchecked). Checks that can refuse a host come before the first role that changes it (unchecked: the order in each playbook).
-
-<a id="ssh-host-keys-in-ansible-runs"></a>
-#### SSH host keys in Ansible runs
-
-- `ansible.cfg` checks host keys and refuses a host without a pinned one; it never asks. A run that logs in to a real host **MUST** use the configuration's pinned file: through the Makefile's `PINNED_PLAYBOOK` or `PINNED_ANSIBLE`, or in the connection that its playbook or script sets. A run that names no file finds only the login's own `known_hosts`, so it refuses rather than trusts. The check **MUST NOT** be turned off. One way to do it is left, for a run without `make`: `ANSIBLE_HOST_KEY_CHECKING=False` in the environment, which wins over `ansible.cfg`. It **MUST NOT** be set.
-- **When ssh refuses a host,** its words say which case it is. Every key is confirmed out of band before it is pinned ([how](./access-specification.md#agent-access-requirements)):
-
-  | ssh says | It means | Next |
-  |---|---|---|
-  | "No … host key is known for … and you have requested strict checking" | The host isn't pinned | A VM: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`. A Proxmox node or an appliance: compare the fingerprint at its console, then add the line in a pull request |
-  | "REMOTE HOST IDENTIFICATION HAS CHANGED" | The host shows another key than the pinned one: it was rebuilt, or something else answers | A rebuilt VM: `make host-key-repin REPIN_HOST=<fqdn>`. A reinstalled node: its console. If nobody rebuilt it, stop and find out why |
-
-  ssh's own advice for a changed key, `ssh-keygen -R`, **MUST NOT** be followed before the new key is confirmed: it removes the pin that has just warned. When the pinned file itself is missing, ssh says the same as for a host that isn't pinned; the `make` targets then stop first and name the file.
-- Such a run **MUST NOT** share an SSH connection with another run. A host's key is checked only when a connection is opened, and Ansible keeps one open for a minute for every run of the same login. So the run keeps its connections in a private folder of its own ([`vars/own-connections.yml`](../../orchestration/ansible/playbooks/vars/own-connections.yml)), or uses `-o ControlPath=none`, which opens one for every task. `tests/test_makefile_host_keys.py` looks for both rules.
+<a id="converge-layers"></a><a id="ssh-host-keys-in-ansible-runs"></a>How roles, playbooks and settings are built, the [converge layers](./ansible-specification.md#converge-layers) and the rules for [host keys](./ansible-specification.md#ssh-host-keys-in-ansible-runs) are in the [Ansible specification](./ansible-specification.md).
 
 #### Base configuration
 
@@ -306,8 +271,6 @@ Every Linux host in the configuration's inventory (`metadata/inventory/private/h
 Hosts without the base, each with its reason, are in `agent_access_exceptions` in the configuration's `metadata/config/private/agent-access.yaml`. A described host that is neither in `managed_linux` nor listed fails `tests/test_agent_accounts.py`. The sandbox host is not in the inventory: `converge-sandbox-host.yml` adds it while it runs and applies the base to it. It is disposable; [how long it may live](#sandbox-host-rules) is specified with the sandbox.
 
 A host is **finished** when the base is applied, a second run reports `changed=0`, and `scripts/agent-login-check` prints `PASS`. **Unchecked:** nothing records that this was done; the runbooks ask for it.
-
-Every **MUST** about Ansible in the specifications **MUST** name the check that enforces it, or say that it is unchecked. **Unchecked** itself: reviewers look for it.
 
 #### Our own files on a host
 
@@ -547,7 +510,7 @@ The hosts in the inventory group `automation_hosts` run playbooks with one comma
 - **Security updates.** Each host **MUST** build the image again every week, with the newest base image and Debian packages and the same Ansible. A build that fails leaves the old image in use, and the runs say so once it is 14 days old.
 - **A preview unless told otherwise.** Without `--apply` a run only shows what would change.
 - **The right core.** A run **MUST** use the core at the configuration's `core.ref`, and refuses another commit and an edited checkout.
-- **Pinned host keys only.** The [rules for host keys](#ssh-host-keys-in-ansible-runs) hold here too, and no option of the command changes them.
+- **Pinned host keys only.** The [rules for host keys](./ansible-specification.md#ssh-host-keys-in-ansible-runs) hold here too, and no option of the command changes them.
 - **Read-only, and no secret.** The container sees the key and both checkouts read-only and gets no secret for playbooks. Each one that a job needs is a decision of its own.
 - **Where its files lie.** What the container gets follows the paths of the [pod layout](#the-pod-layout): the key in `/local/pods/playbook-runner/secrets/`, both checkouts in `/local/pods/playbook-runner/config/`. Nothing else of the layout holds here, because the command runs on several hosts: no entry, no note, and the runner's own role sets the folders' owners and modes. The deploy key, Git's `known_hosts`, the locks and the kept output belong to `run-playbook`, a program of the host, and stay outside.
 - **No new key by accident.** With a key in an old place and none in the new one, the converge **MUST NOT** make one, because every host would refuse it. It stops and names the command that [moves it](#moving-an-installation-into-the-layout).

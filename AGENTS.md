@@ -17,6 +17,7 @@ The specifications are normative, and agents **MUST** follow them. They take pre
 |---|---|
 | [Architecture](docs/specifications/architecture-specification.md) | Layers, designations, and the decisions that shape the platform |
 | [Technical](docs/specifications/technical-specification.md) | How the parts are built, converged, deployed and validated |
+| [Ansible](docs/specifications/ansible-specification.md) | How roles, playbooks and settings are built, and when a new one is allowed |
 | [Data](docs/specifications/data-specification.md) | Metadata, inheritance, what may be published, and the document kinds |
 | [Access](docs/specifications/access-specification.md) | Accounts, access tiers, grants and secrets |
 | [AI-PDLC](docs/specifications/ai-pdlc-specification.md) | How agent work goes from the ticket to the merge |
