@@ -2,13 +2,20 @@
 # Managed by Ansible (openldap_server role).
 #
 # grumpylab-ldap-load FILE.ldif [--replace]   load a directory export
+# grumpylab-ldap-load FILE.ldif --note        the same for a new directory, and note it for the bring-up
 # grumpylab-ldap-load --backup COMMIT --replace   load a backup (git -C /var/backups/ldap log)
 # grumpylab-ldap-load --empty --replace       empty the directory, to copy it from the other server
 #
 # Keeps every attribute in the file, operational ones and password hashes
 # included. The file is checked against the schema before slapd stops. A
 # database that already has entries is replaced only with --replace, and is
-# then kept in /var/lib/ldap.replaced-<time>, for you to delete.
+# then kept in /var/lib/ldap.replaced-<time>, for you to delete. What it can't
+# read, it neither replaces nor deletes: it stops with slapcat's own words.
+#
+# --note writes when it was loaded and the directory's contextCSN to
+# /var/lib/grumpylab-ldap-bring-up.json, before slapd starts and anybody can change an
+# entry. make identity-bring-up tells its own unfinished run by it. Every other
+# load takes an older note away.
 #
 # Replacing the directory on one of two replicating servers does not roll it
 # back: the other server still has the newer entries. Follow the restore steps
@@ -20,11 +27,12 @@ umask 077
 
 die() { echo "grumpylab-ldap-load: $*" >&2; exit 1; }
 
-file="" replace="" empty=""
+file="" replace="" empty="" note=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --replace) replace=1 ;;
     --empty) empty=1 ;;
+    --note) note=1 ;;
     --backup)
       [[ -z $file && $# -gt 1 ]] || die "give one commit after --backup, and no file"
       commit=$(git -C /var/backups/ldap rev-parse --verify --quiet "$2^{commit}") || die "no backup $2"
@@ -39,12 +47,24 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ -n $file || -n $empty ]] ||
-  die "usage: grumpylab-ldap-load FILE.ldif [--replace] | --backup COMMIT --replace | --empty --replace"
+  die "usage: grumpylab-ldap-load FILE.ldif [--replace | --note] | --backup COMMIT --replace | --empty --replace"
 [[ -z $file || -z $empty ]] || die "give a file or --empty, not both"
+[[ -z $note || -n $file && -z $replace ]] || die "--note is for a new directory from a file, without --replace"
 
-entries() { { slapcat -n 1 2>/dev/null || true; } | grep -c '^dn:' || true; }
+# How many entries there are. It fails when slapcat does: that isn't 0.
+entries() {
+  local all
+  all=$(slapcat -n 1 2>&1 >/dev/null) || { echo "$all" | tail -n 3 >&2; return 1; }
+  slapcat -n 1 2>/dev/null | { grep -c '^dn:' || true; }
+}
+unread="nobody can read the directory that is there (see above); nothing was changed.
+If it is to be given up, move /var/lib/ldap/data.mdb away yourself and start slapd, which makes an empty one"
+kept=$(ls -d /var/lib/ldap.replaced-* 2>/dev/null | tail -n 1) || true
+if [[ ! -e /var/lib/ldap/data.mdb && -n $kept ]]; then
+  unread="there is no database. The directory from before a loading that was cut off is in $kept: move its data.mdb back to /var/lib/ldap and start slapd"
+fi
 
-have=$(entries)
+have=$(entries) || die "$unread"
 if [[ $have -gt 0 && -z $replace ]]; then
   die "the directory has $have entries; use --replace"
 fi
@@ -61,25 +81,44 @@ if [[ -n $file ]]; then
   slapadd -u -n 1 -l "$file" >/dev/null || die "$file does not fit the schema; nothing changed"
 fi
 
+# From here on a stop puts everything back. Only a kill can't: then slapd stays off, and a database that was being written is root's.
+aside="" deletes=""
+failed() {
+  trap '' HUP INT TERM ERR
+  if [[ -n $deletes && ( -z $aside || -e $aside/data.mdb ) ]]; then
+    rm -f /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb /var/lib/grumpylab-ldap-bring-up.json /var/lib/grumpylab-ldap-bring-up.json.new
+    if [[ -n $aside ]]; then mv "$aside/data.mdb" /var/lib/ldap/; fi
+  fi
+  if [[ -n $aside ]]; then rmdir "$aside" 2>/dev/null || true; fi
+  systemctl start slapd || true
+  die "${1:-stopped before the end; the directory is as it was}"
+}
+trap '' PIPE  # when nobody reads the output any more, everything is put back all the same
+trap failed HUP INT TERM ERR
 systemctl stop slapd
-aside=""
+# Again, now that nobody can add an entry any more: what follows deletes a database without one.
+have=$(entries) || failed "$unread"
+[[ $have -eq 0 || -n $replace ]] || failed "the directory has $have entries by now; use --replace"
+rm -f /var/lib/grumpylab-ldap-bring-up.json
 if [[ $have -gt 0 ]]; then
   aside=/var/lib/ldap.replaced-$(date +%Y%m%dT%H%M%S)
+  deletes=1
   mkdir "$aside"
   mv /var/lib/ldap/data.mdb "$aside/"
 fi
+deletes=1
 rm -f /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb
-
-failed() {
-  rm -f /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb
-  if [[ -n $aside ]]; then mv "$aside/data.mdb" /var/lib/ldap/; rmdir "$aside"; fi
-  systemctl start slapd
-  die "loading failed; the directory is as it was"
-}
 if [[ -n $file ]]; then
   slapadd -n 1 "${options[@]}" -l "$file" || failed
   chown openldap:openldap /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb
-  [[ $(entries) -eq $want ]] || failed
+  now=$(entries) && [[ $now -eq $want ]] || failed
 fi
+if [[ -n $note ]]; then
+  marks=$(slapcat -n 1 -o ldif-wrap=no | sed -n 's/^contextCSN: *\(.*\)$/"\1"/p' | sort | paste -sd,)
+  [[ -n $marks ]] || failed
+  printf '{"time": "%s", "csn": [%s]}\n' "$(date --iso-8601=seconds)" "$marks" >/var/lib/grumpylab-ldap-bring-up.json.new
+  mv /var/lib/grumpylab-ldap-bring-up.json.new /var/lib/grumpylab-ldap-bring-up.json
+fi
+trap - HUP INT TERM ERR
 systemctl start slapd
 echo "loaded $want entries${aside:+; the previous $have are in $aside}"

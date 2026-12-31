@@ -13,17 +13,7 @@
   when: identity_server_entries.stdout | int == 0
   block:
     - name: Hash the throwaway passwords
-      ansible.builtin.command:
-        cmd: slappasswd -n -T /dev/stdin
-        stdin: "{{ item }}"
-        stdin_add_newline: false
-      loop:
-        - "{{ identity_server_admin_password }}"
-        - "{{ identity_server_reader_password }}"
-        - "{{ identity_server_bind_password }}"
-      register: identity_server_hashes
-      changed_when: false
-      no_log: true
+      ansible.builtin.include_tasks: identity-server-hashes.yml
 
     - name: Write the invented directory
       secret_file:

@@ -1,0 +1,81 @@
+---
+# The first step of make identity-bring-up: a new directory on servers that have none, or the end of a run that was stopped.
+# Runbook: docs/runbooks/converge-identity-server.md. It looks and says what will happen; it changes nothing of a directory.
+# make then asks for a typed word (ask-for-a-word.yml).
+#
+#   make identity-bring-up ANSIBLE_CHECK=1        only looks and shows the plan
+#   make sandbox-identity-bring-up SANDBOX_ARGS='sbx-ldap-a sbx-ldap-b'   (Tier 2: every step on two guests)
+#
+# For make it writes the plan to identity_bring_up_plan: "new" or "finish", then the servers' certificates, one on each line.
+- name: Find the LDAP servers
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
+  tasks:
+    - name: Find the servers, from the operator's toolbox
+      ansible.builtin.import_tasks: tasks/identity-bring-up-servers.yml
+
+- name: Look at the servers and show the plan
+  hosts: identity_servers
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
+  vars:
+    identity_bring_up_certificates: >-
+      {{ ((lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/certificates.yaml'), errors='ignore')
+           | default('{}', true) | from_yaml).cert_get_put_certificates | default([], true))
+         | directory_certificates(groups['identity_servers']) }}
+    # The names of the variables, as directory.yaml gives them; the administrator's is the same everywhere.
+    identity_bring_up_passwords: "{{ [identity_server.reader_password_env, identity_bring_up_bind_env, 'LDAP_ADMIN_PASSWORD'] }}"
+    identity_bring_up_do:
+      new: >-
+        Converge {{ groups['identity_servers'] | join(', then ') }}. Then their certificates from Let's Encrypt, each after a word of its own.
+        Then the base, ou=People, ou=Groups and the service accounts on {{ groups['identity_servers'] | first }}, which the others copy.
+        Then a first backup on each, and the validation.
+      finish: Wait until every server has copied the directory. Then a first backup on each, and the validation. No converge and no loading.
+  tasks:
+    - name: Look at every directory
+      ansible.builtin.import_tasks: tasks/identity-bring-up-state.yml
+
+    - name: Stop where a directory is in use, or nobody knows
+      run_once: true
+      ansible.builtin.assert:
+        that: identity_bring_up.do != 'refuse'
+        fail_msg: "Nothing was changed: {{ identity_bring_up.why }}."
+        quiet: true
+
+    - name: Require everything that a later step needs
+      run_once: true
+      when: not sandbox_guest | default(false) | bool
+      vars:
+        _missing: "{{ identity_bring_up_passwords | without_a_value }}"
+      ansible.builtin.assert:
+        that:
+          - identity_server_profiles.production.schemas is not none
+          - _missing | length == 0
+          - identity_bring_up_certificates.problems | length == 0
+        fail_msg: >-
+          Nothing was changed. {{ 'directory.yaml still has DISCOVER/DECIDE values for production. ' if identity_server_profiles.production.schemas is none else '' }}
+          {{ 'Without a value: ' ~ _missing | join(', ') ~ '. ' if _missing else '' }}{{ identity_bring_up_certificates.problems | join('; ') }}
+        quiet: true
+
+    - name: Show the plan
+      run_once: true
+      ansible.builtin.debug:
+        msg: "{{ [identity_bring_up.why ~ '.', identity_bring_up_do[identity_bring_up.do]] }}"
+
+    - name: Write the plan for make
+      run_once: true
+      when: identity_bring_up_plan | default('') | length > 0
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      ansible.builtin.copy:
+        content: "{{ ([identity_bring_up.do] + identity_bring_up_certificates.names) | join('\n') }}\n"
+        dest: "{{ identity_bring_up_plan }}"
+        mode: "0600"

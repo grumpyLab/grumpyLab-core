@@ -1,0 +1,19 @@
+---
+# Stops a row of make steps until somebody types a word at the terminal, for example before Let's Encrypt is asked.
+#   ansible-playbook ask-for-a-word.yml -e asked_word=WORD -e "asked_for='what happens then'"
+- name: Ask for a word
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Ask
+      ansible.builtin.pause:
+        prompt: "{{ asked_for }}. To go on, type: {{ asked_word }}"
+      register: asked
+
+    # Without a terminal, pause goes on with an empty answer.
+    - name: Require the word
+      ansible.builtin.assert:
+        that: asked.user_input | default('') | trim == asked_word
+        fail_msg: Stopped here, because the word wasn't typed at a terminal. Start the command again to go on.
+        quiet: true

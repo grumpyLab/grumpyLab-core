@@ -261,7 +261,9 @@ docs/specifications/technical-specification.md:
     files:
       - orchestration/ansible/roles/agent_host/tasks/checks.yml
       - orchestration/ansible/roles/ldap_client/tasks/main.yml
-    checks: [make ansible-validate-agent-host]
+      - orchestration/ansible/playbooks/identity-bring-up.yml
+      - orchestration/ansible/playbooks/filter_plugins/directory_bring_up.py
+    checks: [tests/test_identity_bring_up.py, make ansible-validate-agent-host]
     unchecked: >-
       That an installation keeps a copy of the backups off both servers.
   ansible-on-the-automation-hosts:

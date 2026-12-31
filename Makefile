@@ -99,12 +99,12 @@ override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-
 	podman-logs podman-validate preflight pve-host-key pve-notes-check pve-read secrets-check template-list tf-init-private \
 	sandbox-baseline sandbox-converge sandbox-copy sandbox-create sandbox-destroy sandbox-down sandbox-exec sandbox-extend \
 	sandbox-firewall sandbox-gc sandbox-host-check sandbox-host-converge sandbox-host-init sandbox-host-key \
-	sandbox-host-patch-test sandbox-list sandbox-reset sandbox-ssh-config sandbox-up
+	sandbox-host-patch-test sandbox-identity-bring-up sandbox-list sandbox-reset sandbox-ssh-config sandbox-up
 # These only preview: always, or with ANSIBLE_CHECK=1. They are warned and go on.
 override CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-plan template-pending template-plan tf-plan-private
 override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
-	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
-	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge package-cache-remove \
+	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-bring-up identity-bring-up-finish identity-bring-up-load identity-bring-up-look \
+	identity-server-converge ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge package-cache-remove \
 	playbook-runner-converge pod-move-back pod-move-in pod-remove-old pod-run-job podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
 	proxmox-ldap-realm site-converge storage-shares vm-converge watcher-converge
 CORE_COMMIT ?=
@@ -307,6 +307,8 @@ dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CL
 dns_key_from_env = $(if $(shell grep -E '^[^\#]*secret_env:' "$(CONFIG_DIR)/metadata/config/private/dns-server.yaml" 2>/dev/null),INTERNAL_DNS_KEY_SECRET)
 dns-server-converge: private export GRUMPYLAB_SECRETS = $(dns_key_from_env)
 identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
+identity-bring-up-look identity-bring-up-load: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD LDAP_BIND_PASSWORD LDAP_ADMIN_PASSWORD
+identity-bring-up-finish: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-client-converge proxmox-ldap-realm: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
 # The login for the mail provider, under the names that mail.yaml gives; make config-validate checks that the catalog has them.
 mail-hub-converge: private export GRUMPYLAB_SECRETS = $(mail_provider_secrets)
@@ -396,6 +398,7 @@ help:
 	@echo "  make foundation-converge [ANSIBLE_CHECK=1]   (Tier 3: the foundational services foundation.yaml lists, in order)"
 	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
 	@echo "  make dns-serials [WAIT=30]   (Tier 1: each zone's serial on every DNS server; WAIT: seconds until they have to be equal)"
+	@echo "  make identity-bring-up [ANSIBLE_CHECK=1]   (Tier 3: a new directory on LDAP VMs that have none; the operator, in a terminal)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
@@ -762,6 +765,78 @@ dns-serials: venv
 identity-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-identity-server.yml \
 		$(LDAP_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# A new directory on servers that have none, or the end of such a run that was stopped: converge, certificates, the first entries,
+# backup, validation (docs/runbooks/converge-identity-server.md#a-new-directory). Tier 3, in a terminal of the operator's toolbox;
+# ANSIBLE_CHECK=1 only shows the plan. Each step is a make of its own, so that it gets its own secrets only.
+.PHONY: identity-bring-up identity-bring-up-look identity-bring-up-load identity-bring-up-finish sandbox-identity-bring-up
+IDENTITY_PLAN ?=
+# The row of steps, the same for the live servers and for two guests. Each target says itself what a step is, in shell functions.
+override define identity_bring_up_row
+	look; \
+	$(if $(ANSIBLE_CHECK),echo "Only a preview; nothing was changed."; exit 0;) \
+	mapfile -t steps <"$$plan"; \
+	case "$${steps[0]-}" in \
+	new) word directory "Now the directory is made, as shown above"; converge; certificates; load ;; \
+	finish) word directory "Now the unfinished directory is finished, as shown above" ;; \
+	*) echo "$@: the first step left no plan; nothing was changed" >&2; exit 1 ;; \
+	esac; \
+	finish; validate; finished; \
+	echo "The directory is up on every server. From now on this command refuses."
+endef
+identity-bring-up:
+	$(if $(LDAP_LIMIT)$(CERTIFICATES_ONLY),@echo "$@ takes no LDAP_LIMIT and no CERTIFICATES_ONLY: it is for every LDAP server" >&2; exit 1)
+	@set -euo pipefail; plan="$$(mktemp)"; trap 'rm -f "$$plan"' EXIT; \
+	step() { $(MAKE) --no-print-directory "$$@"; }; \
+	word() { ansible-playbook -i localhost, orchestration/ansible/playbooks/ask-for-a-word.yml -e "asked_word=$$1" -e "asked_for='$$2'"; }; \
+	look() { step identity-bring-up-look IDENTITY_PLAN="$$plan"; }; \
+	converge() { step identity-server-converge; }; \
+	certificates() { \
+		for name in "$${steps[@]:1}"; do \
+			step certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY="$$name" ANSIBLE_CHECK=1; \
+			word production "Now $$name is requested from Lets Encrypt, if it is due as shown above, and installed"; \
+			step certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY="$$name"; \
+		done; }; \
+	load() { step identity-bring-up-load; }; \
+	finish() { step identity-bring-up-finish; }; \
+	validate() { step ansible-validate-identity; }; \
+	finished() { step identity-bring-up-finish IDENTITY_DONE=1; }; \
+$(identity_bring_up_row)
+
+# The same row on two sandbox guests (Tier 2), each step through sandbox-converge and its checks. The throwaway authority stands in
+# for Let's Encrypt, and no word is asked for.
+sandbox-identity-bring-up: export SANDBOX_ARGV := $(value SANDBOX_ARGS)
+sandbox-identity-bring-up:
+	@set -euo pipefail; \
+	[[ "$$SANDBOX_ARGV" =~ ^(sbx-[a-z0-9][a-z0-9-]*)\ (sbx-[a-z0-9][a-z0-9-]*)$$ && "$${BASH_REMATCH[1]}" != "$${BASH_REMATCH[2]}" ]] || \
+		{ echo "Usage: make $@ SANDBOX_ARGS='sbx-NAME sbx-OTHER'   (two guests; the first one gets the entries)" >&2; exit 1; }; \
+	first="$${BASH_REMATCH[1]}"; other="$${BASH_REMATCH[2]}"; \
+	plan="$$(mktemp)"; trap 'rm -f "$$plan"' EXIT; \
+	address() { $(MAKE) --no-print-directory sandbox-exec SANDBOX_ARGS="$$1 -- hostname -I" | grep -oE '^[0-9]+(\.[0-9]+){3}' | head -n 1; }; \
+	one="$$(address "$$first")"; two="$$(address "$$other")"; \
+	step() { \
+		local guest="$$1" peer="$$other:$$two"; [[ "$$guest" == "$$first" ]] || peer="$$first:$$one"; \
+		$(MAKE) --no-print-directory sandbox-converge ANSIBLE_CHECK= \
+			SANDBOX_ARGS="$$guest $$2 --group identity_servers -e identity_server_peer=$$peer -e identity_bring_up_first=$$first $${3-}"; }; \
+	word() { echo "No word is asked for on guests: $$2"; }; \
+	look_other() { step "$$other" identity-bring-up.yml "-e identity_bring_up_only_look=true"; }; \
+	look() { look_other; step "$$first" identity-bring-up.yml "-e identity_bring_up_plan=$$plan"; }; \
+	converge() { step "$$first" converge-identity-server.yml; step "$$other" converge-identity-server.yml; }; \
+	certificates() { echo "The throwaway authority's certificates came with the converge."; }; \
+	load() { look_other; step "$$first" identity-bring-up-load.yml; }; \
+	finish() { step "$$first" identity-bring-up-finish.yml; step "$$other" identity-bring-up-finish.yml; }; \
+	validate() { step "$$first" validate-identity-server.yml; step "$$other" validate-identity-server.yml; }; \
+	finished() { step "$$first" identity-bring-up-finish.yml "-e identity_bring_up_done=true"; }; \
+$(identity_bring_up_row)
+
+identity-bring-up-look: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up.yml $(if $(IDENTITY_PLAN),-e "identity_bring_up_plan=$(IDENTITY_PLAN)") $(ANSIBLE_CHECK_ARGS)
+
+identity-bring-up-load: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-load.yml $(ANSIBLE_CHECK_ARGS)
+
+identity-bring-up-finish: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-finish.yml $(if $(IDENTITY_DONE),-e identity_bring_up_done=true) $(ANSIBLE_CHECK_ARGS)
 
 # Read-only checks on the LDAP servers (uses become on them).
 ansible-validate-identity: ansible-keys-prepare

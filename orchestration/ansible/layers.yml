@@ -77,6 +77,10 @@ outside:
     certificates-put.yml: Runs the cert_get_put collection's jobs
     certificates-put-files.yml: Runs the cert_get_put collection's jobs
     certificates-check.yml: Runs the cert_get_put collection's jobs
+    ask-for-a-word.yml: Asks at the terminal, and contacts no host
+    identity-bring-up.yml: Looks at the LDAP servers before a new directory is made; the converge is a step of its own
+    identity-bring-up-load.yml: Loads the first entries into an empty directory
+    identity-bring-up-finish.yml: Waits for the copies of a new directory and backs them up
     certificates-bootstrap.yml: Runs the cert_get_put collection's jobs from the toolbox
     try-certificate-targets.yml: Tries the login on the certificates' targets, before a request
     build-cloud-template.yml: Builds images

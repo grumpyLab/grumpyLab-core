@@ -1,0 +1,9 @@
+---
+# What the bring-up's playbooks share.
+identity_server_vms: "{{ infra_vms | selectattr('roles', 'contains', 'ldap') | list }}"
+# Every toolbox has the folder above it; only an agent host has the set or its status file (as in certificates-bootstrap.yml).
+identity_bring_up_agent_set: >-
+  {{ (lookup('ansible.builtin.env', 'GRUMPYLAB_AGENT_SECRETS') | regex_replace('^[$][{].*', '')) or '/run/grumpylab-agent/secrets' }}
+identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+# directory.yaml names it only where hosts are clients of the directory.
+identity_bring_up_bind_env: "{{ (identity_client | default({}, true)).bind_password_env | default('LDAP_BIND_PASSWORD', true) }}"

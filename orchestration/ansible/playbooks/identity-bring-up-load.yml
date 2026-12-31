@@ -1,0 +1,81 @@
+---
+# A step of make identity-bring-up: the first entries of a new directory, on the first server. The others copy them.
+# It looks again right before, and refuses unless every server is empty. Runbook: docs/runbooks/converge-identity-server.md.
+- name: Find the LDAP servers
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
+  tasks:
+    - name: Find the servers, from the operator's toolbox
+      ansible.builtin.import_tasks: tasks/identity-bring-up-servers.yml
+
+- name: Load the first entries
+  hosts: identity_servers
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
+  tasks:
+    - name: Look at every directory again
+      ansible.builtin.import_tasks: tasks/identity-bring-up-state.yml
+
+    - name: Require that every server is still empty
+      run_once: true
+      ansible.builtin.assert:
+        that: identity_bring_up.do == 'new'
+        fail_msg: "Nothing was loaded: {{ identity_bring_up.why }}."
+        quiet: true
+
+    - name: End a preview here
+      when: ansible_check_mode
+      ansible.builtin.meta: end_play
+
+    - name: Load them on the first server
+      when: inventory_hostname == identity_bring_up_first | default(groups['identity_servers'] | first)
+      block:
+        - name: Load the identity server settings
+          ansible.builtin.include_tasks: tasks/identity-server-settings.yml
+
+        - name: Read the other two passwords from the environment
+          when: identity_server_profile_name == 'production'
+          ansible.builtin.set_fact:
+            identity_server_admin_password: "{{ lookup('ansible.builtin.env', 'LDAP_ADMIN_PASSWORD') }}"
+            identity_server_bind_password: "{{ lookup('ansible.builtin.env', identity_bring_up_bind_env) }}"
+          no_log: true
+
+        - name: Require them
+          ansible.builtin.assert:
+            that:
+              - identity_server_admin_password | length > 0
+              - identity_server_bind_password | length > 0
+            fail_msg: "Nothing was loaded: LDAP_ADMIN_PASSWORD or {{ identity_bring_up_bind_env }} is empty in the environment."
+            quiet: true
+
+        - name: Hash the passwords on the server
+          ansible.builtin.include_tasks: tasks/identity-server-hashes.yml
+
+        # In memory only: it holds the hashes.
+        - name: Write the first entries
+          secret_file:
+            path: /run/grumpylab-ldap-bring-up.ldif
+            content: "{{ lookup('ansible.builtin.template', 'identity-server-base.ldif.j2') | b64encode }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+          diff: false
+
+        # It refuses a server with entries by itself too.
+        - name: Load them
+          ansible.builtin.command: grumpylab-ldap-load /run/grumpylab-ldap-bring-up.ldif --note
+          changed_when: true
+      always:
+        - name: Remove the file
+          ansible.builtin.file:
+            path: /run/grumpylab-ldap-bring-up.ldif
+            state: absent

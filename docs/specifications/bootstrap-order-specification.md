@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, agents  
-**Last updated:** 2026-12-30  
+**Last updated:** 2026-12-31  
 **Status:** Accepted  
 **Scope:** The platform's dependency layers, the order of the build with the level of each step, and the order of a recovery  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -110,7 +110,7 @@ Step 11 can run at any time after step 3. Step 14 can run in parallel with step 
 
 | Step | Layer | Do | Needs | Tier | Check | Level |
 |---|---|---|---|---|---|---|
-| 17 | L5 | Provision the DNS resolver VMs with Terraform and converge them; then LDAP ([DNS runbook](../runbooks/converge-dns-server.md), [identity runbook](../runbooks/converge-identity-server.md)) | 7, 8, 9; 10 for its check | 3 | Resolution from each segment; LDAP bind; [agent login](#agent-login-check) | Tactical |
+| 17 | L5 | Provision the DNS resolver VMs with Terraform and converge them ([DNS runbook](../runbooks/converge-dns-server.md)); then LDAP: `make identity-bring-up` makes a new directory on both servers ([identity runbook](../runbooks/converge-identity-server.md#a-new-directory)) | 7, 8, 9; 10 for its check | 3 | Resolution from each segment; LDAP bind; [agent login](#agent-login-check) | Tactical |
 | 18 | L6 | Converge every host with Ansible: `make site-converge` runs the layers in order, for one host at a time | 17 | 3 | A converge re-run reports no changes; [agent login](#agent-login-check) | Tactical |
 | 19 | L6 | **Automation hosts**, at least two, placed like the directory servers: provision with Terraform, then `make playbook-runner-converge`. Each makes its own key for Ansible's login, which hosts accept only from its address ([specification](./access-specification.md#ansibles-login-and-rundeck)). `make automation-host-key` for each proposes that key and prints its deploy key; after the merge and the deploy key converge both again, and then every host (`make base-converge`). Until they are up, the toolbox runs Ansible; no earlier step needs them | 7, 8, 9, 17, 18 | 3 | A check-mode play from each one passes with its own key; the key is refused from any other address | Tactical |
 | 20 | L7 | Stand up observability | 18 | 3 | Metrics, logs, and alerts visible | Tactical |
