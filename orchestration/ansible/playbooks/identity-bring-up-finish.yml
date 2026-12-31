@@ -1,0 +1,66 @@
+---
+# The last steps of make identity-bring-up, which change nothing in the directory. Runbook: docs/runbooks/converge-identity-server.md.
+#
+#   without identity_bring_up_done: waits until every server has copied the first one's entries, and backs each one up
+#   -e identity_bring_up_done=true: after the validation. From then on the command refuses, because this directory is in use
+#
+#   make sandbox-converge SANDBOX_ARGS='sbx-ldap-a identity-bring-up-finish.yml --group identity_servers \
+#     -e identity_server_peer=<other guest>:<its address>'   (Tier 2)
+- name: Find the LDAP servers
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
+  tasks:
+    - name: Find the servers, from the operator's toolbox
+      ansible.builtin.import_tasks: tasks/identity-bring-up-servers.yml
+
+- name: Finish the bring-up on each server
+  hosts: identity_servers
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
+    - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
+  tasks:
+    - name: Wait for the copies and back up
+      when: not identity_bring_up_done | default(false) | bool
+      block:
+        - name: Load the identity server settings
+          ansible.builtin.include_tasks: tasks/identity-server-settings.yml
+
+        # Each server is asked by its name over LDAPS, so this also needs the real certificates. A server without its entries has no
+        # contextCSN, and answers "No such object".
+        - name: Wait until every server has the same entries
+          ansible.builtin.shell:
+            cmd: >-
+              set -o pipefail; IFS= read -r password;
+              for server in {{ ([identity_server_fqdn] + (identity_server_peers | map(attribute='name') | list)) | map('quote') | join(' ') }}; do
+              printf %s "$password" | ldapsearch -x -LLL -o ldif-wrap=no -o nettimeout=5 -H "ldaps://$server" -D {{ identity_server.reader_dn | quote }}
+              -y /dev/stdin -b {{ ldap.base_dn | quote }} -s base contextCSN | grep "^contextCSN:" | sort | sha256sum || exit 1; done | sort -u
+            executable: /bin/bash
+            stdin: "{{ identity_server_reader_password }}"
+          environment:
+            LDAPTLS_CACERT: "{{ identity_server_ca_file }}"
+            LDAPTLS_REQCERT: demand
+          register: identity_bring_up_marks
+          until: identity_bring_up_marks.rc == 0 and identity_bring_up_marks.stdout_lines | length == 1
+          retries: 40
+          delay: 5
+          changed_when: false
+          # The module's arguments hold the password, and -vvv would print them.
+          no_log: "{{ identity_server_profile_name == 'production' }}"
+
+        - name: Back up the directory for the first time
+          ansible.builtin.systemd_service:
+            name: grumpylab-ldap-backup.service
+            state: started
+
+    - name: Take away the note of the loading
+      when: identity_bring_up_done | default(false) | bool
+      ansible.builtin.file:
+        path: /var/lib/grumpylab-ldap-bring-up.json
+        state: absent

@@ -14,8 +14,9 @@
 # temporary one that nothing trusts until that has run.
 #
 # It configures an empty server. The directory itself comes from the other
-# server by replication, or from an export with grumpylab-ldap-load; only the
-# sandbox creates entries here (identity_server_seed).
+# server by replication, from an export with grumpylab-ldap-load, or new from
+# make identity-bring-up, which starts this converge first; only the sandbox
+# creates entries here (identity_server_seed).
 #
 # Tags: those of converge-base.yml (baseline and each role's name), firewall, ldap.
 - name: Add the production LDAP servers to the inventory

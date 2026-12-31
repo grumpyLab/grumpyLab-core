@@ -1,0 +1,14 @@
+---
+# The service accounts' passwords, hashed on the server, in the order of templates/identity-server-base.ldif.j2.
+- name: Hash the service accounts' passwords
+  ansible.builtin.command:
+    cmd: slappasswd -n -T /dev/stdin
+    stdin: "{{ item }}"
+    stdin_add_newline: false
+  loop:
+    - "{{ identity_server_admin_password }}"
+    - "{{ identity_server_reader_password }}"
+    - "{{ identity_server_bind_password }}"
+  register: identity_server_hashes
+  changed_when: false
+  no_log: true

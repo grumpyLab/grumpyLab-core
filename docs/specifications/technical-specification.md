@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-29  
+**Last updated:** 2026-12-31  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -457,6 +457,10 @@ OpenLDAP runs on the VMs with the `ldap` role in the configuration's `hosts/infr
   - `named`, if present, still answers.
 
   An empty directory fails it.
+- **A new directory** comes from one command, `make identity-bring-up`: the converge of every server, their certificates, the base with `ou=People`, `ou=Groups` and the three service accounts on the first server, the copies, the first backups and the validation. It **MUST** run only from a terminal of the operator's toolbox, and asks for a typed word before the first change and before each certificate.
+  - It **MUST** refuse, and change nothing, when any server holds entries, doesn't answer or can't be read. The one exception is its own unfinished run, and then it neither converges nor loads any more: it waits for the copies, backs up and validates.
+  - It knows its own run by a note that the loading leaves before slapd starts, with the directory's `contextCSN`. Every change moves that mark. So once a person was added or a password was changed, the directory is one in use, and the command refuses. The note goes when the validation has passed.
+  - A server that was lost isn't replaced this way: the command refuses, and names the steps. The loading refuses a server with entries by itself too.
 - **Restoring:** restoring one server alone does nothing, because the other one still has the newer entries and sends them back. Going back to a backup is done on both servers: the first from the backup, the second emptied so that it copies the first. Every change since that backup is lost. A lost server is rebuilt and copies the directory from the other, about 200 entries a second in the sandbox. Backups live on the servers, so an installation **MUST** keep a copy off both servers before it relies on them. A replaced database is kept on the server until the result is confirmed; it holds password hashes.
 - **When neither server answers**, only the directory is missing:
 

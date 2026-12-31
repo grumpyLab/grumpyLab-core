@@ -2,6 +2,7 @@
 # Managed by Ansible (openldap_server role).
 #
 # grumpylab-ldap-load FILE.ldif [--replace]   load a directory export
+# grumpylab-ldap-load FILE.ldif --note        the same for a new directory, and note it for the bring-up
 # grumpylab-ldap-load --backup COMMIT --replace   load a backup (git -C /var/backups/ldap log)
 # grumpylab-ldap-load --empty --replace       empty the directory, to copy it from the other server
 #
@@ -9,6 +10,11 @@
 # included. The file is checked against the schema before slapd stops. A
 # database that already has entries is replaced only with --replace, and is
 # then kept in /var/lib/ldap.replaced-<time>, for you to delete.
+#
+# --note writes when it was loaded and the directory's contextCSN to
+# /var/lib/grumpylab-ldap-bring-up.json, before slapd starts and anybody can change an
+# entry. make identity-bring-up tells its own unfinished run by it. Every other
+# load takes an older note away.
 #
 # Replacing the directory on one of two replicating servers does not roll it
 # back: the other server still has the newer entries. Follow the restore steps
@@ -20,11 +26,12 @@ umask 077
 
 die() { echo "grumpylab-ldap-load: $*" >&2; exit 1; }
 
-file="" replace="" empty=""
+file="" replace="" empty="" note=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --replace) replace=1 ;;
     --empty) empty=1 ;;
+    --note) note=1 ;;
     --backup)
       [[ -z $file && $# -gt 1 ]] || die "give one commit after --backup, and no file"
       commit=$(git -C /var/backups/ldap rev-parse --verify --quiet "$2^{commit}") || die "no backup $2"
@@ -39,8 +46,9 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ -n $file || -n $empty ]] ||
-  die "usage: grumpylab-ldap-load FILE.ldif [--replace] | --backup COMMIT --replace | --empty --replace"
+  die "usage: grumpylab-ldap-load FILE.ldif [--replace | --note] | --backup COMMIT --replace | --empty --replace"
 [[ -z $file || -z $empty ]] || die "give a file or --empty, not both"
+[[ -z $note || -n $file && -z $replace ]] || die "--note is for a new directory from a file, without --replace"
 
 entries() { { slapcat -n 1 2>/dev/null || true; } | grep -c '^dn:' || true; }
 
@@ -61,6 +69,7 @@ if [[ -n $file ]]; then
   slapadd -u -n 1 -l "$file" >/dev/null || die "$file does not fit the schema; nothing changed"
 fi
 
+rm -f /var/lib/grumpylab-ldap-bring-up.json
 systemctl stop slapd
 aside=""
 if [[ $have -gt 0 ]]; then
@@ -80,6 +89,12 @@ if [[ -n $file ]]; then
   slapadd -n 1 "${options[@]}" -l "$file" || failed
   chown openldap:openldap /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb
   [[ $(entries) -eq $want ]] || failed
+fi
+if [[ -n $note ]]; then
+  marks=$(slapcat -n 1 -o ldif-wrap=no | sed -n 's/^contextCSN: *\(.*\)$/"\1"/p' | sort | paste -sd,)
+  [[ -n $marks ]] || failed
+  printf '{"time": "%s", "csn": [%s]}\n' "$(date --iso-8601=seconds)" "$marks" >/var/lib/grumpylab-ldap-bring-up.json.new
+  mv /var/lib/grumpylab-ldap-bring-up.json.new /var/lib/grumpylab-ldap-bring-up.json
 fi
 systemctl start slapd
 echo "loaded $want entries${aside:+; the previous $have are in $aside}"

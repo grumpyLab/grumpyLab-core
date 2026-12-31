@@ -2,9 +2,9 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2026-12-31  
 **Status:** Active runbook  
-**Scope:** Converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
+**Scope:** Making a new directory, converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
 How the servers work, what the converge refuses, what the validation checks and why a restore takes both servers: [technical specification, LDAP servers](../specifications/technical-specification.md#ldap-servers). Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
@@ -14,6 +14,27 @@ How the servers work, what the converge refuses, what the validation checks and 
 2. Check that `LDAP_READER_DN` and `LDAP_READER_PASSWORD` are set in the toolbox environment, and that the DN equals `reader_dn` in `directory.yaml`.
 
 ## 2. Converge (Tier 3)
+
+### A new directory
+
+For servers that have none: after the VMs are built and DNS is converged on them. In a terminal, from the operator's toolbox; it refuses to run on an agent host.
+
+1. The passwords of the three service accounts are stored: `LDAP_ADMIN_PASSWORD`, `LDAP_READER_PASSWORD` and `LDAP_BIND_PASSWORD` ([steps](./manage-secrets.md)).
+2. The configuration's certificate list has an entry for each server ([section 5](#5-certificates), step 2), and the DNS provider's token is stored. If it has never been used, prove it first with a [staging run](issue-bootstrap-certificates.md).
+3. Look at the plan, then start it:
+
+   ```bash
+   scripts/toolbox make identity-bring-up ANSIBLE_CHECK=1
+   scripts/toolbox make identity-bring-up
+   ```
+
+It asks for the word `directory` before it changes anything, and for `production` before each request to Let's Encrypt. Then it does everything by itself: the converge of every server, their certificates, the base with the three service accounts, the first backups and the validation. People and groups come afterwards.
+
+**It stopped?** Put right what it names, and start the same command again. It goes on where it was.
+
+**It refuses?** Then a server already holds a directory, or didn't answer. Nothing was changed. The message names the section to go on with: [One server lost](#one-server-lost) or [A bring-up that was killed](#a-bring-up-that-was-killed).
+
+### Servers with a directory, or step by step
 
 One server at a time, the first one (`infra01`) first:
 
@@ -25,7 +46,7 @@ make identity-server-converge LDAP_LIMIT=infra01    # must report changed=0
 
 On a VM without OpenLDAP, check mode shows `NOT PREVIEWED` for that role, and must still end with `failed=0`.
 
-**After the first converge of both servers,** in this order. Validation fails until all three are done:
+**After the first converge of both servers,** without `make identity-bring-up`, in this order. Validation fails until all three are done:
 
 1. [Install the certificates](#5-certificates).
 2. Load the directory on the first server (`grumpylab-ldap-load`). The other copies it.
@@ -49,7 +70,30 @@ scripts/agent-login-check infra01.lab.example.net
 
 Run the commands on the servers as root (Tier 3).
 
-**One server lost.** Rebuild the VM, converge DNS and then LDAP on it, and [install its certificate](#5-certificates). It starts empty and copies the directory from the other server; validation passes once the copy is complete. To start over without a rebuild: `grumpylab-ldap-load --empty --replace`.
+### One server lost
+
+The same for the first and the second server; here `infra02` is lost. **Change nothing on the one that is left:** it has the only directory.
+
+1. On `infra01`: `systemctl start grumpylab-ldap-backup`, before the new server is connected.
+2. Rebuild the VM of `infra02`, with the same name and address.
+3. Converge DNS and then LDAP on it alone: `make dns-server-converge DNS_LIMIT=infra02`, `make identity-server-converge LDAP_LIMIT=infra02`.
+4. [Install its certificate](#5-certificates). From then on it copies the directory from `infra01`; load nothing.
+5. On `infra02`: `systemctl start grumpylab-ldap-backup`.
+6. `make ansible-validate-identity`. It passes once the copy is complete. `infra01` can take a minute until it copies from the new server too.
+
+To empty a server that isn't rebuilt, so that it copies the other one: `grumpylab-ldap-load --empty --replace`.
+
+### A bring-up that was killed
+
+`make identity-bring-up` was killed while it loaded the first entries. It can't tell that from a directory in use, so it refuses.
+
+1. **Make sure that it is the new, empty directory:** on `infra01`, `slapcat -n 1 | grep -c '^dn:'` says 6 or less. With more, somebody has added entries: stop here.
+2. On `infra02`: `systemctl stop slapd`
+3. On `infra01`, then on `infra02`: `grumpylab-ldap-load --empty --replace`
+4. Start `make identity-bring-up` again.
+5. When it has finished, delete `/var/lib/ldap.replaced-<time>` on both servers. It holds password hashes.
+
+### Going back to a backup
 
 **Entries deleted or changed by mistake.** To go back to a backup on both servers:
 

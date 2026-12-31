@@ -103,8 +103,8 @@ override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-
 # These only preview: always, or with ANSIBLE_CHECK=1. They are warned and go on.
 override CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-plan template-pending template-plan tf-plan-private
 override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
-	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-server-converge \
-	ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge package-cache-remove \
+	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-bring-up identity-bring-up-look \
+	identity-server-converge ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge package-cache-remove \
 	playbook-runner-converge pod-move-back pod-move-in pod-remove-old pod-run-job podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
 	proxmox-ldap-realm site-converge storage-shares vm-converge watcher-converge
 CORE_COMMIT ?=
@@ -307,6 +307,8 @@ dns-validate dns-plan dns-apply dns-force: private export GRUMPYLAB_SECRETS = CL
 dns_key_from_env = $(if $(shell grep -E '^[^\#]*secret_env:' "$(CONFIG_DIR)/metadata/config/private/dns-server.yaml" 2>/dev/null),INTERNAL_DNS_KEY_SECRET)
 dns-server-converge: private export GRUMPYLAB_SECRETS = $(dns_key_from_env)
 identity-server-converge ansible-validate-identity: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
+identity-bring-up-look identity-bring-up-load: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD LDAP_BIND_PASSWORD LDAP_ADMIN_PASSWORD
+identity-bring-up-finish: private export GRUMPYLAB_SECRETS = LDAP_READER_DN LDAP_READER_PASSWORD
 ldap-client-converge proxmox-ldap-realm: private export GRUMPYLAB_SECRETS = LDAP_BIND_PASSWORD
 # The login for the mail provider, under the names that mail.yaml gives; make config-validate checks that the catalog has them.
 mail-hub-converge: private export GRUMPYLAB_SECRETS = $(mail_provider_secrets)
@@ -396,6 +398,7 @@ help:
 	@echo "  make foundation-converge [ANSIBLE_CHECK=1]   (Tier 3: the foundational services foundation.yaml lists, in order)"
 	@echo "  make ansible-validate-dns [DNS_LIMIT=infra01]   (DNS VM checks against the octoDNS source)"
 	@echo "  make dns-serials [WAIT=30]   (Tier 1: each zone's serial on every DNS server; WAIT: seconds until they have to be equal)"
+	@echo "  make identity-bring-up [ANSIBLE_CHECK=1]   (Tier 3: a new directory on LDAP VMs that have none; the operator, in a terminal)"
 	@echo "  make identity-server-converge [LDAP_LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make ansible-validate-identity [LDAP_LIMIT=infra01]   (LDAP VM checks)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
@@ -762,6 +765,42 @@ dns-serials: venv
 identity-server-converge: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/converge-identity-server.yml \
 		$(LDAP_LIMIT_ARGS) $(ANSIBLE_CHECK_ARGS)
+
+# A new directory on servers that have none, or the end of such a run that was stopped: converge, certificates, the first entries,
+# backup, validation (docs/runbooks/converge-identity-server.md#a-new-directory). Tier 3, in a terminal of the operator's toolbox;
+# ANSIBLE_CHECK=1 only shows the plan. Each step is a make of its own, so that it gets its own secrets only.
+.PHONY: identity-bring-up identity-bring-up-look identity-bring-up-load identity-bring-up-finish
+IDENTITY_PLAN ?=
+identity_step = $(MAKE) --no-print-directory
+identity-bring-up:
+	$(if $(LDAP_LIMIT)$(CERTIFICATES_ONLY),@echo "$@ takes no LDAP_LIMIT and no CERTIFICATES_ONLY: it is for every LDAP server" >&2; exit 1)
+	@set -euo pipefail; plan="$$(mktemp)"; trap 'rm -f "$$plan"' EXIT; \
+	$(identity_step) identity-bring-up-look IDENTITY_PLAN="$$plan"; \
+	$(if $(ANSIBLE_CHECK),echo "Only a preview; nothing was changed."; exit 0;) \
+	mapfile -t steps <"$$plan"; \
+	if [[ "$${steps[0]-}" == new ]]; then \
+		$(identity_step) identity-server-converge; \
+		for name in "$${steps[@]:1}"; do \
+			$(identity_step) certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY="$$name" ANSIBLE_CHECK=1; \
+			ansible-playbook -i localhost, $(ANSIBLE_PLAYBOOK_DIR)/ask-for-a-word.yml -e asked_word=production \
+				-e "asked_for='Now $$name is requested from Lets Encrypt, if it is due as shown above, and installed'"; \
+			$(identity_step) certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY="$$name"; \
+		done; \
+		$(identity_step) identity-bring-up-load; \
+	elif [[ "$${steps[0]-}" != finish ]]; then echo "$@: the first step left no plan; nothing was changed" >&2; exit 1; fi; \
+	$(identity_step) identity-bring-up-finish; \
+	$(identity_step) ansible-validate-identity; \
+	$(identity_step) identity-bring-up-finish IDENTITY_DONE=1; \
+	echo "The directory is up on every LDAP server. From now on this command refuses."
+
+identity-bring-up-look: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up.yml $(if $(IDENTITY_PLAN),-e "identity_bring_up_plan=$(IDENTITY_PLAN)") $(ANSIBLE_CHECK_ARGS)
+
+identity-bring-up-load: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-load.yml
+
+identity-bring-up-finish: ansible-keys-prepare
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-finish.yml $(if $(IDENTITY_DONE),-e identity_bring_up_done=true)
 
 # Read-only checks on the LDAP servers (uses become on them).
 ansible-validate-identity: ansible-keys-prepare

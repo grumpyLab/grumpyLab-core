@@ -1,0 +1,26 @@
+{# A new directory without a person: its base, ou=People, ou=Groups and the three service accounts (admin, and the reader and bind
+   accounts named in directory.yaml), with the hashes that the server made of their passwords (tasks/identity-server-hashes.yml). #}
+dn: {{ ldap.base_dn }}
+objectClass: top
+objectClass: dcObject
+objectClass: organization
+o: {{ ldap.base_dn | regex_findall('dc=([^,]+)') | join('.') }}
+dc: {{ ldap.base_dn.split(',')[0].split('=')[1] }}
+
+{% for name in ['admin'] + ([identity_server.reader_dn, identity_server.bind_dn] | map('regex_replace', '^cn=([^,]+),.*$', '\\1') | list) %}
+dn: cn={{ name }},{{ ldap.base_dn }}
+objectClass: top
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: {{ name }}
+description: Service account {{ name }}
+userPassword: {{ identity_server_hashes.results[loop.index0].stdout }}
+
+{% endfor %}
+{% for ou in ['People', 'Groups'] %}
+dn: ou={{ ou }},{{ ldap.base_dn }}
+objectClass: top
+objectClass: organizationalUnit
+ou: {{ ou }}
+
+{% endfor %}

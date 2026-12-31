@@ -1,0 +1,35 @@
+---
+# Shared by the bring-up's playbooks, on localhost: only the operator's toolbox, and always every LDAP server.
+- name: Look for the marks of an agent host
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ identity_bring_up_agent_set }}"
+    - "{{ identity_bring_up_agent_set }}-status.json"
+  register: identity_bring_up_agent
+
+- name: Refuse an agent host
+  ansible.builtin.assert:
+    that: identity_bring_up_agent.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: This toolbox runs on an agent host. A directory is brought up from the operator's toolbox only.
+    quiet: true
+
+- name: Require each LDAP VM's address
+  ansible.builtin.assert:
+    that:
+      - identity_server_vms | length > 0
+      - identity_server_vms | selectattr('address', 'none') | list | length == 0
+    fail_msg: Give at least one VM the role ldap in hosts/infra/infra-vms.yaml, and each of them its address.
+    quiet: true
+
+- name: Add the VMs with the ldap role to identity_servers
+  when: groups['identity_servers'] | default([]) | length == 0
+  ansible.builtin.add_host:
+    name: "{{ item.name }}"
+    groups: identity_servers
+    ansible_host: "{{ item.address }}"
+  loop: "{{ identity_server_vms }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
