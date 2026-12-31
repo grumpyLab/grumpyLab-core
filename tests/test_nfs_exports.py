@@ -135,7 +135,7 @@ class RightsTests(unittest.TestCase):
         self.assertEqual(nfs.nfs_rights_unsaid([{**entry, "clients": ["node01.lab.example.net", whole]}]), ["/volume1/vms"])
 
     def test_a_value_that_is_none_is_refused(self):
-        self.assertEqual(nfs.nfs_rights_errors([self.ENTRY, *LISTED]), [])
+        self.assertEqual(nfs.nfs_rights_errors([self.ENTRY, LISTED[1]]), [])
         self.assertEqual(nfs.nfs_rights_errors(None), [])
         for change, why in (({"access": "write"}, "/volume1/vms: access is ro or rw"), ({"root_is": "nobody"}, "root_is is guest or admin or root"),
                             ({"confirms_early": "no"}, "confirms_early is false or true"), ({"confirms_early": 0}, "confirms_early is false or true"),
@@ -144,6 +144,13 @@ class RightsTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIn(why, "; ".join(nfs.nfs_rights_errors([{**self.ENTRY, **change}])))
         self.assertEqual(nfs.nfs_rights_errors([{"path": "/volume1/vms", "clients": ["app01", "app01"]}]), [])  # as before
+
+    def test_a_path_that_is_listed_twice_is_refused(self):
+        """The second entry would win: here it says nothing about rights, so none would be compared."""
+        for path in ("/volume1/vms", "/volume1/vms/"):
+            twice = [self.ENTRY, {"path": path, "clients": ["node01.lab.example.net"]}, LISTED[1]]
+            self.assertEqual(nfs.nfs_rights_errors(twice), ["/volume1/vms is listed twice; one entry holds all of its clients"])
+        self.assertEqual(nfs.nfs_rights_errors([self.ENTRY, {**self.ENTRY, "path": "/volume1/vms2"}, *LISTED[1:]]), [])
 
     def test_a_described_share_is_compared_with_its_rules(self):
         [entry] = nfs.shares_as_exports([{"name": "vms", "volume": "/volume1", "nfs": [{"client": "node01.lab.example.net", "access": "rw", "root_is": "admin"}]}])
@@ -185,6 +192,11 @@ class RoleTests(unittest.TestCase):
         code, out = self.run_role(TABLE + "/volume1/old 192.0.2.9(rw)\n")
         self.assertNotEqual(code, 0)
         self.assertIn("/volume1/old: is exported to 192.0.2.9, but not in the configuration", out)
+        self.assertIn("compared, for: /volume1/vms, /volume1/scripts", " ".join(out.split()))  # also when the comparison fails
+        code, out = self.run_role(TABLE, [*LISTED, LISTED[0]])
+        self.assertNotEqual(code, 0)
+        self.assertIn("/volume1/vms is listed twice", out)
+        self.assertEqual(self.raised, [])  # refused before anything is read
 
     def test_only_the_read_has_roots_rights(self):
         """The table is root's alone on the appliance, and the login isn't root."""
@@ -210,7 +222,7 @@ class RoleTests(unittest.TestCase):
         self.assertNotRegex(out, r"squash|anonuid|crossmnt|wdelay|sec=")
         code, out = self.run_role(TABLE, [{**LISTED[0], "access": "write"}, LISTED[1]])
         self.assertNotEqual(code, 0)
-        self.assertIn("synology_nfs_exports: /volume1/vms: access is ro or rw", out)
+        self.assertIn("synology_shares: /volume1/vms: access is ro or rw", out)
 
     def test_its_output_shows_no_option(self):
         for table in (TABLE + f"/volume1/x host{OPTIONS[:-1]}\n", TABLE.replace("\t198", ",no_root_squash 198")):
