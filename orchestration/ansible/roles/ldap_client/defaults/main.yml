@@ -14,11 +14,14 @@ ldap_client_login_groups: []
 # Members of this directory group get sudo with their own password. Empty: nobody.
 ldap_client_admin_group: ""
 # Directory accounts are only these IDs (docs/specifications/access-specification.md#account-uid-and-gid-allocation),
-# so no directory entry can shadow a local or system account.
+# so no directory entry can shadow a local or system account. An installation whose people have older IDs lowers the first.
 ldap_client_min_id: 65536
 ldap_client_max_id: 99999
 # A person who logged in before can log in again while the directory is down.
 ldap_client_cache_credentials: true
+# The people's homes, where the directory puts them on a share: mountpoint and source. The mount waits for a silent storage
+# server (hard), so that no write is lost, and ends when nobody has used it for a minute: then a login doesn't wait, and starts in /.
+ldap_client_homes: {}
 ldap_client_packages:
   - sssd-ldap
   - libnss-sss

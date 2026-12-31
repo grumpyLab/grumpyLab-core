@@ -44,6 +44,30 @@
         loop_var: refusal
         label: "{{ refusal.round }}"
 
+    # sbx2 too, to be let in by its group: converge the client with -e ldap_client_sandbox_login_groups=sbx1,sbx2.
+    - name: Give two people of the directory a key in their homes
+      ansible.builtin.shell:
+        cmd: >-
+          home=$(eval echo ~{{ item }}); [ -d "$home" ] || install -d -o {{ item }} -g {{ item }} -m 700 "$home";
+          runuser -u {{ item }} -- sh -c 'mkdir -p -m 700 "$0/.ssh" && cat > "$0/.ssh/authorized_keys"' "$home"
+        stdin: "{{ rehearsal_public.stdout }}"
+      loop: [sbx1, sbx2]
+      changed_when: true
+
+    - name: One of them is in the list, then nobody is
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: "People of the directory, {{ listed | length }} in the list"
+        rehearsal_from_directory: true
+        rehearsal_operators: "{{ listed }}"
+        rehearsal_logins:
+          - {user: sbx1, key: a, works: "{{ listed | length > 0 }}", groups: [sbx1]}
+          - {user: sbx2, key: a, works: false}
+      loop: [["{{ one | combine({'name': 'sbx1'}) }}"], []]
+      loop_control:
+        loop_var: listed
+        label: "{{ listed | length }}"
+
     - name: Somebody whom the directory doesn't know
       ansible.builtin.include_tasks: tasks/test-operators-try.yml
       vars:
@@ -96,6 +120,14 @@
           loop_control:
             loop_var: refusal
             label: "{{ refusal.round }}"
+
+        - name: A key for a person of the directory, which needs no answer from it
+          ansible.builtin.include_tasks: tasks/test-operators-try.yml
+          vars:
+            round: A key for a person of the directory, without the directory
+            rehearsal_from_directory: true
+            rehearsal_operators: ["{{ one | combine({'name': 'sbx4'}) }}"]
+            rehearsal_logins: []
       always:
         - name: Let the directory answer again
           ansible.builtin.command:

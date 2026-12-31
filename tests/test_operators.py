@@ -217,7 +217,7 @@ class SshdFileTests(unittest.TestCase):
         for name in names:
             (self.root / name).touch()
 
-    def run_role(self, *present):
+    def run_role(self, *present, **more):
         """(exit code, what the run says, whether sshd was reloaded)"""
         (self.root / "log").write_text("")
         play = self.root / "play.yml"
@@ -225,7 +225,7 @@ class SshdFileTests(unittest.TestCase):
             "hosts": "all", "gather_facts": False, "connection": "local",
             "vars": {"local_users_sshd_file": str(self.file), "local_users_sshd_program": str(self.root / "bin/sshd"),
                      "local_users_sshd_earlier": str(self.kept), "local_users_sshd_earlier_old": str(self.old_kept),
-                     "local_users_operators_present": list(present)},
+                     "local_users_operators_present": list(present), "local_users_from_directory": False, **more},
             "tasks": [{"ansible.builtin.include_tasks": str(ANSIBLE / "roles/local_users/tasks/operators-sshd.yml")}]}]))
         run = subprocess.run(["ansible-playbook", "-i", "app01,", str(play)], cwd=ANSIBLE, capture_output=True, text=True,
                              env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"})
@@ -240,6 +240,14 @@ class SshdFileTests(unittest.TestCase):
         self.assertEqual(self.run_role()[::2], (0, True))  # the last one goes
         self.assertFalse(self.file.exists() or self.kept.exists())
         self.assertEqual(self.run_role()[::2], (0, False))
+
+    def test_where_people_come_from_the_directory_only_local_accounts_keep_their_own_way(self):
+        there = {"local_users_from_directory": True, "local_users_accounts": [],
+                 "local_users_passwd": {"stdout_lines": ["root:x:0:0::/root:/bin/sh", "mail:x:8:8::/:/bin/sh", "ansible:x:1000:1000::/home/ansible:/bin/sh"]}}
+        for present in (["opone"], []):  # listed or not
+            code, said, _ = self.run_role(*present, **there)
+            self.assertEqual(code, 0, said)
+            self.assertIn("Match User *,!ansible,!root\n    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n", self.file.read_text())
 
     def test_the_earlier_file_is_back(self):
         for present, wrong in ((["opone", "optwo"], "whole-bad"), (["opone", "optwo"], "alone-bad"), ([], "whole-bad")):

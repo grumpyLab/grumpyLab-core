@@ -17,7 +17,7 @@ It refuses a directory server or an agent host, by inventory group (`ldap_client
 | `ldap_client_ca_file` | the system's CAs | What the server's certificate must chain to |
 | `ldap_client_login_groups` | `[]` | Directory groups whose members may log in here (`simple_allow_groups`); empty denies every directory login. Local accounts are never affected |
 | `ldap_client_admin_group` | `""` | The directory group whose members get sudo; empty for nobody |
-| `ldap_client_min_id`, `ldap_client_max_id` | `65536`, `99999` | The only IDs taken from the directory |
+| `ldap_client_min_id`, `ldap_client_max_id` | `65536`, `99999` | The only IDs taken from the directory; the first comes from `identity_client.min_id` |
 | `ldap_client_cache_credentials` | `true` | A person who logged in before can log in while the directory is down |
 | `ldap_client_nss_databases` | `passwd`, `group`, `shadow` | The databases that read `files` first and `sss` last |
 | `ldap_client_refused_groups` | `identity_servers`, `agent_hosts` | Inventory groups the role refuses |

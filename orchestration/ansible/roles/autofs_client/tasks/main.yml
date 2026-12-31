@@ -11,7 +11,6 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Restart autofs
 
 - name: Manage autofs map entries
   ansible.builtin.template:
@@ -20,10 +19,20 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Restart autofs
 
-- name: Ensure autofs service is enabled
+# Not a handler: a run that breaks off before its handlers would leave autofs without the map, and the next one would change nothing.
+- name: Look whether autofs has started since its map was written
+  ansible.builtin.shell:
+    cmd: >-
+      find /etc/auto.master.d/{{ autofs_client_map_name }}.autofs /etc/auto.{{ autofs_client_map_name }}
+      -newermt "$(systemctl show --timestamp=us+utc -P ActiveEnterTimestamp {{ autofs_client_service_name }})"
+  register: autofs_client_newer
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false
+
+- name: Start autofs with its map, now and at boot
   ansible.builtin.service:
     name: "{{ autofs_client_service_name }}"
-    state: started
+    state: "{{ 'started' if autofs_client_newer.rc == 0 and autofs_client_newer.stdout | length == 0 else 'restarted' }}"
     enabled: true

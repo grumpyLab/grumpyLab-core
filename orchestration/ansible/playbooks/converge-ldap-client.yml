@@ -40,6 +40,7 @@
     - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
   vars:
     identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
+    ldap_client_homes: "{{ {} if sandbox_guest | default(false) | bool else (identity_client | default({}, true)).homes | default({}, true) }}"
   pre_tasks:
     - name: Load the directory client settings
       ansible.builtin.import_tasks: tasks/ldap-client-settings.yml

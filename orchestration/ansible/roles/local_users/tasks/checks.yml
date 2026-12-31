@@ -46,10 +46,11 @@
   ansible.builtin.assert:
     that:
       - item.name not in _logins
-      - _there | length == 0 or _ids == [item.uid | string, item.group_id | string]
+      - _there | length == 0 or _ids == [item.uid | string, item.group_id | string] and not local_users_from_directory | bool
     fail_msg: >-
       {{ item.name }} on {{ inventory_hostname }} is
       {{ "the login Ansible uses" if item.name in _logins else
+         "a local account, which would hide the directory's" if local_users_from_directory | bool else
          "already an account with uid " ~ _ids[0] ~ " and gid " ~ _ids[1] ~ ", not " ~ item.uid ~ " and " ~ item.group_id }}; it was left as it is. Nothing was changed.
     quiet: true
   vars:
@@ -67,6 +68,7 @@
     local_users_operators_present: "{{ _present }}"
     local_users_operators_gone: >-
       {{ (local_users_recorded + _absent) | unique | difference(_present) | intersect(_local) | difference(_never) | sort }}
+    local_users_keys_gone: "{{ (local_users_recorded + _absent) | unique | difference(_present) | difference(_never) | sort }}"
     local_users_new: "{{ local_users_accounts | map(attribute='name') | difference(_local) | sort }}"
   vars:
     _present: "{{ local_users_operators | default([], true) | rejectattr('state', 'equalto', 'absent') | map(attribute='name') | sort }}"
@@ -79,7 +81,7 @@
 - name: Look the operators up wherever the host does
   ansible.builtin.command:
     argv: [getent, passwd, "{{ item }}"]
-  loop: "{{ local_users_operators_present }}"
+  loop: "{{ local_users_operators_present | intersect(local_users_accounts | map(attribute='name')) }}"
   register: local_users_operators_known
   changed_when: false
   check_mode: false  # read-only
@@ -90,7 +92,7 @@
     that: item.rc == 2 or item.item in (local_users_passwd.stdout_lines | map('split', ':') | map('first') | list)
     fail_msg: >-
       {{ item.item }} comes from the directory on {{ inventory_hostname }}; a local account would hide that entry.
-      Take this host out of the operator's hosts. Nothing was changed.
+      Put this host into the inventory group ldap_clients, then the entry gives only the key. Nothing was changed.
     quiet: true
   loop: "{{ local_users_operators_known.results }}"
   loop_control:
@@ -189,7 +191,7 @@
 
 # The operators' keys and their rule against passwords are in a file of that folder.
 - name: Look whether sshd reads its drop-in folder
-  when: local_users_operators_present | length > 0
+  when: local_users_operators_present | length > 0 or local_users_from_directory | bool
   ansible.builtin.command:
     argv: [grep, -Eq, '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf', /etc/ssh/sshd_config]
   register: local_users_sshd_include
@@ -198,7 +200,7 @@
   failed_when: false
 
 - name: Require that sshd reads its drop-in folder
-  when: local_users_operators_present | length > 0
+  when: local_users_operators_present | length > 0 or local_users_from_directory | bool
   ansible.builtin.assert:
     that: local_users_sshd_include.rc == 0
     fail_msg: >-

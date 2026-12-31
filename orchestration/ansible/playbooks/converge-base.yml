@@ -98,6 +98,7 @@
       # Without the file nothing is said about them (null), which is not the same as none.
       local_users_operators: >-
         {{ base_operators | operators_for_host(inventory_hostname, group_names) if base_operators_file is exists else none }}
+      local_users_from_directory: "{{ 'ldap_clients' in group_names }}"
     - role: ansible_login_keys
       # Ansible's login is on no Proxmox node, and the sandbox host is one, in a group of its own.
       when: "['proxmox', 'agent_sandbox'] | intersect(group_names) | length == 0"

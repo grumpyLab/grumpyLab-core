@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import Counter
 import ipaddress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 
 import yaml
@@ -20,6 +20,8 @@ CONFIG = Path("metadata/config/private/ldap/directory.yaml")
 VMS = Path("hosts/infra/infra-vms.yaml")
 SEGMENTS = Path("metadata/networks/segments.yaml")
 INVENTORY = Path("metadata/inventory/private/hosts.yml")
+HOSTS = Path("metadata/config/shared/defaults/hosts.yaml")
+AGENTS = Path("metadata/config/shared/defaults/agent-access.yaml")
 PROFILES = ("production", "sandbox")
 BASE_DN = re.compile(r"^dc=[a-z0-9-]+(,dc=[a-z0-9-]+)*$")
 LDAPS_URI = re.compile(r"^ldaps://[a-z0-9][a-z0-9.-]*$")
@@ -96,7 +98,13 @@ def _production(profile: dict) -> tuple[list[str], list[str]]:
     return _names(f"{where}.schemas", schemas, SCHEMA_NAME), []
 
 
-def _client(client) -> tuple[list[str], list[str]]:
+def _local_homes(root) -> list[str]:
+    """The homes of Ansible's login and of the agents' accounts."""
+    login, agents = ((yaml.safe_load((root / path).read_text()) or {}) if (root / path).exists() else {} for path in (HOSTS, AGENTS))
+    return [f"/home/{(login.get('host_defaults') or {}).get('ansible_user') or 'ansible'}", f"{agents.get('agent_access_home_base') or '/local/home'}/agent-ro"]
+
+
+def _client(client, local_homes) -> tuple[list[str], list[str]]:
     """identity_client, for the hosts with personal directory logins (role ldap_client). Optional:
     without it no host can be converged as a client."""
     if client is None:
@@ -111,6 +119,13 @@ def _client(client) -> tuple[list[str], list[str]]:
         pending.append("identity_client.admin_group is not set (DECIDE; \"\" gives nobody sudo)")
     elif group != "" and not GROUP_NAME.fullmatch(str(group)):
         errors.append(f"identity_client.admin_group: invalid group name {group!r}")
+    lowest, homes = client.get("min_id", 65536), client.get("homes", {})
+    if type(lowest) is not int or not 1000 < lowest <= 65536:
+        errors.append("identity_client.min_id: must be a number from 1001 to 65536")
+    if homes != {} and not (isinstance(homes, dict) and set(homes) == {"mountpoint", "source"} and str(homes["mountpoint"]).startswith("/")):
+        errors.append("identity_client.homes: must have mountpoint, a whole path, and source, server:/export")
+    elif homes and any(PurePosixPath(here).is_relative_to(homes["mountpoint"]) for here in local_homes):
+        errors.append(f"identity_client.homes.mountpoint: {homes['mountpoint']} holds the home of Ansible's login or the agents', and the share would hide it")
     # Inventory group or host name -> the directory groups that may log in there.
     logins = client.get("login_groups")
     if logins is None:
@@ -174,7 +189,7 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
         errors += found
     if "sandbox" in profiles:
         errors += _names("identity_server_profiles.sandbox.schemas", profiles["sandbox"].get("schemas"), SCHEMA_NAME)
-    found, waiting = _client(config.get("identity_client"))
+    found, waiting = _client(config.get("identity_client"), _local_homes(root))
     errors += found
     pending += waiting
     return [f"directory.yaml: {error}" for error in errors], [f"directory.yaml: {item}" for item in pending]

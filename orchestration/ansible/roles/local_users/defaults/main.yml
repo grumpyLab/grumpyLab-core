@@ -8,9 +8,13 @@ local_users_managed_users: []
 # that has operators, and otherwise does nothing about them.
 local_users_operators: null
 
+# Whether people have their accounts from a directory here (role ldap_client). Then the operators get only their keys, and
+# sshd reads the keys of everybody who isn't a local account from root's folder alone.
+local_users_from_directory: false
+
 # Everything the role creates. Not for a caller to set.
 local_users_accounts: >-
-  {{ local_users_managed_users + (local_users_operators | default([], true) | rejectattr('state', 'equalto', 'absent') | list) }}
+  {{ local_users_managed_users + ([] if local_users_from_directory | bool else local_users_operators | default([], true) | rejectattr('state', 'equalto', 'absent') | list) }}
 
 # The operators this role made on the host, one name on each line, so that one who
 # leaves the list is found and removed.
