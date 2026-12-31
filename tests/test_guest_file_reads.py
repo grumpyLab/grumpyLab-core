@@ -1,4 +1,4 @@
-"""The guest agent's file reads end with the first converge (role qemu_guest_agent, docs/access-specification.md#guest-file-reads)."""
+"""The guest agent's file reads end with the first converge (role qemu_guest_agent, docs/specifications/access-specification.md#guest-file-reads)."""
 
 from pathlib import Path
 import sys

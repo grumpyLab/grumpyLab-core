@@ -1,5 +1,5 @@
 ---
-# Every layer in order, on one host (docs/technical-specification.md#converge-layers).
+# Every layer in order, on one host (docs/specifications/technical-specification.md#converge-layers).
 #   make site-converge SITE_HOST=app01 ANSIBLE_CHECK=1    preview
 #   make site-converge SITE_HOST=app01                    Tier 3
 #

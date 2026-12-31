@@ -4,7 +4,7 @@
 The grumpylab_path lookup and the grumpylab_config inventory plugin in
 orchestration/ansible/plugins resolve paths with scripts/checkout_paths.py, so
 GRUMPYLAB_CONFIG_DIR decides where the configuration is
-(docs/data-specification.md#configuration-tree).
+(docs/specifications/data-specification.md#configuration-tree).
 """
 
 import json

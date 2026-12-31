@@ -5,7 +5,7 @@
 Ansible keeps an SSH connection open for a minute and shares it, by default with
 every run of the same login. The host's key is checked only when a connection is
 opened, so a run that checks keys strictly keeps its connections to itself
-(docs/technical-specification.md#ssh-host-keys-in-ansible-runs). The folder is the one that
+(docs/specifications/technical-specification.md#ssh-host-keys-in-ansible-runs). The folder is the one that
 Ansible makes for each run, mode 0700, and removes at its end; all tasks and
 workers of a run get the same one. Only when that path is too long for a socket is it
 a short one in /tmp, also mode 0700. No part of a run knows that it is the last to use

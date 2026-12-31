@@ -39,7 +39,7 @@ AGENT_HOSTS = "metadata/config/private/agent-hosts.yaml"
 HOSTS = "metadata/config/shared/defaults/hosts.yaml"
 GROUP = re.compile(r"[a-z][a-z0-9-]{1,31}")
 MEMBER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
-# docs/access-specification.md#account-uid-and-gid-allocation
+# docs/specifications/access-specification.md#account-uid-and-gid-allocation
 MANAGED, CONTAINERS = range(65536, 100000), range(70500, 71000)
 # Groups that hosts have of their own. One of the directory with such a name would mix with them.
 SYSTEM = re.compile(r"systemd-.*|" + "|".join("""

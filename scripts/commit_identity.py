@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a branch against the identity rule (docs/ai-pdlc-specification.md#identity).
+"""Check a branch against the identity rule (docs/specifications/ai-pdlc-specification.md#identity).
 
   commit_identity.py [--branch NAME] [--head REV] [--base REV ...]
 
@@ -16,7 +16,7 @@ it uses depends on the checkout (checkout_paths.own_configuration):
   messages. Authors aren't checked. The core is public, so a branch name or a
   commit message there also may not name or link a private repository's ticket
   (`<repo>-private#N`, `.../<repo>-private/issues/N`): the private ticket links
-  to the pull request instead (docs/ai-pdlc-specification.md#where-a-ticket-lives).
+  to the pull request instead (docs/specifications/ai-pdlc-specification.md#where-a-ticket-lives).
 
 An installation may list retired addresses with the last day they count
 (identities.retired, {person, until}), so that branches made before a change of
@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None, root: Path = ROOT, rules: Rules | None =
         return 2
     found = problems(branch, commits, rules)
     if found:
-        print(f"Identity check failed ({which(rules)}; docs/ai-pdlc-specification.md#identity):", file=sys.stderr)
+        print(f"Identity check failed ({which(rules)}; docs/specifications/ai-pdlc-specification.md#identity):", file=sys.stderr)
         for line in found:
             print(f" - {line}", file=sys.stderr)
         return 1

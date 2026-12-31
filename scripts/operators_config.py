@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The operators: people with their own login on managed hosts
-(docs/access-specification.md#operators), from metadata/config/private/operators.yaml.
+(docs/specifications/access-specification.md#operators), from metadata/config/private/operators.yaml.
 
 `validate(root)` returns the errors in the list; `without_operator(root)` the managed
 hosts where no person can log in, which is a warning. `python3 scripts/operators_config.py`

@@ -1,5 +1,5 @@
 # Which file carries out each section of the specifications that has a MUST, and what would notice a breach.
-# The rules for this file are in docs/data-specification.md#document-kinds; tests/test_spec_trace.py keeps it whole.
+# The rules for this file are in docs/specifications/data-specification.md#document-kinds; tests/test_spec_trace.py keeps it whole.
 #   files      what carries the rules out; empty when only people or agents follow them
 #   checks     what fails when one is broken: a test, which make check runs, or a make target
 #   unchecked  what of the section nothing notices, in plain words
@@ -49,7 +49,7 @@ AGENTS.md:
     unchecked: >-
       Rebase before a PR, hold title and label, who lifts a hold, PR limits, one writer per file, announced
       prompts, short reports, co-author trailers of people.
-docs/architecture-specification.md:
+docs/specifications/architecture-specification.md:
   grumpylab-architecture-specification:
     files: []
     checks: []
@@ -140,7 +140,7 @@ docs/architecture-specification.md:
     unchecked: >-
       Two separate domains, the number of instances, the live state during a migration, and that observability
       and recovery are part of the design.
-docs/technical-specification.md:
+docs/specifications/technical-specification.md:
   the-core-and-a-configuration:
     files: [scripts/checkout_paths.py, Makefile, scripts/toolbox, scripts/config_check.py]
     checks:
@@ -504,7 +504,7 @@ docs/technical-specification.md:
     checks: []
     unchecked: >-
       That agents run Terraform, Ansible, OctoDNS and secret tooling from the toolbox image.
-docs/data-specification.md:
+docs/specifications/data-specification.md:
   publication:
     files: [scripts/publication_check.py, scripts/checkout_paths.py, .gitleaks.toml]
     checks:
@@ -563,7 +563,7 @@ docs/data-specification.md:
     checks: []
     unchecked: >-
       That an exception from the usual designation or runtime is documented with its reason.
-docs/access-specification.md:
+docs/specifications/access-specification.md:
   grumpylab-access-specification:
     files: []
     checks: []
@@ -821,7 +821,7 @@ docs/access-specification.md:
     checks: [tests/test_agent_guard.py]
     unchecked: >-
       Not every part of this section has a test.
-docs/ai-pdlc-specification.md:
+docs/specifications/ai-pdlc-specification.md:
   entry-gate:
     files: [.claude/settings.json, scripts/agent-guard, scripts/private-tf, Makefile]
     checks:
@@ -974,7 +974,7 @@ docs/ai-pdlc-specification.md:
     unchecked: >-
       Everything but merging and opening drafts, such as the review session's other limits, announced prompts
       and the silence check.
-docs/repo-structure.md:
+docs/specifications/repository-structure-specification.md:
   top-level-folders:
     files: [.gitignore, metadata/configuration-layout.tsv, scripts/config_check.py]
     checks: [tests/test_repo_structure.py, tests/test_config_check.py]
@@ -987,7 +987,7 @@ docs/repo-structure.md:
     unchecked: >-
       That roles configure nodes and orchestration coordinates, that a machine is described in one place only,
       and that commands, services and facts are in their folders.
-docs/work-priority.md:
+docs/specifications/work-priority-specification.md:
   levels:
     files: [scripts/work_next.py, scripts/work_ticket.py]
     checks: [tests/test_work_next.py, tests/test_work_file.py]
@@ -1025,7 +1025,7 @@ docs/work-priority.md:
     unchecked: >-
       That nobody edits Blocked by hand before an answer, or changes Status through the API. Only a later edit
       or different options are noticed.
-docs/bootstrap-order.md:
+docs/specifications/bootstrap-order-specification.md:
   build-from-scratch:
     files: [scripts/agent-login-check]
     checks: []
@@ -1043,7 +1043,7 @@ docs/bootstrap-order.md:
     unchecked: >-
       That the lowest failed layer is recovered first, that tools reach hosts by address while DNS is down, and
       that the bundles are kept private.
-docs/toolbox-structure.md:
+docs/specifications/toolbox-structure-specification.md:
   toolbox-structure:
     files:
       - services/containers/bootstrap/podman-compose/Containerfile

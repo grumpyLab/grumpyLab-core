@@ -1,4 +1,4 @@
-"""Check that the days around a certificate's renewal fit together (docs/technical-specification.md#certificates).
+"""Check that the days around a certificate's renewal fit together (docs/specifications/technical-specification.md#certificates).
 
 A certificate is renewed at `renew_before_days` left. Whoever warns about its end, a directory server's validation (`tls_min_days`)
 or the lab watcher (`days`), does so later than that, so that a warning always means a renewal that didn't happen. And the renewal

@@ -1,4 +1,4 @@
-"""The sandbox host's isolated test network (docs/technical-specification.md#sandbox-test-network)."""
+"""The sandbox host's isolated test network (docs/specifications/technical-specification.md#sandbox-test-network)."""
 
 from __future__ import annotations
 

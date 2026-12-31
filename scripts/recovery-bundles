@@ -6,7 +6,7 @@
   recovery-bundles check DIR      the checksums, each bundle, and that the core in
                                   it holds the configuration's core.ref
 
-Recovery copies (docs/bootstrap-order.md#recovery-copies): a rebuild without GitHub
+Recovery copies (docs/specifications/bootstrap-order-specification.md#recovery-copies): a rebuild without GitHub
 starts from these. `create` bundles `origin/main` of the configuration and the core as
 last fetched (`make github-fetch` first), and
 clones the collection from the URL in the requirements file in effect (the

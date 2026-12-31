@@ -6,7 +6,7 @@
     ubuntu: ["24.04", LTS]
 
 `LTS` stands for the newest long-term release that the core's image catalog offers. The rules:
-docs/technical-specification.md#linux-versions. proxmox_config.py turns the setting into each
+docs/specifications/technical-specification.md#linux-versions. proxmox_config.py turns the setting into each
 target's images; this module holds the choice itself.
 
   linux_versions.py releases    ask the vendors whether they have a newer long-term release than
@@ -185,7 +185,7 @@ def newer_releases(catalog: dict, fetch: Callable[[str], bytes] = ci.https_fetch
                 lines.append(f"{start}, but not the vendor's newest: {name} {release} exists and isn't offered here. {reasons[release]}")
             else:
                 lines.append(f"{start}, but {name} {release} exists and the catalog doesn't know it: "
-                             "it has to be checked and added (docs/technical-specification.md#linux-versions)")
+                             "it has to be checked and added (docs/specifications/technical-specification.md#linux-versions)")
                 status = max(status, 1)
     return lines, status
 

@@ -4,7 +4,7 @@
 #   make agent-access-sudo-grant AGENT_SUDO_HOSTS='NAME' HOURS=N   (Tier 3)
 # which picks the host, pins its key and passes the arguments. It runs the same
 # script as the ssh path to the Proxmox nodes, so both write the same files
-# (docs/access-specification.md#elevated-access).
+# (docs/specifications/access-specification.md#elevated-access).
 - name: Grant or revoke agent-rw sudo
   hosts: all
   become: true

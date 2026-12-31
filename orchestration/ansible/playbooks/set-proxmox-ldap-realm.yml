@@ -1,7 +1,7 @@
 ---
 # Lets the members of one directory group log in to a Proxmox node as admins (the target's
 # ldap_realm in metadata/config/private/proxmox-access.yaml, the servers from ldap/directory.yaml;
-# docs/technical-specification.md#directory-logins-on-proxmox).
+# docs/specifications/technical-specification.md#directory-logins-on-proxmox).
 #   make proxmox-ldap-realm PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1   (reads, shows what would change)
 #   make proxmox-ldap-realm PROXMOX_LIMIT=node01                   (Tier 3)
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME set-proxmox-ldap-realm.yml -e identity_server_peer=sbx-LDAP:ADDRESS'

@@ -2,7 +2,7 @@
 
 Shared by the grumpylab_path lookup and the grumpylab_config inventory plugin,
 so that every play finds its configuration one way
-(docs/data-specification.md#configuration-tree).
+(docs/specifications/data-specification.md#configuration-tree).
 """
 
 from __future__ import annotations

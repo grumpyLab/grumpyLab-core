@@ -1,4 +1,4 @@
-"""make check runs the identity check, so a draft meets it before CI does (docs/ai-pdlc-specification.md#checks)."""
+"""make check runs the identity check, so a draft meets it before CI does (docs/specifications/ai-pdlc-specification.md#checks)."""
 
 from pathlib import Path
 import re

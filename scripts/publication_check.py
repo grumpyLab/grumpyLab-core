@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publication check: no value of an installation is in the public core.
 
-The rules are in docs/data-specification.md#publication.
+The rules are in docs/specifications/data-specification.md#publication.
 
   publication_check.py check [PATH...]   every file of the core, and the branch's own commit messages;
                                          or only PATH, such as the text of a pull request

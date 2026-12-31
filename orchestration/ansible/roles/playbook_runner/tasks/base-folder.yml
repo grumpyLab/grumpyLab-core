@@ -1,5 +1,5 @@
 ---
-# A host remembers its base folder (docs/technical-specification.md#the-pod-layout). In another one the tasks after this would find no key and
+# A host remembers its base folder (docs/specifications/technical-specification.md#the-pod-layout). In another one the tasks after this would find no key and
 # make a new one, which no host knows. The file is the one that moved.yml writes, so it still has the folder of the last converge.
 - name: Read which base folder the runner had here
   ansible.builtin.slurp:

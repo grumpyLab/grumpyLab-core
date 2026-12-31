@@ -1,6 +1,6 @@
 ---
 # The runner has no entry in the pod layout, because it runs on several hosts. So its role brings the program that moves its files, and what
-# that needs to know (docs/technical-specification.md#moving-an-installation-into-the-layout).
+# that needs to know (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout).
 - name: Create the folder that says what may move
   ansible.builtin.file:
     path: "{{ item }}"

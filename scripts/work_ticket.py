@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claim, block and release one ticket, change its level, and file a new one (docs/work-priority.md#pulling-a-ticket).
+"""Claim, block and release one ticket, change its level, and file a new one (docs/specifications/work-priority-specification.md#pulling-a-ticket).
 
   make work-file    REPO=NAME TITLE='...' BODY_FILE=.ticket-text/NAME.md PRIORITY=1-4 WHO=agent|operator|both [BY=REPO#M,...]
   make work-claim   TICKET=REPO#N
@@ -265,7 +265,7 @@ class Desk:
             fields[name] = by_name.get(self.settings.fields[name])
             if fields[name] is None or fields[name]["dataType"] != kind:
                 raise WorkError(f"the Project has no field {self.settings.fields[name]!r} of type {kind}; "
-                                "nothing was changed (docs/work-priority.md#the-projects-fields)")
+                                "nothing was changed (docs/specifications/work-priority-specification.md#the-projects-fields)")
         # Only work-priority needs it, so the other commands don't stop without it.
         if (by_name.get(self.settings.fields["priority"]) or {}).get("dataType") == "SINGLE_SELECT":
             fields["priority"] = by_name[self.settings.fields["priority"]]
@@ -326,7 +326,7 @@ class Desk:
     # ------------------------------------------------------------ commands
 
     def from_outside(self, state: State) -> str | None:
-        """Why a ticket that comes from outside can't be worked on (docs/ai-pdlc-specification.md#outside-tickets)."""
+        """Why a ticket that comes from outside can't be worked on (docs/specifications/ai-pdlc-specification.md#outside-tickets)."""
         outside: set[str] = set()
         for name in {k.split("/", 1)[1].split("#")[0] for k in mentioned(state.node.get("body") or "", state.key, self.settings)}:
             if name not in self.outside:
@@ -509,7 +509,7 @@ class Filing(Desk):
     def fit_for_public(self, place: str, what: str, text: str) -> None:
         """Refuse a text for a public ticket that names a private one or holds a lab value."""
         advice = ("; write it with invented names, or file it in the private repository "
-                  "(docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+                  "(docs/specifications/ai-pdlc-specification.md#where-a-ticket-lives)")
         if named := commit_identity.private_tickets(commit_identity.load_general_rules(), text):
             raise WorkError(f"{place} is public, and the {what} names a private ticket ({', '.join(map(clean, named))}). "
                             "Links go only from private to public" + advice)
@@ -520,7 +520,7 @@ class Filing(Desk):
         """Another level for an open ticket, with the reason on it."""
         level = wn.level_of(priority)
         if level is None or priority.strip() != str(level):
-            raise WorkError("PRIORITY is a level, 1 to 4 (docs/work-priority.md#levels)")
+            raise WorkError("PRIORITY is a level, 1 to 4 (docs/specifications/work-priority-specification.md#levels)")
         if not note:
             raise WorkError("say why the level changes: NOTE_FILE=.ticket-text/NAME.txt or NOTE='...'")
         key = self.key(ticket)
@@ -533,7 +533,7 @@ class Filing(Desk):
         field = state.fields.get("priority")
         if field is None:
             raise WorkError(f"the Project has no field {self.settings.fields['priority']!r} of type SINGLE_SELECT; "
-                            "nothing was changed (docs/work-priority.md#the-projects-fields)")
+                            "nothing was changed (docs/specifications/work-priority-specification.md#the-projects-fields)")
         match = [o for o in field["options"] if wn.level_of(o["name"]) == level]
         if len(match) != 1:
             raise WorkError(f"the Project's {field['name']} has no single option for {level}; "
@@ -556,7 +556,7 @@ class Filing(Desk):
                             + ", ".join(self.settings.repositories))
         level = wn.level_of(priority)
         if level is None or priority.strip() != str(level):
-            raise WorkError("PRIORITY is a level, 1 to 4 (docs/work-priority.md#levels)")
+            raise WorkError("PRIORITY is a level, 1 to 4 (docs/specifications/work-priority-specification.md#levels)")
         key = f"{self.settings.owner}/{repository}#0"
         if not is_private(key):
             self.fit_for_public(repository, "text", f"{title}\n{body}")
@@ -565,7 +565,7 @@ class Filing(Desk):
         if not is_private(key) and (hidden := [self.short(k) for k in waits_for if is_private(k)]):
             raise WorkError(f"{repository} is public and can't wait for {', '.join(hidden)}, which is private; "
                             "file it in the private repository "
-                            "(docs/ai-pdlc-specification.md#where-a-ticket-lives)")
+                            "(docs/specifications/ai-pdlc-specification.md#where-a-ticket-lives)")
         blockers = [self.read(k) for k in waits_for]
         if closed := [self.short(b.key) for b in blockers if not b.open]:
             raise WorkError(f"{', '.join(closed)} is closed and blocks nothing")
@@ -582,7 +582,7 @@ class Filing(Desk):
             field = by_name.get(self.settings.fields[name])
             if field is None or field["dataType"] != "SINGLE_SELECT":
                 raise WorkError(f"the Project has no field {self.settings.fields[name]!r} of type SINGLE_SELECT; "
-                                "nothing was filed (docs/work-priority.md#the-projects-fields)")
+                                "nothing was filed (docs/specifications/work-priority-specification.md#the-projects-fields)")
             match = [o for o in field["options"]
                      if (wn.level_of(o["name"]) == wanted if name == "priority" else o["name"].lower() == str(wanted).lower())]
             if len(match) != 1:

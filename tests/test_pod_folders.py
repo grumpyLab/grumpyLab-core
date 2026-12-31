@@ -1,4 +1,4 @@
-"""The three base folders of the pod layout are settings (docs/technical-specification.md#the-pod-layout)."""
+"""The three base folders of the pod layout are settings (docs/specifications/technical-specification.md#the-pod-layout)."""
 
 import contextlib
 import io

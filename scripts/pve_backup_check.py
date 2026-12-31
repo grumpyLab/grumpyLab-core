@@ -4,7 +4,7 @@
 
 Reads, as the Tier 1 identity (agent-ro, PVEAuditor), each node's backup jobs,
 its VMs and its vzdump tasks with their logs, and compares them with
-metadata/config/private/proxmox/backup-jobs.yaml (docs/technical-specification.md#backup-jobs):
+metadata/config/private/proxmox/backup-jobs.yaml (docs/specifications/technical-specification.md#backup-jobs):
 
   STALE       a VM in a job whose newest finished backup is older than the job's max_age_days,
               or that has none although the task history reaches back that far

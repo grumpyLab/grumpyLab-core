@@ -1,6 +1,6 @@
 ---
 # Check every installed and served certificate of the list: the cert_get_put
-# collection's check (docs/technical-specification.md#certificates). Read-only.
+# collection's check (docs/specifications/technical-specification.md#certificates). Read-only.
 #
 #   make certificates-check [CERTIFICATES_ONLY=<name>]
 - name: Name the hosts that receive certificates

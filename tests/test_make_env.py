@@ -137,7 +137,7 @@ class MakeEnvironmentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_file_may_supply_machine_access_token_but_runtime_wins(self):
-        # An accepted risk (docs/access-specification.md#secrets-manager-integration): .env may hold BWS_ACCESS_TOKEN.
+        # An accepted risk (docs/specifications/access-specification.md#secrets-manager-integration): .env may hold BWS_ACCESS_TOKEN.
         content = "CLOUDFLARE_EMAIL=local\nCLOUDFLARE_TOKEN=local\nBWS_ACCESS_TOKEN=file-token\n"
         result = self.run_make(content, {}, ("local", "local"), expected_bws="file-token")
         self.assertEqual(result.returncode, 0, result.stderr.decode())

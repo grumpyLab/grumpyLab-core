@@ -1,7 +1,7 @@
 ---
 # Issue certificates from the toolbox and install them in the same run, through the
 # cert_get_put collection's local runner: the bootstrap before a get host issues,
-# and the failsafe when it is lost (docs/technical-specification.md#bootstrap-from-the-toolbox,
+# and the failsafe when it is lost (docs/specifications/technical-specification.md#bootstrap-from-the-toolbox,
 # docs/runbooks/issue-bootstrap-certificates.md). The settings that make the
 # toolbox the get host are in vars/certificates-bootstrap.yml, passed with -e.
 #
@@ -47,7 +47,7 @@
         - "{{ certificates_bootstrap_agent_set }}-status.json"
       register: certificates_bootstrap_agent
 
-    # Agents never hold the store or the token (docs/access-specification.md#agent-access-requirements).
+    # Agents never hold the store or the token (docs/specifications/access-specification.md#agent-access-requirements).
     - name: Refuse an agent host
       ansible.builtin.assert:
         that: found | length == 0

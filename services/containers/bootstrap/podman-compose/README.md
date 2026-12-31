@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-25
 
-The container that every repository command runs in, on macOS, Windows (in WSL 2), and Linux or another Unix, with Podman ([what each needs, and what was tried](../../../../docs/technical-specification.md#operator-toolbox-prerequisites)). It is for the command line and for bootstrap, not for hosting the platform.
+The container that every repository command runs in, on macOS, Windows (in WSL 2), and Linux or another Unix, with Podman ([what each needs, and what was tried](../../../../docs/specifications/technical-specification.md#operator-toolbox-prerequisites)). It is for the command line and for bootstrap, not for hosting the platform.
 
 | Here | What |
 |---|---|
@@ -14,8 +14,8 @@ The container that every repository command runs in, on macOS, Windows (in WSL 2
 | [`no-agent-secrets/`](no-agent-secrets/README.md) | An empty stand-in for an agent host's fetched secrets |
 
 - **Set it up, recreate it, fix it:** the runbook [Set up the toolbox](../../../../docs/runbooks/set-up-the-toolbox.md).
-- **Where things are in it, and how `scripts/toolbox` works:** [toolbox structure](../../../../docs/toolbox-structure.md).
-- **The rules for bootstrap:** [technical specification](../../../../docs/technical-specification.md#operator-toolbox-prerequisites).
+- **Where things are in it, and how `scripts/toolbox` works:** [toolbox structure](../../../../docs/specifications/toolbox-structure-specification.md).
+- **The rules for bootstrap:** [technical specification](../../../../docs/specifications/technical-specification.md#operator-toolbox-prerequisites).
 
 ## Included tooling
 
@@ -33,7 +33,7 @@ Versions are pinned in the [`Containerfile`](Containerfile) and [`requirements.t
 - `dig`, `host` and `nslookup` (Debian's `bind9-dnsutils`), for reading DNS: `scripts/toolbox dig +short <name> @<server>`
 - `bws` (Bitwarden Secrets Manager CLI, pinned to 1.0.0, checksum verified) and the Bitwarden Python SDK
 - Python-based repo/script dependencies, including OctoDNS
-- `certbot` 5.12.1 with its Cloudflare DNS plugin, for issuing certificates from the toolbox at bootstrap and as the failsafe ([certificates](../../../../docs/technical-specification.md#certificates)). The build fails if the plugin is missing
+- `certbot` 5.12.1 with its Cloudflare DNS plugin, for issuing certificates from the toolbox at bootstrap and as the failsafe ([certificates](../../../../docs/specifications/technical-specification.md#certificates)). The build fails if the plugin is missing
 
 The Rundeck CLI (`rd`) is not included; the PyPI package named `rd` is an unrelated tool. Add the Rundeck CLI when Rundeck workflows become active.
 

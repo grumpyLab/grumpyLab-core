@@ -49,7 +49,7 @@ if (( $# > 0 )) && [[ "$1" != -* ]]; then
   shift
 fi
 # A change of live DNS needs the core that the configuration was tested with, also without make
-# (docs/technical-specification.md#the-core-commit); CORE_COMMIT names another one.
+# (docs/specifications/technical-specification.md#the-core-commit); CORE_COMMIT names another one.
 for word in "$action" "$@"; do
   case "$word" in
     apply|doit|force|--do*)

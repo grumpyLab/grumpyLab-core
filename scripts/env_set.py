@@ -58,7 +58,7 @@ read-token  Store a new operations-read token as BWS_ACCESS_TOKEN. It is typed
             keeps no copy: each command reads the file. A shell in which the old
             token was exported still uses that one.
 
-Rules (docs/access-specification.md#secrets-manager-integration): .env is
+Rules (docs/specifications/access-specification.md#secrets-manager-integration): .env is
 backed up (mode 0600) before every write and written atomically at 0600;
 only names and a status are printed, never values; a BWS token is prompted for
 with hidden input, and the write token every time; every subcommand is safe to re-run. --dry-run reports what

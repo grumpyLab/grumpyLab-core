@@ -1,5 +1,5 @@
 ---
-# Shut the host down when nobody uses it (docs/technical-specification.md#agent-sandbox).
+# Shut the host down when nobody uses it (docs/specifications/technical-specification.md#agent-sandbox).
 - name: Validate the idle settings
   ansible.builtin.assert:
     that:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The level of each bootstrap step, tactical or mature (docs/bootstrap-order.md#levels).
+"""The level of each bootstrap step, tactical or mature (docs/specifications/bootstrap-order-specification.md#levels).
 
   python3 scripts/bootstrap_levels.py    the configuration's own record (part of make config-check)
 
@@ -20,7 +20,7 @@ from typing import Callable
 
 from checkout_paths import CORE, config_dir
 
-DOCUMENT = CORE / "docs/bootstrap-order.md"
+DOCUMENT = CORE / "docs/specifications/bootstrap-order-specification.md"
 RECORD = "docs/decisions/accepted-risks.md"
 REPOSITORY = "grumpyLab/grumpyLab-core"
 LEVELS = ("Mature", "Tactical")

@@ -6,11 +6,11 @@
 **Status:** Active runbook (not yet used in an outage; the recovery steps it links are tested in the agent sandbox)  
 **Scope:** What stops when the LDAP servers can't be reached, how to get onto the hosts anyway, and the order in which to bring the directory back
 
-Names here are examples: `dir-a.lab.example.net` and `dir-b.lab.example.net` are the two directory servers, `node01` their Proxmox node. Tiers are in the [access specification](../access-specification.md#access-tiers); building and restoring the servers is in the [LDAP runbook](converge-identity-server.md).
+Names here are examples: `dir-a.lab.example.net` and `dir-b.lab.example.net` are the two directory servers, `node01` their Proxmox node. Tiers are in the [access specification](../specifications/access-specification.md#access-tiers); building and restoring the servers is in the [LDAP runbook](converge-identity-server.md).
 
 ## What stops, and what keeps working
 
-While one server answers, nothing stops; this runbook is for when neither does, or when the one left is wrong. What stops then, and what keeps working, is in the [technical specification](../technical-specification.md#ldap-servers). Every local account keeps working, so you can always log in to the hosts.
+While one server answers, nothing stops; this runbook is for when neither does, or when the one left is wrong. What stops then, and what keeps working, is in the [technical specification](../specifications/technical-specification.md#ldap-servers). Every local account keeps working, so you can always log in to the hosts.
 
 ## 1. Find out what is down (Tier 1 and 2)
 

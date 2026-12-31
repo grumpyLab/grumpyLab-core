@@ -6,7 +6,7 @@
 #
 # Read by scripts/cloud_images.py (pve-template CLI, config validation).
 # Naming, tags, and the template lifecycle are specified in
-# docs/technical-specification.md#cloud-template-lifecycle.
+# docs/specifications/technical-specification.md#cloud-template-lifecycle.
 #
 # Source resolution: the resolver lists `index_url`, keeps entries whose
 # href fully matches `match` (named groups become fields), picks the newest by
@@ -18,7 +18,7 @@
 #
 # `distributions` and each plain image's `distribution`, `release`, `lts`,
 # `cpu_level` and `supported_until` decide what `linux_versions` in
-# proxmox-templates.yaml can ask for (docs/technical-specification.md#linux-versions).
+# proxmox-templates.yaml can ask for (docs/specifications/technical-specification.md#linux-versions).
 # An image without a distribution is no plain Linux, and a target lists it itself.
 #
 # DISCOVER markers are facts that must be confirmed out of band before the
@@ -57,7 +57,7 @@ distributions:
 
 images:
   - id: debian-13
-    # I in template VMID 9NIG (docs/technical-specification.md#vmid-allocation-policy).
+    # I in template VMID 9NIG (docs/specifications/technical-specification.md#vmid-allocation-policy).
     vmid_slot: 0
     enabled: true
     description: Debian 13 (trixie) generic cloud image

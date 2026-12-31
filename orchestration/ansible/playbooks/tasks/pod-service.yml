@@ -1,5 +1,5 @@
 ---
-# For the converge of one service in the pod layout, before it changes anything (docs/technical-specification.md#the-pod-layout):
+# For the converge of one service in the pod layout, before it changes anything (docs/specifications/technical-specification.md#the-pod-layout):
 # what this host's layout says of it, and that its files aren't still in the place from before.
 #   vars: {pod_service: lab-watcher}
 # Sets pod_service_uid, pod_service_folder (its folder on the host), pod_service_export (its export/ on the share, or an empty text)

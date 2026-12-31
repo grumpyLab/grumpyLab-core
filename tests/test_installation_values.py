@@ -302,7 +302,7 @@ class Rules:
         return (yaml.safe_load(path.read_text()) or {}).get("agent_vms") or [] if path.is_file() else []
 
     def test_agent_vms_are_protected_and_alone_in_their_pool(self):
-        # docs/technical-specification.md#agent-hosts-pool
+        # docs/specifications/technical-specification.md#agent-hosts-pool
         for vm in self.agent_vms():
             self.assertEqual((vm["pool"], vm["protection"]), (AGENT_POOL, True), vm["name"])
         infra = self.load("hosts/infra/infra-vms.yaml")["infra_vms"]

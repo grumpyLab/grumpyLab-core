@@ -37,7 +37,7 @@ from secrets_manager_catalog import (
 ROOT = Path(__file__).resolve().parents[1]
 WRITE_PROMPT = "Bitwarden write token (hidden; not stored): "
 # Keys that must hold a scoped API token: a Cloudflare global API key (37 hex
-# digits) is refused for them (docs/technical-specification.md#certificates).
+# digits) is refused for them (docs/specifications/technical-specification.md#certificates).
 SCOPED_TOKENS = {"CERT_GET_PUT_DNS_TOKEN"}
 GLOBAL_API_KEY = re.compile(r"[0-9a-fA-F]{37}")
 

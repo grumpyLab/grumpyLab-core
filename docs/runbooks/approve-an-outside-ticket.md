@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Letting agents start on work that somebody outside the project asked for
 
-Agents only triage a ticket from outside. For a request in scope they write a project ticket in their own words, and that one waits for you. The rules are in the [AI-PDLC specification](../ai-pdlc-specification.md#outside-tickets).
+Agents only triage a ticket from outside. For a request in scope they write a project ticket in their own words, and that one waits for you. The rules are in the [AI-PDLC specification](../specifications/ai-pdlc-specification.md#outside-tickets).
 
 ## 1. Find it
 

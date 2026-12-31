@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The files of this host's containers: their folders, and whether a service may start here now.
 
-Written by Ansible (role pod_layout). The rules are in the core's docs/technical-specification.md#the-pod-layout.
+Written by Ansible (role pod_layout). The rules are in the core's docs/specifications/technical-specification.md#the-pod-layout.
 
   pod-layout folders [--check]    makes each service's folders, as the service's account on network storage
   pod-layout take SERVICE         writes a missing or empty note for this host, once somebody has looked that no other host runs it;

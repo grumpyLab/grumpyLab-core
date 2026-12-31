@@ -8,7 +8,7 @@
 
 ## The invented lab
 
-Tests that need names or addresses use this one invented lab, never the real one ([publication](../docs/data-specification.md#publication)). Add to it here before using a new name.
+Tests that need names or addresses use this one invented lab, never the real one ([publication](../docs/specifications/data-specification.md#publication)). Add to it here before using a new name.
 
 | What | Invented value |
 |---|---|

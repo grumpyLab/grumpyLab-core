@@ -41,4 +41,4 @@
 - `openldap_server/` — one OpenLDAP server of a replicating pair (the `ldap` role of the infrastructure VMs)
 - `ldap_client/` — personal directory logins on ordinary hosts (sssd over LDAPS); never on a directory server or an agent host
 
-A role is reusable and about one host. It gets its values from variables, not from branches for single hosts. Sequence, maintenance windows and work across hosts belong in a playbook ([rules](../../../docs/technical-specification.md#converge-layers)).
+A role is reusable and about one host. It gets its values from variables, not from branches for single hosts. Sequence, maintenance windows and work across hosts belong in a playbook ([rules](../../../docs/specifications/technical-specification.md#converge-layers)).

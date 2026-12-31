@@ -12,7 +12,7 @@ Manage repo-declared local Unix users and groups on target hosts.
 
 ## Status
 
-Part of the [base](../../../../docs/technical-specification.md#base-configuration). It makes the [operators](../../../../docs/access-specification.md#operators) of a host, which the base passes in from the configuration's `operators.yaml`. `local_users_managed_users`, for any other local account, is an empty list today; an account that leaves that list is not removed.
+Part of the [base](../../../../docs/specifications/technical-specification.md#base-configuration). It makes the [operators](../../../../docs/specifications/access-specification.md#operators) of a host, which the base passes in from the configuration's `operators.yaml`. `local_users_managed_users`, for any other local account, is an empty list today; an account that leaves that list is not removed.
 
 ## What it does
 

@@ -10,7 +10,7 @@
 # by host path, so the script also makes that host path's .git resolve to the
 # mounted .git inside the container; git (and gitleaks) then work there.
 #
-# A configuration tree beside the core (docs/technical-specification.md#the-core-and-a-configuration)
+# A configuration tree beside the core (docs/specifications/technical-specification.md#the-core-and-a-configuration)
 # is the toolbox's second mount, /workspace/config. GRUMPYLAB_CONFIG_DIR, a host
 # path, is translated into the container: under either mount, or refused. Unset,
 # nothing changes: the configuration is the checkout, as before the second mount.
@@ -167,7 +167,7 @@ done
 host_paths="${mount_source:+$MOUNT_DEST=$mount_source}${config_source:+:$CONFIG_DEST=$config_source}"
 [[ -n "$host_paths" ]] && exec_args+=(-e "GRUMPYLAB_HOST_PATHS=${host_paths#:}")
 
-# A check that is stopped ends with all that it has started (docs/technical-specification.md#stopping-a-check). podman
+# A check that is stopped ends with all that it has started (docs/specifications/technical-specification.md#stopping-a-check). podman
 # alone would end only out here. So this script stays, and shows through a file that the container sees too that it is
 # there; when it is gone, however it went, scripts/whole_tree.py in there ends the check and removes the file. On Linux
 # it holds a lock on the file, which falls with it. The container on macOS doesn't see that lock, and there is no flock:

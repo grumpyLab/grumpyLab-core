@@ -7,7 +7,7 @@ terraform {
   }
 }
 
-# Templates are found by tags (docs/technical-specification.md#cloud-template-lifecycle):
+# Templates are found by tags (docs/specifications/technical-specification.md#cloud-template-lifecycle):
 # the one `current` template of the catalog image on this node. With
 # cloud_init_login_from_template, it must also carry login-<cloud_init_user>:
 # a template without it would give the keys to the image's own user.

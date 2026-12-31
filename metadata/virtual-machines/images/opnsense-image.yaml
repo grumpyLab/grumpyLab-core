@@ -1,6 +1,6 @@
 ---
 # The pre-installed OPNsense image of the sandbox's test firewall
-# (docs/technical-specification.md#sandbox-firewall, grumpyLab-core#31). OPNsense
+# (docs/specifications/technical-specification.md#sandbox-firewall, grumpyLab-core#31). OPNsense
 # publishes no cloud-init image, so this is not in cloud-images.yaml.
 #
 # The digest is the one in the project's checksum file for the release

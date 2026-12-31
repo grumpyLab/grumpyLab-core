@@ -3,7 +3,7 @@
   host-key-repin HOST [--node NODE] [--vmid VMID] [--type ed25519 ...] [--branch-prefix P] [--dry-run]
 
 The one step after a rebuild. A rebuilt VM makes a new SSH host key
-(docs/architecture-specification.md), so tools that check the pin refuse it
+(docs/specifications/architecture-specification.md), so tools that check the pin refuse it
 until the configuration's metadata/config/private/ssh/known_hosts is updated.
 
 1. The key is read through the hypervisor's guest agent, over the TLS-pinned

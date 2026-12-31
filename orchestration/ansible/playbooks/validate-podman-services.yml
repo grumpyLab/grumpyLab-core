@@ -161,7 +161,7 @@
         _files: "{{ podman_container_mounts.stdout_lines | default([]) | container_files(podman_pod_services | default([], true), podman_container_links.stdout_lines | default([]), podman_pod_folders | default({}, true)) }}"
       ansible.builtin.assert:
         that: _files.wrong | length == 0
-        fail_msg: "Outside the pod layout (docs/technical-specification.md#the-pod-layout): {{ _files.wrong | join('; ') }}"
+        fail_msg: "Outside the pod layout (docs/specifications/technical-specification.md#the-pod-layout): {{ _files.wrong | join('; ') }}"
         quiet: true
 
     - name: Check that the firewall lets each container through, and nothing else

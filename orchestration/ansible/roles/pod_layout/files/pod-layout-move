@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Moves a service's files from where they lay before the pod layout into it, and back.
 
-Written by Ansible (role pod_layout). The rules are in the core's docs/technical-specification.md, "Moving an installation into the layout".
+Written by Ansible (role pod_layout). The rules are in the core's docs/specifications/technical-specification.md, "Moving an installation into the layout".
 
   pod-layout-move needed SERVICE          0 if nothing has to be moved, 3 if its files are still in the old place; for the converges
   pod-layout-move may-start SERVICE       0 if its unit may start, 3 if that would be from the wrong place; for pod-layout, before each start

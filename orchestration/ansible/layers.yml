@@ -1,6 +1,6 @@
 ---
 # Which converge layer each role and playbook belongs to. The rules are in
-# docs/technical-specification.md#converge-layers; tests/test_ansible_layers.py
+# docs/specifications/technical-specification.md#converge-layers; tests/test_ansible_layers.py
 # enforces them.
 layers:
   base:

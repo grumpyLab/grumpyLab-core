@@ -3,7 +3,7 @@
 
   dns_update_key.py run COMMAND [ARGUMENT...]
 
-The primary makes and keeps the key (docs/access-specification.md#the-dns-update-key); there
+The primary makes and keeps the key (docs/specifications/access-specification.md#the-dns-update-key); there
 is no other copy. This reads the key file over Ansible's login and starts COMMAND with the key
 in its environment: never in an argument, in a file, or on the screen.
 """

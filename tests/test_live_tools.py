@@ -1,4 +1,4 @@
-"""Every tool that reaches a live system refuses an example configuration (docs/technical-specification.md, core#446).
+"""Every tool that reaches a live system refuses an example configuration (docs/specifications/technical-specification.md, core#446).
 
 The refusal itself is `require_live` in scripts/checkout_paths.py, which has its own tests. Here every program under
 scripts/ is read, not started: from its start, through the functions it uses, to that refusal. One that never gets there

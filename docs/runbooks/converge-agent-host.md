@@ -6,11 +6,11 @@
 **Status:** Active runbook  
 **Scope:** Converging and validating the VMs that Claude Code sessions run on (in the [example lab](../example-lab.yaml), `workbench01` and `workbench02`), signing them in, and using them
 
-How the hosts work, what the converge refuses and what the validation checks: [technical specification, agent hosts](../technical-specification.md#agent-hosts). Tiers are in the [access specification](../access-specification.md#access-tiers).
+How the hosts work, what the converge refuses and what the validation checks: [technical specification, agent hosts](../specifications/technical-specification.md#agent-hosts). Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 
-1. The VM exists and its SSH host key is pinned ([`vm-template-workflow.md`](../vm-template-workflow.md)). After a rebuild the VM has a new key: `scripts/toolbox make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's. It needs no converge of its own first: this one starts with the [base](../technical-specification.md#base-configuration).
+1. The VM exists and its SSH host key is pinned ([`vm-template-workflow.md`](vm-template-workflow.md)). After a rebuild the VM has a new key: `scripts/toolbox make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's. It needs no converge of its own first: this one starts with the [base](../specifications/technical-specification.md#base-configuration).
 2. Set `agent_host_authorized_keys` and commit the managed settings file. `make config-validate` lists what is pending.
 3. The checkout is an up-to-date `main`.
 
@@ -41,7 +41,7 @@ systemctl --user daemon-reload
 systemctl --user restart grumpylab-remote-control.service
 ```
 
-Then start a fresh session on each host from claude.ai or the app, and check that it shows Auto. A resumed session may keep its old mode, so judge by a new one ([technical specification](../technical-specification.md#agent-hosts)). Check mode skips the Claude Code installation, so its preview of a new host shows less than the real run does.
+Then start a fresh session on each host from claude.ai or the app, and check that it shows Auto. A resumed session may keep its old mode, so judge by a new one ([technical specification](../specifications/technical-specification.md#agent-hosts)). Check mode skips the Claude Code installation, so its preview of a new host shows less than the real run does.
 
 ## 3. Validate
 
@@ -130,7 +130,7 @@ If it doesn't pass, use that way of working only for Tier 0 work, and record on 
 ssh -t agent@workbench01.lab.example.net tmux new -A -s main
 ```
 
-**What is trusted.** The converge trusts the sessions' folder and each checkout listed in `agent_host_github_checkouts`, and nothing outside the account's home ([technical specification](../technical-specification.md#agent-hosts)). A checkout's trust covers the worktrees agents make of it, so git reads there don't ask. If one still shows "Git would use a repository that Claude Code cannot match…", that repository isn't a listed checkout: add it to the list and converge, rather than accepting the question on the host.
+**What is trusted.** The converge trusts the sessions' folder and each checkout listed in `agent_host_github_checkouts`, and nothing outside the account's home ([technical specification](../specifications/technical-specification.md#agent-hosts)). A checkout's trust covers the worktrees agents make of it, so git reads there don't ask. If one still shows "Git would use a repository that Claude Code cannot match…", that repository isn't a listed checkout: add it to the list and converge, rather than accepting the question on the host.
 
 A tmux session outlives the SSH connection, but not a reboot. Don't forward the SSH agent; the host refuses it.
 
@@ -142,7 +142,7 @@ claude --remote-control "$(hostname -s) · Ticket drafts"
 
 ### Check the session names
 
-Do this after the first converge with the title hook, and after a Claude Code update that changes titles. How names are made is in the [specification](../technical-specification.md#agent-hosts). Only a signed-in session can show these:
+Do this after the first converge with the title hook, and after a Claude Code update that changes titles. How names are made is in the [specification](../specifications/technical-specification.md#agent-hosts). Only a signed-in session can show these:
 
 1. A session without a name, started with Remote Control, shows `<host> · <agent>` (for example `workbench01 · Agent A`) on claude.ai/code, not only in the terminal, and keeps it after the first prompt.
 2. A session started with `claude --remote-control "<host> · <work>"` keeps that name, also after the first prompt.

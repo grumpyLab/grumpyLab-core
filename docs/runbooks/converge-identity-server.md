@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
-How the servers work, what the converge refuses, what the validation checks and why a restore takes both servers: [technical specification, LDAP servers](../technical-specification.md#ldap-servers). Tiers are in the [access specification](../access-specification.md#access-tiers).
+How the servers work, what the converge refuses, what the validation checks and why a restore takes both servers: [technical specification, LDAP servers](../specifications/technical-specification.md#ldap-servers). Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 
@@ -90,7 +90,7 @@ Afterwards run `make ansible-validate-dns`.
 
 ## 5. Certificates
 
-Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection, with a DNS challenge at Cloudflare ([specification](../technical-specification.md#certificates)).
+Let's Encrypt signs them, through the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection, with a DNS challenge at Cloudflare ([specification](../specifications/technical-specification.md#certificates)).
 
 1. **Converge LDAP first.** The `openldap` group and a running slapd must exist.
 2. **Add the LDAP entries to the installation's certificate list,** `cert_get_put_certificates` in `metadata/config/private/certificates.yaml`. The names must equal the VM's own name plus `tls_service_names` in `directory.yaml`:
@@ -130,4 +130,4 @@ Steps 3 and 4 are the get host's path. Before a get host issues, or when it is l
 
 5. **Check.** `make certificates-check` and `make ansible-validate-identity` pass. From then on the get host's timer renews, and `make certificates-put` installs what it renewed.
 
-To try a change first, an agent runs it on sandbox guests ([specification](../technical-specification.md#ldap-servers)).
+To try a change first, an agent runs it on sandbox guests ([specification](../specifications/technical-specification.md#ldap-servers)).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a command, and end everything it has started when it ends or is stopped (docs/technical-specification.md#stopping-a-check).
+"""Run a command, and end everything it has started when it ends or is stopped (docs/specifications/technical-specification.md#stopping-a-check).
 
   whole_tree.py LEASE COMMAND [ARGUMENTS...]      LEASE is a file by which the caller shows that it is there, or "-"
 

@@ -1,6 +1,6 @@
 ---
 # Sandbox rehearsal of the certificate job's move into the pod layout, one step at a time, between the real playbooks
-# (docs/technical-specification.md#moving-an-installation-into-the-layout). The certificate is invented, and the job's
+# (docs/specifications/technical-specification.md#moving-an-installation-into-the-layout). The certificate is invented, and the job's
 # container gets no network, so nothing can reach a certificate authority.
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-certificate-job.yml --group podman_hosts --group cert_get -e rehearsal_step=old'
 # On a guest that has converge-podman-host.yml and certificates-get.yml from before the layout:

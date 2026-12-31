@@ -1,6 +1,6 @@
 ---
 # Sandbox rehearsal of the day when a service's files leave the network share, or the shares go again
-# (docs/technical-specification.md#the-pod-layout). The guest serves both shares to itself, with root squashed.
+# (docs/specifications/technical-specification.md#the-pod-layout). The guest serves both shares to itself, with root squashed.
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-pod-layout-leaving.yml --group sandbox_guests'      a Debian guest
 # A second run needs a fresh guest.
 - name: Rehearse the way of a service's files off the share

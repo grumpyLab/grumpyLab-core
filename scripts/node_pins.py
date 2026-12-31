@@ -1,4 +1,4 @@
-"""What the pinned CA file of a Proxmox node holds (docs/access-specification.md#tls-to-a-proxmox-node).
+"""What the pinned CA file of a Proxmox node holds (docs/specifications/access-specification.md#tls-to-a-proxmox-node).
 
 Exactly the node's own CA; with `api_public_ca: true` in its entry also the public roots in
 metadata/certificates/public-ca-roots.pem, all of them and no other. A public CA signs for anybody, so such a pin

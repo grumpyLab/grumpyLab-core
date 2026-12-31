@@ -15,7 +15,7 @@ Notes and comments are left out wherever they stand, because people write logins
 there: --notes shows them. scripts/pve-notes-check says where a secret stands in them.
 
 This tool only reads: it has no write method, and the token holds only
-PVEAuditor (docs/access-specification.md#tier-1-proxmox-identity).
+PVEAuditor (docs/specifications/access-specification.md#tier-1-proxmox-identity).
 """
 
 from __future__ import annotations

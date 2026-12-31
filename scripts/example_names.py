@@ -23,7 +23,7 @@ format 1, because the example lab's file is written once and never updated):
   entries:
     - role: Hypervisor node 1
       example: node01
-      rule: docs/technical-specification.md#some-heading   # optional
+      rule: docs/specifications/technical-specification.md#some-heading   # optional
       name: <value>                                        # default: the example name
       address: <value>                                     # optional
 

@@ -4,14 +4,14 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-27
 
-> See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and the [technical specification](../../../../docs/technical-specification.md#dns) for the octoDNS workflow.
+> See [`docs/runbooks/converge-dns-server.md`](../../../../docs/runbooks/converge-dns-server.md) for the operator flow and the [technical specification](../../../../docs/specifications/technical-specification.md#dns) for the octoDNS workflow.
 
 Converge a private authoritative BIND 9 server on a Debian- or RedHat-family host ([differences](#debian-and-redhat)):
 
 - installs BIND and its tools;
 - writes `named.conf.options`: an allow-query ACL from the query sources plus localhost, authoritative only unless recursion is on (then recursion and the cache are open to the same ACL only, with optional forwarders; the role refuses recursion for any query source outside RFC 1918, so it is never an open resolver), no version or host name disclosure;
 - writes `named.conf.local`. With `bind9_server_role: primary` (the default), each zone is `primary`: RFC2136 updates are allowed only with the TSIG update key, and transfers only to that key, localhost, `bind9_server_secondaries` and `bind9_server_outside_secondaries`, which are also sent NOTIFY (the outside ones from `bind9_server_outside_notify_source`, when it is set). With `bind9_server_role: secondary`, each zone is `secondary`, transferred from `bind9_server_primaries` into named's cache directory; NOTIFY is accepted only from those primaries, there is no update key, transfers go only to localhost and `bind9_server_outside_secondaries`, which are also sent NOTIFY (both roles answer their queries, whatever the query sources), and the role waits for each zone's first transfer, then until each zone is as new as its primary's;
-- with `bind9_server_transfer_key`, signs transfers and NOTIFY between a primary and its own secondaries: the primary makes the key, each secondary gets a copy from `bind9_server_transfer_key_from`, and the address alone no longer counts ([rules](../../../../docs/access-specification.md#the-dns-transfer-key));
+- with `bind9_server_transfer_key`, signs transfers and NOTIFY between a primary and its own secondaries: the primary makes the key, each secondary gets a copy from `bind9_server_transfer_key_from`, and the address alone no longer counts ([rules](../../../../docs/specifications/access-specification.md#the-dns-transfer-key));
 - with `generate: true`, makes the update key when the host has none and keeps the one it has; it stops when that one has another name or algorithm. `files/grumpylab-dns-key-rotate` replaces it. A key given as `secret` is written from the controller (`no_log`; old settings only);
 - seeds each zone file once from its octoDNS YAML (`force: false`, checked with `named-checkzone`), with a serial above what the secondaries, outside ones included, still serve; afterwards named owns the file and records change through octoDNS RFC2136 updates;
 - with `bind9_server_dnssec_policy` set on a primary, signs each zone inline with that built-in policy ([DNSSEC keys](#dnssec-keys));
@@ -37,7 +37,7 @@ In check mode on a host without BIND, the role ends after the package step and s
 
 `bind9_server_dnssec_policy: default` gives each zone one combined signing key (CSK, ECDSAP256SHA256) that does not expire, with NSEC. named makes the keys itself in `bind9_server_dnssec_key_dir` (`/var/lib/bind/keys`, `bind:bind`, mode 0750) and keeps the signed copy as `db.<zone>.signed` beside the unsigned file, so RFC2136 updates and the seed stay as they were. Secondaries need no keys: they transfer the signed zone.
 
-**Their only copy** is on the secondary that `bind9_server_dnssec_copy_on` names, in `bind9_server_dnssec_copy_dir`, for root only ([rules](../../../../docs/technical-specification.md#dnssec-signing-keys)):
+**Their only copy** is on the secondary that `bind9_server_dnssec_copy_on` names, in `bind9_server_dnssec_copy_dir`, for root only ([rules](../../../../docs/specifications/technical-specification.md#dnssec-signing-keys)):
 
 - **`tasks/dnssec-copy.yml`** hands the key files over at the end of each converge of the primary. Keys that named has taken away on the primary stay in the copy.
 - **`tasks/dnssec-restore.yml`** brings them back to a primary that has none for a zone, before the zones are declared. The private half is written last, so a run that was cut off begins again.
@@ -46,7 +46,7 @@ In check mode on a host without BIND, the role ends after the package step and s
 - **The module [`secret_file`](../../plugins/modules/secret_file.py)** writes each key file, so that a key is in no temporary file on the way.
 - **It stops** instead of letting named make new keys beside kept ones, or while the secondary can't be asked. `bind9_server_dnssec_new_keys: true` for one run lets named make them; then every DS record or trust anchor for the zones must be replaced, and until that is done, validators refuse the zones. [What to do after it](../../../../docs/runbooks/converge-dns-server.md#after-new-signing-keys).
 
-When signing may be stopped is in the [technical specification](../../../../docs/technical-specification.md#private-dns-servers).
+When signing may be stopped is in the [technical specification](../../../../docs/specifications/technical-specification.md#private-dns-servers).
 
 ## Recursion without IPv6
 

@@ -324,7 +324,7 @@ class ToolboxConfigurationMountTests(unittest.TestCase):
         self.assertIn("- ../../../../:/workspace/grumpyLab", compose)
 
     def test_the_container_definitions_take_nothing_from_the_env_file(self):
-        """No .env value reaches the container's configuration (docs/technical-specification.md)."""
+        """No .env value reaches the container's configuration (docs/specifications/technical-specification.md)."""
         keys, prefixes = env_file_names()
         self.assertIn("CLOUDFLARE_TOKEN", keys)              # the example is read
         self.assertIn("PROXMOX_API_URL_", prefixes)          # and the per-node names

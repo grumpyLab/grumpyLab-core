@@ -62,7 +62,7 @@ services:
       path: /metrics
     backup:
       posture: etcd-and-git-recovery
-    runbook: docs/technical-specification.md
+    runbook: docs/specifications/technical-specification.md
     dns:
       private:
         hostname: argocd
@@ -83,7 +83,7 @@ services:
       path: /metrics
     backup:
       posture: stateless-redeploy
-    runbook: docs/podman-vm-workflow.md
+    runbook: docs/runbooks/podman-vm-workflow.md
     protocol: http
     dns:
       private:

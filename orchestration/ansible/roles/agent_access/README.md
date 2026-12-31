@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-24
 
-> See [`README.md`](../../../../README.md) for the documentation hub and [`docs/access-specification.md`](../../../../docs/access-specification.md#access) for agent access tiers.
+> See [`README.md`](../../../../README.md) for the documentation hub and [`docs/specifications/access-specification.md`](../../../../docs/specifications/access-specification.md#access) for agent access tiers.
 
 ## Purpose
 
@@ -34,12 +34,12 @@ The jump host itself (`bastion01` in the [example lab](../../../../docs/example-
 
 VMs get it from their converge, and the Proxmox nodes from [`bootstrap-agent-access.yml`](../../playbooks/bootstrap-agent-access.yml), with `make node-first-login` on a new node and `make agent-access-bootstrap AGENT_ACCESS_CONNECT_USER=agent-rw` later. Host keys are pinned in `metadata/config/private/ssh/known_hosts`; day-to-day agent logins use [`scripts/agent-ssh`](../../../../scripts/agent-ssh).
 
-How the jump hosts are named and tried is in the [access specification](../../../../docs/access-specification.md#agent-jump-hosts).
+How the jump hosts are named and tried is in the [access specification](../../../../docs/specifications/access-specification.md#agent-jump-hosts).
 
 ## Granting sudo
 
-`agent-rw`'s sudo is an [elevated-access](../../../../docs/access-specification.md#elevated-access) grant. The operator's steps are in the runbook [Grant agents sudo for a limited time](../../../../docs/runbooks/grant-agent-sudo.md).
+`agent-rw`'s sudo is an [elevated-access](../../../../docs/specifications/access-specification.md#elevated-access) grant. The operator's steps are in the runbook [Grant agents sudo for a limited time](../../../../docs/runbooks/grant-agent-sudo.md).
 
-[`scripts/agent-access-sudo-grant.sh`](../../../../scripts/agent-access-sudo-grant.sh) does the work on the host and writes the same files as this role; [`tests/test_agent_access_sudo.py`](../../../../tests/test_agent_access_sudo.py) fails when the two differ. The sandbox host is not covered. `make sandbox-host-converge SANDBOX_CONNECT_USER=agent-rw` renews a grant there only while one is still running, because it needs that sudo itself. Once the grant has ended, only a [rebuild](../../../../docs/agent-sandbox.md#rebuild-the-sandbox-host) brings it back.
+[`scripts/agent-access-sudo-grant.sh`](../../../../scripts/agent-access-sudo-grant.sh) does the work on the host and writes the same files as this role; [`tests/test_agent_access_sudo.py`](../../../../tests/test_agent_access_sudo.py) fails when the two differ. The sandbox host is not covered. `make sandbox-host-converge SANDBOX_CONNECT_USER=agent-rw` renews a grant there only while one is still running, because it needs that sudo itself. Once the grant has ended, only a [rebuild](../../../../docs/runbooks/agent-sandbox.md#rebuild-the-sandbox-host) brings it back.
 
 [`test-agent-access-sudo.yml`](../../playbooks/test-agent-access-sudo.yml) rehearses a change to the script on a sandbox guest, and [`test-agent-rw-sudo.yml`](../../playbooks/test-agent-rw-sudo.yml) the VM path through Ansible.

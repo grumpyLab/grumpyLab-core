@@ -28,7 +28,7 @@ def certificates_mounts_within(mountinfo: str, path: str) -> list[str]:
 def certificates_store_problem(mountinfo: str, store: str, key_dir: str) -> str:
     """Why the store can't be used, or '' when it can.
 
-    The store is in the configuration's key folder (docs/toolbox-structure.md#first-case-the-certificate-store),
+    The store is in the configuration's key folder (docs/specifications/toolbox-structure-specification.md#first-case-the-certificate-store),
     which the toolbox reaches through its mount of the checkout: a mount above the store is expected. A mount at
     or below it would put the keys, or a part of them, somewhere else.
     """

@@ -1,4 +1,4 @@
-"""Every bootstrap step is tactical or mature, and a tactical one has its risk and a ticket (docs/bootstrap-order.md)."""
+"""Every bootstrap step is tactical or mature, and a tactical one has its risk and a ticket (docs/specifications/bootstrap-order-specification.md)."""
 
 import contextlib
 import io

@@ -1,5 +1,5 @@
 ---
-# Sandbox rehearsal of the pod layout on a host without shares (docs/technical-specification.md#the-pod-layout): two services with
+# Sandbox rehearsal of the pod layout on a host without shares (docs/specifications/technical-specification.md#the-pod-layout): two services with
 # their files in old places move in, back, in again, and the old files are deleted.
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-pod-layout.yml --group sandbox_guests'
 # `job` is like the certificates' one: a container as root that a timer starts, with a store of keys that it writes itself.

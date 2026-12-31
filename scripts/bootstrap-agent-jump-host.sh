@@ -8,7 +8,7 @@
 # passwordless sudo that removes itself, even across reboots.
 #
 # Run as root on the jump host; --dry-run prints every change without making it.
-# See --help for options and docs/technical-specification.md#agent-execution-and-access.
+# See --help for options and docs/specifications/technical-specification.md#agent-execution-and-access.
 set -euo pipefail
 
 # Not from $0: piped to `bash -s`, that is bash.

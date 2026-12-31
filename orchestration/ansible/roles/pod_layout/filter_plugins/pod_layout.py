@@ -1,4 +1,4 @@
-"""What the hosts need of the services' entries (docs/technical-specification.md#the-pod-layout)."""
+"""What the hosts need of the services' entries (docs/specifications/technical-specification.md#the-pod-layout)."""
 
 from __future__ import annotations
 

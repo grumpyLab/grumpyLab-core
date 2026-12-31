@@ -1,5 +1,5 @@
 variable "core_dir" {
-  description = "The core checkout relative to this root, whose iac/terraform/modules the module sources use. Set by scripts/sandbox-host-tf and make: TF_VAR_core_dir from scripts/checkout_paths.py core-dir-from (docs/technical-specification.md#terraform-roots-and-modules)."
+  description = "The core checkout relative to this root, whose iac/terraform/modules the module sources use. Set by scripts/sandbox-host-tf and make: TF_VAR_core_dir from scripts/checkout_paths.py core-dir-from (docs/specifications/technical-specification.md#terraform-roots-and-modules)."
   type        = string
   const       = true
   validation {

@@ -2,7 +2,7 @@
 """Seed and check the sandbox's test firewall, from a client guest on its LAN.
 
 Runs on the client guest (standard library and openssl only); scripts/sandbox
-firewall copies it there (docs/technical-specification.md#sandbox-firewall).
+firewall copies it there (docs/specifications/technical-specification.md#sandbox-firewall).
 
   opnsense_seed.py seed URL USER PASSWORD OUT
       Log in with the factory login, take the firewall's configuration, set a new

@@ -4,7 +4,7 @@
 
 Reads, as the Tier 1 identity (agent-ro, PVEAuditor), the notes ("Description") of every VM, container and snapshot of
 each node, and the node's own. Everyone who may see a VM's settings can read them, and they are in each of its backups
-(docs/access-specification.md#leakage-prevention). It names the machine and the kind of thing it found, never a value, a
+(docs/specifications/access-specification.md#leakage-prevention). It names the machine and the kind of thing it found, never a value, a
 line or a length, also not in an error.
 
 It goes by what secrets look like, so it can miss one, and it can name a harmless word. A person looks at the notes then.

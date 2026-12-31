@@ -1,7 +1,7 @@
 ---
 # Install one certificate's files on its targets before the service that uses them is set up: the
 # cert_get_put collection's put, which then touches no service and asks none
-# (docs/technical-specification.md#certificates). The next certificates-put applies and checks it.
+# (docs/specifications/technical-specification.md#certificates). The next certificates-put applies and checks it.
 #
 #   make certificates-put-files CERTIFICATES_ONLY=<name> ANSIBLE_CHECK=1      preview (Tier 1)
 #   make certificates-put-files CERTIFICATES_ONLY=<name>                      (Tier 3)

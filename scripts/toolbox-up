@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and start the bootstrap toolbox, or build and recreate it, on a workstation that has
 # only Podman with a compose provider and a POSIX shell: no make, bash or python3
-# (docs/technical-specification.md#operator-toolbox-prerequisites).
+# (docs/specifications/technical-specification.md#operator-toolbox-prerequisites).
 #
 #   GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox-up            start it
 #   GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox-up recreate   after a change

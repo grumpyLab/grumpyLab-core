@@ -1,4 +1,4 @@
-"""Where our own files are on a host (docs/technical-specification.md#our-own-files-on-a-host): no path of another kind."""
+"""Where our own files are on a host (docs/specifications/technical-specification.md#our-own-files-on-a-host): no path of another kind."""
 
 from pathlib import Path
 import re
@@ -49,7 +49,7 @@ def problem(path: str) -> str:
 
 class OwnPathTests(unittest.TestCase):
     def test_the_specification_names_the_same_places(self):
-        text = (ROOT / "docs/technical-specification.md").read_text()
+        text = (ROOT / "docs/specifications/technical-specification.md").read_text()
         section = text.split("#### Our own files on a host\n")[1].split("\n#### ")[0]
         named = {path for row in re.findall(r"^\| (`/.*?) \|", section, re.M) for path in re.findall(r"`([^`]+)`", row)}
         self.assertEqual(named, {place.rstrip("/").replace("grumpylab-", "grumpylab-<tool>").replace("sbin/grumpylab-<tool>", "sbin") for place in PLACES})

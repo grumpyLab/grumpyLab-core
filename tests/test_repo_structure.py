@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import checkout_paths  # noqa: E402
 
-SPECIFICATION = ROOT / "docs/repo-structure.md"
+SPECIFICATION = ROOT / "docs/specifications/repository-structure-specification.md"
 LAYOUT = ROOT / "metadata/configuration-layout.tsv"
 SIDES = {"core", "configuration", "both"}
 
@@ -49,7 +49,7 @@ class RepositoryStructureTests(unittest.TestCase):
 
     def test_the_cores_folders_are_the_ones_named(self):
         self.assertEqual(top_folders(committed()), self.side("core", "both"),
-                         "a top-level folder needs a row in docs/repo-structure.md, and a row needs its folder")
+                         "a top-level folder needs a row in docs/specifications/repository-structure-specification.md, and a row needs its folder")
 
     def test_a_configurations_paths_are_in_folders_named_for_it(self):
         layout = [line.split("\t")[0] for line in LAYOUT.read_text().splitlines() if line and not line.startswith("#")]

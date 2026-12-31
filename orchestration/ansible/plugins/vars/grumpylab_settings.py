@@ -1,7 +1,7 @@
 """Vars plugin: the settings of the configuration tree, for every play, the more specific value over the broader one.
 
 The group `all` gets the shared settings and the scope's over them, each group its own file, each host its own file
-(docs/data-specification.md#inheritance-and-override-order). Which files these are, scripts/settings_files.py says.
+(docs/specifications/data-specification.md#inheritance-and-override-order). Which files these are, scripts/settings_files.py says.
 
 It runs only where it is enabled. The playbooks still load the same files with vars_files, which win over everything that a
 plugin says, so ansible.cfg enables it once those are gone (grumpyLab-core#36).

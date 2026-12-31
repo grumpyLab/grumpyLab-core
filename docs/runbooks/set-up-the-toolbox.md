@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Preparing a macOS, Linux or Windows machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
 
-What the toolbox is for: [technical specification](../technical-specification.md#operator-toolbox-prerequisites). Where everything in it lives, how `scripts/toolbox` works, and its repair: [toolbox structure](../toolbox-structure.md). Run every command from the core's checkout. `<configuration>` is the absolute path of the configuration's main checkout.
+What the toolbox is for: [technical specification](../specifications/technical-specification.md#operator-toolbox-prerequisites). Where everything in it lives, how `scripts/toolbox` works, and its repair: [toolbox structure](../specifications/toolbox-structure-specification.md). Run every command from the core's checkout. `<configuration>` is the absolute path of the configuration's main checkout.
 
 ## Prepare a Mac
 
@@ -65,7 +65,7 @@ make bootstrap-preflight
 
 ## Prepare a Windows machine
 
-**Nobody has tried this yet;** it is what is expected to work ([what was tried](../technical-specification.md#operator-toolbox-prerequisites)). The scripts need a Linux shell, so everything runs in WSL 2:
+**Nobody has tried this yet;** it is what is expected to work ([what was tried](../specifications/technical-specification.md#operator-toolbox-prerequisites)). The scripts need a Linux shell, so everything runs in WSL 2:
 
 1. In PowerShell as administrator: `wsl --install -d Debian`, then start Debian from the Start menu. Podman Desktop and a Podman machine on the Windows side aren't used.
 2. In that Linux shell, follow [Prepare a Linux machine](#prepare-a-linux-machine). If `podman info` complains about systemd, set `systemd=true` under `[boot]` in `/etc/wsl.conf`, then run `wsl --shutdown` in PowerShell and start Debian again.
@@ -98,7 +98,7 @@ The first clone is made with the workstation's own Git. After that, in the toolb
 scripts/toolbox make github-update
 ```
 
-It fetches `main` of both from GitHub and brings the checkouts forward. A checkout with local changes, with commits that aren't on GitHub, or on another branch is left alone and named. It needs the [coordinator's App](../bootstrap-order.md#path-1-build-from-scratch) (step 4); until then, `git pull --ff-only` on the workstation. `scripts/toolbox make command-token-check REPOSITORY=<configuration repository>` shows once that the App's key works for this.
+It fetches `main` of both from GitHub and brings the checkouts forward. A checkout with local changes, with commits that aren't on GitHub, or on another branch is left alone and named. It needs the [coordinator's App](../specifications/bootstrap-order-specification.md#path-1-build-from-scratch) (step 4); until then, `git pull --ff-only` on the workstation. `scripts/toolbox make command-token-check REPOSITORY=<configuration repository>` shows once that the App's key works for this.
 
 ## Recreate it
 

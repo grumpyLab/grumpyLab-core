@@ -18,7 +18,7 @@ Active supporting role for guests running under KVM/QEMU virtualization.
 
 - installs the `qemu-guest-agent` package when the host is detected as `kvm` or `qemu`
 - enables and starts the `qemu-guest-agent` service on those guests
-- blocks the agent's file reads (`qemu_guest_agent_block_file_reads`, on by default; [rule](../../../../docs/access-specification.md#guest-file-reads)), in the family's own way:
+- blocks the agent's file reads (`qemu_guest_agent_block_file_reads`, on by default; [rule](../../../../docs/specifications/access-specification.md#guest-file-reads)), in the family's own way:
 
   | Family | Where | What stays |
   |---|---|---|

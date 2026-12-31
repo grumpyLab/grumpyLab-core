@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The next tickets to pull, the same list for people and agents (docs/work-priority.md).
+"""The next tickets to pull, the same list for people and agents (docs/specifications/work-priority-specification.md).
 
   work_next.py [--who agent|operator] [--limit N] [--json]   ready, blockers, in progress, problems
   work_next.py --ticket REPO#N [--json]                     what blocks one ticket and what it blocks

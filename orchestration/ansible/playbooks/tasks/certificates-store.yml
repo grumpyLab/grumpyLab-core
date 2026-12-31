@@ -1,5 +1,5 @@
 ---
-# On the get host, before anything is requested, installed or written (docs/technical-specification.md#certificates): the
+# On the get host, before anything is requested, installed or written (docs/specifications/technical-specification.md#certificates): the
 # certificate job has its folder in the pod layout, and its store isn't still in the place from before. With an empty store
 # beside a full one, certbot would request every certificate again. certificates-settings.yml includes this.
 # certificates_store_stop: false only says it (certificates-check).

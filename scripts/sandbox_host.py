@@ -1,7 +1,7 @@
 """The sandbox host VM as its outer node sees it: age, power and firewall.
 
 The host is disposable, has a maximum lifetime, and shuts itself down when
-nobody uses it (docs/technical-specification.md#agent-sandbox). These checks
+nobody uses it (docs/specifications/technical-specification.md#agent-sandbox). These checks
 therefore read the outer node's API, which answers while the host is off, as
 `sandbox-operator`. That identity can start the host, but not change it.
 
@@ -84,10 +84,10 @@ class SandboxHost:
     def age_warning(self) -> str | None:
         if self.now() >= self.rebuild_due:
             return (f"{self.name} is {self.age_days} days old: it takes no new guests until it is rebuilt "
-                    "(docs/agent-sandbox.md#rebuild-the-sandbox-host)")
+                    "(docs/runbooks/agent-sandbox.md#rebuild-the-sandbox-host)")
         if self.now() >= self._day("warn_days"):
             return (f"{self.name} is {self.age_days} days old: from {self.rebuild_due:%Y-%m-%d %H:%M}Z it takes no new "
-                    "guests; plan its rebuild (docs/agent-sandbox.md#rebuild-the-sandbox-host)")
+                    "guests; plan its rebuild (docs/runbooks/agent-sandbox.md#rebuild-the-sandbox-host)")
         return None
 
     def check_new_guest(self) -> None:

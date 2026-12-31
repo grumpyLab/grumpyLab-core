@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Granting, renewing, revoking and listing `agent-rw`'s sudo on hosts that already have the account
 
-The rules, and what a grant reaches: [access specification, elevated access](../access-specification.md#elevated-access). A grant is Tier 3, ends by itself after at most 72 hours, and names its hosts and hours: there is no "all" and no default. The [sandbox host](../access-specification.md#standing-sudo) is not covered. A VM in a group whose `agent_access_withheld` entry names `agent-rw` is refused; the agent VMs are in one.
+The rules, and what a grant reaches: [access specification, elevated access](../specifications/access-specification.md#elevated-access). A grant is Tier 3, ends by itself after at most 72 hours, and names its hosts and hours: there is no "all" and no default. The [sandbox host](../specifications/access-specification.md#standing-sudo) is not covered. A VM in a group whose `agent_access_withheld` entry names `agent-rw` is refused; the agent VMs are in one.
 
 ## Before you start
 

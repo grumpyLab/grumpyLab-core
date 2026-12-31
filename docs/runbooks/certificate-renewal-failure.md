@@ -6,11 +6,11 @@
 **Status:** Active runbook  
 **Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
 
-Names here are examples: the certificate `dir-a-ldap` for `dir-a.lab.example.net`, on the two directory servers `dir-a` and `dir-b.lab.example.net`. Why the project uses this collection is in the [technical specification](../technical-specification.md#certificates); tiers are in the [access specification](../access-specification.md#access-tiers). The collection's own [runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md) holds the renewing and rolling back. This page adds what is particular to grumpyLab.
+Names here are examples: the certificate `dir-a-ldap` for `dir-a.lab.example.net`, on the two directory servers `dir-a` and `dir-b.lab.example.net`. Why the project uses this collection is in the [technical specification](../specifications/technical-specification.md#certificates); tiers are in the [access specification](../specifications/access-specification.md#access-tiers). The collection's own [runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md) holds the renewing and rolling back. This page adds what is particular to grumpyLab.
 
 ## How much time there is
 
-A failed renewal leaves weeks, not hours ([how renewal works](../technical-specification.md#certificates)). Read the date the certificate runs out from the service itself:
+A failed renewal leaves weeks, not hours ([how renewal works](../specifications/technical-specification.md#certificates)). Read the date the certificate runs out from the service itself:
 
 ```bash
 openssl s_client -connect dir-a.lab.example.net:636 </dev/null 2>/dev/null | openssl x509 -noout -enddate
@@ -20,7 +20,7 @@ If the get host is lost, or there's none yet, certificates come from the toolbox
 
 ## 1. Find which job failed (Tier 1)
 
-Two jobs ([where they run](../technical-specification.md#certificates)):
+Two jobs ([where they run](../specifications/technical-specification.md#certificates)):
 
 | Job | Runs | It does | When it fails |
 |---|---|---|---|
@@ -44,7 +44,7 @@ Most `get` failures are the DNS challenge: certbot can't write the `_acme-challe
 
    `"status": "active"` means it is valid. `expired` or `disabled`, or an error, means it must be replaced at Cloudflare. A token owned by an account, not a user, is checked at `/client/v4/accounts/ACCOUNT_ID/tokens/verify` instead.
 2. **May it edit the zone?** The token needs *Zone: DNS: Edit* on the zone of each name in the certificate. A token limited to other zones passes step 1 and still fails the challenge. Cloudflare's dashboard shows its permissions.
-3. **Is it the token the job uses?** The get host's timer reads its credentials file. The get host's converge and `make certificates-get` write that file from `CERT_GET_PUT_DNS_TOKEN` ([classes of secret](../access-specification.md#classes-of-secret)), not from `CLOUDFLARE_TOKEN`, which is octoDNS's. After replacing a token, store the new value as `CERT_GET_PUT_DNS_TOKEN` ([steps](./manage-secrets.md)), then run `make certificates-get`: it writes the file before it renews.
+3. **Is it the token the job uses?** The get host's timer reads its credentials file. The get host's converge and `make certificates-get` write that file from `CERT_GET_PUT_DNS_TOKEN` ([classes of secret](../specifications/access-specification.md#classes-of-secret)), not from `CLOUDFLARE_TOKEN`, which is octoDNS's. After replacing a token, store the new value as `CERT_GET_PUT_DNS_TOKEN` ([steps](./manage-secrets.md)), then run `make certificates-get`: it writes the file before it renews.
 4. **Did the record appear?** If the token is fine and the challenge still fails, the record may be written but not seen. `scripts/toolbox dig +short TXT _acme-challenge.dir-a.lab.example.net @1.1.1.1` during a run shows whether the public resolvers see it.
 
 ## 3. Renew again (Tier 3)
@@ -80,7 +80,7 @@ To go back to the previous certificate by hand, use the collection's [roll back]
 
 ## 5. Restart by hand
 
-Only when the automatic install can't do it. Keep one copy of each service answering ([order](../technical-specification.md#certificates)):
+Only when the automatic install can't do it. Keep one copy of each service answering ([order](../specifications/technical-specification.md#certificates)):
 
 1. **A pair:** restart `dir-a`, check it serves the new certificate (the `openssl` command above), then `dir-b`. Never both at once.
 2. **A single server:** restart it in its quiet hour.

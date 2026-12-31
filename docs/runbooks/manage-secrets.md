@@ -6,12 +6,12 @@
 **Status:** Active runbook  
 **Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making the Ansible key
 
-The rules are in the [access specification](../access-specification.md#secrets-manager-integration), and how the tools find a secret is in the [technical specification](../technical-specification.md#secrets-manager-integration). When a token is lost, or you can't get into Bitwarden: [Get back into the secrets manager](./get-back-into-the-secrets-manager.md). The commands run in the toolbox, from the host with `scripts/toolbox` in front. Those that ask for a token need a terminal.
+The rules are in the [access specification](../specifications/access-specification.md#secrets-manager-integration), and how the tools find a secret is in the [technical specification](../specifications/technical-specification.md#secrets-manager-integration). When a token is lost, or you can't get into Bitwarden: [Get back into the secrets manager](./get-back-into-the-secrets-manager.md). The commands run in the toolbox, from the host with `scripts/toolbox` in front. Those that ask for a token need a terminal.
 
 ## 1. Set up Bitwarden
 
 1. Check the subscription and what it still has room for. The [Free plan](https://bitwarden.com/help/secrets-manager-plans/) allows two users, three projects and three machine accounts.
-2. Create the projects: `grumpyLab-main`, and `grumpyLab-agents` for the agents' keys ([what belongs where](../technical-specification.md#two-projects)).
+2. Create the projects: `grumpyLab-main`, and `grumpyLab-agents` for the agents' keys ([what belongs where](../specifications/technical-specification.md#two-projects)).
 3. Create the machine accounts ([permissions](https://bitwarden.com/help/machine-accounts/)). Use at most these two and keep the third free:
 
    | Account | For | May |
@@ -68,7 +68,7 @@ It asks for the value at a hidden prompt, then for the write token. It creates t
 
 ## 4. Change `.env`
 
-`make env-set` changes the file; don't edit it by hand ([rule](../access-specification.md#secrets-manager-integration)). It writes a backup first (`.env.bak-<time>`, mode `0600`, in the key folder's `env-backups/`), prints names and a status only, and can be run again. `--dry-run` shows what would change:
+`make env-set` changes the file; don't edit it by hand ([rule](../specifications/access-specification.md#secrets-manager-integration)). It writes a backup first (`.env.bak-<time>`, mode `0600`, in the key folder's `env-backups/`), prints names and a status only, and can be run again. `--dry-run` shows what would change:
 
 ```bash
 scripts/toolbox make env-set ENV_SET_ARGS='--dry-run fill --all'
@@ -78,9 +78,9 @@ scripts/toolbox make env-set ENV_SET_ARGS='--dry-run fill --all'
 |---|---|
 | Store new Proxmox token secrets from `secrets/runtime/proxmox-tokens/<node>-<identity>.json` (the key is the file's `secret_env`), push them, then delete the files | `from-token --identity agent-ro node01 node02 node03 --push --delete-files` |
 | Rename keys (a map file holds `OLD: NEW` YAML or `OLD=NEW` lines; `--keep-old` copies instead) | `rename OLD=NEW ...` or `rename --map map.yaml` |
-| Fill missing or empty keys from Secrets Manager, from [either project](../technical-specification.md#two-projects) (never overwrites; read-only token is enough) | `fill KEY ...` or `fill --all` |
+| Fill missing or empty keys from Secrets Manager, from [either project](../specifications/technical-specification.md#two-projects) (never overwrites; read-only token is enough) | `fill KEY ...` or `fill --all` |
 | Remove keys the repository no longer uses (refuses a key that `.env.example` or the catalog still lists; does not change Secrets Manager) | `remove KEY ...` |
-| Push named keys to Secrets Manager, each to [its own project](../technical-specification.md#two-projects) (asks for the write token) | `push KEY ... [--force]` |
+| Push named keys to Secrets Manager, each to [its own project](../specifications/technical-specification.md#two-projects) (asks for the write token) | `push KEY ... [--force]` |
 | Renew the agents' SSH keys: create new ones, put them in use and push them, or go back (`switch` and `back` ask for the write token) | `agent-keys new`, `agent-keys switch`, `agent-keys back` |
 | Store a new operations-read token as `BWS_ACCESS_TOKEN`: typed in at a hidden prompt, stored only if it fetches every catalog key. Then revoke the old token in Bitwarden. A shell in which the old one is exported still uses it: unset it there | `read-token` |
 
@@ -112,7 +112,7 @@ scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
 - `TEMPLATE_SSHKEY`
 - `TF_VAR_ssh_public_key` (optional: otherwise the public key above)
 
-The rules for the key files are in the [access specification](../access-specification.md#ssh-key-handling).
+The rules for the key files are in the [access specification](../specifications/access-specification.md#ssh-key-handling).
 
 ## 6. Run one command with a secret
 
@@ -129,7 +129,7 @@ It takes the read token from `.env`, or [from your shell](#a-read-token-for-this
 | Question | Command |
 |---|---|
 | Is every catalog key in Bitwarden, once and not empty? | `scripts/toolbox python3 scripts/secrets-manager-env.py --check`, also with `--only KEY` |
-| Does every target find its secrets without `.env`? | `scripts/toolbox make secrets-check` ([what it shows](../technical-specification.md#checking-what-env-still-holds)) |
+| Does every target find its secrets without `.env`? | `scripts/toolbox make secrets-check` ([what it shows](../specifications/technical-specification.md#checking-what-env-still-holds)) |
 
 Both print names only and change nothing.
 
@@ -141,5 +141,5 @@ Both print names only and change nothing.
 | A push refuses a key because it is in the other project | Move it in Bitwarden first; `--force` doesn't help |
 | A push refuses a new agents key | `BWS_PROJECT_ID_AGENTS` is empty. Set it first |
 | `ansible-key` finds two keys that differ, and stores nothing | Find out which one the hosts accept before you change either |
-| A command says that a value which `.env` holds is not set | Its target doesn't declare the name ([how](../technical-specification.md#runtime-retrieval)). That is a change of the `Makefile` |
-| `.env` may have been seen by someone | 1. Revoke the token in Bitwarden at once. 2. Replace every secret that it could read, and every one in `.env`: whoever had the token may have copied them ([how each is replaced](../access-specification.md#classes-of-secret)). 3. Store a new token ([step 1](#1-set-up-bitwarden)) |
+| A command says that a value which `.env` holds is not set | Its target doesn't declare the name ([how](../specifications/technical-specification.md#runtime-retrieval)). That is a change of the `Makefile` |
+| `.env` may have been seen by someone | 1. Revoke the token in Bitwarden at once. 2. Replace every secret that it could read, and every one in `.env`: whoever had the token may have copied them ([how each is replaced](../specifications/access-specification.md#classes-of-secret)). 3. Store a new token ([step 1](#1-set-up-bitwarden)) |

@@ -6,16 +6,16 @@
 **Status:** Informative guide  
 **Scope:** How grumpyLab's agents work: driven by specs, protected by guardrails, in two loops, an outer one for people and an inner one for agents; and why Design and Spec pay off and whatever breaks the inner loop is fixed first
 
-> This guide explains the reasoning. The rules are in [`ai-pdlc-specification.md`](./ai-pdlc-specification.md), and the access tiers they rely on are in [`access-specification.md`](./access-specification.md#access-tiers).
+> This guide explains the reasoning. The rules are in [`ai-pdlc-specification.md`](./specifications/ai-pdlc-specification.md), and the access tiers they rely on are in [`access-specification.md`](./specifications/access-specification.md#access-tiers).
 
 ## Spec driven, guardrail protected
 
 Two things allow agents to work alone:
 
 - **Specs drive the work.** The [specifications](../AGENTS.md#the-specifications) say what is built and which rules hold. For each piece of work, the goal, the limits and the done criteria are written down before an agent starts to build, and whatever is still open is marked as open. A request that would break a specification is stopped and raised, not worked around, and approval checks the result against what was written.
-- **Guardrails protect the lab.** Every action that the work needs has an [access tier](./access-specification.md#access-tiers). A [hook](./access-specification.md#agent-access-requirements) checks an agent's commands before they run, and lets them pass, asks or refuses. On the lab's systems, agents use accounts of their own with limited rights. Only the operator applies Terraform to production and [merges](./access-specification.md#who-approves-what). Agents may propose a change to a guardrail, never make one.
+- **Guardrails protect the lab.** Every action that the work needs has an [access tier](./specifications/access-specification.md#access-tiers). A [hook](./specifications/access-specification.md#agent-access-requirements) checks an agent's commands before they run, and lets them pass, asks or refuses. On the lab's systems, agents use accounts of their own with limited rights. Only the operator applies Terraform to production and [merges](./specifications/access-specification.md#who-approves-what). Agents may propose a change to a guardrail, never make one.
 
-<a id="the-four-access-tiers"></a>**The four access tiers**, in short (the rules are in the [access specification](./access-specification.md#access-tiers)):
+<a id="the-four-access-tiers"></a>**The four access tiers**, in short (the rules are in the [access specification](./specifications/access-specification.md#access-tiers)):
 
 - **Tier 0, local:** the repository, the toolbox and CI. Agents work freely.
 - **Tier 1, observe:** live systems, read only. Agents read as their own read-only account without asking; other read-only access needs the operator's grant.
@@ -32,16 +32,16 @@ The guardrails limit the agents, and they also protect whoever runs the lab. Eac
 
 | Guardrail | How it helps the operator | What stops a mistake | Enforced or convention |
 |---|---|---|---|
-| [HOLD mark](./ai-pdlc-specification.md#pull-requests) on a pull request | What isn't marked can be merged without asking | GitHub refuses to merge a draft | Enforced by GitHub for the draft; the `hold` label and the title are conventions |
+| [HOLD mark](./specifications/ai-pdlc-specification.md#pull-requests) on a pull request | What isn't marked can be merged without asking | GitHub refuses to merge a draft | Enforced by GitHub for the draft; the `hold` label and the title are conventions |
 | Typed confirmation before Terraform changes a live system | No live change through a stray click or a tired "yes" | [`scripts/private-tf`](../scripts/private-tf) applies only after the exact words, typed at a terminal, never from a pipe | Enforced by the script; Terraform run directly bypasses it (for agents, the guard also refuses `terraform apply` and `private-tf apply`) |
-| [Access tiers](./access-specification.md#access-tiers) | Questions only about the commands that matter | The [agent guard](./access-specification.md#agent-access-requirements) checks an agent's commands before they run | Enforced on the agent hosts by root-owned settings and guard; elsewhere by settings the operator can change |
-| [Elevated access](./access-specification.md#elevated-access) with an end | A forgotten permission ends by itself | `agent-rw`'s sudo is removed by a timer installed with it | Enforced on the host |
-| Scans for secrets and lab values ([checks](./ai-pdlc-specification.md#checks), [publication](./data-specification.md#publication-check)) | Leaks don't have to be spotted by eye | `make check` and `make publication-check` fail; CI fails on a pushed commit that holds a secret | Enforced only as far as `main` is protected: a failing check doesn't block a merge unless the branch requires it |
+| [Access tiers](./specifications/access-specification.md#access-tiers) | Questions only about the commands that matter | The [agent guard](./specifications/access-specification.md#agent-access-requirements) checks an agent's commands before they run | Enforced on the agent hosts by root-owned settings and guard; elsewhere by settings the operator can change |
+| [Elevated access](./specifications/access-specification.md#elevated-access) with an end | A forgotten permission ends by itself | `agent-rw`'s sudo is removed by a timer installed with it | Enforced on the host |
+| Scans for secrets and lab values ([checks](./specifications/ai-pdlc-specification.md#checks), [publication](./specifications/data-specification.md#publication-check)) | Leaks don't have to be spotted by eye | `make check` and `make publication-check` fail; CI fails on a pushed commit that holds a secret | Enforced only as far as `main` is protected: a failing check doesn't block a merge unless the branch requires it |
 
 What protects `main` depends on the repository. On 2026-12-20 the core's `main` had a ruleset that lets only the maintainer update it, and refuses force pushes and deletion; it requires no check before a merge. A pending change to require code-owner approval and checks ([grumpyLab-core#211](https://github.com/grumpyLab/grumpyLab-core/issues/211)) will change this paragraph. A private repository on GitHub's free plan can have no branch protection or ruleset at all, so there only the draft state and the agents' own rules hold.
 
 - **They apply to the operator too:** the same typed confirmations; pull requests are the operator's habit, not enforced for the maintainer. They protect against haste, not against bad intent.
-- **The operator can change them, the agents can't.** That is why a change to a guardrail is proposed to the operator and made by the operator ([in the loop](./ai-pdlc-specification.md#in-the-loop)).
+- **The operator can change them, the agents can't.** That is why a change to a guardrail is proposed to the operator and made by the operator ([in the loop](./specifications/ai-pdlc-specification.md#in-the-loop)).
 - **What still depends on the operator:** the decisions, the secrets, and reading what is approved before approving it.
 
 ## Two loops
@@ -76,7 +76,7 @@ So the work runs in two loops, one inside the other:
 
 **The agent acts first, the person second.** The habit from working by hand is the reverse: a person works out each step, tunes the details, carries the output to the next step, and uses the agent as a faster keyboard. That puts the person inside the inner loop. Everything then moves at the speed of one person, who gets stuck in one detail while the rest waits. Here the agent works out the steps and brings back a result or a question with a recommendation, and the person is free to look across all the work.
 
-**One session coordinates.** With several sessions at once, one of them coordinates: it plans, hands work to the other sessions, reviews what they deliver and reports to the operator, so the operator deals with one session instead of many. It runs with a "Coordinator" output style for the coding tool, one file, `coordinator.md`, published with install notes and a one-line install command at <https://gist.github.com/jdkelleher/d6a9a163959183107c860799f822a134>. The file is generic: the project's own rules stay in [`AGENTS.md`](../AGENTS.md) and the [AI-PDLC specification](./ai-pdlc-specification.md), whose [Sessions](./ai-pdlc-specification.md#sessions) section says which kind of session gets which work.
+**One session coordinates.** With several sessions at once, one of them coordinates: it plans, hands work to the other sessions, reviews what they deliver and reports to the operator, so the operator deals with one session instead of many. It runs with a "Coordinator" output style for the coding tool, one file, `coordinator.md`, published with install notes and a one-line install command at <https://gist.github.com/jdkelleher/d6a9a163959183107c860799f822a134>. The file is generic: the project's own rules stay in [`AGENTS.md`](../AGENTS.md) and the [AI-PDLC specification](./specifications/ai-pdlc-specification.md), whose [Sessions](./specifications/ai-pdlc-specification.md#sessions) section says which kind of session gets which work.
 
 **A failed try is cheaper than a question.** An agent that fails twice and succeeds the third time has cost a little machine time. An agent that stops to ask has cost a person's attention, and waits until they have some. So the agent tries, reads the failure, and tries again.
 
@@ -85,7 +85,7 @@ That holds only while failing is harmless:
 - **Inside the limits.** Failures happen in the repository, offline tests and the sandbox. A live change is never a try: it goes to the outer loop for approval.
 - **When each try teaches something.** The same failure twice for the same reason is no longer a try. It means that the design, the spec or the framework is missing something, and that is work for the outer loop.
 - **With the evidence kept.** The person no longer watches each step, so the agent records what ran, what failed and what was not tested. Approval depends on it.
-- **With nothing left to remember.** Work that is put off goes into a ticket at once, not into a chat, a pull request's text or a session's notes ([new work](./ai-pdlc-specification.md#new-work)). The operator then doesn't have to remember it or ask about it, and no session's end loses it.
+- **With nothing left to remember.** Work that is put off goes into a ticket at once, not into a chat, a pull request's text or a session's notes ([new work](./specifications/ai-pdlc-specification.md#new-work)). The operator then doesn't have to remember it or ask about it, and no session's end loses it.
 
 ## What a stop costs
 
@@ -104,7 +104,7 @@ An agent tests after every change, often dozens of times in one task. If each te
 - **`make check-fast`** answers in seconds. It runs the quick checks and the tests that concern what changed. It is for working.
 - **`make check`** runs everything, and is the gate. It comes before every push, because a draft pull request isn't checked by CI, so the agent's own run is the only gate.
 
-The fast check can miss what the full one finds: a slow test, a lint rule, or an effect on a part that seemed unrelated. That is the trade: quick answers while working, and the full gate before a push. The full check got faster too, by running its parts side by side, and by making the slowest tests start fewer Ansible runs. The [technical specification](./technical-specification.md#validation-gates) lists what each check runs and how long it takes.
+The fast check can miss what the full one finds: a slow test, a lint rule, or an effect on a part that seemed unrelated. That is the trade: quick answers while working, and the full gate before a push. The full check got faster too, by running its parts side by side, and by making the slowest tests start fewer Ansible runs. The [technical specification](./specifications/technical-specification.md#validation-gates) lists what each check runs and how long it takes.
 
 ## Why Design and Spec are the investment
 

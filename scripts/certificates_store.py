@@ -2,7 +2,7 @@
 """What the toolbox's certificate store holds: names and dates, never a key (grumpyLab-core#262).
 
 make certificates-store runs it in the toolbox with CERTIFICATES_STORE
-(docs/toolbox-structure.md#first-case-the-certificate-store). It reads only each
+(docs/specifications/toolbox-structure-specification.md#first-case-the-certificate-store). It reads only each
 certificate's cert.pem under <store>/<environment>/live/, and lists a killed run's
 credentials.* folders by name only.
 """

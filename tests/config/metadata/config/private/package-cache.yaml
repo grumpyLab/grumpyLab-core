@@ -1,7 +1,7 @@
 # Test data: invented, written for the tests.
 ---
 # One place that fetches each package from the internet once (make package-cache-converge; the rules are in the core's
-# docs/technical-specification.md#package-cache). It runs on the one host of the inventory group package_cache. Its number, its folders
+# docs/specifications/technical-specification.md#package-cache). It runs on the one host of the inventory group package_cache. Its number, its folders
 # and its size are in its entry in podman/services.yaml.
 package_cache:
   name: packages.lab.example.net   # a name in DNS that leads to that host

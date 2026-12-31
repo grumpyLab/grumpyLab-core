@@ -5,7 +5,7 @@ the vendor checksum file, verifies its signature when the catalog requires
 one, and returns the image URL with its trusted digest. Proxmox downloads the
 image itself and checks it against that digest (download-url --checksum).
 
-Naming and tags follow docs/technical-specification.md#cloud-template-lifecycle.
+Naming and tags follow docs/specifications/technical-specification.md#cloud-template-lifecycle.
 """
 
 from __future__ import annotations

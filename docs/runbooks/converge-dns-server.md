@@ -6,14 +6,14 @@
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, signing the zone transfers, and rolling back
 
-How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../technical-specification.md#private-dns-servers). Changing records has its own runbook, [Change a DNS zone](./change-a-dns-zone.md); tiers are in the [access specification](../access-specification.md#access-tiers).
+How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../specifications/technical-specification.md#private-dns-servers). Changing records has its own runbook, [Change a DNS zone](./change-a-dns-zone.md); tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 
 1. Settle the `DECIDE` and `DISCOVER` values in `dns-server.yaml` and `hosts/infra/infra-vms.yaml`, including the VM names (`name_confirmed`). `make config-validate` lists what is still pending.
 2. Provision the VMs (Tier 3): the private root plans each VM in `hosts/infra/infra-vms.yaml` that is listed in `enabled_vms` in its `vms.tf`. Run `make tf-plan-private`, review, `make tf-apply-private`. Uncomment the `dns_servers` group in `metadata/inventory/private/hosts.yml`.
 3. Pin each SSH host key: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`. After a rebuild the VM has a new key: `scripts/toolbox make host-key-repin REPIN_HOST=<fqdn>` reads it through the guest agent and opens a held PR that pins it; compare its fingerprint with the VM's console, then merge it. On an agent host the guard may ask the operator first: the step is the operator's.
-4. **The update key.** Set `update_key` in `dns-server.yaml`, for example `{generate: true, name: grumpylab-update, algorithm: hmac-sha256}`. The primary makes the key at its first converge and keeps it; nothing goes into `.env` or Secrets Manager ([rules](../access-specification.md#the-dns-update-key)).
+4. **The update key.** Set `update_key` in `dns-server.yaml`, for example `{generate: true, name: grumpylab-update, algorithm: hmac-sha256}`. The primary makes the key at its first converge and keeps it; nothing goes into `.env` or Secrets Manager ([rules](../specifications/access-specification.md#the-dns-update-key)).
 
    An installation that has the key in `.env` from before: give `update_key` the name and algorithm it uses now, and the converge keeps the primary's key as it is. If they differ from the key on the primary, it stops before it changes named's configuration.
 
@@ -72,7 +72,7 @@ On the primary, it makes a new key, reloads named, and checks that the new key w
 
 ## 7. Sign the zone transfers
 
-Once this is on, a secondary gets the zones only with a key; its address alone no longer counts ([rules](../access-specification.md#the-dns-transfer-key)). Outside secondaries aren't affected.
+Once this is on, a secondary gets the zones only with a key; its address alone no longer counts ([rules](../specifications/access-specification.md#the-dns-transfer-key)). Outside secondaries aren't affected.
 
 **Turn it on (Tier 3), in one run over all DNS VMs:** without `DNS_LIMIT`. The primary's step comes first, and all of them switch within seconds.
 
@@ -168,7 +168,7 @@ This takes a good day for zones that were signed longer than a few hours, and tw
 
 ## 9. Sign the zones, and rebuild a primary that signs
 
-The primary's signing keys have their only copy on the first secondary ([rules](../technical-specification.md#dnssec-signing-keys)).
+The primary's signing keys have their only copy on the first secondary ([rules](../specifications/technical-specification.md#dnssec-signing-keys)).
 
 ### Turn signing on (Tier 3)
 
@@ -194,7 +194,7 @@ After `rndc dnssec -checkds published`, named writes the key's `.private` file a
 
 ### Rebuild the primary (Tier 3)
 
-**If no DNS server answers at that moment** and `api_url` names the nodes, Terraform and the tools can't find them. First one line per node goes into the workstation's hosts file ([the commands](../access-specification.md#nodes-without-dns)).
+**If no DNS server answers at that moment** and `api_url` names the nodes, Terraform and the tools can't find them. First one line per node goes into the workstation's hosts file ([the commands](../specifications/access-specification.md#nodes-without-dns)).
 
 Its keys come back from the first secondary, so **keep that secondary running** until the primary's converge has ended.
 
@@ -237,4 +237,4 @@ Its keys come back from the first secondary, so **keep that secondary running** 
 - **octoDNS target:** revert the cut-over commit so the private zone targets `private_yaml` again. The server keeps the records it last received.
 - **Server:** point clients and NS back at the older servers (if they still serve the zone). To re-seed the primary from the YAML, stop named, remove `/var/lib/bind/db.<zone>` and its `.jnl`, and converge again.
 
-To try a change first, an agent runs it on sandbox guests ([specification](../technical-specification.md#private-dns-servers)).
+To try a change first, an agent runs it on sandbox guests ([specification](../specifications/technical-specification.md#private-dns-servers)).

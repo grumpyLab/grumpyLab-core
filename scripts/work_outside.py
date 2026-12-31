@@ -1,7 +1,7 @@
 """Tickets from outside: which ones agents only triage, and which ones need an approver's word first.
 
 Shared by work_next.py and work_ticket.py; plain functions of what GitHub returned,
-without access to it. The rules are in docs/ai-pdlc-specification.md#outside-tickets.
+without access to it. The rules are in docs/specifications/ai-pdlc-specification.md#outside-tickets.
 
 A ticket by an account outside the project is for triage only. A project ticket that
 comes from one (the label "outside", or a link to an outside issue) can be claimed once

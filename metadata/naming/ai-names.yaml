@@ -1,4 +1,4 @@
-# The general identity rule (docs/ai-pdlc-specification.md#identity): branch names
+# The general identity rule (docs/specifications/ai-pdlc-specification.md#identity): branch names
 # and commit messages, trailers included, name no AI company, model or product.
 # scripts/commit_identity.py refuses these names in a core without a configuration
 # of its own, for everyone who opens a pull request; an installation's own list
