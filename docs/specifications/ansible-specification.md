@@ -3,7 +3,7 @@
 **Kind:** specification  
 **Audience:** Agents, and people who change how a host is configured  
 **Last updated:** 2026-12-31  
-**Status:** Draft; the maintainer decides on it and on the plan  
+**Status:** Accepted by the maintainer on 2026-12-31, with the plan  
 **Scope:** How Ansible's roles, playbooks and settings are built, named and checked, and when a new one is allowed  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
 
@@ -17,7 +17,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 |---|---|
 | 1, one loader | A playbook loads the settings files that it needs with `vars_files`, and in the base with a lookup |
 | 2, three folders | Every playbook is in `playbooks/`, and `layers.yml` lists each one but the validations (`validate-`), also those outside the layers with their reason |
-| 3, the main playbook | A new platform or service gets a playbook of its own and a `make` target for its converge |
+| 3, the main playbook | Today's platforms and services keep their playbook and their `make` target until they move. **A new one gets neither:** if it comes before the main playbook exists, it is the first one on it |
 | 4, each role's check | A service is checked by a playbook of its own, `validate-<service>.yml` |
 
 **A rule without a step holds now,** for everything. Only three bind just new work and whatever a change touches, until steps 3 and 4 bring the rest in line, service by service: the [parts of a role](#a-role), the way back when a program refuses its new settings, and an exception's end in `layers.yml`.
@@ -38,7 +38,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 | Place under `orchestration/ansible/` | What belongs there |
 |---|---|
 | `roles/<name>/` | Everything about one program or one duty of a host |
-| `playbooks/` | Normal runs: the base and one playbook for each platform and service; from step 3 on the main playbook in their place |
+| `playbooks/` | Normal runs: the base, and the playbooks that today's platforms and services have until they move to the main playbook (step 3) |
 | `playbooks/operations/` | One-time and occasional work: a rotation, a move, a first login, an image build (step 2) |
 | `playbooks/tests/` | Rehearsals on sandbox guests (step 2) |
 | `playbooks/tasks/`, `vars/`, `templates/`, `files/`, `filter_plugins/` | What playbooks share. A task file that several share is a sign that a role is missing |
@@ -80,7 +80,7 @@ They are not the platform layers L0-L9 of the [architecture specification](./arc
 1. A role **MUST** belong to exactly one layer. Image builds, one-time work and appliances are outside.
 2. A role **MUST NOT** depend on a higher layer.
 3. A run of a layer **MUST** bring the lower layers that the host has, before its own roles.
-4. Until step 3, a platform or service playbook uses only roles of its own layer and imports the next lower layer that its hosts have. One for hosts of several platforms imports the base.
+4. Until step 3, today's platform and service playbooks stay as they are built: each uses only roles of its own layer and imports the next lower layer that its hosts have. One for hosts of several platforms imports the base.
 5. Until step 3, `site.yml` runs everything that needs no input of its own, in order, on one host, and refuses any other limit. It imports only playbooks that take their hosts from an inventory group and need no input. Each platform or service playbook **MUST** be in one of the two lists under `site` in `layers.yml`: the ones that run, or the ones left out, each with its reason.
 
 <a id="ssh-host-keys-in-ansible-runs"></a>
@@ -108,17 +108,17 @@ They are not the platform layers L0-L9 of the [architecture specification](./arc
 
 - One role is one program or one duty. A second program that is useful without the first gets its own.
 - A role **MUST** put back what was there when the program refuses its new settings, and **MUST** say so.
-- A change of a setting takes effect in the same run, through a handler. A restart that others notice **MUST** be named in the README.
+- A change of a setting takes effect in the same run, through a handler, or in another way that also works after a run that broke off. A restart that others notice **MUST** be named in the README.
 
 ## When something new is allowed
 
 | New | Allowed when | Not when |
 |---|---|---|
 | Role | A program or duty that no role has | A variable of an existing role does it |
-| Playbook | One-time work or a rehearsal that isn't a normal run; until step 3 also a new platform or service, until step 4 its check | From then on for a service: that is a role and a line in `layers.yml` |
+| Playbook | One-time work or a rehearsal that isn't a normal run; until step 4 also the check of a new service | A new platform or service, also before step 3: that is a role and a line in `layers.yml`, run by the main playbook |
 | Setting | Two hosts or two installations need different values | Only one value was ever wanted: then it is the role's own |
 | Group | It says what a host is, and a role goes by it | It has one host's exception: that is the host's own setting |
-| `make` target | By the orchestration specification; until step 3 also for a new service's converge | It only checks a service: that is a line for `make validate` |
+| `make` target | By the orchestration specification | A new service's converge, also before step 3: that is the main playbook's target. A check of a service: that is a line for `make validate` |
 | Test | By the validation gates | It looks for a wording in a source file |
 
 An exception **MUST** stand in `layers.yml` with its reason and what ends it.

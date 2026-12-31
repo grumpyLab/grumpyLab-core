@@ -18,4 +18,4 @@
 To add one:
 
 - **A role:** put it in `layers.yml`. A role for the base needs the operator's approval.
-- **A platform or service playbook:** check the settings first, then import the next lower layer that its hosts have, with the same host pattern as its own play, then apply its own roles.
+- **A platform or service:** a role and its line in `layers.yml`, and no playbook or `make` target of its own ([when something new is allowed](../../docs/specifications/ansible-specification.md#when-something-new-is-allowed)).
