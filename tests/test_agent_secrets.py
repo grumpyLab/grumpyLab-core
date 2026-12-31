@@ -255,7 +255,9 @@ class AgentKeysTests(SetTestCase):
         (self.checkout / "secrets/runtime").mkdir(parents=True)
 
     def keys_dir(self):
-        return checkout_paths.agent_keys_dir(self.checkout, self.settings)
+        """The configuration's checkout has the keys; without one there is only the set (tests/test_checkout_paths.py)."""
+        (self.checkout / checkout_paths.MARKER).write_text("example: false\n")
+        return checkout_paths.agent_keys_dir(environ={**self.settings, checkout_paths.CONFIG_VARIABLE: str(self.checkout)}, root=self.checkout)
 
     def test_without_a_set_the_checkout_keeps_its_folder(self):
         self.assertEqual(self.keys_dir(), self.checkout / "secrets/runtime")
@@ -300,18 +302,21 @@ class AgentKeysTests(SetTestCase):
 
     def make_keys(self):
         """Make's AGENT_KEY_DIR and AGENT_RW_PUBLIC_KEY_FILE for this checkout, and Make's stderr."""
+        run = self.run_make("show-agent-keys")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return [Path(word) for word in run.stdout.split()], run.stderr
+
+    def run_make(self, goal):
         show = self.tmp / "show.mk"
-        show.write_text("show-agent-keys:\n\t@echo $(AGENT_KEY_DIR) $(AGENT_RW_PUBLIC_KEY_FILE)\n")
+        show.write_text("show-agent-keys:\n\t@echo $(AGENT_KEY_DIR) $(AGENT_RW_PUBLIC_KEY_FILE)\nshow-nothing:\n\t@echo nothing\n")
         # The checkout is its own configuration tree, as an installation's private checkout is.
         (self.checkout / "grumpylab-config.yaml").write_text("example: false\n")
         env = {key: value for key, value in os.environ.items() if key not in ("GRUMPYLAB_SECRETS_DIR", "MAKEFLAGS")}
-        run = subprocess.run(["make", "--no-print-directory", "-s", "-f", str(ROOT / "Makefile"), "-f", str(show),
-                              "-C", str(self.checkout), "show-agent-keys"],
+        return subprocess.run(["make", "--no-print-directory", "-s", "-f", str(ROOT / "Makefile"), "-f", str(show),
+                              "-C", str(self.checkout), goal],
                              env={**env, **configuration.tested_core(self.checkout),
                                   "GRUMPYLAB_CONFIG_DIR": str(self.checkout), **self.settings},
                              capture_output=True, text=True, check=False)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        return [Path(word) for word in run.stdout.split()], run.stderr
 
     def test_make_takes_the_keys_from_the_set_when_the_checkout_has_none(self):
         self.write_set()
@@ -329,11 +334,14 @@ class AgentKeysTests(SetTestCase):
         self.assertEqual(folder.resolve(), own.resolve())
         self.assertEqual(public.resolve(), (own / "agent-rw.key.pub").resolve())
 
-    def test_make_falls_back_to_the_checkout_and_says_why_for_an_unusable_set(self):
+    def test_make_stops_only_what_needs_a_key_for_an_unusable_set(self):
+        """It never goes on with an empty folder, which would look like a missing key."""
         self.write_set(expires="2000-01-01")
-        (folder, _), stderr = self.make_keys()
-        self.assertEqual(folder.resolve(), (self.checkout / "secrets/runtime").resolve())
-        self.assertIn("expired", stderr)
+        for goal, works in (("show-agent-keys", False), ("show-nothing", True)):
+            with self.subTest(goal):
+                run = self.run_make(goal)
+                self.assertEqual(run.returncode == 0, works, run.stderr)
+                self.assertEqual("expired" in run.stderr, not works)
 
     def test_ssh_env_uses_the_set_and_an_explicit_folder_still_wins(self):
         self.write_set()

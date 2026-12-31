@@ -298,6 +298,13 @@ class OldMakeTests(unittest.TestCase):
         for name in ("Makefile", "Makefile.venv"):
             self.assertEqual(self.refused((ROOT / name).read_text()), [], "give the value a variable of its own with :=, and name that one here with =")
 
+    def test_what_a_target_alone_gets_is_skipped_there(self):
+        """It works such a value out for every target while it reads the file, and one may ask for the key folder."""
+        text = re.sub(r"\\\n\s*", " ", (ROOT / "Makefile").read_text())
+        elsewhere = re.sub(r"^ifeq \(\$\(filter 3\.80 3\.81,\$\(MAKE_VERSION\)\),\)\n.*?^endif$", "", text, flags=re.M | re.S)
+        self.assertNotEqual(elsewhere, text)
+        self.assertEqual([line for line in elsewhere.splitlines() if re.match(r"[^\t#=]*:\s*(export\s+)?private\s", line)], [])
+
     def test_what_counts(self):
         for line in ("a b: private export X := 1", "a: export private X := 1", "a: private X ::= 1", "a:private X:=1", "$(LIST): private X := $(Y)", "a b: \\\n\tprivate export X := $(abspath $(X))"):
             self.assertEqual(len(self.refused(line + "\n")), 1, line)
@@ -479,6 +486,10 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         self.core = configuration.tested_core(self.main)
         self.worktree = self.main / ".claude" / "worktrees" / "stream"
         self.worktree.mkdir(parents=True)
+        # For the keys the variable names the worktree itself, where an empty folder is left over.
+        (self.worktree / "grumpylab-config.yaml").write_text("example: false\n")
+        configuration.tested_core(self.worktree)
+        (self.worktree / "secrets/runtime").mkdir(parents=True)
 
     def test_worktree_without_env_uses_main_checkout_env(self):
         result = self.run_in(self.worktree, "main-token")
@@ -496,7 +507,7 @@ class WorktreeEnvironmentTests(unittest.TestCase):
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", "print-key"],
             cwd=cwd,
             # No fetched set, so that an agent host's own set doesn't decide (tests/test_agent_secrets.py covers it).
-            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), **self.core,
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(cwd)), **self.core,
                  "TMPDIR": os.environ.get("TMPDIR", str(cwd)),
                  "GRUMPYLAB_AGENT_SECRETS": str(cwd / "no-fetched-set")},
             capture_output=True,
@@ -517,7 +528,7 @@ class WorktreeEnvironmentTests(unittest.TestCase):
         result = subprocess.run(
             ["make", "--no-print-directory", "-f", str(ROOT / "Makefile"), "-f", "print.mk", "print-automation-key"],
             cwd=cwd,
-            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(self.main)), **self.core,
+            env={**configuration.child_env(GRUMPYLAB_CONFIG_DIR=str(cwd)), **self.core,
                  "TMPDIR": os.environ.get("TMPDIR", str(cwd))},
             capture_output=True,
             check=False,

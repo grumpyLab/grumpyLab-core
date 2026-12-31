@@ -171,7 +171,10 @@ CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$
 # cert_get_put_only, which as an extra variable would win over the due selection.
 CERTIFICATES_ACME ?= staging
 # The store is in the configuration's key folder (docs/specifications/toolbox-structure-specification.md#first-case-the-certificate-store).
-CERTIFICATES_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
+# Without a configuration there is no key folder. So it is asked for once, by the first recipe that uses it, and make stops there.
+key_folder = $(or $(shell GRUMPYLAB_CONFIG_DIR='$(CONFIG_DIR)' python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" $(1) "$(WORKDIR)"),$(error \
+	$(GOALS): this needs a key, and there is no key folder (see above)))
+CERTIFICATES_KEY_DIR = $(eval CERTIFICATES_KEY_DIR := $$(call key_folder,secrets-dir))$(CERTIFICATES_KEY_DIR)
 CERTIFICATES_STORE ?= $(CERTIFICATES_KEY_DIR)/certificates
 CERTIFICATES_BOOTSTRAP_ARGS = -e @$(ANSIBLE_PLAYBOOK_DIR)/vars/certificates-bootstrap.yml -e certificates_acme=$(CERTIFICATES_ACME) \
 	-e '{"certificates_store": "$(CERTIFICATES_STORE)", "certificates_key_dir": "$(CERTIFICATES_KEY_DIR)"}' \
@@ -199,14 +202,13 @@ PINNED_PLAYBOOK = $(PINNED_KEYS_THERE) && ANSIBLE_HOST_KEY_CHECKING=True ansible
 # The same for a single module, without a playbook.
 PINNED_ANSIBLE = $(subst ansible-playbook -i,ansible -i,$(PINNED_PLAYBOOK))
 PODMAN_SERVICE ?= whoami
-# Agent keys live in the gitignored secrets/runtime; a git worktree always uses
-# the main checkout's (the rule is in scripts/checkout_paths.py).
+# Agent keys live in the configuration's gitignored secrets/runtime; a git worktree of it always
+# uses its main checkout's (the rule is in scripts/checkout_paths.py).
 KEY_CHECKOUT := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" main-checkout "$(WORKDIR)")
-# The agent keys: the checkout's key folder when it holds them, else an agent host's
-# fetched set (scripts/checkout_paths.py agent-keys-dir). A set that can't be used is
-# reported, and the checkout's folder is used instead.
-AGENT_KEY_DIR := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" agent-keys-dir "$(WORKDIR)" \
-	|| python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/checkout_paths.py" secrets-dir "$(WORKDIR)")
+# The agent keys: the configuration's key folder when it holds them, else an agent host's
+# fetched set (scripts/checkout_paths.py agent-keys-dir). A set that can't be used stops
+# the recipe that needs a key, and no other.
+AGENT_KEY_DIR = $(eval AGENT_KEY_DIR := $$(call key_folder,agent-keys-dir))$(AGENT_KEY_DIR)
 AGENT_RO_SSH_PRIVATE_KEY_FILE ?= $(AGENT_KEY_DIR)/agent-ro.key
 AGENT_RW_SSH_PRIVATE_KEY_FILE ?= $(AGENT_KEY_DIR)/agent-rw.key
 # The checkout names the public key agent-rw.key.pub, the fetched set agent-rw.pub.
@@ -818,11 +820,15 @@ ansible-validate-ldap-client: ansible-keys-prepare
 # Certificates through the cert_get_put collection (docs/specifications/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
 # A Proxmox node in the list is reached as the agents' read-write account, with a sudo grant there (tasks/certificates-targets.yml).
-# With := on the targets' line, make 3.81 (macOS) stops for every target. The path has a name of its own, so that the line can
-# take = without naming itself.
-agent_rw_key_path := $(abspath $(AGENT_RW_SSH_PRIVATE_KEY_FILE))
+# The path has a name of its own, so that the targets' line doesn't name itself. It is worked out by the first recipe that uses
+# it, since that may ask for the key folder. make 3.81 (macOS) works it out while it reads this file, for every target, and stops
+# at := there. These targets run only in the toolbox, which has a newer make, so it skips the line.
+agent_rw_key_text := $(value AGENT_RW_SSH_PRIVATE_KEY_FILE)
+agent_rw_key_path = $(eval agent_rw_key_path := $$(abspath $(agent_rw_key_text)))$(agent_rw_key_path)
+ifeq ($(filter 3.80 3.81,$(MAKE_VERSION)),)
 certificates-get certificates-put certificates-put-files certificates-check certificates-bootstrap: \
 	private export AGENT_RW_SSH_PRIVATE_KEY_FILE = $(agent_rw_key_path)
+endif
 .PHONY: certificates-collection certificates-get certificates-put certificates-put-files certificates-check certificates-bootstrap certificates-store certificates-token-check
 certificates-collection:
 	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections
