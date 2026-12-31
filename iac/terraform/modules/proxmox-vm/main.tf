@@ -126,7 +126,7 @@ resource "proxmox_virtual_environment_vm" "vm" {
     }
     # The clone source matters only at creation. Promoting a new `current`
     # template must not replace running VMs; rebuild from a new template with
-    # an explicit `terraform apply -replace`.
+    # `make tf-plan-private REPLACE_VM=NAME`.
     ignore_changes = [
       initialization,
       clone,

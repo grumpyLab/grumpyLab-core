@@ -957,7 +957,7 @@ The configuration defines the pool in `proxmox-access.yaml` and the VMs in `host
 5. deliver workloads through Podman or Argo CD
 6. validate DNS, TLS, auth, and observability outcomes
 
-**A VM from a template.** The [`proxmox-vm`](../../iac/terraform/modules/proxmox-vm/) module clones the one `current` template of the VM's `template_image` on its node, and the plan fails if there is none or more than one. It **MUST** make a full clone, never a linked one: then removing a template never affects a VM made from it. It ignores later changes of the template, so a promotion never replaces a VM. `cloud_init_login_from_template = true` **MUST** be set only once every image the root uses has a `current` template with a `login-` tag ([login](#cloud-template-lifecycle)).
+**A VM from a template.** The [`proxmox-vm`](../../iac/terraform/modules/proxmox-vm/) module clones the one `current` template of the VM's `template_image` on its node, and the plan fails if there is none or more than one. It **MUST** make a full clone, never a linked one: then removing a template never affects a VM made from it. It ignores later changes of the template, so a promotion never replaces a VM. One VM is replaced with `make tf-plan-private REPLACE_VM=NAME`, which leaves a saved plan only when that replaces this VM and changes nothing else ([steps](../runbooks/vm-template-workflow.md#replace-one-vm)). `cloud_init_login_from_template = true` **MUST** be set only once every image the root uses has a `current` template with a `login-` tag ([login](#cloud-template-lifecycle)).
 
 ### Podman workflow
 

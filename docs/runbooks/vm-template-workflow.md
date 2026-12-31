@@ -94,6 +94,21 @@ make template-list TEMPLATE_TARGET=node02
    The plan fails if the VM's node has no `current` template of that image, or more than one.
 3. Pin the new VM's SSH host key, and merge that change. Until then the converge is refused. The command is at the end of [step 4 of the onboarding runbook](onboard-standalone-host.md#4-provision-tier-3).
 
+### Replace one VM
+
+For a VM that is built again from its template. **Everything on its disk is lost,** so what it alone has is copied away first.
+
+1. If the VM has `protection`, take that off in a change of its own, and apply it. Proxmox deletes no protected VM.
+2. Plan with the VM's name, read the plan, and apply it (Tier 3):
+
+   ```bash
+   scripts/toolbox make tf-plan-private REPLACE_VM=app01
+   scripts/toolbox make tf-apply-private
+   ```
+
+   The first command plans twice: it looks for the VM by its name, then plans its replacement. An earlier saved plan is deleted first. The new one is there only when it replaces this VM and changes nothing else. If anything else is pending, the command names it, and there is no plan to apply.
+3. Pin the new host key: `make host-key-repin REPIN_HOST=app01.lab.example.net`, and merge that change. Then converge the VM, and put the protection back.
+
 ## Phase 3: Converge with Ansible
 
 When cloud-init is done and the VM's host key is pinned and merged, apply the [base](../specifications/technical-specification.md#base-configuration) (Tier 3). Without a limit, this covers every host in `cloud_vms`:
