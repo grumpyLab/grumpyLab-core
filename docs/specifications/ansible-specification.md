@@ -16,11 +16,11 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 | Step | Until then |
 |---|---|
 | 1, one loader | A playbook loads the settings files that it needs with `vars_files`, and in the base with a lookup |
-| 2, three folders | Every playbook is in `playbooks/`, and `layers.yml` lists each one, also those outside the layers with their reason |
+| 2, three folders | Every playbook is in `playbooks/`, and `layers.yml` lists each one but the validations (`validate-`), also those outside the layers with their reason |
 | 3, the main playbook | A new platform or service gets a playbook of its own and a `make` target for its converge |
 | 4, each role's check | A service is checked by a playbook of its own, `validate-<service>.yml` |
 
-A rule without a step holds now.
+A rule without a step binds new work, and whatever a change touches, from now on. What exists is brought in line in steps 3 and 4, service by service.
 
 ## Borders
 
@@ -56,13 +56,13 @@ A rule without a step holds now.
 - **The description of a machine** (`hosts/`) is no setting. A playbook that needs one loads it, also after step 1.
 - **A difference between hosts MUST be a setting** or a condition, never a copied list of roles or a branch on a host's name.
 - **A role gets everything from its variables.** It **MUST NOT** look up a path in the configuration itself; it is given the path. The one exception is `cloud_init_base`, whose default reads Ansible's login. From step 1 on a role **MUST NOT** read a settings file by a given path either, as `agent_accounts` does today.
-- **A secret MUST NOT be in a settings file,** and a task that handles one has `no_log`. It comes from the environment, or it is made on the hosts themselves, as the DNS keys are. A new role gets it from the play; `podman_bitwarden_secrets` and `proxmox_access` read the environment themselves.
+- **A secret MUST NOT be in a settings file,** and a task that handles one has `no_log`. It comes from the environment, from a file that the call names, or from a hidden prompt, or it is made on the hosts themselves, as the DNS keys are. A new role gets it from the play; `podman_bitwarden_secrets` and `proxmox_access` read the environment themselves.
 
 ## A run
 
 - **One main playbook (step 3)** takes each host's roles from `layers.yml`, by the host's groups and in the layers' order. A run names its host with `LIMIT`, and one service with `SERVICE` if it isn't for all.
 - **What can refuse a host comes first,** before the first task that changes it: a missing setting, an unknown name, a state that nobody expected.
-- **A preview MUST work** (`--check`), also on a new host, and say what it couldn't preview. A second run **MUST** report no changes.
+- **A preview MUST work** (`--check`), also on a new host, and say what it couldn't preview. A second converge **MUST** report no changes; a job that does its work each time reports it each time.
 - **It says before it acts** what the host gets and what is left out: `site.yml` today, every converge from step 3 on.
 - A limit **MUST** hold for every play of a run, imported ones too.
 
@@ -86,7 +86,7 @@ They are not the platform layers L0-L9 of the [architecture specification](./arc
 <a id="ssh-host-keys-in-ansible-runs"></a>
 ### SSH host keys
 
-- A run **MUST** accept only hosts whose key is pinned, from the configuration's file, and **MUST NOT** turn that check off, also not with `ANSIBLE_HOST_KEY_CHECKING=False`. `ansible.cfg` refuses the others and never asks. The Makefile's `PINNED_PLAYBOOK` and `PINNED_ANSIBLE` name the file; a playbook or script with a connection of its own names it itself.
+- A run that logs in to a real host **MUST** accept only a pinned key, from the configuration's file, and **MUST NOT** turn that check off, also not with `ANSIBLE_HOST_KEY_CHECKING=False`. `ansible.cfg` refuses the others and never asks. The Makefile's `PINNED_PLAYBOOK` and `PINNED_ANSIBLE` name the file; a playbook or script with a connection of its own names it itself.
 - Each key is confirmed out of band before it is pinned ([how](./access-specification.md#agent-access-requirements)). ssh's own words say which case it is:
 
   | ssh says | It means | Next |
@@ -150,7 +150,7 @@ An exception **MUST** stand in `layers.yml` with its reason and what ends it.
 - A new role, playbook, setting or group was needed, and a role is one duty.
 - A difference between hosts is a setting or a condition. The tests find only a base role outside the base.
 - A role looks up no path itself, and no secret is shown.
-- What can refuse a host comes first; a preview works; a second run changes nothing.
+- What can refuse a host comes first; a preview works; a second converge changes nothing.
 - A role puts back what was there when its program refuses. A restart that others notice is in the README, and a README sets no rule.
 - An old name is refused with the new one. The tests see it for the names of `make` only.
 

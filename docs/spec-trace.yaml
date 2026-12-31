@@ -159,7 +159,7 @@ docs/specifications/ansible-specification.md:
     files: [orchestration/ansible/playbooks/site.yml]
     checks: [tests/test_ansible_layers.py, tests/test_ansible_site.py]
     unchecked: >-
-      That what can refuse a host comes first, that each preview works on a new host, and that a second run
+      That what can refuse a host comes first, that each preview works on a new host, and that a second converge
       reports no changes.
   layers:
     files: [orchestration/ansible/layers.yml, orchestration/ansible/playbooks/site.yml]
