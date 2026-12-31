@@ -45,6 +45,29 @@
       loop_control:
         label: "{{ item.name }}"
 
+    # Root's Podman doesn't show the containers that another account has started for itself, also stopped ones.
+    - name: Look for containers of other accounts
+      ansible.builtin.script:
+        cmd: "files/others-containers.py {{ podman_home_folders | default(['/home'], true) | map('quote') | join(' ') }}"
+        executable: timeout --kill-after=5 100 python3
+      register: podman_others
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Require an answer to that
+      ansible.builtin.assert:
+        that: podman_others.rc == 0
+        quiet: true
+        fail_msg: "Nobody knows whether another account has containers here, because the look for them broke off (it ended with {{ podman_others.rc }}): {{ podman_others.stderr | default('', true) }}"
+
+    - name: Say whose containers nobody could look for
+      vars:
+        _unknown: "{{ (podman_others.stdout | from_json).unknown }}"
+      when: _unknown | length > 0
+      ansible.builtin.debug:
+        msg: "{{ ['NOT LOOKED AT: whether these accounts have stopped containers. One that runs is seen all the same.'] + (_unknown | map(attribute='account') | zip(_unknown | map(attribute='why')) | map('join', ': ') | list) }}"
+
     # Of every container of root's Podman, also of one that somebody started by hand or that is stopped. The names and the mounts only:
     # the rest of what Podman tells may hold a container's secrets.
     - name: List the containers
@@ -177,6 +200,17 @@
         that: _files.wrong | length == 0
         fail_msg: "Outside the pod layout (docs/specifications/technical-specification.md#the-pod-layout): {{ _files.wrong | join('; ') }}"
         quiet: true
+
+    - name: Require that only root has containers here
+      vars:
+        _found: "{{ (podman_others.stdout | from_json).found }}"
+      ansible.builtin.assert:
+        that: _found | length == 0
+        quiet: true
+        fail_msg: >-
+          Only root starts containers on a Podman host (docs/specifications/technical-specification.md#the-pod-layout), and other accounts have:
+          {% for one in _found %}{{ one.name }} of {{ one.account }} ({{ one.state }}){{ '' if loop.last else ', ' }}{% endfor %}.
+          Look what it is for. If it is needed, make it a service with an entry in the pod layout; then its account removes it.
 
     - name: Check that the firewall lets each container through, and nothing else
       ansible.builtin.include_role:

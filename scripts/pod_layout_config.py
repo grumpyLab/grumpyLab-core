@@ -24,7 +24,7 @@ from operators_config import inventory
 CORE = Path(__file__).resolve().parents[1]
 SERVICES = "metadata/config/private/podman/services.yaml"
 DEFAULTS = "metadata/config/shared/defaults/podman.yaml"
-FOLDERS, INTERVAL = "podman_pod_folders", "podman_pod_try_again_seconds"
+FOLDERS, INTERVAL, HOME_FOLDERS = "podman_pod_folders", "podman_pod_try_again_seconds", "podman_home_folders"
 CERTIFICATES = "metadata/config/private/certificates.yaml"
 PACKAGE_CACHE = "metadata/config/private/package-cache.yaml"
 DNS = "metadata/config/private/dns-server.yaml"
@@ -137,9 +137,16 @@ def _clean(path: str) -> str:
     return posixpath.normpath("/" + path.lstrip("/")).rstrip("/")
 
 
-def home_errors(root, folders: dict) -> list[str]:
+def home_folder_errors(given: object) -> list[str]:
+    """What the validation gets, to look there for containers of other accounts than root's."""
+    if given is None or isinstance(given, list) and all(isinstance(path, str) and re.fullmatch(r"(/[\w.-]+)+/?", path) and ".." not in path.split("/") for path in given):
+        return []
+    return [f"{HOME_FOLDERS} is a list of folders that hold homes, each with its full path"]
+
+
+def home_errors(root, folders: dict, given: list) -> list[str]:
     """No base folder is in, on or above a folder of homes: a service's folder could then be an account's home."""
-    homes = {}
+    homes = {_clean(path): HOME_FOLDERS for path in given}
     for path in [*sorted((CORE / "orchestration/ansible/roles").glob("*/defaults/main.yml")), *_files(root)]:
         lines = "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
         homes.update({_clean(value): name for name, value in HOMES.findall(lines)})
@@ -169,10 +176,10 @@ def secret_errors(entries: object, services: list) -> list[str]:
 
 
 def one_place_errors(root) -> list[str]:
-    """The base folders and the interval are the same on every Podman host, so no host or group has its own."""
+    """The base folders, the interval and the homes' folders are the same on every Podman host, so no host or group has its own."""
     return [f"{name} is set once for all Podman hosts, in {SERVICES}, and not in {path.relative_to(root.config)}"
             for path in _files(root) if path != root.config / SERVICES
-            for name in (FOLDERS, INTERVAL) if re.search(rf"^\s*(?:{name}|{name.replace('podman_pod', 'pod_layout')})\s*:", path.read_text(), re.M)]
+            for name in (FOLDERS, INTERVAL, HOME_FOLDERS) if re.search(rf"^\s*(?:{name}|{name.replace('podman_pod', 'pod_layout')})\s*:", path.read_text(), re.M)]
 
 
 def size_errors(services: list, shares: dict) -> list[str]:
@@ -207,7 +214,8 @@ def validate(root) -> tuple[list[str], list[str]]:
     errors += [] if errors else size_errors(services, shares)
     errors += one_place_errors(root)
     folders = rules.pod_folders(None if errors else given)
-    errors += home_errors(root, folders)
+    wrong, homes = home_folder_errors(settings.get(HOME_FOLDERS)), settings.get(HOME_FOLDERS) or []
+    errors += wrong + home_errors(root, folders, [] if wrong else homes)
     if not errors and services:
         hosts, records = inventory(root).get("podman_hosts", set()), zones(root)
         gone = settings.get("podman_pod_numbers_gone") or []
