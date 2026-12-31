@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, agents  
-**Last updated:** 2026-12-28  
+**Last updated:** 2026-12-30  
 **Status:** Accepted  
 **Scope:** The platform's dependency layers, the order of the build with the level of each step, and the order of a recovery  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -18,7 +18,7 @@ Every path below climbs the same layers. A layer depends only on the layers abov
 | Layer | Components | Managed by |
 |---|---|---|
 | L0 Toolbox | The core and the configuration, bootstrap pod, root `.env`, Secrets Manager access, pinned host keys and CAs | [Operator toolbox](#operator-toolbox) |
-| L1 Storage | Storage appliance (`nas01`) NFS exports, FS segment | Ansible validation (`configure-synology.yml`) |
+| L1 Storage | Storage appliance (`nas01`) NFS exports, FS segment | The appliance's own configuration, validated with Ansible (`make ansible-validate-nfs`); the containers' shares from the configuration (`make storage-shares`) |
 | L2 Virtualization | Proxmox VE nodes (`node01`-`node03`), bridges `vmbr0-3`, Proxmox access model and pinned CAs | Ansible (`proxmox-access-bootstrap`) |
 | L3 Network and policy | OPNsense HA pair (`fw01a`, `fw01b`), shared gateway `192.0.2.1`, segment gateways, egress | OPNsense's own configuration; validated read-only (`validate-opnsense.yml`), and the configuration's aliases compared with it in check mode (`opnsense-aliases.yml`) |
 | L4 Images and provisioning | Cloud templates ([`vm-template-workflow.md`](./vm-template-workflow.md)); Terraform roots in the configuration, modules in the core | `pve-template`, Terraform |
@@ -81,7 +81,7 @@ Steps 1 and 2 can run in parallel. Step 4 can run at any time after step 3, in p
 
 | Step | Layer | Do | Needs | Tier | Check | Level |
 |---|---|---|---|---|---|---|
-| 5 | L1 | Configure the storage appliance's NFS exports and FS-segment reachability | 3 | Operator | `configure-synology.yml` validation passes (Tier 1) | Tactical |
+| 5 | L1 | Configure the storage appliance's NFS exports and FS-segment reachability | 3 | Operator | `make ansible-validate-nfs` passes | Tactical |
 | 6 | L2 | Install Proxmox VE on each node, create bridges, mount shared storage; log in to each once with its root password (`make node-first-login`), which creates the agent accounts, applies the access model, and pins the SSH host key and the API CA; commit the pins. If `api_url` names the nodes, their addresses stand in [the hosts file](./access-specification.md#nodes-without-dns) until the DNS servers answer ([runbook](./runbooks/converge-proxmox-node.md), [specification](./access-specification.md#proxmox-api-identities)) | 3, 5 | Operator; 3 for the access model | A second run changes nothing but the end of `agent-rw`'s sudo; the API answers with the pinned CA | Tactical |
 | 7 | L2 | Proxmox identities for templates, the sandbox, Terraform and host-key reads, created by step 6's access model; store each token in the secrets manager | 1, 6 | 3 | Each token is refused outside its scope | Mature |
 | 8 | L3 | Bring up the OPNsense HA pair and the segment gateways; until then, use temporary direct management access. A segment without a gateway yet gets no new VMs: place them on the primary segment | 6 | Operator | The shared gateway (`192.0.2.1`) answers; segments route; egress works | Tactical |
@@ -111,11 +111,11 @@ Step 11 can run at any time after step 3. Step 14 can run in parallel with step 
 | Step | Layer | Do | Needs | Tier | Check | Level |
 |---|---|---|---|---|---|---|
 | 17 | L5 | Provision the DNS resolver VMs with Terraform and converge them; then LDAP ([DNS runbook](./runbooks/converge-dns-server.md), [identity runbook](./runbooks/converge-identity-server.md)) | 7, 8, 9; 10 for its check | 3 | Resolution from each segment; LDAP bind; [agent login](#agent-login-check) | Tactical |
-| 18 | L6 | Converge every host with Ansible | 17 | 3 | A converge re-run reports no changes; [agent login](#agent-login-check) | Tactical |
+| 18 | L6 | Converge every host with Ansible: `make site-converge` runs the layers in order, for one host at a time | 17 | 3 | A converge re-run reports no changes; [agent login](#agent-login-check) | Tactical |
 | 19 | L6 | **Automation hosts**, at least two, placed like the directory servers: provision with Terraform, then `make playbook-runner-converge`. Each makes its own key for Ansible's login, which hosts accept only from its address ([specification](./access-specification.md#ansibles-login-and-rundeck)). `make automation-host-key` for each proposes that key and prints its deploy key; after the merge and the deploy key converge both again, and then every host (`make base-converge`). Until they are up, the toolbox runs Ansible; no earlier step needs them | 7, 8, 9, 17, 18 | 3 | A check-mode play from each one passes with its own key; the key is refused from any other address | Tactical |
 | 20 | L7 | Stand up observability | 18 | 3 | Metrics, logs, and alerts visible | Tactical |
 | 21 | L8 | Deliver containers and Kubernetes workloads; bootstrap Argo CD; certificates | 18, 19 | 3 | Service health; Argo CD sync healthy | Tactical |
-| 22 | L8 | Optional: a package cache, then point every Debian and Rocky host and the template builds at it ([grumpyLab-core#57](https://github.com/grumpyLab/grumpyLab-core/issues/57)). Every step before it works without it | 21 | 3 | A host and a template build install a package through it | Tactical |
+| 22 | L8 | Optional: a package cache, then point every Debian and Rocky host and the template builds at it ([specification](./technical-specification.md#package-cache)). Every step before it works without it | 21 | 3 | A host and a template build install a package through it | Tactical |
 | 23 | L9 | Add Rundeck day-2 jobs | 18, 19, 20 | 3 | Jobs run on schedule | Tactical |
 
 <a id="agent-login-check"></a>
@@ -143,25 +143,25 @@ These are levels of single steps, not separate bootstraps. The direction beyond 
 
 | Step | Shortcut and risk | Ticket |
 |---|---|---|
-| 1 | The machine account's token may lie in the root `.env` of a workstation. Whoever can read that file can read what the token can | [#5](https://github.com/grumpyLab/grumpyLab-core/issues/5) |
+| 1 | The target model isn't there yet: an identity that only reads beside one that may write, and a way back into the secrets manager that somebody has tried. Until then a workstation's token can change every secret, and a gap in the way back would show only when it is needed. The tools also know only one of the service's regions | [#624](https://github.com/grumpyLab/grumpyLab-core/issues/624), [#542](https://github.com/grumpyLab/grumpyLab-core/issues/542) |
 | 2 | The organization is set up by hand from a description. A setting that is forgotten shows only when `make github-check` runs | [#122](https://github.com/grumpyLab/grumpyLab-core/issues/122) |
-| 3 | The toolbox needs more on the workstation than Podman, and some steps still run outside it. On another workstation they can fail | [#305](https://github.com/grumpyLab/grumpyLab-core/issues/305), [#475](https://github.com/grumpyLab/grumpyLab-core/issues/475) |
+| 3 | The toolbox starts on a workstation with Podman alone, but nobody has gone through the whole step from nothing yet, with an empty `.env` and no key. A gap in it would show at a rebuild | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 4 | The operator's GitHub steps run in the toolbox, but the coordinator's sessions use the workstation's own Git and `gh`. For them the step depends on what is installed there | [#475](https://github.com/grumpyLab/grumpyLab-core/issues/475) |
-| 5 | To be assessed. The exports are configured by hand and only validated, so a rebuilt appliance depends on its own backup | [#358](https://github.com/grumpyLab/grumpyLab-core/issues/358) |
+| 5 | To be assessed. Apart from the containers' shares, the exports are configured by hand and only validated, so a rebuilt appliance depends on its own backup | [#358](https://github.com/grumpyLab/grumpyLab-core/issues/358) |
 | 6 | The first login was tried on a nested node only, and nobody has checked yet whether real nodes take `root`'s password over SSH. Installing a node, its bridges and its storage is work by hand. A build from nothing can stop there | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 8 | The firewall is configured on its own pages. Only the aliases are compared, so a wrong or lost rule isn't noticed by a check | [#281](https://github.com/grumpyLab/grumpyLab-core/issues/281), [#33](https://github.com/grumpyLab/grumpyLab-core/issues/33) |
 | 10 | A jump host as an ordinary VM was tried alone, not in the order and with no hop through it, and agent keys are rotated by hand. A later step can find the way closed, or a key can run out | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136), [#24](https://github.com/grumpyLab/grumpyLab-core/issues/24) |
-| 11 | The guard works from patterns, which are still being corrected. It can ask about a harmless command or miss a form it doesn't know | [#278](https://github.com/grumpyLab/grumpyLab-core/issues/278) |
+| 11 | The guard works from patterns, which are still being corrected. It can refuse a harmless command, and the work then waits for the operator | [#68](https://github.com/grumpyLab/grumpyLab-core/issues/68), [#258](https://github.com/grumpyLab/grumpyLab-core/issues/258) |
 | 12 | A rebuild needs the operator several times and their workstation for about an hour. It can stop halfway | [#156](https://github.com/grumpyLab/grumpyLab-core/issues/156) |
 | 14 | The agent tool's version is fixed when a VM is built, so the VMs drift apart. After a reboot, sessions need a login before they run again | [#170](https://github.com/grumpyLab/grumpyLab-core/issues/170), [#66](https://github.com/grumpyLab/grumpyLab-core/issues/66) |
 | 15 | Every agent has its App, but on the operator's workstation a session can still use the operator's own login. A text or commit written that way looks like the operator's | [#126](https://github.com/grumpyLab/grumpyLab-core/issues/126) |
 | 16 | Not built yet. Checks and builds depend on the workstation, the agent VMs and GitHub's runners | [#120](https://github.com/grumpyLab/grumpyLab-core/issues/120) |
 | 17 | The directory has no encrypted daily export off its hosts. Losing every directory server at once would lose what changed since the last VM backup | [#54](https://github.com/grumpyLab/grumpyLab-core/issues/54) |
-| 18 | There is no single entry point that runs the layers in order. The order is the operator's to keep | [#37](https://github.com/grumpyLab/grumpyLab-core/issues/37) |
+| 18 | `make site-converge` leaves out several playbooks and only names them: above all the DNS servers', which finds its hosts itself, and those that need a secret or a safety step of their own ([each with its reason](../orchestration/ansible/layers.yml)). Their order is the operator's to keep. Nobody has run the whole order from nothing yet, so a gap in it would show at a rebuild | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 19 | To be assessed. Nothing builds these hosts yet, so the toolbox on the workstation runs Ansible | [#358](https://github.com/grumpyLab/grumpyLab-core/issues/358) |
 | 20 | Not built yet. A failure is noticed by a person, not by an alert | [#43](https://github.com/grumpyLab/grumpyLab-core/issues/43) |
 | 21 | Containers can be delivered, Kubernetes workloads can't: Argo CD has no real repository and no applications yet | [#58](https://github.com/grumpyLab/grumpyLab-core/issues/58), [#59](https://github.com/grumpyLab/grumpyLab-core/issues/59) |
-| 22 | Not built yet, and optional. Every host fetches its packages from the internet, so an outage there stops a build | [#57](https://github.com/grumpyLab/grumpyLab-core/issues/57) |
+| 22 | Optional. The role for the cache is there, but it names no published image yet, so no real host can run it. Every host fetches its packages from the internet, and an outage there stops a build | [#620](https://github.com/grumpyLab/grumpyLab-core/issues/620) |
 | 23 | Not built yet. Reboots and backup checks are started by hand and can be forgotten | [#51](https://github.com/grumpyLab/grumpyLab-core/issues/51), [#52](https://github.com/grumpyLab/grumpyLab-core/issues/52) |
 
 <a id="path-2-failure-recovery"></a>
