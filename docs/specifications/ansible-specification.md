@@ -20,7 +20,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 | 3, the main playbook | A new platform or service gets a playbook of its own and a `make` target for its converge |
 | 4, each role's check | A service is checked by a playbook of its own, `validate-<service>.yml` |
 
-A rule without a step binds new work, and whatever a change touches, from now on. What exists is brought in line in steps 3 and 4, service by service.
+**A rule without a step holds now,** for everything. Only three bind just new work and whatever a change touches, until steps 3 and 4 bring the rest in line, service by service: the [parts of a role](#a-role), the way back when a program refuses its new settings, and an exception's end in `layers.yml`.
 
 ## Borders
 
