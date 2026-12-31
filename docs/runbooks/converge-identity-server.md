@@ -28,11 +28,11 @@ For servers that have none: after the VMs are built and DNS is converged on them
    scripts/toolbox make identity-bring-up
    ```
 
-It asks for the word `directory` before it changes anything, and for `production` before each request to Let's Encrypt. Then it does everything by itself: the converge of every server, their certificates, the base with the three service accounts, the first backups and the validation. People and groups come afterwards.
+After the plan it asks for the word `directory`, before it changes anything, and for `production` before each request to Let's Encrypt. Then it does everything by itself: the converge of every server, their certificates, the base with the three service accounts, the first backups and the validation. People and groups come afterwards.
 
 **It stopped?** Put right what it names, and start the same command again. It goes on where it was.
 
-**It refuses?** Then a server already holds a directory, or didn't answer. Nothing was changed. The message names the section to go on with: [One server lost](#one-server-lost) or [A bring-up that was killed](#a-bring-up-that-was-killed).
+**It refuses?** Then a server already holds a directory, didn't answer or can't be read. Nothing was changed. The message has the reason, for a directory that can't be read in slapd's own words, and names the section to go on with: [One server lost](#one-server-lost) or [A bring-up that was killed](#a-bring-up-that-was-killed).
 
 ### Servers with a directory, or step by step
 
@@ -85,13 +85,19 @@ To empty a server that isn't rebuilt, so that it copies the other one: `grumpyla
 
 ### A bring-up that was killed
 
-`make identity-bring-up` was killed while it loaded the first entries. It can't tell that from a directory in use, so it refuses.
+`make identity-bring-up` was killed while it loaded the first entries on `infra01`. slapd is off there then, or runs with entries that no note names. The command can't tell that from a directory in use, so it refuses. Go by what `ls -l /var/lib/ldap` on `infra01` shows for `data.mdb`:
 
-1. **Make sure that it is the new, empty directory:** on `infra01`, `slapcat -n 1 | grep -c '^dn:'` says 6 or less. With more, somebody has added entries: stop here.
-2. On `infra02`: `systemctl stop slapd`
-3. On `infra01`, then on `infra02`: `grumpylab-ldap-load --empty --replace`
-4. Start `make identity-bring-up` again.
-5. When it has finished, delete `/var/lib/ldap.replaced-<time>` on both servers. It holds password hashes.
+- **It belongs to `root`:** the loading was killed while it wrote. slapd has an account of its own and can't open the file. Nobody has used this directory.
+  1. On `infra01`: `rm /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb`, then `systemctl start slapd`
+  2. Start `make identity-bring-up` again.
+- **It belongs to `openldap`:** the entries are whole, and only the note is missing.
+  1. **Make sure that it is the new, empty directory:** on `infra01`, `slapcat -n 1 | grep -c '^dn:'` says 6 or less. With more, somebody has added entries: stop here.
+  2. On `infra02`: `systemctl stop slapd`
+  3. On `infra01`, then on `infra02`: `grumpylab-ldap-load --empty --replace`
+  4. Start `make identity-bring-up` again.
+  5. When it has finished, delete `/var/lib/ldap.replaced-<time>` on both servers. It holds password hashes.
+
+The file with the first entries, `/run/grumpylab-ldap-bring-up.ldif` on `infra01`, holds password hashes too. It is in memory only. The next start of the command removes it; if you don't start it again, delete the file yourself.
 
 ### Going back to a backup
 

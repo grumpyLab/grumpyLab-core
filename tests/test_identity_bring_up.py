@@ -6,9 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -101,36 +103,165 @@ class DecisionTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    CONFIGURED = "dn: olcDatabase={-1}frontend,cn=config\nolcDatabase: {-1}frontend\n\ndn: x\nolcDatabase: {0}config\n\ndn: y\nolcDatabase: {1}mdb\nolcDbDirectory: FOLDER\n"
+
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name in ("DATABASE", "NOTE"):
-            self.enterContext(mock.patch.object(state, name, str(self.folder / name)))
+        self.usual, self.other = self.folder / "usual", self.folder / "other"
+        for folder in (self.usual, self.other, self.folder / "slapd.d"):
+            folder.mkdir()
+        for name, value in (("DATABASES", str(self.usual)), ("NOTE", str(self.folder / "note")), ("CONFIGURATIONS", (str(self.folder / "slapd.d"),))):
+            self.enterContext(mock.patch.object(state, name, value))
 
-    def look(self, script=None):
+    def look(self, entries=None, configuration=None, more=""):
+        """`entries` is what a stand-in for slapcat does for a database; None: there is no slapcat."""
         program = self.folder / "slapcat"
-        if script:
-            program.write_text(f"#!/bin/sh\n{script}\n")
-            program.chmod(0o755)
-        with mock.patch.object(state.shutil, "which", lambda *_, **__: str(program) if script else None):
-            return state.state()
+        (self.folder / "configuration").write_text((configuration or self.CONFIGURED).replace("FOLDER", str(self.usual)) + more.replace("OTHER", str(self.other)))
+        program.write_text(f"#!/bin/sh\nif [ $2 = 0 ]; then {'cat ' + str(self.folder / 'configuration') if configuration != 'fails' else 'echo no such file >&2; exit 1'}; exit; fi\n{entries}\n")
+        program.chmod(0o755)
+        with mock.patch.object(state.shutil, "which", lambda *_, **__: str(program) if entries is not None else None):
+            try:
+                return state.state()
+            except state.Unknown as error:
+                return str(error)
 
-    def test_a_server_without_openldap_is_empty(self):
-        self.assertEqual(self.look(), {"entries": 0, "csn": [], "note": None, "why": ""})
-        (self.folder / "DATABASE").touch()
-        self.assertIn("OpenLDAP isn't installed", self.look()["why"])
+    EMPTY = {"entries": 0, "csn": [], "note": None, "why": ""}
+
+    def test_a_server_without_slapd_or_its_configuration_is_empty(self):
+        self.assertEqual(self.look(), self.EMPTY)
+        (self.folder / "slapd.d").rmdir()
+        self.assertEqual(self.look("exit 1"), self.EMPTY)  # nobody asks slapcat there
+        (self.usual / "data.mdb").touch()
+        for entries in (None, "exit 1"):
+            self.assertIn("data.mdb is there, and no configuration of slapd names it", self.look(entries))
 
     def test_it_counts_and_shows_no_name(self):
-        (self.folder / "DATABASE").touch()
-        (self.folder / "NOTE").write_text('{"time": "t", "csn": ["2#", "1#"]}')
-        found = self.look("printf 'dn: dc=x\\ncontextCSN: 2#\\ncontextCSN: 1#\\nuserPassword:: invented\\n\\ndn: uid=ann\\n'")
+        (self.usual / "data.mdb").touch()
+        self.assertEqual(self.look("true"), self.EMPTY)
+        (self.folder / "note").write_text('{"time": "t", "csn": ["2#", "1#"]}')
+        found = self.look("printf 'dn: dc=x\ncontextCSN: 2#\ncontextCSN: 1#\nuserPassword:: invented\n\ndn: uid=ann\n'")
         self.assertEqual(found, {"entries": 2, "csn": ["1#", "2#"], "note": {"time": "t", "csn": ["1#", "2#"]}, "why": ""})
 
-    def test_a_directory_that_cannot_be_read_is_not_empty(self):
-        self.assertEqual(self.look("exit 1")["why"], "")  # configured, and no database yet
-        (self.folder / "DATABASE").touch()
-        self.assertIn("can't read the directory", self.look("exit 1")["why"])
-        with mock.patch.object(state, "SECONDS", 0.2):
-            self.assertIn("no answer", self.look("exec sleep 5")["why"])
+    def test_whatever_slapcat_can_not_read_is_not_empty(self):
+        """Also without a database file, and with slapd's own words."""
+        for there in (False, True):
+            (self.usual / "data.mdb").touch() if there else None
+            said = self.look("echo 'bi_db_open failed! (2)' >&2; exit 1")
+            self.assertIn("slapcat can't read database 1 (it ended with 1): bi_db_open failed! (2)", said)
+            self.assertIn("slapcat can't read the configuration of slapd (it ended with 1): no such file", self.look("true", "fails"))
+        with mock.patch.object(state, "SECONDS", 0.3):
+            self.assertIn("no answer", self.look("exec sleep 5"))
+
+    def test_every_database_is_read_where_the_configuration_says(self):
+        second = "\ndn: z\nolcDatabase: {2}mdb\nolcDbDirectory: OTHER\n"
+        found = self.look("[ $2 = 2 ] && printf 'dn: dc=other\ncontextCSN: 7#\n'; true", more=second)
+        self.assertEqual((found["entries"], found["csn"]), (1, ["7#"]))
+        self.assertIn("can't read database 2", self.look("[ $2 = 1 ]", more=second))
+        # The usual folder has a database that this configuration doesn't name.
+        (self.usual / "data.mdb").touch()
+        self.assertIn("no configuration of slapd names it", self.look("true", self.CONFIGURED.replace("FOLDER", str(self.other))))
+        self.assertIn("doesn't know", self.look("true", self.CONFIGURED.replace("olcDbDirectory:", "olcDbDirectory::")))
+
+    @unittest.skipUnless(os.getuid() == 0, "needs root, to give a file away")
+    def test_a_database_that_slapd_can_not_open(self):
+        (self.usual / "data.mdb").touch()
+        os.chown(self.usual, 1501, 1501)
+        said = self.look("true")
+        self.assertIn("doesn't belong to slapd's account", said)
+        self.assertIn("A bring-up that was killed", said)
+
+
+class LoadTests(unittest.TestCase):
+    """The load program itself in folders of the test, with stand-ins for slapd's tools. The database is a text file."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("var/lib/ldap", "bin", "run"):
+            (self.root / folder).mkdir(parents=True)
+        program = (ROOT / "orchestration/ansible/roles/openldap_server/files/grumpylab-ldap-load").read_text()
+        for place in ("/var/lib/", "/run/"):
+            program = program.replace(place, f"{self.root}{place}")
+        (self.root / "load").write_text(program)
+        self.data, self.log = self.root / "var/lib/ldap/data.mdb", self.root / "log"
+        self.tool("slapcat", f"[ $2 = 0 ] && {{ echo 'olcServerID: 9'; exit; }}; [ -e {self.root}/unreadable ] && {{ echo 'bi_db_open failed! (13)' >&2; exit 1; }}; cat {self.data}")
+        self.tool("slapadd", f"for last; do :; done; case \"$*\" in -u*) exit ;; esac; sed 's/^dn: dc=new/contextCSN: 5#\\n&/' \"$last\" > {self.data}; [ ! -e {self.root}/slow ] || {{ touch {self.root}/loading; sleep 20; }}; [ ! -e {self.root}/fails ]")
+        self.tool("systemctl", f"echo \"$1\" >> {self.log}; [ $1 != stop ] || [ ! -e {self.root}/late ] || cp {self.root}/late {self.data}; [ $1 != start ] || [ -e {self.data} ] || : > {self.data}")
+        self.tool("chown", "true")
+        self.given = self.root / "new.ldif"
+        self.given.write_text("dn: dc=new\n\ndn: cn=admin,dc=new\n")
+        self.note = self.root / "var/lib/grumpylab-ldap-bring-up.json"
+
+    def tool(self, name, script):
+        path = self.root / "bin" / name
+        path.write_text(f"#!/bin/bash\n{script}\n")
+        path.chmod(0o755)
+
+    def start(self, *given):
+        return subprocess.Popen(["bash", str(self.root / "load"), *map(str, given)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                                env={**os.environ, "PATH": f"{self.root}/bin:{os.environ['PATH']}"})
+
+    def load(self, *given):
+        self.log.write_text("")
+        done = self.start(*given)
+        said = done.communicate(timeout=30)[0]
+        return done.returncode, said, self.log.read_text().split()
+
+    def test_an_empty_directory(self):
+        self.data.write_text("")
+        code, said, steps = self.load(self.given, "--note")
+        self.assertEqual((code, steps), (0, ["stop", "start"]), said)
+        self.assertEqual(json.loads(self.note.read_text())["csn"], ["5#"])
+        self.assertIn("dn: cn=admin,dc=new", self.data.read_text())
+
+    def test_what_it_can_not_read_stays(self):
+        self.data.write_text("dn: dc=old\n")
+        self.note.write_text("a note")
+        (self.root / "unreadable").touch()
+        for given in ((self.given,), (self.given, "--replace"), ("--empty", "--replace"), (self.given, "--note")):
+            code, said, steps = self.load(*given)
+            self.assertNotEqual(code, 0, given)
+            self.assertEqual(steps, [])  # slapd isn't stopped either
+            self.assertIn("bi_db_open failed! (13)", said)
+            self.assertIn("nothing was changed", said)
+            self.assertEqual((self.data.read_text(), self.note.read_text()), ("dn: dc=old\n", "a note"))
+
+    def test_entries_are_replaced_only_when_asked(self):
+        self.data.write_text("dn: dc=old\n")
+        code, said, steps = self.load(self.given)
+        self.assertEqual((code != 0, steps, self.data.read_text()), (True, [], "dn: dc=old\n"), said)
+        code, said, _ = self.load(self.given, "--replace")
+        self.assertEqual(code, 0, said)
+        [aside] = (self.root / "var/lib").glob("ldap.replaced-*")
+        self.assertEqual((aside / "data.mdb").read_text(), "dn: dc=old\n")
+
+    def test_an_entry_that_came_in_the_last_moment(self):
+        self.data.write_text("")
+        (self.root / "late").write_text("dn: dc=late\n")
+        code, said, steps = self.load(self.given)
+        self.assertEqual((code != 0, steps, self.data.read_text()), (True, ["stop", "start"], "dn: dc=late\n"))
+        self.assertIn("has 1 entries by now", said)
+
+    def test_a_failure_or_a_stop_puts_everything_back(self):
+        for before in ("dn: dc=old\n", ""):
+            for signal in (None, 1, 2, 15):
+                with self.subTest(before=before, signal=signal):
+                    self.data.write_text(before)
+                    self.log.write_text("")
+                    for name in ("slow", "fails", "loading"):
+                        (self.root / name).unlink(missing_ok=True)
+                    (self.root / ("slow" if signal else "fails")).touch()
+                    running = self.start(self.given, *(["--replace"] if before else ["--note"]))
+                    if signal:
+                        until = time.monotonic() + 10
+                        while not (self.root / "loading").exists() and time.monotonic() < until:
+                            time.sleep(0.02)
+                        os.killpg(running.pid, signal)
+                    said = running.communicate(timeout=30)[0]
+                    self.assertNotEqual(running.returncode, 0)
+                    self.assertIn("the directory is as it was", said)
+                    self.assertEqual((self.data.read_text(), self.log.read_text().split()[-1]), (before, "start"))
+                    self.assertFalse(self.note.exists())
+                    self.assertEqual(list((self.root / "var/lib").glob("ldap.replaced-*")), [])
 
 
 class MakeTests(unittest.TestCase):
@@ -140,35 +271,37 @@ class MakeTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.log = self.folder / "log"
 
-    def run_it(self, plan, *given, fails="nothing", word=0):
+    def run_it(self, plan, *given, fails="nothing", word=0, target="identity-bring-up"):
         make, play = self.folder / "make", self.folder / "ansible-playbook"
         make.write_text(f"""#!/bin/bash
 echo "$*" | sed -e 's/--no-print-directory //' -e 's/ IDENTITY_PLAN=.*//' >> {self.log}
 for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*=}}" ;; esac; done
+[[ "$*" != *identity_bring_up_plan=* ]] || printf '{plan}' > "$(sed 's/.*identity_bring_up_plan=//' <<< "$*")"
+[[ "$*" != *sandbox-exec* ]] || echo "10.0.0.7 "
 [[ "$*" != *{fails}* ]]
 """)
-        play.write_text(f"#!/bin/bash\necho asked >> {self.log}\nexit {word}\n")
+        play.write_text(f"#!/bin/bash\necho asked >> {self.log}\nexit {word}\n" if word != "real" else configuration.passthrough("ansible-playbook"))
         for program in (make, play):
             program.chmod(0o755)
         self.log.write_text("")
-        done = subprocess.run([shutil.which("make"), "--no-print-directory", "identity-bring-up", f"MAKE={make}", *given], cwd=ROOT, capture_output=True, text=True, check=False,
+        done = subprocess.run([shutil.which("make"), "--no-print-directory", target, f"MAKE={make}", *given], cwd=ROOT, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
                               env={**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}"})
         return done.returncode, self.log.read_text().splitlines(), done.stdout + done.stderr
 
-    LAST = ["identity-bring-up-finish", "ansible-validate-identity", "identity-bring-up-finish IDENTITY_DONE=1"]
+    WORD, LAST = "asked", ["identity-bring-up-finish", "ansible-validate-identity", "identity-bring-up-finish IDENTITY_DONE=1"]
     ISSUE = "certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY="
 
     def test_a_new_directory(self):
         code, steps, said = self.run_it("new\\na-ldap\\nb-ldap\\n")
         self.assertEqual(code, 0, said)
-        wanted = ["identity-bring-up-look", "identity-server-converge"]
+        wanted = ["identity-bring-up-look", self.WORD, "identity-server-converge"]
         for name in ("a-ldap", "b-ldap"):
             wanted += [f"{self.ISSUE}{name} ANSIBLE_CHECK=1", "asked", f"{self.ISSUE}{name}"]
         self.assertEqual(steps, [*wanted, "identity-bring-up-load", *self.LAST])
 
     def test_an_unfinished_run_converges_and_loads_nothing(self):
         code, steps, said = self.run_it("finish\\na-ldap\\n")
-        self.assertEqual((code, steps), (0, ["identity-bring-up-look", *self.LAST]), said)
+        self.assertEqual((code, steps), (0, ["identity-bring-up-look", self.WORD, *self.LAST]), said)
 
     def test_it_stops_at_the_first_step_that_is_not_right(self):
         for fails, last in (("identity-bring-up-look",) * 2, ("identity-server-converge",) * 2, ("ANSIBLE_CHECK=1", f"{self.ISSUE}a-ldap ANSIBLE_CHECK=1"),
@@ -176,9 +309,53 @@ for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*
             code, steps, _ = self.run_it("new\\na-ldap\\n", fails=fails)
             self.assertNotEqual(code, 0, fails)
             self.assertEqual(steps[-1], last)
-        code, steps, _ = self.run_it("new\\na-ldap\\n", word=2)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(steps[-1], "asked")
+
+    def test_no_step_without_its_word(self):
+        """Whatever is given from outside: the live command asks, and without the word nothing follows."""
+        for plan in ("new\\na-ldap\\n", "finish\\n"):
+            for given in ((), ("SANDBOX_ARGS=sbx-a sbx-b",), ("ANSIBLE_CHECK_ARGS=-e sandbox_guest=true",), ("identity_bring_up_row=look; mapfile -t steps <$$plan; converge; certificates; load",),
+                          ("IDENTITY_DONE=1",), ("IDENTITY_PLAN=/dev/null",)):
+                code, steps, said = self.run_it(plan, *given, word=2)
+                self.assertNotEqual(code, 0, given)
+                self.assertEqual(steps, ["identity-bring-up-look", "asked"], (given, said))
+        # With the real question and no terminal, also when the environment names what the row uses.
+        for name, value in (("word", "true"), ("BASH_FUNC_word%%", "() { true; }"), ("plan", "/dev/null"), ("ANSIBLE_CHECK_ARGS", "-e sandbox_guest=true")):
+            with mock.patch.dict(os.environ, {name: value}):
+                code, steps, said = self.run_it("new\\na-ldap\\n", word="real")
+            self.assertNotEqual(code, 0, name)
+            self.assertEqual(steps, ["identity-bring-up-look"], name)
+            self.assertIn("the word wasn't typed at a terminal", said)
+
+    def test_two_guests_get_the_same_row(self):
+        code, steps, said = self.run_it("new\\n", "SANDBOX_ARGS=sbx-a sbx-b", target="sandbox-identity-bring-up")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("asked", steps)
+        found = [re.fullmatch(r"sandbox-converge ANSIBLE_CHECK= SANDBOX_ARGS=(sbx-[ab]) ([a-z-]+)\.yml --group identity_servers -e identity_server_peer=(sbx-[ab]):10\.0\.0\.7 -e identity_bring_up_first=sbx-a ?(.*)", step)
+                 for step in steps if not step.startswith("sandbox-exec SANDBOX_ARGS=sbx-")]
+        self.assertNotIn(None, found, steps)
+        self.assertTrue(all({one[1], one[3]} == {"sbx-a", "sbx-b"} for one in found))
+        look, load, finish, check = "identity-bring-up", "identity-bring-up-load", "identity-bring-up-finish", "validate-identity-server"
+        self.assertEqual([(one[1][-1], one[2]) for one in found], [("b", look), ("a", look), ("a", "converge-identity-server"), ("b", "converge-identity-server"),
+                                                                 ("b", look), ("a", load), ("a", finish), ("b", finish), ("a", check), ("b", check), ("a", finish)])
+
+    def test_only_two_guests_are_taken(self):
+        for given in ("", "sbx-a", "sbx-a sbx-a", "infra01 infra02", "sbx-a infra02", "infra01 sbx-b", "sbx-a sbx-b sbx-c", "sbx-a sbx-b -e x=1", "sbx-a sbx-b;id", "sbx-a sbx-$(id)", "sbx-a\nsbx-b",
+                      "-e@x sbx-b", "sbx-a sbx-b.lab.example.net", "sbx-a  sbx-b", "sbx-a sbx-b "):
+            code, steps, said = self.run_it("new\\n", f"SANDBOX_ARGS={given}", target="sandbox-identity-bring-up")
+            self.assertNotEqual(code, 0, given)
+            self.assertEqual(steps, [], given)
+        for name, value in (("SANDBOX_ARGS", "infra01 infra02"), ("SANDBOX_ARGV", "infra01 infra02")):
+            with mock.patch.dict(os.environ, {name: value}):
+                code, steps, _ = self.run_it("new\\n", target="sandbox-identity-bring-up")
+            self.assertEqual((code != 0, steps), (True, []), name)
+
+    def test_whatever_is_set_outside_every_step_goes_through_the_sandbox(self):
+        """Each step is a sandbox-converge with a guest first; that one refuses everything but guests by itself (test_sandbox_converge.py)."""
+        for given in ("LDAP_LIMIT=infra01", "PRIVATE_INVENTORY=/x", "ANSIBLE_LIMIT=infra01", "first=infra01", "other=infra02", "identity_bring_up_row=look; validate", "ANSIBLE_CHECK_ARGS=-i /x"):
+            code, steps, said = self.run_it("new\\n", "SANDBOX_ARGS=sbx-a sbx-b", given, target="sandbox-identity-bring-up")
+            self.assertEqual(code, 0, said)
+            self.assertEqual({re.match(r"(sandbox-converge ANSIBLE_CHECK= |sandbox-exec )SANDBOX_ARGS=sbx-[ab] ", step) is not None for step in steps}, {True}, steps)
+            self.assertNotIn("infra0", " ".join(steps))
 
     def test_without_a_plan_nothing_happens(self):
         for plan in ("", "refuse\\n"):
@@ -239,7 +416,8 @@ class PlaybookTests(unittest.TestCase):
         self.assertEqual(code, 0, said)
         self.assertIn("Converge infra01, then infra02.", said)
         self.assertEqual(plan.read_text(), "new\ninfra01-ldap\ninfra02-ldap\n")
-        for given, why in (({}, "the word wasn't typed at a terminal"), ({"environment": {"LDAP_READER_PASSWORD": "one"}}, "Without a value: LDAP_BIND_PASSWORD, LDAP_ADMIN_PASSWORD."),
+        self.assertEqual((run()[0], plan.is_file()), (0, True))
+        for given, why in (({"environment": {"LDAP_READER_PASSWORD": "one"}}, "Without a value: LDAP_BIND_PASSWORD, LDAP_ADMIN_PASSWORD."),
                            ({"names": ("infra01",)}, "infra02 has no certificate"), ({"second": "ssh"}, "infra02: it did not answer")):
             code, said = run(**given)
             self.assertNotEqual(code, 0, given)

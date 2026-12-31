@@ -144,7 +144,8 @@ class ListTests(unittest.TestCase):
         self.assertEqual(self.FREE & (self.PLAN | self.CHECKED) | self.PLAN & self.CHECKED, set())
 
     def test_a_free_target_runs_no_playbook_that_changes_something(self):
-        for name in sorted(self.FREE):
+        # This one hands its playbooks to sandbox-converge only, by name (test_identity_bring_up.py).
+        for name in sorted(self.FREE - {"sandbox-identity-bring-up"}):
             for playbook in re.findall(r"([\w-]+\.yml)", recipes().get(name, "")):
                 with self.subTest(target=name, playbook=playbook):
                     self.assertTrue(playbook.startswith(("validate-", "certificates-check")) or playbook in self.READS)

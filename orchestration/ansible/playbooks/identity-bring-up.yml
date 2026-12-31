@@ -1,10 +1,10 @@
 ---
 # The first step of make identity-bring-up: a new directory on servers that have none, or the end of a run that was stopped.
-# Runbook: docs/runbooks/converge-identity-server.md. It looks, says what will happen and asks for a typed word; it changes nothing.
+# Runbook: docs/runbooks/converge-identity-server.md. It looks and says what will happen; it changes nothing of a directory.
+# make then asks for a typed word (ask-for-a-word.yml).
 #
 #   make identity-bring-up ANSIBLE_CHECK=1        only looks and shows the plan
-#   make sandbox-converge SANDBOX_ARGS='sbx-ldap-a identity-bring-up.yml --group identity_servers \
-#     -e identity_server_peer=<other guest>:<its address> -e identity_bring_up_first=sbx-ldap-a'   (Tier 2; the other guest first)
+#   make sandbox-identity-bring-up SANDBOX_ARGS='sbx-ldap-a sbx-ldap-b'   (Tier 2: every step on two guests)
 #
 # For make it writes the plan to identity_bring_up_plan: "new" or "finish", then the servers' certificates, one on each line.
 - name: Find the LDAP servers
@@ -67,24 +67,6 @@
       run_once: true
       ansible.builtin.debug:
         msg: "{{ [identity_bring_up.why ~ '.', identity_bring_up_do[identity_bring_up.do]] }}"
-
-    - name: Ask before anything changes
-      run_once: true
-      when:
-        - not sandbox_guest | default(false) | bool
-        - not ansible_check_mode
-      block:
-        - name: Ask for the word
-          ansible.builtin.pause:
-            prompt: "To go on with {{ groups['identity_servers'] | join(' and ') }}, type: directory"
-          register: identity_bring_up_word
-
-        # Without a terminal, pause goes on with an empty answer.
-        - name: Require the word
-          ansible.builtin.assert:
-            that: identity_bring_up_word.user_input | default('') | trim == 'directory'
-            fail_msg: Nothing was changed, because the word wasn't typed at a terminal.
-            quiet: true
 
     - name: Write the plan for make
       run_once: true

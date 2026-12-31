@@ -3,9 +3,6 @@
 #
 #   without identity_bring_up_done: waits until every server has copied the first one's entries, and backs each one up
 #   -e identity_bring_up_done=true: after the validation. From then on the command refuses, because this directory is in use
-#
-#   make sandbox-converge SANDBOX_ARGS='sbx-ldap-a identity-bring-up-finish.yml --group identity_servers \
-#     -e identity_server_peer=<other guest>:<its address>'   (Tier 2)
 - name: Find the LDAP servers
   hosts: localhost
   gather_facts: false
@@ -26,6 +23,16 @@
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
   tasks:
+    # The first entries' file holds password hashes. A loading that was killed leaves it in memory, until a restart of the server.
+    - name: Remove what a killed loading left
+      ansible.builtin.file:
+        path: /run/grumpylab-ldap-bring-up.ldif
+        state: absent
+
+    - name: End a preview here
+      when: ansible_check_mode
+      ansible.builtin.meta: end_play
+
     - name: Wait for the copies and back up
       when: not identity_bring_up_done | default(false) | bool
       block:

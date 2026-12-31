@@ -1,9 +1,6 @@
 ---
 # A step of make identity-bring-up: the first entries of a new directory, on the first server. The others copy them.
 # It looks again right before, and refuses unless every server is empty. Runbook: docs/runbooks/converge-identity-server.md.
-#
-#   make sandbox-converge SANDBOX_ARGS='sbx-ldap-a identity-bring-up-load.yml --group identity_servers \
-#     -e identity_server_peer=<other guest>:<its address> -e identity_bring_up_first=sbx-ldap-a'   (Tier 2)
 - name: Find the LDAP servers
   hosts: localhost
   gather_facts: false
@@ -33,6 +30,10 @@
         that: identity_bring_up.do == 'new'
         fail_msg: "Nothing was loaded: {{ identity_bring_up.why }}."
         quiet: true
+
+    - name: End a preview here
+      when: ansible_check_mode
+      ansible.builtin.meta: end_play
 
     - name: Load them on the first server
       when: inventory_hostname == identity_bring_up_first | default(groups['identity_servers'] | first)
