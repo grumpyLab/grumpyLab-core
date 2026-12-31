@@ -59,6 +59,10 @@ entries() {
 }
 unread="nobody can read the directory that is there (see above); nothing was changed.
 If it is to be given up, move /var/lib/ldap/data.mdb away yourself and start slapd, which makes an empty one"
+kept=$(ls -d /var/lib/ldap.replaced-* 2>/dev/null | tail -n 1) || true
+if [[ ! -e /var/lib/ldap/data.mdb && -n $kept ]]; then
+  unread="there is no database. The directory from before a loading that was cut off is in $kept: move its data.mdb back to /var/lib/ldap and start slapd"
+fi
 
 have=$(entries) || die "$unread"
 if [[ $have -gt 0 && -z $replace ]]; then
@@ -89,6 +93,7 @@ failed() {
   systemctl start slapd || true
   die "${1:-stopped before the end; the directory is as it was}"
 }
+trap '' PIPE  # when nobody reads the output any more, everything is put back all the same
 trap failed HUP INT TERM ERR
 systemctl stop slapd
 # Again, now that nobody can add an entry any more: what follows deletes a database without one.

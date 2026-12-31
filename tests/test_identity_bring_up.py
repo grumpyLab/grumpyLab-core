@@ -241,6 +241,27 @@ class LoadTests(unittest.TestCase):
         self.assertEqual((code != 0, steps, self.data.read_text()), (True, ["stop", "start"], "dn: dc=late\n"))
         self.assertIn("has 1 entries by now", said)
 
+    def test_a_stop_when_nobody_reads_its_output_any_more(self):
+        self.data.write_text("dn: dc=old\n")
+        self.log.write_text("")
+        (self.root / "slow").touch()
+        running = self.start(self.given, "--replace")
+        until = time.monotonic() + 10
+        while not (self.root / "loading").exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        running.stdout.close()
+        os.killpg(running.pid, 15)
+        running.wait(timeout=30)
+        self.assertEqual((self.data.read_text(), self.log.read_text().split()), ("dn: dc=old\n", ["stop", "start"]))
+        # After a kill nothing is put back. The next start says where the directory is.
+        kept = self.root / "var/lib/ldap.replaced-20260102T030405"
+        kept.mkdir()
+        self.data.rename(kept / "data.mdb")
+        code, said, steps = self.load("--empty", "--replace")
+        self.assertEqual((code != 0, steps), (True, []))
+        self.assertIn(f"is in {kept}", said)
+        self.assertNotIn("makes an empty one", said)
+
     def test_a_failure_or_a_stop_puts_everything_back(self):
         for before in ("dn: dc=old\n", ""):
             for signal in (None, 1, 2, 15):
