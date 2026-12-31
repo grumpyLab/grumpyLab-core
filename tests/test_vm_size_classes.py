@@ -89,6 +89,13 @@ class VmSizeClassTests(unittest.TestCase):
         self.vm["cores"] = 4
         self.assertIn(f"{self.vm['name']}.cores: sizes come from size_class", self.errors())
 
+    def test_another_processor_type_needs_a_value_and_a_reason(self):
+        for cpu, text in (("x86-64-v2-AES", "set exactly value and reason"), ({"value": "x86-64-v2-AES", "reason": ""}, "set exactly"), ({"value": "host", "reason": "x"}, "remove the exception")):
+            self.vm["cpu_type"] = cpu
+            self.assertIn(text, self.errors())
+        self.vm["cpu_type"] = {"value": "x86-64-v2-AES", "reason": "x"}
+        self.assertNotIn("cpu_type", self.errors())
+
     def test_override_needs_a_value_and_a_reason(self):
         for overrides, text in (
             ({"disk_size": 40}, "set exactly value and reason"),

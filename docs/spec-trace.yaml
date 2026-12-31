@@ -335,10 +335,11 @@ docs/specifications/technical-specification.md:
       The address-derived VMID of online VMs other than the sandbox host and documented exceptions, a free VMID
       for a VM restored on another node, and selecting templates only by tags.
   vm-size-classes:
-    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py]
+    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py, iac/terraform/modules/proxmox-vm/variables.tf]
     checks: [tests/test_vm_size_classes.py, make config-validate]
     unchecked: >-
-      That a class's minimum memory is enough to run the VM's workload.
+      That a class's minimum memory is enough to run the VM's workload; that a private root hands `cpu_type` on to the
+      module; and that two VMs that stand in for each other are changed one after the other.
   backup-jobs:
     files:
       - scripts/pve_backup_jobs.py
