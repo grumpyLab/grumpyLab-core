@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (122 s)
 """sshd's settings and root's listed keys: the file's check, what a host gets, and the role with a stand-in for sshd."""
 
 import json
