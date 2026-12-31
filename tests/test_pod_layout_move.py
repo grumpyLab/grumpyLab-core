@@ -822,6 +822,27 @@ class LostTests(MoveCase):
                 self.assertEqual((self.files("local/demo/data"), self.mode("local/demo/data"), self.files("old/var")), ({}, 0o750, self.OLD))
                 self.assertEqual((self.run_it("needed", "demo"), self.run_it("may-start", "demo")), ((0, ""), (0, "")))
 
+    def test_the_old_mail_of_an_empty_queue_stays_when_the_record_is_an_older_programs(self):
+        """Whether it was worked off or lost, nobody can say."""
+        self.queue()
+        self.record(lambda record: record.pop("places"))
+        self.emptied()
+        self.refused("the note of the move doesn't say whether it is the same folder", commands=("remove",))
+        self.assertEqual(self.files("old/var"), self.OLD)
+
+    def test_old_files_that_changed_are_not_taken_for_the_noted_ones(self):
+        self.gone()
+        (self.root / "old/var/results.db").write_text("changed since\n")
+        code, said = self.run_it("in", "demo")
+        self.assertEqual((code, self.new.exists()), (1, False))
+        self.assertIn("isn't as it was at the move (results.db), so it isn't taken", said)
+
+    def test_nothing_is_filled_again_while_the_disk_of_the_base_folder_is_gone(self):
+        PM.shutil.rmtree(self.root / "local")
+        code, said = self.run_it("in", "demo")
+        self.assertEqual((code, (self.root / "local").exists()), (1, False))
+        self.assertIn("Look whether its disk is mounted", said)
+
     def test_another_folder_that_the_service_has_written_in(self):
         """Its files aren't all of them, so the old ones stay."""
         self.made_anew()
@@ -922,6 +943,23 @@ class MissingTests(JobTests):
         self.assertIn(f"go on without {name}, which is gone from the new place with 2 files", self.said)
         self.assertFalse(self.old.exists())
         self.assertEqual(self.run_it("missing"), (0, ""))
+
+    def test_a_key_that_is_emptied_in_place_and_a_link(self):
+        self.moved_and_proven()
+        (self.new / "archive/web/privkey1.pem").write_text("")
+        (self.new / "live/web.pem").unlink()
+        both = [f"secrets/store/production/{name}" for name in ("archive/web/privkey1.pem", "live/web.pem")]
+        self.refuses(", ".join(both))
+        self.refuses(both[1], without=both[:1])
+        self.assertTrue(self.old.exists())
+
+    def test_a_place_that_climbs_out_of_the_services_folder(self):
+        self.moved_and_proven()
+        for wrong in ("config/../secrets/store/production", "../demo/secrets", "/x"):
+            self.moves["files"][0].update(to=wrong, fetched=True)
+            self.settings()
+            self.assertIn("is no plain path in the folder of demo", self.run_it("remove", "demo")[1], wrong)
+        self.assertTrue(self.old.exists())
 
     def test_what_goes_missing_later_is_asked_about_anew(self):
         """Measured: a removal with `secrets` was killed as it began to delete; then the second key was lost too, and the next one deleted both."""

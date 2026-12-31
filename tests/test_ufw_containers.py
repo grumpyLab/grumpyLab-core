@@ -161,6 +161,10 @@ class RoleTests(unittest.TestCase):
         self.assertEqual([line for line in self.sysctl().splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=0"])
         self.assertEqual([line for line in self.sysctl(ufw_firewall_named_networks=NETWORKS).splitlines() if "ip_forward" in line], ["net/ipv4/ip_forward=1"])
 
+    def test_the_refusal_comes_before_any_change(self):
+        first = yaml.safe_load((ROLE / "tasks/main.yml").read_text())[0]
+        self.assertEqual((first["ansible.builtin.include_tasks"], "when" in first), ("check-containers.yml", False))
+
     def test_the_lines_need_their_place(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         place = next(task for task in tasks if task["name"].startswith("Let others reach containers only"))["ansible.builtin.blockinfile"]["insertafter"]

@@ -334,6 +334,18 @@ class FollowTests(Case):
         self.assertIn("pods_01: it has no rule for app01. It has others", self.refused(more, self.for_hosts(81), follow=["scratch_01"]))
         self.assertEqual(self.calls(), [])
 
+    def test_a_rule_that_changes_meanwhile_is_not_overwritten(self):
+        real = shares.do
+
+        def do(nas, what, share):
+            state = self.now()
+            state["rules"]["scratch_01"].append(rule("192.0.2.99", squash="guest"))
+            (self.folder / "state.json").write_text(json.dumps(state))
+            real(nas, what, share)
+        with unittest.mock.patch.object(shares, "do", do):
+            self.assertIn("the rules of scratch_01 have changed meanwhile, so nothing is saved over them", self.refused(self.pods, self.for_hosts(81), follow=["scratch_01"]))
+        self.assertEqual(self.calls(), [])
+
     def test_the_list_changed_after_a_run_that_was_killed(self):
         self.broken(SharePrivilege_save="killed")
         pid = os.fork()
