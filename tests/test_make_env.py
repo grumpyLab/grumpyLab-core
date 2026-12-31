@@ -298,6 +298,13 @@ class OldMakeTests(unittest.TestCase):
         for name in ("Makefile", "Makefile.venv"):
             self.assertEqual(self.refused((ROOT / name).read_text()), [], "give the value a variable of its own with :=, and name that one here with =")
 
+    def test_what_a_target_alone_gets_is_skipped_there(self):
+        """It works such a value out for every target while it reads the file, and one may ask for the key folder."""
+        text = re.sub(r"\\\n\s*", " ", (ROOT / "Makefile").read_text())
+        elsewhere = re.sub(r"^ifeq \(\$\(filter 3\.80 3\.81,\$\(MAKE_VERSION\)\),\)\n.*?^endif$", "", text, flags=re.M | re.S)
+        self.assertNotEqual(elsewhere, text)
+        self.assertEqual([line for line in elsewhere.splitlines() if re.match(r"[^\t#=]*:\s*(export\s+)?private\s", line)], [])
+
     def test_what_counts(self):
         for line in ("a b: private export X := 1", "a: export private X := 1", "a: private X ::= 1", "a:private X:=1", "$(LIST): private X := $(Y)", "a b: \\\n\tprivate export X := $(abspath $(X))"):
             self.assertEqual(len(self.refused(line + "\n")), 1, line)

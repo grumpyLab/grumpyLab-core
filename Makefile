@@ -820,12 +820,15 @@ ansible-validate-ldap-client: ansible-keys-prepare
 # Certificates through the cert_get_put collection (docs/specifications/technical-specification.md#certificates).
 # The collection is installed again on every run, so it follows the list's version.
 # A Proxmox node in the list is reached as the agents' read-write account, with a sudo grant there (tasks/certificates-targets.yml).
-# With := on the targets' line, make 3.81 (macOS) stops for every target. The path has a name of its own, so that the line can
-# take = without naming itself. It is worked out by the first recipe that uses it, since that may ask for the key folder.
+# The path has a name of its own, so that the targets' line doesn't name itself. It is worked out by the first recipe that uses
+# it, since that may ask for the key folder. make 3.81 (macOS) works it out while it reads this file, for every target, and stops
+# at := there. These targets run only in the toolbox, which has a newer make, so it skips the line.
 agent_rw_key_text := $(value AGENT_RW_SSH_PRIVATE_KEY_FILE)
 agent_rw_key_path = $(eval agent_rw_key_path := $$(abspath $(agent_rw_key_text)))$(agent_rw_key_path)
+ifeq ($(filter 3.80 3.81,$(MAKE_VERSION)),)
 certificates-get certificates-put certificates-put-files certificates-check certificates-bootstrap: \
 	private export AGENT_RW_SSH_PRIVATE_KEY_FILE = $(agent_rw_key_path)
+endif
 .PHONY: certificates-collection certificates-get certificates-put certificates-put-files certificates-check certificates-bootstrap certificates-store certificates-token-check
 certificates-collection:
 	ansible-galaxy collection install --force -r "$(CERTIFICATES_REQUIREMENTS)" -p orchestration/ansible/collections

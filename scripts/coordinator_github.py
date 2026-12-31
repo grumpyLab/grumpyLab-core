@@ -26,9 +26,9 @@ narrowed to the agents' permissions, and gh and Git get only that token.
   scripts/coordinator-bin first in PATH, names the credential helper, and points
   GH_CONFIG_DIR at an empty folder, so the operator's own gh login and Git
   credentials aren't used there (`session-env`; the operator's terminal keeps them).
-  Without a configuration there is no key folder. `session-env` prints its lines
-  all the same, so that the session doesn't fall back to the operator's login; gh
-  and Git then refuse there, and say what to set.
+  Without a configuration, or with a value that names none, there is no key folder.
+  `session-env` prints its lines all the same, so that the session doesn't fall back
+  to the operator's login; gh and Git then refuse there, and say what is wrong.
 
 The parts on the workstation use the standard library only; `mint` and `check`
 need PyYAML and cryptography, which the toolbox has. This stops accidents, not
@@ -53,7 +53,7 @@ from urllib import error as urlerror, request as urlrequest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from checkout_paths import KeyFolderError, path as config_path, secrets_dir  # noqa: E402
+from checkout_paths import ConfigError, path as config_path, secrets_dir  # noqa: E402
 
 SHIMS = ROOT / "scripts/coordinator-bin"
 ROLE_FILES = ROOT / "orchestration/ansible/roles/agent_host/files"
@@ -369,7 +369,7 @@ def main(argv: list[str], environ=os.environ, stdin=sys.stdin, stdout=sys.stdout
     try:
         try:
             folder = token_dir()
-        except KeyFolderError as exc:
+        except ConfigError as exc:  # no configuration, or a value that names none
             if command == "session-env":
                 stdout.write(session_env(NO_FOLDER))
                 print(f"coordinator_github: {exc}\n  Until then gh and Git refuse in this session.", file=sys.stderr)

@@ -154,8 +154,9 @@ class KeyLookupTests(unittest.TestCase):
             (old / name).write_text("a stand-in that nobody may read")
             (old / name).chmod(0)
         (self.core / MARKER).write_text("example: false\n")  # a checkout that holds both, as before the split
+        self.as_core(self.core)
         configuration.tested_core(self.core)
-        for config, why in ((False, "is not set"), (self.core, "names the core itself")):
+        for config, why in ((False, "is not set"), (self.core, "names a checkout of the core")):
             for core in (self.core, self.core_worktree):
                 # Which core it is goes by where the lookup's script lies.
                 with self.subTest(why=why, core=core.name), mock.patch.object(checkout_paths, "CORE", core):
@@ -175,10 +176,53 @@ class KeyLookupTests(unittest.TestCase):
 
     def test_this_core_is_no_configuration_for_keys(self):
         for named in (ROOT, main_checkout(ROOT) or ROOT):
-            with self.assertRaisesRegex(KeyFolderError, "names the core itself"):
+            with self.assertRaisesRegex(KeyFolderError, "names a checkout of the core"):
                 secrets_dir(ROOT, {CONFIG: str(named)})
         # The tests' configuration is a folder of the core, also in a worktree of it, and doesn't lead there.
         self.assertEqual(secrets_dir(ROOT, {CONFIG: str(ROOT / "tests/config")}), ROOT / "tests/config/secrets/runtime")
+
+    @staticmethod
+    def as_core(folder):
+        (folder / "scripts").mkdir(parents=True, exist_ok=True)
+        (folder / "scripts/checkout_paths.py").touch()
+
+    def test_no_other_checkout_of_the_core_is_one_either(self):
+        """Whichever the script lies in: the core's old folder is never the answer."""
+        other = self.core / ".claude/worktrees/other"
+        outside = self.tmp / "core-outside"
+        outside.mkdir()
+        (outside / ".git").write_text(f"gitdir: {self.core}/.git/worktrees/core-outside\n")
+        checkouts = (self.core, self.core_worktree, other, outside)
+        for folder in checkouts:
+            self.as_core(folder)
+            (folder / MARKER).write_text("example: false\n")  # each holds both, as before the split
+            (folder / "tests/config").mkdir(parents=True)
+            (folder / "tests/config" / MARKER).write_text("example: true\n")
+        (self.core / "secrets/runtime").mkdir(parents=True)
+        for script in checkouts:
+            for named in checkouts:
+                with self.subTest(script=script.name, named=named.name), mock.patch.object(checkout_paths, "CORE", script):
+                    with self.assertRaisesRegex(KeyFolderError, "names a checkout of the core"):
+                        secrets_dir(environ={CONFIG: str(named)})
+                    self.assertEqual(secrets_dir(environ={CONFIG: str(named / "tests/config")}), named / "tests/config/secrets/runtime")
+
+    def test_a_configurations_checkout_inside_a_worktree_of_the_core_has_its_own_keys(self):
+        self.as_core(self.core)
+        self.as_core(self.core_worktree)
+        (self.core / "secrets/runtime").mkdir(parents=True)
+        inside = self.core_worktree / "config"
+        (inside / ".git").mkdir(parents=True)
+        its_worktree = inside / ".claude/worktrees/facts"
+        its_worktree.mkdir(parents=True)
+        for folder in (inside, its_worktree):
+            (folder / MARKER).write_text("example: false\n")
+            self.assertEqual(secrets_dir(self.core_worktree, {CONFIG: str(folder)}), inside / "secrets/runtime")
+        # A worktree of another configuration, put there: its .git file says whose it is.
+        put = self.core_worktree / "put"
+        put.mkdir()
+        (put / ".git").write_text(f"gitdir: {self.config}/.git/worktrees/put\n")
+        (put / MARKER).write_text("example: false\n")
+        self.assertEqual(secrets_dir(self.core_worktree, {CONFIG: str(put)}), self.keys)
 
     def test_an_agent_hosts_fetched_set_needs_no_configuration(self):
         fetched = mock.Mock()
@@ -236,12 +280,26 @@ class KeyLookupTests(unittest.TestCase):
         return whole
 
     def test_a_coordinators_session_without_a_configuration_never_gets_the_operators_login(self):
-        result = subprocess.run([sys.executable, str(ROOT / "scripts/coordinator_github.py"), "session-env"], env=self.env(False),
-                                capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Until then gh and Git refuse in this session", result.stderr)
-        for line in (f"export PATH={ROOT}/scripts/coordinator-bin:", "export GH_CONFIG_DIR=/nonexistent/", "unset GH_TOKEN", "git-credential-grumpylab-coordinator"):
-            self.assertIn(line, result.stdout)
+        """Nor with a value that names none."""
+        (self.tmp / "no-tree").mkdir()
+        for value, why in ((None, "is not set"), ("", "empty"), ("some/where", "relative"), (str(self.tmp / "missing"), "not a folder"),
+                           (str(self.tmp / "no-tree"), "is not a configuration tree"), (str(ROOT), "names a checkout of the core")):
+            env = {**self.env(False), **({} if value is None else {CONFIG: value})}
+
+            def run(*command):
+                return subprocess.run([sys.executable, str(ROOT / "scripts/coordinator_github.py"), *command], env=env, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, check=False)
+            with self.subTest(value=value):
+                result = run("session-env")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(why, result.stderr)
+                self.assertIn("Until then gh and Git refuse in this session", result.stderr)
+                for line in (f"export PATH={ROOT}/scripts/coordinator-bin:", "export GH_CONFIG_DIR=/nonexistent/", "unset GH_TOKEN", "git-credential-grumpylab-coordinator"):
+                    self.assertIn(line, result.stdout)
+                for command, answer in ((("gh", "pr", "list"), ""), (("credential", "get"), "quit=1\n")):
+                    result = run(*command)
+                    self.assertEqual((result.returncode, result.stdout), (1, answer), result.stderr)
+                    self.assertIn(why, result.stderr)
 
     def test_make_asks_for_the_folder_only_when_a_recipe_needs_it(self):
         """In a checkout that holds both, whose configuration is the core itself."""
@@ -255,7 +313,7 @@ class KeyLookupTests(unittest.TestCase):
         for goal in ("a-key", "a-store"):
             result = run(goal)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("names the core itself", result.stderr)
+            self.assertIn("names a checkout of the core", result.stderr)
             self.assertIn(f"{goal}: this needs a key, and there is no key folder", result.stderr)
         self.assertEqual(run("a-key", AGENT_RO_SSH_PRIVATE_KEY_FILE="/keys/ro.key").stdout, "/keys/ro.key\n")
 

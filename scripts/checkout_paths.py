@@ -435,11 +435,12 @@ def core_dir_from(root: str | os.PathLike, core: str | os.PathLike | None = None
 
 def main_checkout(root: Path) -> Path | None:
     """The main checkout of the worktree at `root`, or None if `root` is not a worktree."""
-    text = f"{root}/"
-    # By path first: inside the toolbox a worktree's .git file names a host path.
-    if WORKTREE_MARKER in text:
-        return Path(text.split(WORKTREE_MARKER, 1)[0])
     git = root / ".git"
+    if git.is_dir():
+        return None  # a main checkout, also when it lies inside another repository's worktree
+    # By path first: inside the toolbox a worktree's .git file names a host path. Only the worktree itself, not a folder in it.
+    if f"{root.parent}/".endswith(WORKTREE_MARKER):
+        return root.parents[2]
     if not git.is_file():
         return None
     match = re.search(r"^gitdir: (.+)/\.git/worktrees/[^/]+\s*$", git.read_text(), re.M)
@@ -454,7 +455,7 @@ class KeyFolderError(ConfigError):
     """There is no key folder, because no configuration is named. Raised, never caught to use the core's."""
 
     def __init__(self, core: Path, named: bool):
-        why = "names the core itself" if named else "is not set"
+        why = "names a checkout of the core" if named else "is not set"
         message = (f"{why}, and keys lie only in a configuration's key folder ({RUNTIME}/). Name the configuration's checkout, "
                    f"by its full path: export {CONFIG_VARIABLE}=/path/to/the/configuration")
         if left := left_in_core(core):
@@ -476,20 +477,23 @@ def secrets_dir(core: Path | None = None, environ: Mapping[str, str] | None = No
 
     It is the main checkout's, also when the variable names a worktree; a wrong value is
     refused (ConfigError), never replaced by another tree. Without a configuration, or when
-    the variable names the core that this script lies in, there is none: KeyFolderError.
-    `core` is only where the message looks for files that were left there.
+    the variable names a checkout of the core, this one, another one or a worktree, there is
+    none: KeyFolderError. `core` is only where the message looks for files that were left there.
     """
     environ = os.environ if environ is None else environ
     core = CORE if core is None else Path(core)
     if CONFIG_VARIABLE not in environ:
         raise KeyFolderError(core, named=False)
-    if environ[CONFIG_VARIABLE] and Path(environ[CONFIG_VARIABLE]).resolve() in (CORE.resolve(), (main_checkout(CORE) or CORE).resolve()):
+    named = Path(environ[CONFIG_VARIABLE] or "/nonexistent")
+    if any(map(is_core, (named, main_checkout(named) or named))):
         raise KeyFolderError(core, named=True)
     config = config_dir(environ)
-    # The tests' configuration is a folder of the core. From a worktree of the core its way up would lead to the core's.
-    if config.resolve().is_relative_to(CORE.resolve()) and not (config / ".git").exists():
-        return config / RUNTIME
     return (main_checkout(config) or config) / RUNTIME
+
+
+def is_core(folder: Path) -> bool:
+    """Whether a folder is a checkout of the core, by the file that this is."""
+    return (folder / "scripts/checkout_paths.py").is_file()
 
 
 def env_file(root: Path, environ: Mapping[str, str] | None = None) -> Path | None:
