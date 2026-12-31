@@ -68,8 +68,8 @@ class LookTests(unittest.TestCase):
         before = OC.os.stat if OC.os.stat is not real else real
         self.enterContext(mock.patch.object(OC.os, "stat", patched))
 
-    def look(self):
-        found = OC.look()
+    def look(self, *folders):
+        found = OC.look(folders)
         self.assertNotIn("invented secret", json.dumps(found))
         return [(one["account"], one["name"], one["state"]) for one in found["found"]], {one["account"]: one["why"] for one in found["unknown"]}
 
@@ -103,6 +103,44 @@ class LookTests(unittest.TestCase):
             self.containers(name, f"in-{name}")
         self.owners = {"gone": 6000, "roots-folder": 0}
         self.assertEqual(self.look(), ([("6000", "in-gone", "stopped"), ("bob", "in-bob", "stopped")], {}))
+
+    def test_a_folder_of_homes_that_only_a_setting_names(self):
+        """Nobody whose home is there is logged in, so only the setting leads to it."""
+        elsewhere = self.root / "people"
+        path = elsewhere / "bob" / STORAGE / "overlay-containers/containers.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps([{"id": "1" * 64, "names": ["bobs"]}]))
+        self.assertEqual(self.look(), ([], {}))
+        me = os.stat(elsewhere / "bob").st_uid
+        for name in (str(elsewhere), f"{elsewhere}/"):
+            if me:
+                self.directory = {"bob": (me, "/bin/bash")}
+                self.assertEqual(self.look(name), ([("bob", "bobs", "stopped")], {}))
+        # One that isn't there is named, other than a folder that is only a likely place.
+        gone = f"{self.root}/gone"
+        self.assertEqual(self.look(gone), ([], {"whoever has a home there and isn't logged in": f"{gone}: No such file or directory"}))
+        with mock.patch.object(OC, "HOMES", gone):
+            self.assertEqual(self.look(), ([], {}))
+
+    def test_links_among_the_homes(self):
+        """One that leads to itself costs the others nothing, and a home with two names is reported once."""
+        self.directory = {"bob": (5000, "/bin/bash")}
+        self.owners = {"loop": 0, "bobs-too": 5000, "anns-too": 1000}
+        (self.root / "homes/bob").mkdir()
+        self.containers("bob", "bobs")
+        self.containers("ann", "anns")
+        (self.root / "homes/loop").symlink_to(self.root / "homes/loop")
+        (self.root / "homes/bobs-too").symlink_to(self.root / "homes/bob")
+        (self.root / "homes/anns-too").symlink_to(self.root / "homes/ann")
+        real, number = os.stat, {"bobs-too": 5000, "anns-too": 1000}
+
+        def owned(path, *more, **options):
+            found = real(path, *more, **options)
+            return mock.Mock(st_uid=number[Path(path).name], st_mode=found.st_mode, st_dev=found.st_dev, st_ino=found.st_ino) if Path(path).name in number else found
+        with mock.patch.object(OC.os, "stat", owned):
+            found, unknown = self.look()
+        self.assertEqual(found, [("ann", "anns", "stopped"), ("bob", "bobs", "stopped")])
+        self.assertEqual(unknown, {"whoever has this home": f"{self.root}/homes/loop: Too many levels of symbolic links"})
 
     def test_homes_that_nobody_can_list_are_named(self):
         real = os.listdir
@@ -180,7 +218,7 @@ print(oc.limited(lambda: time.sleep(20), 0.5))
             opened.append(str(path))
             return real(path, *more, **options)
         with mock.patch.object(OC, "open", noted, create=True):
-            self.assertEqual(OC.listed(str(self.root / "homes/ann")), (["mine"], ""))
+            self.assertEqual(OC.listed(str(self.root / "homes/ann")), (["mine"], "", [(there := os.stat(self.root / "homes/ann")).st_dev, there.st_ino]))
         self.assertEqual(opened, [f"{self.root}/homes/ann/{STORAGE}/overlay-containers/{name}" for name in ("containers.json", "volatile-containers.json")])
 
 
@@ -188,15 +226,15 @@ print(oc.limited(lambda: time.sleep(20), 0.5))
 class PlaybookTests(unittest.TestCase):
     NAMES = ("Look for containers of other accounts", "Require an answer to that", "Say whose containers nobody could look for", "Require that only root has containers here")
 
-    def run_it(self, program):
+    def run_it(self, program, **settings):
         """The playbook's own tasks, with a stand-in for the program."""
         tasks = [task for task in yaml.safe_load((PLAYBOOKS / "validate-podman-services.yml").read_text())[0]["tasks"] if task["name"] in self.NAMES]
         self.assertEqual([task["name"] for task in tasks], list(self.NAMES))
-        self.assertTrue((PLAYBOOKS / tasks[0]["ansible.builtin.script"]["cmd"]).is_file())
+        self.assertTrue((PLAYBOOKS / tasks[0]["ansible.builtin.script"]["cmd"].split()[0]).is_file())
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "files").mkdir()
-            (Path(folder) / tasks[0]["ansible.builtin.script"]["cmd"]).write_text(program)
-            (Path(folder) / "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": tasks}]))
+            (Path(folder) / tasks[0]["ansible.builtin.script"]["cmd"].split()[0]).write_text(program)
+            (Path(folder) / "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": settings, "tasks": tasks}]))
             done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "--check", str(Path(folder) / "play.yml")], capture_output=True, text=True, check=False)
         return done.returncode, " ".join((done.stdout + done.stderr).split())
 
@@ -212,6 +250,13 @@ class PlaybookTests(unittest.TestCase):
         self.assertIn("NOT LOOKED AT", said)
         code, said = self.run_it(f"print({json.dumps(json.dumps({'found': [], 'unknown': []}))})")
         self.assertEqual((code, "NOT LOOKED AT" in said), (0, False), said)
+
+    def test_the_program_gets_the_folders_that_hold_homes(self):
+        program = "import json, sys; print(json.dumps({'found': [], 'unknown': [{'account': 'given', 'why': '+'.join(sys.argv[1:])}]}))"
+        for settings, given in (({}, "/home"), ({"podman_home_folders": None}, "/home"), ({"podman_home_folders": ["/srv/people", "/home"]}, "/srv/people+/home")):
+            code, said = self.run_it(program, **settings)
+            self.assertEqual(code, 0, said)
+            self.assertIn(f"given: {given}'", said)
 
     def test_a_look_that_breaks_off_is_no_good_end(self):
         code, said = self.run_it("import sys; sys.exit('an invented error')")

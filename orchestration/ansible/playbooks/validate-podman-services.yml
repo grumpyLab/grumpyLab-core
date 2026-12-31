@@ -48,7 +48,7 @@
     # Root's Podman doesn't show the containers that another account has started for itself, also stopped ones.
     - name: Look for containers of other accounts
       ansible.builtin.script:
-        cmd: files/others-containers.py
+        cmd: "files/others-containers.py {{ podman_home_folders | default(['/home'], true) | map('quote') | join(' ') }}"
         executable: timeout --kill-after=5 100 python3
       register: podman_others
       changed_when: false

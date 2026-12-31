@@ -44,13 +44,14 @@ podman_pod_services:
     database: {part: data, copied_with: sqlite3 .backup}   # one that has to be kept; it needs export/ for the copy
     own_address: {address: 192.0.2.99, reason: something-points-to-the-number}   # only with one of the reasons below
 podman_pod_numbers_gone: [70502]   # numbers of services that are gone; none is used again
+podman_home_folders: [/home]  # folders that hold homes, for the search for containers of other accounts; this is the default
 ```
 
 **Another base folder** is for a new installation. A host that has files of a service in the old one refuses it and names both; nothing moves them. The local one has to be on a disk of the host: the converge and each start look at the file system, and a link counts where it leads.
 
 Without `own_address` the service's name is a CNAME to its host, and `make config-check` compares both with the zones. The reasons for an address of its own: `something-points-to-the-number`, `a-firewall-rule-for-it-alone`, `the-same-port-as-another`.
 
-**The checks.** `make config-check` refuses a wrong entry, and names each setting that still says itself where a container's file lies. `make check` reads every quadlet of the core, and `make podman-validate` every container of root's Podman on the host, also one that somebody started by hand: a file outside the layout, or a volume of Podman's own, fails. So does an option that the check doesn't know. A link counts where it leads. Containers under a person's own account aren't seen. Places from before the layout are a list in [`container_files.py`](../../playbooks/filter_plugins/container_files.py), each with its ticket; they are only named.
+**The checks.** `make config-check` refuses a wrong entry, and names each setting that still says itself where a container's file lies. `make check` reads every quadlet of the core, and `make podman-validate` every container of root's Podman on the host, also one that somebody started by hand: a file outside the layout, or a volume of Podman's own, fails. So does an option that the check doesn't know. A link counts where it leads. A container of another account than root's fails too; `podman_home_folders` names the folders with the homes of the directory's accounts, where those aren't in `/home`. Places from before the layout are a list in [`container_files.py`](../../playbooks/filter_plugins/container_files.py), each with its ticket; they are only named.
 
 `twice_is_harmless: true` lets a service with local parts only start without the storage, whatever its name says.
 

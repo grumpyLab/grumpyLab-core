@@ -1,5 +1,6 @@
 """Which containers of other accounts than root's a Podman host has, for validate-podman-services.yml
-(docs/specifications/technical-specification.md#the-pod-layout). It runs as root on the host and prints JSON:
+(docs/specifications/technical-specification.md#the-pod-layout). It runs as root on the host, with the folders that hold homes
+(podman_home_folders), and prints JSON:
 
   found    [{account, name, state}]: running ones, from the processes that hold them, and those in an account's own list
   unknown  [{account, why}]: whose list nobody could look at. That isn't "none"
@@ -66,14 +67,14 @@ def limited(work, seconds):
 
 
 def listed(home):
-    """(the names in the account's lists, why one of them couldn't be read). An error if the home itself isn't there."""
-    os.stat(home)
-    names, why = [], ""
+    """(the names in the account's lists, why one of them couldn't be read, which folder it is). An error if the home itself isn't there."""
+    there = os.stat(home)
+    names, why, itself = [], "", [there.st_dev, there.st_ino]
     storage = os.path.join(home, STORAGE)
     try:
         folders = [name for name in sorted(os.listdir(storage)) if name.endswith("-containers")]  # before it the storage driver, mostly overlay
     except (FileNotFoundError, NotADirectoryError):
-        return names, why
+        return names, why, itself
     for path in (os.path.join(storage, folder, name) for folder in folders for name in LISTS):
         try:
             with open(path) as file:
@@ -84,13 +85,13 @@ def listed(home):
             why = error.strerror or type(error).__name__
         except (ValueError, AttributeError, TypeError):
             why = "its list can't be read"
-    return names, why
+    return names, why, itself
 
 
 def homes_in(folder):
-    """[(account, home)] of the homes that are there, by their owners. So an account of a directory is found that isn't logged in,
-    and nobody has to ask the directory for all its accounts."""
-    found = []
+    """([(account, home)] of the homes that are there, by their owners, [(home, why nobody knows whose it is)]). So an account of a
+    directory is found that isn't logged in, and nobody has to ask the directory for all its accounts."""
+    found, closed = [], []
     for name in sorted(os.listdir(folder)):
         home = os.path.join(folder, name)
         try:
@@ -99,12 +100,15 @@ def homes_in(folder):
                 there = os.stat(home)
         except FileNotFoundError:
             continue
+        except OSError as error:  # such as a link that leads to itself
+            closed.append((home, error.strerror or type(error).__name__))
+            continue
         if there.st_uid and stat.S_ISDIR(there.st_mode):
             try:
                 found.append((pwd.getpwuid(there.st_uid).pw_name, home))
             except KeyError:
                 found.append((str(there.st_uid), home))
-    return found
+    return found, closed
 
 
 def running():
@@ -156,7 +160,7 @@ def accounts(also):
     return {uid: (entry.pw_name, entry.pw_dir, entry.pw_name in ranges or not entry.pw_shell.endswith(NO_SHELL)) for uid, entry in known.items() if uid}
 
 
-def look():
+def look(folders=()):
     active = running()
     known, until = accounts(uid for uid, _ in active), time.monotonic() + TOGETHER
     found = [{"account": known.get(uid, (str(uid),))[0], "name": name, "state": "running"} for uid, name in active]
@@ -167,23 +171,30 @@ def look():
         return limited(work, min(SECONDS, left)) if left > 0 else (None, f"not looked at, because the others took {TOGETHER} seconds")
 
     look_at = [(name, home, could) for name, home, could in sorted(known.values()) if home and home != "/"]
-    named = {home.rstrip("/") for _, home, _ in look_at}
-    for folder in sorted({HOMES, *(os.path.dirname(home.rstrip("/")) for _, home, could in look_at if could)} - {"/"}):
-        more, why = within(lambda folder=folder: homes_in(folder))
-        if more is None and why != NOT_THERE:
+    named, seen = {home.rstrip("/") for _, home, _ in look_at}, set()
+    given = {os.path.normpath(folder) for folder in folders}
+    for folder in sorted(given | {HOMES, *(os.path.dirname(home.rstrip("/")) for _, home, could in look_at if could)} - {"/"}):
+        answer, why = within(lambda folder=folder: homes_in(folder))
+        more, closed = answer or ([], [])
+        # One that a setting names has to be there. The others are only likely places.
+        if why and (folder in given or why != NOT_THERE):
             unknown.append({"account": "whoever has a home there and isn't logged in", "why": f"{folder}: {why}"})
-        look_at += [(name, home, True) for name, home in more or [] if home not in named]
+        unknown += [{"account": "whoever has this home", "why": f"{home}: {why}"} for home, why in closed if home not in named]
+        look_at += [(name, home, None) for name, home in more if home not in named]
     for name, home, could in look_at:
         if home not in homes:
             homes[home] = within(lambda home=home: listed(home))
         answer, why = homes[home]
-        names, why = answer or ([], why)
+        names, why, itself = answer or ([], why, None)
+        if could is None and itself and tuple(itself) in seen:  # by another name, and that one is reported
+            continue
+        seen.add(tuple(itself or ()))
         # Most accounts of the system have no home, and start nothing.
-        if why and (could or why != NOT_THERE):
+        if why and (could is not False or why != NOT_THERE):
             unknown.append({"account": name, "why": f"{home}: {why}"})
         found += [{"account": name, "name": one, "state": "stopped"} for one in names if (name, one) not in there]
     return {"found": sorted(found, key=lambda one: (one["account"], one["name"])), "unknown": unknown}
 
 
 if __name__ == "__main__":
-    json.dump(look(), sys.stdout)
+    json.dump(look(sys.argv[1:]), sys.stdout)

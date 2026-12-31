@@ -145,9 +145,16 @@ class PodLayoutConfigTests(unittest.TestCase):
         for local, refused in (("/data/one", True), ("/data/two", False), ("/srv/comment", False), ("/srv/pods", False)):
             self.assertEqual(bool(named(local)), refused, local)
 
+    def test_the_folders_that_hold_homes(self):
+        self.assertEqual(self.result(ENTRY, podman_home_folders=["/home", "/srv/people/"])[0], [])
+        for wrong in ("/srv/people", ["srv/people"], ["/srv/a b"], ["/srv/../etc"], [5], {"a": "/x"}):
+            self.assertIn("podman_home_folders is a list of folders that hold homes", "; ".join(self.result(ENTRY, podman_home_folders=wrong)[0]), wrong)
+        self.assertIn("podman_pod_folders: local is /srv/people/pods, and podman_home_folders has homes in /srv/people",
+                      self.result(ENTRY, podman_home_folders=["/srv/people/"], podman_pod_folders={"local": "/srv/people/pods"})[0])
+
     def test_no_host_or_group_has_base_folders_or_an_interval_of_its_own(self):
         for name, setting in (("metadata/inventory/private/host_vars/app01.yml", "podman_pod_folders"), ("metadata/config/shared/defaults/podman.yaml", "podman_pod_folders"),
-                              ("metadata/inventory/private/group_vars/podman_hosts.yml", "pod_layout_folders"),
+                              ("metadata/inventory/private/group_vars/podman_hosts.yml", "pod_layout_folders"), ("metadata/inventory/private/host_vars/app01.yml", "podman_home_folders"),
                               ("metadata/inventory/private/host_vars/app01.yml", "podman_pod_try_again_seconds"), ("metadata/config/shared/defaults/podman.yaml", "pod_layout_try_again_seconds")):
             with self.subTest(name=name, setting=setting):
                 path = self.config / name
