@@ -51,7 +51,7 @@
          if root_keys_lost.changed else "" }}
       {{ "The entry for " ~ root_keys_lost.replaced | join(', ') ~ " in root-keys.yaml has another key now. It can't work here before a person has decided, and the OLD KEY STILL WORKS."
          if root_keys_lost.replaced else "" }}
-      {{ "The key of " ~ root_keys_lost.withdrawn | join(', ') ~ " has left root-keys.yaml and STILL WORKS here: without it no listed key would work before a person has decided."
+      {{ "No entry for " ~ root_keys_lost.withdrawn | join(', ') ~ " in root-keys.yaml covers this host any more, and that key STILL WORKS here: without it no listed key would work before a person has decided."
          if root_keys_lost.withdrawn else "" }}
       {{ _at_once if root_keys_lost.replaced or root_keys_lost.withdrawn else "" }}
       {{ root_keys_left_says }}
@@ -80,12 +80,12 @@
   when: root_keys_left | length > 0
   ansible.builtin.debug:
     msg: >-
-      WARNING: {{ root_keys_left_says }} A key that the list no longer has goes all the same, and with it what the base had opened for it alone. A changed entry is changed, but from an added address that no other listed key here comes from it works only after the decision, and no key is added.
+      WARNING: {{ root_keys_left_says }} A key that the list no longer has for this host goes all the same, and with it what the base had opened for it alone. A changed entry is changed, but from an added address that no other listed key here comes from it works only after the decision, and no key is added.
 
 - name: Name the keys that go
   when: root_keys_going | length > 0
   ansible.builtin.debug:
-    msg: "Root's keys that the list no longer has, and that go from {{ inventory_hostname }}: {{ root_keys_going | join('; ') }}"
+    msg: "Root's keys that the list no longer has for {{ inventory_hostname }}, and that go from there: {{ root_keys_going | join('; ') }}"
 
 - name: Say where a listed key opens root's login on a host that refuses it
   when: root_keys_opened | length > 0

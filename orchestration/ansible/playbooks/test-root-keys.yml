@@ -189,7 +189,7 @@
       ansible.builtin.include_tasks: tasks/test-root-keys-lost.yml
       loop:
         # All but a changed address name the way for a key that has to go at once, and what it costs; the next rounds go that way.
-        - {why: withdrawn, says: "The key of bastion09 has left root-keys.yaml and STILL WORKS here", entry: "{{ two | combine({'name': 'bastion03', 'addresses': [own]}) }}"}
+        - {why: withdrawn, says: "No entry for bastion09 in root-keys.yaml covers this host any more, and that key STILL WORKS here", entry: "{{ two | combine({'name': 'bastion03', 'addresses': [own]}) }}"}
         - {why: another address, says: "The entry for bastion09 in root-keys.yaml has other addresses now", entry: "{{ one | combine({'name': 'bastion09', 'addresses': ['192.0.2.47']}) }}"}
         - {why: another key, says: "The entry for bastion09 in root-keys.yaml has another key now", entry: "{{ one | combine({'name': 'bastion09', 'public_key': two.public_key, 'addresses': [own]}) }}"}
       loop_control:
