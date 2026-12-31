@@ -1,0 +1,173 @@
+"""make podman-validate: containers of other accounts than root's on a Podman host (playbooks/files/others-containers.py)."""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
+loader = importlib.machinery.SourceFileLoader("others_containers", str(PLAYBOOKS / "files/others-containers.py"))
+OC = importlib.util.module_from_spec(importlib.util.spec_from_loader("others_containers", loader))
+loader.exec_module(OC)
+STORAGE = ".local/share/containers/storage"
+
+
+class LookTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("proc", "homes", "run", "linger"):
+            (self.root / name).mkdir()
+        (self.root / "subuid").write_text("ann:100000:65536\nsvc:165536:65536\n")
+        for name, place in (("PROC", "proc"), ("SUBUID", "subuid"), ("RUN_USER", "run"), ("LINGER", "linger")):
+            self.enterContext(mock.patch.object(OC, name, str(self.root / place)))
+        self.people = {"root": (0, "/bin/bash"), "daemon": (1, "/usr/sbin/nologin"), "ann": (1000, "/bin/bash"), "svc": (999, "/usr/sbin/nologin")}
+        self.enterContext(mock.patch.object(OC.pwd, "getpwall", lambda: [self.entry(name) for name in self.people]))
+        self.directory = {}  # accounts that a list of all accounts doesn't show
+        self.enterContext(mock.patch.object(OC.pwd, "getpwuid", lambda uid: self.entry({number: name for name, (number, _) in self.directory.items()}[uid])))
+        self.enterContext(mock.patch.object(OC.pwd, "getpwnam", lambda name: self.entry(name)))
+        for name in ("root", "ann", "svc"):
+            (self.root / "homes" / name).mkdir()
+
+    def entry(self, name):
+        number, shell = {**self.directory, **self.people}[name]
+        return pwd.struct_passwd((name, "x", number, number, "", str(self.root / "homes" / name), shell))
+
+    def containers(self, account, *names, driver="overlay"):
+        path = self.root / "homes" / account / STORAGE / f"{driver}-containers/containers.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps([{"id": f"{number:064x}", "names": [name] if name else None, "metadata": "an invented secret"} for number, name in enumerate(names, 10)]))
+        return path
+
+    def process(self, number, uid, comm="conmon", *words):
+        folder = self.root / "proc" / str(number)
+        folder.mkdir()
+        (folder / "comm").write_text(comm + "\n")
+        (folder / "cmdline").write_text("\0".join(["/usr/bin/conmon", "--api-version", "1", *words, ""]))
+        real = os.stat
+        patched = lambda path, *more, **options: mock.Mock(st_uid=uid) if str(path) == str(folder) else before(path, *more, **options)  # noqa: E731
+        before = OC.os.stat if OC.os.stat is not real else real
+        self.enterContext(mock.patch.object(OC.os, "stat", patched))
+
+    def look(self):
+        found = OC.look()
+        self.assertNotIn("invented secret", json.dumps(found))
+        return [(one["account"], one["name"], one["state"]) for one in found["found"]], {one["account"]: one["why"] for one in found["unknown"]}
+
+    def test_nobody_has_any(self):
+        self.containers("root", "roots-own")
+        self.assertEqual(self.look(), ([], {}))
+
+    def test_running_and_stopped_ones(self):
+        self.containers("ann", "mine", "older", None)
+        self.containers("svc", "job", driver="vfs")
+        self.process(101, 1000, "conmon", "-c", "a" * 64, "-n", "mine", "--exit-dir", "/x")
+        self.process(102, 0, "conmon", "-n", "roots-own")
+        self.process(103, 1000, "bash", "-n", "no-container")
+        # One without a name is called by the beginning of its number.
+        self.assertEqual(self.look()[0], [("ann", f"{12:064x}"[:12], "stopped"), ("ann", "mine", "running"), ("ann", "older", "stopped"), ("svc", "job", "stopped")])
+
+    def test_one_that_runs_is_seen_wherever_its_list_is(self):
+        """Of an account that only the directory knows, and of one that nobody knows."""
+        self.directory = {"bob": (5000, "/bin/bash")}
+        self.process(101, 5000, "conmon", "-n", "bobs")
+        self.process(102, 6000, "conmon", "-c", "b" * 64)
+        with mock.patch.object(OC.pwd, "getpwuid", side_effect=lambda uid: self.entry("bob") if uid == 5000 else (_ for _ in ()).throw(KeyError(uid))):
+            found, unknown = self.look()
+        self.assertEqual(found, [("6000", "b" * 12, "running"), ("bob", "bobs", "running")])
+        self.assertEqual(list(unknown), ["bob"])  # its home isn't here
+
+    def test_accounts_of_the_directory_that_are_logged_in_or_linger(self):
+        self.directory = {"bob": (5000, "/bin/bash"), "eve": (5001, "/bin/bash")}
+        for name in self.directory:
+            (self.root / "homes" / name).mkdir()
+            self.containers(name, f"{name}s")
+        (self.root / "run/5000").mkdir()
+        (self.root / "linger/eve").touch()
+        self.assertEqual(self.look()[0], [("bob", "bobs", "stopped"), ("eve", "eves", "stopped")])
+
+    def test_what_nobody_could_look_at_is_not_none(self):
+        shutil.rmtree(self.root / "homes/svc")
+        self.containers("ann", "x").write_text("half a li")
+        found, unknown = self.look()
+        self.assertEqual(found, [])
+        self.assertEqual(unknown, {"ann": f"{self.root}/homes/ann: its list can't be read", "svc": f"{self.root}/homes/svc: No such file or directory"})  # daemon starts nothing
+        real = os.listdir
+        with mock.patch.object(OC.os, "listdir", side_effect=lambda path: (_ for _ in ()).throw(PermissionError(13, "Permission denied")) if "/ann/" in str(path) else real(path)):
+            self.assertIn("Permission denied", self.look()[1]["ann"])
+
+    def test_a_silent_home_holds_nothing_up(self):
+        real = os.stat
+
+        def silent(path, *more, **options):
+            if str(path).endswith(("/homes/ann", "/homes/svc")):
+                time.sleep(60)
+            return real(path, *more, **options)
+        began = time.monotonic()
+        with mock.patch.object(OC.os, "stat", silent), mock.patch.multiple(OC, SECONDS=0.5, TOGETHER=0.7):
+            unknown = self.look()[1]
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(sorted(unknown), ["ann", "svc"])
+        self.assertIn("no answer within 0.5 seconds", unknown["ann"])
+
+    def test_it_reads_only_the_list(self):
+        self.containers("ann", "mine")
+        (self.root / "homes/ann/private").write_text("x")
+        opened, real = [], open
+
+        def noted(path, *more, **options):
+            opened.append(str(path))
+            return real(path, *more, **options)
+        with mock.patch.object(OC, "open", noted, create=True):
+            self.assertEqual(OC.listed(str(self.root / "homes/ann")), ["mine"])
+        self.assertEqual(opened, [f"{self.root}/homes/ann/{STORAGE}/overlay-containers/containers.json"])
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible")
+class PlaybookTests(unittest.TestCase):
+    NAMES = ("Look for containers of other accounts", "Require an answer to that", "Say whose containers nobody could look for", "Require that only root has containers here")
+
+    def run_it(self, program):
+        """The playbook's own tasks, with a stand-in for the program."""
+        tasks = [task for task in yaml.safe_load((PLAYBOOKS / "validate-podman-services.yml").read_text())[0]["tasks"] if task["name"] in self.NAMES]
+        self.assertEqual([task["name"] for task in tasks], list(self.NAMES))
+        self.assertTrue((PLAYBOOKS / tasks[0]["ansible.builtin.script"]["cmd"]).is_file())
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "files").mkdir()
+            (Path(folder) / tasks[0]["ansible.builtin.script"]["cmd"]).write_text(program)
+            (Path(folder) / "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": tasks}]))
+            done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "--check", str(Path(folder) / "play.yml")], capture_output=True, text=True, check=False)
+        return done.returncode, " ".join((done.stdout + done.stderr).split())
+
+    def test_what_a_person_sees(self):
+        answer = {"found": [{"account": "ann", "name": "mine", "state": "running"}, {"account": "svc", "name": "job", "state": "stopped"}], "unknown": [{"account": "bob", "why": "/home/bob: no answer within 5 seconds"}]}
+        code, said = self.run_it(f"print({json.dumps(json.dumps(answer))})")
+        self.assertNotEqual(code, 0)
+        self.assertIn("and other accounts have: mine of ann (running), job of svc (stopped). Look what it is for", said)
+        self.assertIn("NOT LOOKED AT", said)
+        self.assertIn("bob: /home/bob: no answer within 5 seconds", said)
+        code, said = self.run_it(f"print({json.dumps(json.dumps({**answer, 'found': []}))})")
+        self.assertEqual(code, 0, said)
+        self.assertIn("NOT LOOKED AT", said)
+        code, said = self.run_it(f"print({json.dumps(json.dumps({'found': [], 'unknown': []}))})")
+        self.assertEqual((code, "NOT LOOKED AT" in said), (0, False), said)
+
+    def test_a_look_that_breaks_off_is_no_good_end(self):
+        code, said = self.run_it("import sys; sys.exit('an invented error')")
+        self.assertNotEqual(code, 0)
+        self.assertIn("Nobody knows whether another account has containers here", said)
+        self.assertIn("an invented error", said)
+
+
+if __name__ == "__main__":
+    unittest.main()

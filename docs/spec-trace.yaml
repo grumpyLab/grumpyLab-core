@@ -457,6 +457,7 @@ docs/specifications/technical-specification.md:
       - orchestration/ansible/roles/pod_layout
       - orchestration/ansible/playbooks/converge-podman-host.yml
       - orchestration/ansible/playbooks/filter_plugins/container_files.py
+      - orchestration/ansible/playbooks/files/others-containers.py
       - scripts/pod_layout_config.py
       - orchestration/ansible/plugins/modules/synology_shares.py
       - scripts/storage_config.py
@@ -465,6 +466,7 @@ docs/specifications/technical-specification.md:
       - tests/test_pod_layout.py
       - tests/test_pod_folders.py
       - tests/test_container_files.py
+      - tests/test_others_containers.py
       - tests/test_validation_limits.py
       - tests/test_package_cache.py
       - tests/test_pod_layout_config.py
