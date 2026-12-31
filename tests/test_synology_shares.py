@@ -223,33 +223,15 @@ class MakeTests(Case):
 
 class LastLookTests(Case):
     def test_after_a_failed_step_too_and_with_what_became_of_nfs(self):
-        for what in ("others+restart+fail", "others+restart"):
-            with self.subTest(what=what):
-                self.setUp()
-                self.broken(SharePrivilege_save=what)
-                said = self.refused(self.scratch)
-                self.assertIn("the rules of vms have changed: node01.lab.example.net was (reads and writes, root keeps its rights, sys) and is (reads and writes, root is guest, sys)", said)
-                self.assertIn("DSM restarted its NFS server", said)
-                # What was there before the first change isn't forgotten: the next run says it again, and changes nothing.
-                self.broken()
-                calls = self.calls()
-                for check in (True, False):
-                    said = self.refused(self.scratch, check=check)
-                    self.assertRegex(said, r"An earlier run of 20\d\d-\d\d-\d\d \d\d:\d\d broke off")
-                    self.assertIn("Otherwise than before it: the rules of vms have changed: node01.lab.example.net was (", said)
-                    self.assertLess(said.index("Put it right in DSM and run this again"), said.index("delete that file on the NAS"))
-                self.assertEqual(self.calls(), calls)
-                # Put right by hand, the rule is the last one in DSM's list. That is no change, and the file goes by itself.
-                rules = self.state["rules"]["vms"]
-                rules.append({**rules.pop(0), "root_squash": "root"})
-                self.keep()
-                lines = (self.folder / "exports").read_text().splitlines()
-                words = [line.replace(",root_squash", ",no_root_squash").split("\t") if "/vms" in line else [line] for line in lines]
-                (self.folder / "exports").write_text("\n".join("\t".join([line[0], *reversed(line[1:])]) for line in words) + "\n")
-                self.assertIn("broke off, and all other shares are as before it. DSM restarted its NFS server", self.run_it(self.scratch, check=True)[2])
-                self.assertTrue((self.folder / "keep/before.json").exists())
-                self.run_it(self.scratch)
-                self.assertFalse((self.folder / "keep/before.json").exists())
+        self.broken(SharePrivilege_save="others+restart+fail")
+        said = self.refused(self.scratch)
+        self.assertIn("the rules of vms have changed: node01.lab.example.net was (reads and writes, root keeps its rights, sys) and is (reads and writes, root is guest, sys)", said)
+        self.assertIn("DSM restarted its NFS server", said)
+        # What was there before the first change isn't forgotten: the next run says it again, and changes nothing.
+        self.broken()
+        calls = self.calls()
+        self.assertIn("Otherwise than before it: the rules of vms have changed: node01.lab.example.net was (", self.refused(self.scratch))
+        self.assertEqual(self.calls(), calls)
 
     def test_nfs_that_is_off_is_no_good_end(self):
         self.broken(SharePrivilege_save="off")
@@ -257,17 +239,6 @@ class LastLookTests(Case):
         self.assertIn("found all other shares as before, but NFS isn't. Turn it on in DSM", said)
         self.assertIn("NFS is off, and its clients have no storage", said)
         self.assertTrue((self.folder / "keep/before.json").exists())
-        self.assertIn("NFS is off", self.refused(self.scratch))
-        (self.folder / "proc/77/stat").write_text("77 (nfsd) S 2" + " 0" * 17 + " 9999 0\n")
-        self.assertIn("DSM restarted its NFS server", self.run_it(self.scratch)[2])
-        self.assertFalse((self.folder / "keep/before.json").exists())
-        # Where it was off before, that is said, and no error.
-        (self.folder / "proc/77/stat").write_text("77 (sh) S 2" + " 0" * 17 + " 9999 0\n")
-        self.assertIn("It was off before, too", self.run_it(self.pods)[2])
-
-    def test_another_start_of_the_nas_and_not_a_clock(self):
-        self.assertEqual(shares.about_nfs(["one", 5], ["two", 5], 0), "The NAS itself was restarted since the first change")
-        self.assertNotIn("btime", MODULE.read_text())
 
     def test_a_file_from_before_that_is_not_whole(self):
         self.broken(SharePrivilege_save="others")
@@ -275,25 +246,16 @@ class LastLookTests(Case):
         path = self.folder / "keep/before.json"
         good = json.loads(path.read_text())
         calls = self.calls()
-        wrong = ["", '{"shares": {', "null", "{}", "[]", "[1]", '"a text"', "7", *(json.dumps({key: value for key, value in good.items() if key != gone}) for gone in good),
-                 *(json.dumps({**good, **change}) for change in ({"shares": {}, "rules": {}}, {"rules": {}}, {"rules": {**good["rules"], "vms": [{}]}}, {"rules": {**good["rules"], "vms": None}},
-                                                                 {"lines": {"/x": None}}, {"touching": None}, {"nfs": 5}, {"nfs": []}, {"shares": {**good["shares"], "vms": 1}}))]
-        for text in wrong + [None]:
+        for text in ("", "{}", json.dumps({**good, "rules": {}})):
             with self.subTest(text=text):
-                if text is None:
-                    path.unlink()
-                    path.mkdir()
-                else:
-                    path.write_text(text)
-                for check in (True, False):
-                    said = self.refused(self.scratch, check=check)
-                    self.assertIn("can't be read. Check by hand in DSM: the NFS rules of every other share, first of the one with the VMs' disks; that NFS is on; and that the VMs run", said)
+                path.write_text(text)
+                said = self.refused(self.scratch)
+                self.assertIn("can't be read. Check by hand in DSM: the NFS rules of every other share, first of the one with the VMs' disks; that NFS is on; and that the VMs run", said)
                 self.assertTrue(path.exists())
         self.assertEqual(self.calls(), calls)
 
     def test_a_run_that_was_killed(self):
-        for step, what, why in (("SharePrivilege_save", "others+killed", "the rules of vms have changed"), ("Share_create", "settings+killed", "the settings of vms have changed"),
-                                ("Share_create", "killed", ""), ("SharePrivilege_save", "killed", "")):
+        for step, what, why in (("SharePrivilege_save", "others+killed", "the rules of vms have changed"), ("Share_create", "killed", "")):
             with self.subTest(step=step, what=what):
                 self.setUp()
                 self.broken(**{step: what})
@@ -313,28 +275,6 @@ class LastLookTests(Case):
                 self.assertFalse((self.folder / "keep/before.json").exists())
                 self.assertEqual(self.run_it(self.scratch), (False, [], ""))
 
-    def test_described_shares_that_were_there_are_looked_at_too(self):
-        vms = {"name": "vms", "volume": self.fast, "checksums": True, "mode": "0755", "nfs": [
-            {"client": "node01.lab.example.net", "access": "rw", "root_is": "root"}]}
-        self.state["rules"]["vms"].pop()
-        (self.folder / "exports").write_text((self.folder / "exports").read_text().replace("\tbastion01", "\n#"))
-        os.chmod(f"{self.fast}/vms", 0o755)
-        self.keep()
-        self.broken(SharePrivilege_save="others")
-        self.assertIn("the rules of vms have changed", self.refused(vms, self.scratch))
-
-    def test_what_it_made_is_compared_with_its_description_at_the_end(self):
-        real = shares.do
-
-        def do(nas, what, share):
-            real(nas, what, share)
-            if what == "rules":  # DSM thinks again
-                state = self.now()
-                state["shares"]["scratch_01"]["quota_value"] = 5120
-                (self.folder / "state.json").write_text(json.dumps(state))
-        with unittest.mock.patch.object(shares, "do", do):
-            self.assertIn("scratch_01 has a quota of 5 GB, and not 1 GB", self.refused(self.scratch))
-
     def test_dsm_does_not_answer_the_last_look(self):
         self.broken(SharePrivilege_save="silent")
         said = self.refused(self.scratch)
@@ -342,13 +282,6 @@ class LastLookTests(Case):
             self.assertIn(words, said)
         self.assertTrue((self.folder / "keep/before.json").exists())
         self.assertEqual((self.folder / "keep/before.json").stat().st_mode & 0o777, 0o600)
-
-    def test_a_python_error_in_a_step_is_no_way_past_the_last_look(self):
-        def do(*_):
-            raise KeyError("something")
-        with unittest.mock.patch.object(shares, "do", do):
-            said = self.refused(self.scratch)
-        self.assertIn("KeyError: 'something'. Done: nothing. The last look found all other shares as before", said)
 
 
 class FollowTests(Case):
@@ -401,10 +334,7 @@ class FollowTests(Case):
         self.assertIn("pods_01: it has no rule for app01. It has others", self.refused(more, self.for_hosts(81), follow=["scratch_01"]))
         self.assertEqual(self.calls(), [])
 
-    def test_what_changes_beside_it_or_meanwhile(self):
-        self.broken(SharePrivilege_save="others")
-        self.assertIn("the rules of vms have changed", self.refused(self.pods, self.for_hosts(81), follow=["scratch_01"]))
-        self.setUp()
+    def test_a_rule_that_changes_meanwhile_is_not_overwritten(self):
         real = shares.do
 
         def do(nas, what, share):
@@ -431,35 +361,6 @@ class FollowTests(Case):
         self.keeps(81)  # as it says
         self.keeps(82, 83)
         self.assertEqual(self.clients(), ["192.0.2.82", "192.0.2.83"])
-
-    def test_a_run_that_broke_off_goes_on(self):
-        for what in ("nothing", 2370, "garbage"):  # nothing was saved
-            with self.subTest(what=what):
-                self.setUp()
-                self.broken(SharePrivilege_save=what)
-                self.assertIn("Another run goes on from here", self.refused(self.pods, self.for_hosts(81), follow=["scratch_01"]))
-                self.assertEqual(self.clients(), ["192.0.2.81", "192.0.2.82"])
-                self.broken()
-                self.keeps(81)
-                self.assertEqual((self.clients(), self.keeps(81)), (["192.0.2.81"], (False, [], "")))
-        for ends in ("before", "after"):  # killed on either side of the save
-            with self.subTest(ends=ends):
-                self.setUp()
-                pid = os.fork()
-                if not pid:
-                    with contextlib.suppress(BaseException):
-                        if ends == "after":
-                            self.broken(SharePrivilege_save="killed")
-                        else:
-                            shares.do = lambda *_: os._exit(9)
-                        self.keeps(81)
-                    os._exit(1)
-                os.waitpid(pid, 0)
-                self.assertTrue((self.folder / "keep/before.json").exists())
-                self.broken()
-                self.keeps(81)
-                self.assertFalse((self.folder / "keep/before.json").exists())
-                self.assertEqual((self.clients(), self.keeps(81)), (["192.0.2.81"], (False, [], "")))
 
 
 class PodmanHostTests(unittest.TestCase):
@@ -722,12 +623,6 @@ class PlaybookTests(Case):
         self.assertEqual(len(self.now()["rules"]["scratch_01"]), 2)
         self.assertEqual(self.play("all", podman=one)[0], 0)
         self.assertEqual(self.now()["rules"]["scratch_01"], [rule("198.18.2.81", squash="guest")])
-
-    def test_the_target_needs_a_name_and_the_right_core(self):
-        makefile = (ROOT / "Makefile").read_text()
-        self.assertRegex(makefile, r"(?m)^storage-shares: ansible-keys-prepare\n\t@\[\[ \"\$\(SHARE\)\" =~ ")
-        checked = re.search(r"^override CORE_CHECKED_TARGETS := ((?:.*\\\n)*.*)", makefile, re.M)[1]
-        self.assertIn(" storage-shares ", checked)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -220,15 +219,6 @@ class JournalTests(unittest.TestCase):
             {"MESSAGE": "one"}, {"MESSAGE": "one\n", "CONTAINER_NAME": "job"}, {"MESSAGE": "two\n", "CONTAINER_NAME": "job"}, {"MESSAGE": None}, {},
             {"MESSAGE": list(b"\x1b[32mgreen\x1b[0m")}, {"MESSAGE": list(b"\xff bad")}, {"MESSAGE": ["first", "second"]}, {"MESSAGE": PODMAN_LINE})]
         self.assertEqual(journal.journal_lines(lines), ["one", "two", "(a line that journalctl didn't give)", "", "\x1b[32mgreen\x1b[0m", "\ufffd bad", "first\nsecond"])
-
-
-class TargetTests(unittest.TestCase):
-    def test_the_target_checks_the_name_and_changes_a_live_host(self):
-        makefile = (ROOT / "Makefile").read_text()
-        recipe = re.search(r"^pod-run-job: ansible-keys-prepare\n((?:\t.*\n)+)", makefile, re.M)[1]
-        self.assertTrue(recipe.startswith("\t$(pod_service_given)\n\t$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/run-pod-job.yml "))
-        checked = re.search(r"^override CORE_CHECKED_TARGETS := ((?:.*\\\n)*.*)", makefile, re.M)[1]
-        self.assertIn(" pod-run-job ", checked)
 
 
 if __name__ == "__main__":

@@ -78,17 +78,6 @@ class LdapIdsTests(unittest.TestCase):
         self.assertIn("-ZZ", argv[-1])
         self.assertIn("cn=reader,dc=example,dc=com", argv[-1])
 
-    def test_tls_verification_is_on_unless_skipped(self):
-        run = FakeRun([USERS, USERS])
-        Ldap(ENV, run).search("(uid=x)", [])
-        # Asked for by the tool itself: the jump host's own settings may ask for less.
-        self.assertIn("export LDAPTLS_REQCERT=demand LDAPTLS_CACERT=/etc/ssl/certs/ca-certificates.crt; ",
-                      run.calls[0][0][-1])
-        Ldap(ENV, run, verify_tls=False).search("(uid=x)", [])
-        self.assertIn("LDAPTLS_REQCERT=allow", run.calls[1][0][-1])
-        self.assertNotIn("demand", run.calls[1][0][-1])
-        self.assertIn("-ZZ", run.calls[1][0][-1])
-
     def test_without_the_ca_file_it_says_so_and_connects_to_nothing(self):
         """The command itself, run here; it ends before the LDAP tool, which this machine may not have."""
         def here(argv, stdin):

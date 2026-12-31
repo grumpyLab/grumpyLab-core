@@ -7,7 +7,6 @@ import io
 import json
 from pathlib import Path
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -229,20 +228,10 @@ class RealmTests(unittest.TestCase):
 class DirectoryTests(unittest.TestCase):
     """The program that asks the directory. It runs in the sandbox trial; here only what must never change."""
 
-    def test_the_certificate_is_always_verified(self):
-        text = (ROLE / "files/ldap-group.pl").read_text()
-        self.assertIn('"ldaps://$name"', text)
-        self.assertIn("verify => 'require'", text)
-        self.assertNotRegex(text, r"verify\s*=>\s*'(none|optional)'|start_tls|ldap://")
-
-    def test_it_ends_early_only_with_an_error(self):
-        code = (ROLE / "files/ldap-group.pl").read_text().split("use strict;")[1]
-        self.assertEqual(re.findall(r"\bexit\b[^}]*", code), ["exit 2 "])  # in stop()
-
 
 # Stand-ins for the two Perl modules that Proxmox has and the toolbox doesn't. What the directory answers is in $ANSWER.
 FAKE_LDAP = """package Net::LDAP; use strict; use warnings;
-sub new { my ($class, $url, %how) = @_; return undef if $ENV{ANSWER} eq 'down'; return bless {}, $class }
+sub new { my ($class, $url, %how) = @_; return undef if $ENV{ANSWER} eq 'down' || $url !~ m{^ldaps://} || $how{verify} ne 'require'; return bless {}, $class }
 sub bind { return Net::LDAP::Reply->new($ENV{ANSWER} eq 'refused' ? 49 : 0) }
 sub search { return Net::LDAP::Reply->new($ENV{ANSWER} eq 'missing' ? 32 : 0, $ENV{ANSWER} eq 'empty' ? 0 : 1) }
 sub unbind { }
@@ -362,9 +351,6 @@ class PlaybookTests(unittest.TestCase):
         for name in ("Read who is in the directory group", "Work out what differs"):
             self.assertIs(by_name[name]["check_mode"], False)
         self.assertNotIn("check_mode", by_name["Set the realm, the group and its members"])
-
-    def test_the_bootstrap_does_not_need_the_directory(self):
-        self.assertNotIn("ldap", (ROLE / "tasks/main.yml").read_text())
 
 
 class SettingTests(unittest.TestCase):

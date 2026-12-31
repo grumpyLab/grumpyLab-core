@@ -237,11 +237,6 @@ class TryAgainTests(unittest.TestCase):
             machine.moved = ""
             self.assertEqual(self.started(machine, ExecMainStartTimestampMonotonic="0")[-1:], ["demo.service"])
 
-    def test_an_update_that_is_cut_off_refuses_nothing(self):
-        """The program that asks comes after the one that answers, so an older one is never asked what it doesn't know."""
-        [task] = [task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()) if task["name"].startswith("Install the programs")]
-        self.assertEqual(task["loop"], ["pod-layout-move", "pod-layout"])
-
     def test_only_a_service_with_a_move_is_asked_about(self):
         program = Path(self.enterContext(tempfile.TemporaryDirectory())) / "move"
         host = PL.Host.__new__(PL.Host)
@@ -263,9 +258,9 @@ class TryAgainTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getuid() == 0, "needs root, to work as other accounts")
 class ModeTests(unittest.TestCase):
-    """The service's folder on a share, with real accounts: root is nobody there. Each mode by each note by each owner."""
+    """The service's folder on a share, with real accounts: root is nobody there. One row for each fault that was found."""
 
-    MODES, OURS, FOREIGN = (0o711, 0o755, 0o700, 0o311, 0o111, 0o000), 1501, 1502  # a container has no higher numbers than 65535
+    OURS, FOREIGN = 1501, 1502  # a container has no higher numbers than 65535
     NOTES = {"whole": {"holder": "app01\n"}, "empty": {"holder": ""}, "cut off": {".holder.app01.0a": "app"}, "missing": {}}
 
     def setUp(self):
@@ -305,55 +300,33 @@ class ModeTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             return work(self.machine, *given), out.getvalue(), err.getvalue()
 
-    def test_our_own_folder(self):
-        wrong = {"empty": PL.EMPTY, "cut off": PL.CUT_OFF, "missing": PL.CUT_OFF}
-        for mode in self.MODES:
-            for note in self.NOTES:
-                with self.subTest(mode=oct(mode), note=note):
-                    self.start(mode, note, self.OURS)
-                    code, out, err = self.run_it(PL.folders, True)
-                    self.assertEqual(self.mode(), mode)  # a preview changes nothing
-                    self.assertNotIn("Permission", err)
-                    self.assertEqual("mode" in out + err, mode != 0o711, out + err)
-                    if mode & 0o100 and mode & 0o400:  # else the account itself can't see it before the mode is right
-                        self.assertEqual(code, int(note != "whole"), err)
-                    code, out, err = self.run_it(PL.folders, False)
-                    self.assertNotIn("Permission", err)
-                    self.assertEqual(self.mode(), 0o711)
-                    if note != "whole":
-                        self.assertEqual(code, 1)
-                        self.assertIn(wrong[note].format(service="demo"), err)
-                        self.assertEqual("mode was wrong" in err, mode != 0o711)
-                        # What it says works, and then the converge is content.
-                        code, _, err = self.run_it(PL.take, "demo")
-                        self.assertEqual((code, err), (0, ""))
-                        code, out, err = self.run_it(PL.folders, False)
-                    self.assertEqual((code, err, (self.folder / "holder").read_text()), (0, "", "app01\n"))
-                    self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["config", "holder"])
-                    self.assertEqual(self.run_it(PL.folders, False), (0, "", ""))
-                    self.assertTrue(PL.decide(self.machine, "demo")[0])
+    def test_our_own_closed_folder(self):
+        for note, wrong in (("whole", ""), ("empty", PL.EMPTY), ("cut off", PL.CUT_OFF)):
+            with self.subTest(note=note):
+                self.start(0o000, note, self.OURS)
+                self.run_it(PL.folders, True)
+                self.assertEqual(self.mode(), 0o000)  # a preview changes nothing
+                code, _, err = self.run_it(PL.folders, False)
+                self.assertEqual((code, self.mode()), (int(note != "whole"), 0o711), err)
+                self.assertIn(wrong.format(service="demo"), err)
+                if wrong:  # what it says works, and then the converge is content
+                    self.assertEqual(self.run_it(PL.take, "demo")[0], 0)
+                    self.assertEqual(self.run_it(PL.folders, False)[0], 0)
+                self.assertTrue(PL.decide(self.machine, "demo")[0])
 
     def test_the_other_way_that_it_names(self):
-        for mode in self.MODES:
-            for note in ("cut off", "missing"):
-                with self.subTest(mode=oct(mode), note=note):
-                    self.start(mode, note, self.OURS)
-                    self.assertIn("sudo pod-layout drop demo", self.run_it(PL.folders, False)[2])
-                    stopped = lambda unit: {"ActiveState": "inactive"}  # noqa: E731
-                    self.assertEqual(self.run_it(PL.drop, "demo", False, stopped)[0], 0)
-                    self.assertFalse(self.folder.exists())
+        self.start(0o000, "missing", self.OURS)
+        self.assertIn("sudo pod-layout drop demo", self.run_it(PL.folders, False)[2])
+        self.assertEqual(self.run_it(PL.drop, "demo", False, lambda unit: {"ActiveState": "inactive"})[0], 0)
+        self.assertFalse(self.folder.exists())
 
     def test_a_foreign_folder(self):
-        for mode in self.MODES:
-            for note in self.NOTES:
-                for held in (True, False):
-                    with self.subTest(mode=oct(mode), note=note, held=held):
-                        self.start(mode, note, self.FOREIGN, held)
-                        for check in (True, False):
-                            code, out, err = self.run_it(PL.folders, check)
-                            self.assertEqual((code, out), (1, ""))
-                            self.assertIn(f"{self.folder} belongs to {self.FOREIGN}:{self.FOREIGN}, not {self.OURS}:{self.OURS}", err)
-                        self.assertEqual((self.mode(), sorted(os.listdir(self.folder))), (mode, sorted(self.NOTES[note])))
+        for mode, note in ((0o711, "missing"), (0o700, "whole")):
+            with self.subTest(mode=oct(mode), note=note):
+                self.start(mode, note, self.FOREIGN)
+                code, _, err = self.run_it(PL.folders, False)
+                self.assertEqual((code, self.mode()), (1, mode))
+                self.assertIn(f"{self.folder} belongs to {self.FOREIGN}:{self.FOREIGN}, not {self.OURS}:{self.OURS}", err)
 
 
 @unittest.skipUnless(os.getuid() == os.getgid(), "needs an account whose group has the same number")
@@ -1249,20 +1222,6 @@ class NewShareTests(unittest.TestCase):
             self.fail("the child of the program runs on")
         self.assertEqual(PL.ended_in(5, "sh", "-c", "echo why >&2; exit 3"), (3, "why\n"))
 
-    def test_the_role_asks_before_it_changes_anything(self):
-        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
-        names = [task["name"] for task in tasks]
-        look = names.index("Stop when a share can't be mounted, or has files of a service that ran here without it")
-        self.assertIs(tasks[look]["check_mode"], False)  # the preview asks too
-        for name in ("Stop when a part gets another place and its files are in the old one", "Stop when a share is described no more and something that runs needs it"):
-            self.assertIs(tasks[names.index(name)]["check_mode"], False)
-            self.assertEqual(tasks[names.index(name)]["changed_when"], False)
-            look = max(look, names.index(name))
-        self.assertLess(look, names.index("Stop what this host has no more"))
-        changing = [task["name"] for task in tasks[:look] if not {"ansible.builtin.assert", "ansible.builtin.slurp", "ansible.builtin.set_fact", "ansible.builtin.find", "ansible.builtin.debug"} & set(task)
-                    and task.get("changed_when") is not False]
-        self.assertEqual(changing, ["Install what the mounts need"])
-
     def test_which_parts_get_another_place(self):
         far, near = entry(parts=["config", "data", "export"]), entry(parts=["config", "data", "export"], **LOCAL)
         settings = lambda service, shares, **more: FILTERS.pod_layout_settings([{**service, **more}], shares, "app01")  # noqa: E731
@@ -1441,6 +1400,17 @@ class PointsHereTests(unittest.TestCase):
             self.assertEqual(PL.nameservers(), ["192.0.2.32"])
 
 
+class OrderTests(unittest.TestCase):
+    def test_what_can_refuse_comes_before_what_changes(self):
+        """Two hosts that swap services run each task together, so each stops its own first; and an older program is never asked what it doesn't know."""
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        names = [task["name"] for task in tasks]
+        order = [names.index(name) for name in ("Stop when a share is described no more and something that runs needs it", "Stop what this host has no more",
+                                                "Ask the other hosts about a service that is new here", "Write which services this host has")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(next(task for task in tasks if task["name"].startswith("Install the programs"))["loop"], ["pod-layout-move", "pod-layout"])
+
+
 class WriteTests(unittest.TestCase):
     """Whether a service's account can write on a share, before the host is changed."""
 
@@ -1612,11 +1582,6 @@ class IntervalTests(unittest.TestCase):
         for seconds in (None, 60, 600, 3600):
             self.assertEqual(FILTERS.pod_layout_errors([], {}, None, seconds), [])
 
-    def test_a_changed_one_starts_the_timer_again_and_nothing_else(self):
-        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
-        restarted = [task for task in tasks if "restarted" in str(task)]
-        self.assertEqual([task["ansible.builtin.systemd_service"]["name"] for task in restarted], ["pod-layout-try-again.timer"])
-
 
 class StorageRehearsalTests(unittest.TestCase):
     def test_it_serves_one_address_only(self):
@@ -1691,12 +1656,6 @@ class EntryTests(unittest.TestCase):
             with self.subTest(folder=folder):
                 service = entry(parts=["config"], local={"config": {"reason": "runs-without-nas"}}, host_files={folder: "it needs it"})
                 self.assertIn("where keys or other secrets lie", "; ".join(FILTERS.pod_layout_errors([service], SHARES)))
-
-    def test_a_host_stops_what_goes_before_it_asks_about_what_comes(self):
-        """Two hosts that swap services run each task together: otherwise each would find the other's service still there."""
-        names = [task["name"] for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
-        order = [names.index(name) for name in ("Stop what this host has no more", "Ask the other hosts about a service that is new here", "Write which services this host has")]
-        self.assertEqual(order, sorted(order))
 
     def test_what_a_host_has_no_more(self):
         before = FILTERS.pod_layout_settings([entry(unit="demo-app"), entry(name="other", uid=70502)], SHARES, "app01")

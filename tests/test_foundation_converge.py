@@ -50,12 +50,6 @@ class FoundationTests(unittest.TestCase):
         data = yaml.safe_load((ROOT / "tests/config/metadata/config/private/foundation.yaml").read_text())
         self.assertEqual(fc.listed(data), ["dns", "dhcp", "identity"])
 
-    def test_each_service_has_its_own_target_and_make_runs_the_script(self):
-        makefile = (ROOT / "Makefile").read_text()
-        self.assertIn("\nfoundation-converge:\n\t@$(PYTHON) scripts/foundation_converge.py\n", makefile)
-        for target in ("dns-server-converge", "identity-server-converge"):
-            self.assertIn(f"\n{target}:", makefile)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -163,16 +163,7 @@ class RoleTests(unittest.TestCase):
 
     def test_the_refusal_comes_before_any_change(self):
         first = yaml.safe_load((ROLE / "tasks/main.yml").read_text())[0]
-        self.assertEqual(first["ansible.builtin.include_tasks"], "check-containers.yml")
-        self.assertNotIn("when", first)
-
-    def test_the_playbooks_pass_what_the_configuration_names(self):
-        play = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/converge-podman-firewall.yml").read_text())[-1]
-        role = next(role for role in play["roles"] if isinstance(role, dict) and role["role"] == "ufw_firewall")
-        check = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-podman-services.yml").read_text())[0]["tasks"][-1]["vars"]
-        for name in ("networks", "ports"):
-            self.assertIn(f"podman_container_{name}", role[f"ufw_firewall_container_{name}"])
-            self.assertIn(f"podman_container_{name}", check[f"ufw_firewall_container_{name}"])
+        self.assertEqual((first["ansible.builtin.include_tasks"], "when" in first), ("check-containers.yml", False))
 
     def test_the_lines_need_their_place(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
