@@ -1,0 +1,53 @@
+---
+# sshd's settings, in one file that sshd reads first, and root's listed keys. The distribution's own files stay as they are.
+- name: Require that sshd reads its drop-in folder
+  ansible.builtin.command:
+    argv: [grep, -Eq, '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf', "{{ sshd_folder }}/sshd_config"]
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Look for a change that was broken off
+  ansible.builtin.stat:
+    path: "{{ sshd_kept }}/back"
+  register: sshd_broken_off
+
+- name: Put the files from before it back first
+  when: sshd_broken_off.stat.exists
+  ansible.builtin.include_tasks: back.yml
+
+- name: Ask sshd for root's settings as they are
+  ansible.builtin.command:
+    argv: ["{{ sshd_program }}", -T, -C, "user=root,host=check.invalid,addr=192.0.2.1"]
+  register: sshd_now
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Note which files with keys sshd reads for root by itself
+  ansible.builtin.set_fact:
+    sshd_own_files: >-
+      {{ sshd_now.stdout | regex_search('(?m)^authorizedkeysfile (.*)$', '\1') | first | split
+         | reject('in', ['none', sshd_folder ~ '/authorized_keys.d/root']) | list }}
+
+# Written for real only in change.yml, with the way back armed. A preview shows the difference here.
+- name: Compare sshd's settings and root's listed keys
+  ansible.builtin.template:
+    src: "{{ item.name }}.j2"
+    dest: "{{ item.path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ sshd_files }}"
+  check_mode: true
+  register: sshd_compared
+
+- name: Change them
+  when:
+    - sshd_compared is changed
+    - not ansible_check_mode
+  ansible.builtin.include_tasks: change.yml
+
+- name: Remove the files that this one replaces
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ sshd_replaces }}"

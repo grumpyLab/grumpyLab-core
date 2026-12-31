@@ -17,6 +17,7 @@ import dns_server_config
 import identity_server_config
 import mail_config
 import operators_config
+import sshd_config
 import vm_size_classes
 import watcher_config
 
@@ -185,6 +186,10 @@ def main() -> int:
         errors.extend(ansible_login_keys.validate(root))
     except yaml.YAMLError as exc:
         errors.append(f"ansible-login-keys.yaml: {reason(exc)}")
+    try:
+        errors.extend(sshd_config.validate(root))
+    except yaml.YAMLError as exc:
+        errors.append(f"sshd.yaml: {reason(exc)}")
     proxmox_errors, proxmox_pending, proxmox_warnings = validate_proxmox(root)
     errors.extend(proxmox_errors)
     for item in proxmox_pending:

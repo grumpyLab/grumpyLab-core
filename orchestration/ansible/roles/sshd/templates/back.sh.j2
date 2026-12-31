@@ -1,0 +1,10 @@
+#!/bin/sh
+# Puts sshd's files back as they were before a change (Ansible role sshd). A timer starts it when no new login worked.
+cd {{ sshd_kept }} || exit 1
+put() { if [ -e "$1" ]; then cp -p "$1" "$2"; else rm -f "$2"; fi; }
+{% for file in sshd_files %}
+put {{ file.name }} {{ file.path }}
+{% endfor %}
+# Only what was taken in has to be taken back: a reload could also switch on a line of the host's own that isn't active yet.
+[ ! -e reloaded ] || systemctl reload {{ sshd_unit }}
+rm -rf {{ sshd_kept }}

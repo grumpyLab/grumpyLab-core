@@ -1,0 +1,12 @@
+---
+- name: Stop the timer, and what it may have started just now, so that nothing else touches the files
+  ansible.builtin.command:
+    argv: [systemctl, stop, grumpylab-sshd-back.timer, grumpylab-sshd-back.service]
+  register: sshd_timer
+  changed_when: sshd_timer.rc == 0
+  failed_when: false  # it may be over already
+
+- name: Put sshd's earlier files back
+  ansible.builtin.command:
+    argv: [/bin/sh, "{{ sshd_kept }}/back"]
+    removes: "{{ sshd_kept }}/back"

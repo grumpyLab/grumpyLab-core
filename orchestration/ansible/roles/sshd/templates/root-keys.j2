@@ -1,0 +1,4 @@
+# Managed by Ansible (sshd): root's listed keys. A key that isn't in the list goes with the next converge.
+{% for key in sshd_root_keys %}
+from="{{ key.addresses | join(',') }}" {{ key.public_key.split()[:2] | join(' ') }} {{ key.name }}
+{% endfor %}

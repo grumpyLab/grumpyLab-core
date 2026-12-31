@@ -148,10 +148,6 @@
     - common_baseline_manage_unattended_upgrades
     - not ansible_check_mode or (common_baseline_os.auto_update_packages | difference(ansible_facts.packages | default({}) | list) | length == 0)
 
-- name: Exempt the jump hosts from sshd's per-source penalties
-  ansible.builtin.include_tasks: ssh-penalties.yml
-  when: common_baseline_ssh_penalty_exempt | length > 0
-
 - name: Install and enable the at job scheduler
   ansible.builtin.include_tasks: scheduler.yml
   when: common_baseline_manage_at
