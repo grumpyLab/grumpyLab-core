@@ -1,4 +1,4 @@
-# check-fast: slow
+# check-fast: slow (122 s)
 """A check that is stopped ends everything it has started (scripts/whole_tree.py, scripts/toolbox, tests/run.py)."""
 
 import fcntl

@@ -1,4 +1,3 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 import base64
 import contextlib
 import io

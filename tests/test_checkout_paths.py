@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (73 s)
 """The lookup rules for the Makefile, agent-ssh, operator_env and proxmox_config:
 where the configuration is (GRUMPYLAB_CONFIG_DIR), and where the keys are."""
 

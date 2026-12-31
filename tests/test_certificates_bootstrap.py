@@ -1,3 +1,4 @@
+# check-fast: slow (833 s)
 """make certificates-bootstrap: certificates from the toolbox (grumpyLab-core#262).
 
 The refusals, the due read and the token's handling, in local plays against

@@ -1,4 +1,3 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """A jump host takes the agents' keys from the agents' networks, every other host from the jump hosts (#306).
 
 Ansible itself evaluates the role's and the base's expressions, on local connections.

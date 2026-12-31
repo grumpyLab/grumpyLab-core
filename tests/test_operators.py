@@ -1,3 +1,4 @@
+# check-fast: slow (405 s)
 """The operators: the list's checks, who gets a login where, and what the role and its playbooks do with it."""
 
 import contextlib

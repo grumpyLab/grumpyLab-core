@@ -1,3 +1,4 @@
+# check-fast: slow (105 s)
 """The toolbox and Remote Control start again after a reboot (roles/agent_host/tasks/autostart.yml)."""
 
 import ast

@@ -80,7 +80,7 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(marked)
         for path in marked:
             with self.subTest(module=path.name):
-                self.assertTrue(path.read_text().startswith(run_tests.SLOW_MARK))
+                self.assertTrue(run_tests.MARKED_SECONDS.match(path.read_text()), "the mark needs its seconds, as MARKED_SECONDS reads them")
 
 
 class ProcessTests(unittest.TestCase):

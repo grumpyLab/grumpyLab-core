@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (1125 s)
 """The primary's DNSSEC signing keys have a copy on the secondary, and a rebuilt primary gets them back before it signs."""
 
 import base64

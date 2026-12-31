@@ -1,3 +1,4 @@
+# check-fast: slow (158 s)
 import base64
 import json
 import os

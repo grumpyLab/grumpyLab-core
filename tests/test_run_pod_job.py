@@ -1,3 +1,4 @@
+# check-fast: slow (631 s)
 """make pod-run-job: one job of the pod layout, started once (playbooks/run-pod-job.yml), against an invented systemd."""
 
 import json
@@ -81,7 +82,7 @@ class RunTests(unittest.TestCase):
 
     def run_it(self, *options, service="job", playbook="run-pod-job.yml", **extra):
         """(exit code, what it said); every host is this machine, and nothing is a real unit."""
-        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps({"pod_service": service, "pod_job_move_program": str(self.folder / "move"), **extra}), *options,
+        run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps({"pod_service": service, "pod_job_move_program": str(self.folder / "move"), "pod_job_look_every": 1, **extra}), *options,
                               str(ANSIBLE / "playbooks" / playbook)], cwd=ANSIBLE, capture_output=True, text=True, check=False,
                              env={**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
                                   "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
