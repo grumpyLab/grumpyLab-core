@@ -366,7 +366,7 @@ help:
 	@echo "  make publication-list [PUBLICATION_ARGS=<file>...]    (the same, showing the values: for the screen only)"
 	@echo "  make example-names           (write the page example-names.yaml names: which machine each example name stands for)"
 	@echo "  make tf-init-private"
-	@echo "  make tf-plan-private"
+	@echo "  make tf-plan-private [REPLACE_VM=app01]   (with a name: the plan replaces that one VM, and is refused if it touches anything else)"
 	@echo "  make tf-apply-private"
 	@echo "  make ansible-ping-private"
 	@echo "  make base-converge BASE_LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3: the base of every host; managed_linux for all)"
@@ -560,8 +560,9 @@ tf-check: tf-fmt-check tf-validate-private tf-validate-sandbox
 tf-init-private:
 	$(PYTHON) scripts/private-tf init
 
+# With REPLACE_VM the saved plan replaces that one VM and nothing else, or there is none. The script takes the name from the environment.
 tf-plan-private: venv
-	$(PYTHON) scripts/private-tf plan -out=$(PRIVATE_TF_PLAN)
+	$(if $(REPLACE_VM),$(PYTHON) scripts/vm_replace_plan.py $(PRIVATE_TF_PLAN),$(PYTHON) scripts/private-tf plan -out=$(PRIVATE_TF_PLAN))
 
 tf-apply-private: venv
 	$(PYTHON) scripts/private-tf apply $(PRIVATE_TF_PLAN)
