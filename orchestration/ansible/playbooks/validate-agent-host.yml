@@ -2,7 +2,7 @@
 # Validate the hosts that Claude Code sessions run on. Runbook:
 # docs/runbooks/converge-agent-host.md.
 #
-#   make ansible-validate-agent-host [AGENT_HOST_LIMIT=workbench01]
+#   make validate SERVICE=agent-host [LIMIT=workbench01]
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME validate-agent-host.yml -e agent_host_size_class=large'
 #
 # Reads only. It does not start a Claude session, so it cannot show that the

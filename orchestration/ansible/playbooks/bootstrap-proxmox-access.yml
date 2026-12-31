@@ -4,7 +4,7 @@
 # ACLs, storage content, snippets, datacenter firewall options), and pin the
 # node's API CA in the configuration, again after a rebuild.
 #
-#   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=node01 [ANSIBLE_CHECK=1]
+#   make proxmox-access-bootstrap LIMIT=node01 [ANSIBLE_CHECK=1]
 #
 # On a new node `make node-first-login` runs this over its login as root. Otherwise it
 # connects as agent-rw (time-boxed sudo) through the jump host with strict host-key

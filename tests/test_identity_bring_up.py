@@ -309,7 +309,7 @@ for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*
                               env={**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}"})
         return done.returncode, self.log.read_text().splitlines(), done.stdout + done.stderr
 
-    WORD, LAST = "asked", ["identity-bring-up-finish", "ansible-validate-identity", "identity-bring-up-finish IDENTITY_DONE=1"]
+    WORD, LAST = "asked", ["identity-bring-up-finish", "validate SERVICE=identity", "identity-bring-up-finish IDENTITY_DONE=1"]
     ISSUE = "certificates-bootstrap CERTIFICATES_ACME=production CERTIFICATES_ONLY="
 
     def test_a_new_directory(self):
@@ -326,7 +326,7 @@ for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*
 
     def test_it_stops_at_the_first_step_that_is_not_right(self):
         for fails, last in (("identity-bring-up-look",) * 2, ("identity-server-converge",) * 2, ("ANSIBLE_CHECK=1", f"{self.ISSUE}a-ldap ANSIBLE_CHECK=1"),
-                            ("identity-bring-up-load",) * 2, ("ansible-validate-identity",) * 2):
+                            ("identity-bring-up-load",) * 2, ("SERVICE=identity", "validate SERVICE=identity")):
             code, steps, _ = self.run_it("new\\na-ldap\\n", fails=fails)
             self.assertNotEqual(code, 0, fails)
             self.assertEqual(steps[-1], last)
@@ -372,7 +372,7 @@ for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*
 
     def test_whatever_is_set_outside_every_step_goes_through_the_sandbox(self):
         """Each step is a sandbox-converge with a guest first; that one refuses everything but guests by itself (test_sandbox_converge.py)."""
-        for given in ("LDAP_LIMIT=infra01", "PRIVATE_INVENTORY=/x", "ANSIBLE_LIMIT=infra01", "first=infra01", "other=infra02", "identity_bring_up_row=look; validate", "ANSIBLE_CHECK_ARGS=-i /x"):
+        for given in ("PRIVATE_INVENTORY=/x", "first=infra01", "other=infra02", "identity_bring_up_row=look; validate", "ANSIBLE_CHECK_ARGS=-i /x"):
             code, steps, said = self.run_it("new\\n", "SANDBOX_ARGS=sbx-a sbx-b", given, target="sandbox-identity-bring-up")
             self.assertEqual(code, 0, said)
             self.assertEqual({re.match(r"(sandbox-converge ANSIBLE_CHECK= |sandbox-exec )SANDBOX_ARGS=sbx-[ab] ", step) is not None for step in steps}, {True}, steps)
@@ -390,7 +390,7 @@ for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*
         self.assertEqual((code, steps), (0, ["identity-bring-up-look"]), said)
 
     def test_it_is_for_every_server(self):
-        for given in ("LDAP_LIMIT=infra01", "CERTIFICATES_ONLY=a-ldap"):
+        for given in ("LIMIT=infra01", "CERTIFICATES_ONLY=a-ldap"):
             code, steps, _ = self.run_it("new\\n", given)
             self.assertNotEqual(code, 0)
             self.assertEqual(steps, [])

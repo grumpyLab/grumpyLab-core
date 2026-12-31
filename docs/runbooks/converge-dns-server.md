@@ -19,7 +19,7 @@ How the servers work, what the converge refuses and what the validation checks: 
 
 ## 2. Converge (Tier 3)
 
-On the first build, the primary first: converge and validate it, then the secondary, whose converge waits for its first zone transfer from the primary. `DNS_LIMIT=infra01` limits a run to one VM.
+On the first build, the primary first: converge and validate it, then the secondary, whose converge waits for its first zone transfer from the primary. `LIMIT=infra01` limits a run to one VM.
 
 ```bash
 make dns-server-converge ANSIBLE_CHECK=1     # review the diff
@@ -32,7 +32,7 @@ On a fresh VM, check mode shows `NOT PREVIEWED` for the firewall and BIND, and m
 ## 3. Validate
 
 ```bash
-make ansible-validate-dns
+make validate SERVICE=dns
 ```
 
 If recursion is on and some outside names resolve only later, see [Recursion without IPv6](../../orchestration/ansible/roles/bind9_server/README.md#recursion-without-ipv6). To test a change to the resolver settings, run `rndc flush` on the server first (Tier 3).
@@ -49,7 +49,7 @@ Before the cut-over: the RFC2136 provider package is installed, the reverse zone
 
 1. In the configuration's `services/dns/config.yaml`, uncomment the `internal_rfc2136` provider, with `key_name` and `key_algorithm` as in `dns-server.yaml` and `key_secret: env/INTERNAL_DNS_KEY_SECRET`, which `scripts/octodns` fills from the primary. Then change the private zone's target (`lab.example.net.` in the example lab) from `private_yaml` to `internal_rfc2136`.
 2. `make dns-plan`: the server was seeded from the same YAML, so the plan should show **no changes**. Any change is drift between the seed and the source: resolve it before applying.
-3. `make dns-apply`, then `make dns-serials WAIT=30`: every DNS server has the change within 30 seconds, the outside secondaries too. Then `make ansible-validate-dns`.
+3. `make dns-apply`, then `make dns-serials WAIT=30`: every DNS server has the change within 30 seconds, the outside secondaries too. Then `make validate SERVICE=dns`.
 4. Point the derived service names (`ns<N>` and `ldap<NN>`; `scripts/dns_server_config.py --names`) at the new VMs in the zone, and move clients and NS delegation to them.
 
 ## 5. Change records
@@ -74,7 +74,7 @@ On the primary, it makes a new key, reloads named, and checks that the new key w
 
 Once this is on, a secondary gets the zones only with a key; its address alone no longer counts ([rules](../specifications/access-specification.md#the-dns-transfer-key)). Outside secondaries aren't affected.
 
-**Turn it on (Tier 3), in one run over all DNS VMs:** without `DNS_LIMIT`. The primary's step comes first, and all of them switch within seconds.
+**Turn it on (Tier 3), in one run over all DNS VMs:** without `LIMIT`. The primary's step comes first, and all of them switch within seconds.
 
 1. In `dns-server.yaml`, set `transfer_key` in the production profile: `{name: grumpylab-transfer, algorithm: hmac-sha256}`. It holds no secret: the primary makes the key.
 2. Preview, then converge:
@@ -86,7 +86,7 @@ Once this is on, a secondary gets the zones only with a key; its address alone n
 
    The preview says `NOT PREVIEWED` for the secondary's key, because the primary has none yet.
 3. **Check 1, in the converge itself:** each secondary waits until its zones are as new as the primary's, and then transfers one with the key. The output must not say `NOT COMPARED`. Without this you wouldn't notice a secondary that is behind: it looks for changes by itself only once an hour (`refresh`), and until then everything seems fine.
-4. **Check 2:** `make ansible-validate-dns`. It transfers each zone with the key, and checks that the primary refuses it without. A secondary whose transfers fail goes on answering with its old copy for 14 days (`expire`) and only then stops, so lookups that work prove nothing.
+4. **Check 2:** `make validate SERVICE=dns`. It transfers each zone with the key, and checks that the primary refuses it without. A secondary whose transfers fail goes on answering with its old copy for 14 days (`expire`) and only then stops, so lookups that work prove nothing.
 5. `make dns-server-converge` again must report `changed=0`.
 
 **If the run stops halfway,** lookups go on: a secondary keeps answering with the copy it has, for up to 14 days. But it gets no changes, so change no records until it is settled. Correct the cause and run it again over all: the converge also reloads a named that hasn't read its new files yet. If it stops with "refuses a transfer" or "doesn't get the newest zone", the message names the primary to look at.
@@ -162,7 +162,7 @@ This takes a good day for zones that were signed longer than a few hours, and tw
    ```
 
    An outside secondary needs the same, in its own way.
-8. **Check:** `make ansible-validate-dns` passes. It compares the serials of all DNS VMs. `make dns-serials` compares those of the outside secondaries too.
+8. **Check:** `make validate SERVICE=dns` passes. It compares the serials of all DNS VMs. `make dns-serials` compares those of the outside secondaries too.
 
 **Changed your mind?** Before step 6, a zone that is unsigned already can be signed again: set `default` and converge. It gets a new key, so a DS record or trust anchor from before no longer fits. Going back during the 25 hours, while a zone is still signed, has not been tried.
 
@@ -172,7 +172,7 @@ The primary's signing keys have their only copy on the first secondary ([rules](
 
 ### Turn signing on (Tier 3)
 
-**In one run over all DNS VMs,** without `DNS_LIMIT`, and with the secondary converged and running before: the primary asks it for kept keys first, makes its own, and hands them over in the same run. Its steps come before the secondary's.
+**In one run over all DNS VMs,** without `LIMIT`, and with the secondary converged and running before: the primary asks it for kept keys first, makes its own, and hands them over in the same run. Its steps come before the secondary's.
 
 1. Set `dnssec_policy: default` in the production profile of `dns-server.yaml`, preview, then converge:
 
@@ -185,7 +185,7 @@ The primary's signing keys have their only copy on the first secondary ([rules](
    - The run ends with `failed=0` and says neither `SIGNING KEYS NOT COPIED` nor `NO COPY OF THE SIGNING KEYS`.
    - The task `Write them on the secondary` ran against the secondary (`primary -> secondary`), and shows no key, only that its output is hidden.
    - On the secondary, `sudo ls -l /var/lib/grumpylab-dnssec-keys` lists three files for each zone, all `-rw------- root root`.
-3. `make ansible-validate-dns` passes. It checks that each zone has a whole key, and that both servers have the same ones.
+3. `make validate SERVICE=dns` passes. It checks that each zone has a whole key, and that both servers have the same ones.
 4. `make dns-server-converge` again reports `changed=0`.
 
 Only after that may a DS record or trust anchor be published.
@@ -198,9 +198,9 @@ After `rndc dnssec -checkds published`, named writes the key's `.private` file a
 
 Its keys come back from the first secondary, so **keep that secondary running** until the primary's converge has ended.
 
-1. **Before the rebuild,** `make ansible-validate-dns` must pass: it checks that the copy has every key.
+1. **Before the rebuild,** `make validate SERVICE=dns` must pass: it checks that the copy has every key.
 2. Rebuild the primary, and converge all DNS VMs in one run. The output says `SIGNING KEYS COME BACK` and names them.
-3. `make ansible-validate-dns` again. DS records and trust anchors stay as they are.
+3. `make validate SERVICE=dns` again. DS records and trust anchors stay as they are.
 
 | It stops with | What to do |
 |---|---|
@@ -228,7 +228,7 @@ Its keys come back from the first secondary, so **keep that secondary running** 
    sudo sh -c 'mv /var/lib/grumpylab-dnssec-keys/K<zone>.+013+<old number>.* /root/old-dnssec-keys/'
    ```
 
-5. `make dns-server-converge` and `make ansible-validate-dns`: neither may say `OLD SIGNING KEYS IN THE COPY` any more.
+5. `make dns-server-converge` and `make validate SERVICE=dns`: neither may say `OLD SIGNING KEYS IN THE COPY` any more.
 6. Delete `/root/old-dnssec-keys` once nothing trusts the old keys.
 
 ## 10. Roll back

@@ -34,4 +34,4 @@ The cache that fetches each package from the internet once: [apt-cacher-ng in a 
 - **To take it away:** `make package-cache-remove`, first with `ANSIBLE_CHECK=1`. The folders stay unless you add `FOLDERS=1`. The last lines say what to take out of the configuration. The image stays in Podman: `podman image rm` deletes it.
 - **A cache from before the pod layout** isn't moved: its packages are fetched again. Once the new one runs, delete the two old folders by hand.
 - **How full is it?** On the host: `podman exec package-cache status`.
-- The container is in Podman's default network, so the host's firewall needs its port in `podman/services.yaml`. Where that firewall is on, `make podman-firewall-converge FIREWALL_HOST=<host>` has to follow this playbook: only that adds the rule.
+- The container is in Podman's default network, so the host's firewall needs its port in `podman/services.yaml`. Where that firewall is on, `make podman-firewall-converge LIMIT=<host>` has to follow this playbook: only that adds the rule.

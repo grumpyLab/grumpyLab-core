@@ -99,7 +99,7 @@ docs/specifications/architecture-specification.md:
       A service that is missing from the service catalog.
   non-foundational-bias:
     files: [orchestration/ansible/roles/pod_layout]
-    checks: [tests/test_pod_layout.py, tests/test_container_files.py, make podman-validate]
+    checks: [tests/test_pod_layout.py, tests/test_container_files.py, make validate SERVICE=podman]
     unchecked: >-
       Which services run on Podman or Kubernetes.
   redundancy:
@@ -234,7 +234,7 @@ docs/specifications/technical-specification.md:
       - orchestration/ansible/roles/agent_host/files/claude-trust-folder
       - orchestration/ansible/roles/agent_host/tasks/guardrails.yml
       - scripts/agent-guard
-    checks: [tests/test_agent_host.py, tests/test_agent_host_autostart.py, make ansible-validate-agent-host]
+    checks: [tests/test_agent_host.py, tests/test_agent_host_autostart.py, make validate SERVICE=agent-host]
     unchecked: >-
       Not every part of this section has a test.
   private-dns-servers:
@@ -252,7 +252,7 @@ docs/specifications/technical-specification.md:
       - tests/test_firewalld_firewall.py
       - tests/test_infra_physical.py
       - make config-validate
-      - make ansible-validate-dns
+      - make validate SERVICE=dns
     unchecked: >-
       When a DS record or trust anchor is published or replaced, the wait before policy none, the retransfer
       after it, IPv6 queries only with working IPv6, extra records added by hand, and that a physical secondary
@@ -263,7 +263,7 @@ docs/specifications/technical-specification.md:
       - orchestration/ansible/roles/ldap_client/tasks/main.yml
       - orchestration/ansible/playbooks/identity-bring-up.yml
       - orchestration/ansible/playbooks/filter_plugins/directory_bring_up.py
-    checks: [tests/test_identity_bring_up.py, make ansible-validate-agent-host]
+    checks: [tests/test_identity_bring_up.py, make validate SERVICE=agent-host]
     unchecked: >-
       That an installation keeps a copy of the backups off both servers.
   ansible-on-the-automation-hosts:
@@ -277,7 +277,7 @@ docs/specifications/technical-specification.md:
       - scripts/watcher_config.py
       - orchestration/ansible/roles/lab_watcher
       - orchestration/ansible/playbooks/converge-watcher.yml
-    checks: [tests/test_lab_watcher.py, tests/test_ufw_stale_rules.py, make ansible-validate-watcher]
+    checks: [tests/test_lab_watcher.py, tests/test_ufw_stale_rules.py, make validate SERVICE=watcher]
     unchecked: >-
       That dns.inside has a single A record, and that a rename changes what names the old key in the same pull
       request.
@@ -289,7 +289,7 @@ docs/specifications/technical-specification.md:
       - orchestration/ansible/roles/package_cache_client
       - orchestration/ansible/playbooks/converge-package-cache.yml
       - orchestration/ansible/playbooks/remove-package-cache.yml
-    checks: [tests/test_package_cache.py, tests/test_pod_layout.py, make config-check, make ansible-validate-package-cache]
+    checks: [tests/test_package_cache.py, tests/test_pod_layout.py, make config-check, make validate SERVICE=package-cache]
     unchecked: >-
       That a bootstrap doesn't need the cache.
   mail:
@@ -302,7 +302,7 @@ docs/specifications/technical-specification.md:
       - tests/test_mail_hub.py
       - tests/test_mail_relay.py
       - tests/test_ufw_stale_rules.py
-      - make ansible-validate-mail-hub
+      - make validate SERVICE=mail-hub
     unchecked: >-
       That mail really waits while the provider can't be reached over verified TLS; the tests read only the
       rendered settings.
@@ -311,7 +311,7 @@ docs/specifications/technical-specification.md:
       - orchestration/ansible/roles/ldap_client
       - orchestration/ansible/playbooks/tasks/ldap-client-settings.yml
       - orchestration/ansible/playbooks/validate-ldap-client.yml
-    checks: [make ansible-validate-ldap-client, make ansible-validate-agent-host]
+    checks: [make validate SERVICE=ldap-client, make validate SERVICE=agent-host]
     unchecked: >-
       That each person is listed directly in a group that login_groups names; the other rules are checked only
       on a host, not by make check.
@@ -451,7 +451,7 @@ docs/specifications/technical-specification.md:
       - tests/test_ufw_shared_rules.py
       - tests/test_podman_firewall.py
       - tests/test_pinned_images.py
-      - make ansible-validate-podman-firewall
+      - make validate SERVICE=podman-firewall
     unchecked: >-
       That an image is pinned by its digest. The test only requires that its version can be read.
   the-pod-layout:
@@ -473,7 +473,7 @@ docs/specifications/technical-specification.md:
       - tests/test_package_cache.py
       - tests/test_pod_layout_config.py
       - make config-check
-      - make podman-validate
+      - make validate SERVICE=podman
     unchecked: >-
       That a service with a database says so in its entry, and that the copy in export/ is made. That an image's README
       names its places, and that the image works with a volume. That a value of an
@@ -628,7 +628,7 @@ docs/specifications/access-specification.md:
       - scripts/identity_server_config.py
       - orchestration/ansible/roles/openldap_server/templates/config.ldif.j2
       - orchestration/ansible/playbooks/validate-identity-server.yml
-    checks: [tests/test_identity_server.py, make config-validate, make ansible-validate-identity]
+    checks: [tests/test_identity_server.py, make config-validate, make validate SERVICE=identity]
     unchecked: >-
       Closing port 389 after the move, which account the clients really use, other uses of the replication
       account, and weak password hashes.

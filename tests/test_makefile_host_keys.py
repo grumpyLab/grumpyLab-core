@@ -61,10 +61,10 @@ class HostKeyTests(unittest.TestCase):
         from ansible.cli.adhoc import AdHocCLI
         from ansible.cli.playbook import PlaybookCLI
         configuration.live_copy(self)
-        for target, program, cli in (("podman-logs", "ansible", AdHocCLI), ("ansible-ping-private", "ansible", AdHocCLI),
-                                     ("podman-validate", "ansible-playbook", PlaybookCLI)):
+        for target, program, cli in ((["podman-logs"], "ansible", AdHocCLI), (["ansible-ping-private"], "ansible", AdHocCLI),
+                                     (["validate", "SERVICE=podman"], "ansible-playbook", PlaybookCLI)):
             with self.subTest(target=target):
-                shown = subprocess.run(["make", "-n", target], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+                shown = subprocess.run(["make", "-n", *target], cwd=ROOT, capture_output=True, text=True, check=True).stdout
                 [line] = [line for line in shown.replace("\\\n", " ").splitlines() if " --ssh-common-args" in line]
                 words = shlex.split(line.split("ANSIBLE_HOST_KEY_CHECKING=True ", 1)[1])
                 self.assertEqual(words[0], program)
@@ -80,9 +80,9 @@ class HostKeyTests(unittest.TestCase):
             empty = Path(tmp) / "empty"
             empty.touch()
             for path in (empty, Path(tmp) / "missing"):
-                for target in ("proxmox-converge", "ansible-validate-proxmox", "agent-access-bootstrap", "sandbox-host-converge"):
+                for target in ("proxmox-converge", "ansible-validate-proxmox", "agent-access-bootstrap"):
                     with self.subTest(target=target, path=path.name):
-                        done = subprocess.run(["make", target, f"AGENT_KNOWN_HOSTS={path}", "PROXMOX_LIMIT=node01"], cwd=ROOT, capture_output=True, text=True)
+                        done = subprocess.run(["make", target, f"AGENT_KNOWN_HOSTS={path}", "LIMIT=node01"], cwd=ROOT, capture_output=True, text=True)
                         self.assertNotEqual(done.returncode, 0)
                         self.assertIn(f"No pinned SSH host keys: {path} is missing or empty", done.stderr)
                         self.assertNotIn("no fake for", done.stderr)

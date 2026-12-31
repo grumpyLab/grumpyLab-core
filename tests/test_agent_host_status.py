@@ -532,11 +532,11 @@ class MakeTargetTests(unittest.TestCase):
     def test_the_target_reads_through_the_script_and_takes_the_limit(self):
         makefile = (ROOT / "Makefile").read_text()
         recipe = makefile.split("\nagent-host-status: venv\n", 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(recipe.strip(), "$(PYTHON) scripts/agent-host-status $(AGENT_HOST_LIMIT)")
+        self.assertEqual(recipe.strip(), "$(PYTHON) scripts/agent-host-status $(LIMIT)")
 
     def test_the_runbook_uses_it_after_a_reboot(self):
         runbook = (ROOT / "docs/runbooks/converge-agent-host.md").read_text()
-        self.assertIn("make agent-host-status AGENT_HOST_LIMIT=workbench01", runbook)
+        self.assertIn("make agent-host-status LIMIT=workbench01", runbook)
 
 
 if __name__ == "__main__":

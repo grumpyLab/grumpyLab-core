@@ -1,6 +1,6 @@
 ---
 # The mail hub as it runs, reading only.
-#   make ansible-validate-mail-hub
+#   make validate SERVICE=mail-hub
 #   make sandbox-converge SANDBOX_ARGS='sbx-hub validate-mail-hub.yml --group mail_hub -e mail_sandbox_provider=... -e mail_sandbox_senders=...'
 - name: Validate the mail hub
   hosts: mail_hub

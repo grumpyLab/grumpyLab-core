@@ -82,7 +82,7 @@ One host after the other. The other ones keep working meanwhile.
 4. **The next day,** see whether the daily fetch worked with the new token:
 
    ```bash
-   scripts/toolbox make agent-host-status AGENT_HOST_LIMIT=workbench01
+   scripts/toolbox make agent-host-status LIMIT=workbench01
    ```
 
    Expect: a line `secrets` with a date after the old token was revoked, and no warning. If it shows `?`, the host hasn't had a converge since this line exists. Then look on the host itself, with `systemctl status grumpylab-agent-secrets.service`: a run after that date, with `status=0/SUCCESS`.

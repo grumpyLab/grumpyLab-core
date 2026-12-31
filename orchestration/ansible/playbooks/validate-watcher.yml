@@ -1,6 +1,6 @@
 ---
 # The lab watcher as it runs, reading only.
-#   make ansible-validate-watcher
+#   make validate SERVICE=watcher
 #   make sandbox-converge SANDBOX_ARGS='sbx-watcher validate-watcher.yml --group lab_watcher'
 - name: Validate the lab watcher
   hosts: lab_watcher

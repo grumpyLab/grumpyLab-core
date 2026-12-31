@@ -2,7 +2,7 @@
 # Platform layer: personal directory logins on ordinary hosts (role ldap_client).
 # Tier 3 in production; never on a directory server or an agent host.
 #
-#   make ldap-client-converge [LDAP_CLIENT_LIMIT=app01] [ANSIBLE_CHECK=1]
+#   make ldap-client-converge [LIMIT=app01] [ANSIBLE_CHECK=1]
 #   make sandbox-converge SANDBOX_ARGS='sbx-client converge-ldap-client.yml --group ldap_clients \
 #     -e identity_server_peer=<server guest>:<its address>'
 #
@@ -24,7 +24,7 @@
       ansible.builtin.assert:
         that:
           - ldap_client_limit in (groups['ldap_clients'] | default([]))
-        fail_msg: "LDAP_CLIENT_LIMIT={{ ldap_client_limit }} is not a host of the inventory group ldap_clients"
+        fail_msg: "LIMIT={{ ldap_client_limit }} is not a host of the inventory group ldap_clients"
 
 - name: Converge the base
   ansible.builtin.import_playbook: converge-base.yml

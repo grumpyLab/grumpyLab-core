@@ -1,6 +1,6 @@
 ---
 # Service layer: the containers, on hosts that converge-podman-host.yml sets up first.
-#   make podman-deploy [ANSIBLE_LIMIT=app01]
+#   make podman-deploy [LIMIT=app01]
 - name: Converge the Podman hosts
   ansible.builtin.import_playbook: converge-podman-host.yml
 

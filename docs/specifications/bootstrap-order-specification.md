@@ -18,7 +18,7 @@ Every path below climbs the same layers. A layer depends only on the layers abov
 | Layer | Components | Managed by |
 |---|---|---|
 | L0 Toolbox | The core and the configuration, bootstrap pod, root `.env`, Secrets Manager access, pinned host keys and CAs | [Operator toolbox](#operator-toolbox) |
-| L1 Storage | Storage appliance (`nas01`) NFS exports, FS segment | The appliance's own configuration, validated with Ansible (`make ansible-validate-nfs`); the containers' shares from the configuration (`make storage-shares`) |
+| L1 Storage | Storage appliance (`nas01`) NFS exports, FS segment | The appliance's own configuration, validated with Ansible (`make validate SERVICE=nfs`); the containers' shares from the configuration (`make storage-shares`) |
 | L2 Virtualization | Proxmox VE nodes (`node01`-`node03`), bridges `vmbr0-3`, Proxmox access model and pinned CAs | Ansible (`proxmox-access-bootstrap`) |
 | L3 Network and policy | OPNsense HA pair (`fw01a`, `fw01b`), shared gateway `192.0.2.1`, segment gateways, egress | OPNsense's own configuration; validated read-only (`validate-opnsense.yml`), and the configuration's aliases compared with it in check mode (`opnsense-aliases.yml`) |
 | L4 Images and provisioning | Cloud templates ([`vm-template-workflow.md`](../runbooks/vm-template-workflow.md)); Terraform roots in the configuration, modules in the core | `pve-template`, Terraform |
@@ -81,7 +81,7 @@ Steps 1 and 2 can run in parallel. Step 4 can run at any time after step 3, in p
 
 | Step | Layer | Do | Needs | Tier | Check | Level |
 |---|---|---|---|---|---|---|
-| 5 | L1 | Configure the storage appliance's NFS exports and FS-segment reachability | 3 | Operator | `make ansible-validate-nfs` passes | Tactical |
+| 5 | L1 | Configure the storage appliance's NFS exports and FS-segment reachability | 3 | Operator | `make validate SERVICE=nfs` passes | Tactical |
 | 6 | L2 | Install Proxmox VE on each node, create bridges, mount shared storage; log in to each once with its root password (`make node-first-login`), which creates the agent accounts, applies the access model, and pins the SSH host key and the API CA; commit the pins. If `api_url` names the nodes, their addresses stand in [the hosts file](./access-specification.md#nodes-without-dns) until the DNS servers answer ([runbook](../runbooks/converge-proxmox-node.md), [specification](./access-specification.md#proxmox-api-identities)) | 3, 5 | Operator; 3 for the access model | A second run changes nothing but the end of `agent-rw`'s sudo; the API answers with the pinned CA | Tactical |
 | 7 | L2 | Proxmox identities for templates, the sandbox, Terraform and host-key reads, created by step 6's access model; store each token in the secrets manager | 1, 6 | 3 | Each token is refused outside its scope | Mature |
 | 8 | L3 | Bring up the OPNsense HA pair and the segment gateways; until then, use temporary direct management access. A segment without a gateway yet gets no new VMs: place them on the primary segment | 6 | Operator | The shared gateway (`192.0.2.1`) answers; segments route; egress works | Tactical |

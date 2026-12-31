@@ -9,7 +9,7 @@
 # Every request is a GET. Credentials come from OPNSENSE_API_KEY / OPNSENSE_API_SECRET and
 # should be a read-only API user. The API paths are variables
 # because they differ between OPNsense releases; confirm them against the live version.
-#   make ansible-validate-opnsense [OPNSENSE_LIMIT=fw01a]
+#   make ansible-validate-opnsense [LIMIT=fw01a]
 - name: Validate the OPNsense HA pair
   hosts: opnsense
   connection: local

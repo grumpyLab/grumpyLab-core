@@ -199,7 +199,7 @@ def write(servers: list[Group], ldif: str, wanted: tuple[int, list[str]], leaver
         missing.append(f"stopped while looking at {server.uri}")
     if missing:
         raise LdapError("\n".join(missing) + f"\nThe change was made on {first.uri}. Look at the servers and their replication "
-                        f"(make ansible-validate-identity). {again}")
+                        f"(make validate SERVICE=identity). {again}")
 
 
 def run(args: argparse.Namespace, environ: dict | None = None, runner=None, asking=ask, wait=time.sleep) -> int:

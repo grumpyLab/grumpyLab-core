@@ -1,6 +1,6 @@
 ---
 # The package cache as it runs, reading only; it also shows how full it is and how often it made room.
-#   make ansible-validate-package-cache
+#   make validate SERVICE=package-cache
 - name: Validate the package cache
   hosts: package_cache
   become: true

@@ -1,7 +1,7 @@
 ---
 # The firewall of one container host as it runs. It changes nothing, except that it takes the way back away once
 # everything has passed (roles/ufw_firewall/tasks/way-back.yml).
-#   make ansible-validate-podman-firewall FIREWALL_HOST=app01
+#   make validate SERVICE=podman-firewall LIMIT=app01
 - name: Validate the container host's firewall
   hosts: podman_hosts
   become: true

@@ -133,9 +133,8 @@ class ListTests(unittest.TestCase):
     """The Makefile's lists say what the recipes do."""
 
     FREE, PLAN, CHECKED = listed("CORE_FREE_TARGETS"), listed("CORE_PLAN_TARGETS"), listed("CORE_CHECKED_TARGETS")
-    # A playbook that a free target runs only reads, by its name; these two are the exceptions, with the reason.
-    READS = {"configure-synology.yml": "always runs in check mode against the storage server",
-             "converge-sandbox-host.yml": "the sandbox is where a branch is tried"}
+    # A playbook that a free target runs only reads, by its name; this one is the exception, with the reason.
+    READS = {"converge-sandbox-host.yml": "the sandbox is where a branch is tried"}
 
     def test_every_listed_target_is_there_and_in_one_list(self):
         names = set(recipes())
@@ -161,6 +160,18 @@ class ListTests(unittest.TestCase):
             self.assertRegex(recipes()[name], r"\bplan\b|--dry-run|--check", name)
 
 
+class LimitTests(unittest.TestCase):
+    def test_a_limit_that_nothing_would_read_stops_make(self):
+        """An old name, LIMIT for a target that takes none, and a service that nobody knows."""
+        configuration.live_copy(self)
+        old = re.search(r"^OLD_LIMITS := \$\(addsuffix _LIMIT,([A-Z_ ]+)\) FIREWALL_HOST$", MAKEFILE, re.M)[1].split()
+        cases = [([target, f"{name}=app01"], f"{name} is called LIMIT now") for name in [*(f"{one}_LIMIT" for one in old), "FIREWALL_HOST"] for target in ("validate", "check")]
+        for words, said in [*cases, (["watcher-converge", "LIMIT=app01"], "watcher-converge takes no LIMIT"), *(([*words], "one of: agent-host dns identity ") for words in (["validate"], ["validate", "SERVICE=x"], ["validate", "SERVICE=%"]))]:
+            done = subprocess.run(["make", *words], cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertNotEqual(done.returncode, 0, words)
+            self.assertIn(said, done.stderr, words)
+
+
 class MakeTests(unittest.TestCase):
     """Make itself, up to the point where a recipe would start."""
 
@@ -176,8 +187,8 @@ class MakeTests(unittest.TestCase):
         return subprocess.run(["make", "-n", *words], cwd=ROOT, capture_output=True, text=True, env=configuration.child_env())
 
     def test_a_change_at_another_commit_does_not_start(self):
-        for words in (["base-converge", "BASE_LIMIT=infra01"], ["dns-apply"], ["podman-converge"], ["podman-deploy", "ANSIBLE_CHECK=1"], ["bws-push"],
-                      ["agent-access-sudo-grant"], ["template-build", "TEMPLATE_TARGET=node01"], ["help", "dns-apply"], ["ansible-validate-dns", "dns-apply"],
+        for words in (["base-converge", "LIMIT=infra01"], ["dns-apply"], ["podman-converge"], ["podman-deploy", "ANSIBLE_CHECK=1"], ["bws-push"],
+                      ["agent-access-sudo-grant"], ["template-build", "TEMPLATE_TARGET=node01"], ["help", "dns-apply"], ["validate", "SERVICE=dns", "dns-apply"],
                       ["sandbox-host-apply"], ["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--force --target node01"],
                       ["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--targ=node01"],
                       ["template-refresh", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--all-targets"], ["template-build", "TEMPLATE_TARGET=sandbox node01"]):
@@ -193,9 +204,9 @@ class MakeTests(unittest.TestCase):
         self.assertNotEqual(self.make("dns-apply", "CORE_COMMIT=" + "2" * 40, ref="1" * 40).returncode, 0)
 
     def test_reads_previews_and_the_sandbox_go_on(self):
-        for words, warned in ((["ansible-validate-dns"], False), (["sandbox-converge"], False), (["template-build", "TEMPLATE_TARGET=sandbox"], False),
+        for words, warned in ((["validate", "SERVICE=dns"], False), (["sandbox-converge"], False), (["template-build", "TEMPLATE_TARGET=sandbox"], False),
                               (["template-build", "TEMPLATE_TARGET=sandbox", "TEMPLATE_ARGS=--force"], False),
-                              (["pve-read"], False), (["dns-plan"], True), (["base-converge", "BASE_LIMIT=infra01", "ANSIBLE_CHECK=1"], True),
+                              (["pve-read"], False), (["dns-plan"], True), (["base-converge", "LIMIT=infra01", "ANSIBLE_CHECK=1"], True),
                               (["podman-converge", "ANSIBLE_CHECK=1"], True)):
             with self.subTest(words=words):
                 result = self.make(*words, ref="1" * 40)

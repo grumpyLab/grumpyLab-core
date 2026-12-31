@@ -49,7 +49,8 @@ case "$1 $2" in
   "make certificates-collection")
     echo "ansible-galaxy collection install --force -r \"${LAB_LIST:-/workspace/config/metadata/config/private/certificates-collection.yaml}\" -p x"
     echo "grumpylab.cert_get_put:0.1.0 was installed successfully"; exit ;;
-  "make ansible-validate-identity")
+  "make validate")
+    [[ "$3" == SERVICE=identity ]] || exit 9
     tries="$(cat "$LAB/directory" 2>/dev/null || echo 0)"
     echo "TASK [Assert the servers hold the same changes] ****"
     if (( tries > 0 )); then
@@ -439,7 +440,7 @@ class CertificatesRunTests(unittest.TestCase):
         (self.lab / "directory").write_text("3\n")
         code, shown = self.run_script("request", "request")
         self.assertEqual(code, 0, shown[-3000:])
-        self.assertEqual(self.calls().count("make ansible-validate-identity"), 4)
+        self.assertEqual(self.calls().count("make validate SERVICE=identity"), 4)
 
     def test_servers_that_stay_different_are_reported(self):
         (self.lab / "directory").write_text("99\n")
@@ -447,7 +448,7 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("final check: 2 of 2", shown)
         self.assertIn("the directory servers still differ", shown)
-        self.assertEqual(self.calls().count("make ansible-validate-identity"), 6)
+        self.assertEqual(self.calls().count("make validate SERVICE=identity"), 6)
 
     def test_another_failed_identity_check_is_told_apart(self):
         (self.lab / "no-backup").touch()

@@ -1,7 +1,7 @@
 ---
 # Platform layer: the firewall of one container host (Tier 3).
-#   make podman-firewall-converge FIREWALL_HOST=app01 ANSIBLE_CHECK=1    preview
-#   make podman-firewall-converge FIREWALL_HOST=app01                    this playbook, then validate-podman-firewall.yml
+#   make podman-firewall-converge LIMIT=app01 ANSIBLE_CHECK=1    preview
+#   make podman-firewall-converge LIMIT=app01                    this playbook, then validate-podman-firewall.yml
 #
 # The first time: a way back is armed before anything changes, then the firewall is set up while it is off, with the rules
 # of the services that run here. Directly before it comes on, the way back's time starts anew. The way back turns it off
@@ -120,4 +120,4 @@
           ansible.builtin.debug:
             msg: >-
               The firewall is on. It goes off again by itself after {{ ufw_firewall_way_back_minutes | default(15) }} minutes, unless
-              make ansible-validate-podman-firewall FIREWALL_HOST={{ inventory_hostname }} passes (podman-firewall-converge runs it next).
+              make validate SERVICE=podman-firewall LIMIT={{ inventory_hostname }} passes (podman-firewall-converge runs it next).

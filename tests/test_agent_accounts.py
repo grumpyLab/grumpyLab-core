@@ -227,7 +227,7 @@ class MakeTests(unittest.TestCase):
     def test_both_targets_refuse_to_run_without_a_limit(self):
         for target in ("agent-access-converge", "base-converge"):
             self.assertIn('[[ -n "" ]] ||', self.make(target), target)
-        output = self.make("base-converge", "BASE_LIMIT=infra01")
+        output = self.make("base-converge", "LIMIT=infra01")
         self.assertIn('--limit "infra01"', output)
         self.assertIn("-o StrictHostKeyChecking=yes", output)
 

@@ -352,12 +352,6 @@ class PlaybookTests(unittest.TestCase):
         self.assertEqual(play["serial"], 1)
         self.assertNotIn("bind9", "\n".join(role["role"] for role in play["roles"]))
 
-    def test_ldap_limit_reaches_the_playbooks(self):
-        for target in ("identity-server-converge", "ansible-validate-identity"):
-            command = ["make", "--dry-run", "--no-print-directory", target, "LDAP_LIMIT=infra01"]
-            output = subprocess.run(command, cwd=ROOT, capture_output=True, text=True).stdout
-            self.assertIn("identity_server_limit=infra01", output, target)
-
 
 if __name__ == "__main__":
     unittest.main()

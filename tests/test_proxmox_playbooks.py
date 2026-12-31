@@ -156,7 +156,7 @@ class LimitedRunTests(unittest.TestCase):
 
     def limit_args(self, target):
         """The --limit the make target passes for the operator's approved command."""
-        run = subprocess.run(["make", "-n", target, "PROXMOX_LIMIT=node01"], cwd=ROOT, capture_output=True, text=True,
+        run = subprocess.run(["make", "-n", target, "LIMIT=node01"], cwd=ROOT, capture_output=True, text=True,
                              env={**os.environ, "GRUMPYLAB_ENV_FILE": os.devnull})
         self.assertEqual(run.returncode, 0, run.stderr)
         [limit] = re.findall(r'--limit "([^"]+)"', run.stdout)
@@ -210,7 +210,7 @@ class LimitedRunTests(unittest.TestCase):
             with self.subTest(limit):
                 run = self.play(playbook, "--limit", limit)
                 self.assertNotEqual(run.returncode, 0)
-                self.assertIn("One node at a time (PROXMOX_LIMIT=NODE), not node01, node02", run.stdout + run.stderr)
+                self.assertIn("One node at a time (LIMIT=NODE), not node01, node02", run.stdout + run.stderr)
                 self.assertNotIn("UNREACHABLE", run.stdout)
 
     def test_a_sandbox_guest_keeps_its_own_connection(self):

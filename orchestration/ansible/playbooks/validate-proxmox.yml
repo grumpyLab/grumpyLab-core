@@ -6,7 +6,7 @@
 #   - each storage in the metadata is active, and each of them that Proxmox
 #     reports as type nfs is mounted over NFS;
 #   - the Proxmox VE major version matches the metadata.
-#   make ansible-validate-proxmox [PROXMOX_LIMIT=node01]
+#   make ansible-validate-proxmox [LIMIT=node01]
 # A sandbox guest (sandbox_guest, set by `make sandbox-converge`) and the sandbox
 # host have no metadata entry; proxmox_validate_sandbox_node stands in for it.
 - name: Reach the Proxmox nodes as the agent's read-write account

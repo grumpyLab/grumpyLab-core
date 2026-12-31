@@ -1,4 +1,4 @@
-"""make podman-validate: containers of other accounts than root's on a Podman host (playbooks/files/others-containers.py)."""
+"""make validate SERVICE=podman: containers of other accounts than root's on a Podman host (playbooks/files/others-containers.py)."""
 
 import importlib.machinery
 import importlib.util

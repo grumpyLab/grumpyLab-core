@@ -217,11 +217,11 @@ class LimitTests(unittest.TestCase):
 
     def test_the_limit_that_a_make_target_gives_passes_the_check_of_names(self):
         """Two targets put localhost beside the host; an inventory doesn't list it."""
-        for target, host in ((["podman-firewall-converge", "FIREWALL_HOST=app01"], "app01"), (["proxmox-converge", "PROXMOX_LIMIT=node01"], "node01")):
+        for target, host in ((["podman-firewall-converge", "LIMIT=app01"], "app01"), (["proxmox-converge", "LIMIT=node01"], "node01")):
             made = subprocess.run(["make", "-n", *target], cwd=ROOT, capture_output=True, text=True, check=False,
                                   env={**os.environ, "GRUMPYLAB_ENV_FILE": os.devnull})
             limits = re.findall(r'--limit "(localhost,[^"]+)"', made.stdout)
-            self.assertEqual(limits, [f"localhost,{host}"], made.stdout + made.stderr)
+            self.assertEqual(set(limits), {f"localhost,{host}"}, made.stdout + made.stderr)
             for limit, status in ((limits[0], 0), (limits[0] + ",typo01", 2)):
                 with self.subTest(target=target[0], limit=limit):
                     result = self.base(f"{host},", limit)

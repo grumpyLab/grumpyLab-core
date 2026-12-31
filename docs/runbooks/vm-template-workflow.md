@@ -14,8 +14,8 @@ How templates are built, tested, copied and named, and which command is in which
 2. Preview the access model, then apply it:
 
    ```bash
-   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node> ANSIBLE_CHECK=1
-   make proxmox-access-bootstrap PROXMOX_ACCESS_LIMIT=<node>
+   make proxmox-access-bootstrap LIMIT=<node> ANSIBLE_CHECK=1
+   make proxmox-access-bootstrap LIMIT=<node>
    ```
 
    It creates the `templates` pool, the `template-builder` token and its rights, and pins the node's API CA. Commit that CA file in a pull request. It also turns on the node's datacenter firewall, with [host policies that let everything through](../specifications/access-specification.md#proxmox-api-identities).
@@ -114,7 +114,7 @@ For a VM that is built again from its template. **Everything on its disk is lost
 When cloud-init is done and the VM's host key is pinned and merged, apply the [base](../specifications/technical-specification.md#base-configuration) (Tier 3). Without a limit, this covers every host in `cloud_vms`:
 
 ```bash
-make vm-converge VM_LIMIT=app01
+make vm-converge LIMIT=app01
 ```
 
 ## Phase 4: DNS workflow
@@ -130,13 +130,13 @@ Every permanent VM needs this when it is built, moved or removed ([rule](../spec
 3. Preview it. This changes nothing. It shows what would change, the jobs that only the node has, and every permanent VM that is in no job:
 
    ```bash
-   make proxmox-backup-jobs PROXMOX_LIMIT=node02 ANSIBLE_CHECK=1
+   make proxmox-backup-jobs LIMIT=node02 ANSIBLE_CHECK=1
    ```
 
 4. Set it (Tier 3):
 
    ```bash
-   make proxmox-backup-jobs PROXMOX_LIMIT=node02
+   make proxmox-backup-jobs LIMIT=node02
    ```
 
    If it stops halfway, no VM has lost its job: VMs are added first and taken out last. Settle the error and run it again.

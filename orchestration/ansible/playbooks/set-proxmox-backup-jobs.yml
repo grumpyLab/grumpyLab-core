@@ -1,8 +1,8 @@
 ---
 # Gives each Proxmox node the backup jobs that the configuration lists for it
 # (metadata/config/private/proxmox/backup-jobs.yaml; docs/specifications/technical-specification.md#backup-jobs).
-#   make proxmox-backup-jobs PROXMOX_LIMIT=node01 ANSIBLE_CHECK=1   (reads the node, shows what would change)
-#   make proxmox-backup-jobs PROXMOX_LIMIT=node01                   (Tier 3)
+#   make proxmox-backup-jobs LIMIT=node01 ANSIBLE_CHECK=1   (reads the node, shows what would change)
+#   make proxmox-backup-jobs LIMIT=node01                   (Tier 3)
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME set-proxmox-backup-jobs.yml -e proxmox_backup_jobs_file=PATH'
 # It creates and changes jobs, and never removes one. scripts/pve-backup-jobs decides what
 # changes and what is refused. VMs are added first and taken out last, so a run that stops
@@ -32,7 +32,7 @@
       ansible.builtin.assert:
         that: ansible_play_hosts_all | length == 1
         fail_msg: >-
-          Name one node (make proxmox-backup-jobs PROXMOX_LIMIT=node01). This run would cover
+          Name one node (make proxmox-backup-jobs LIMIT=node01). This run would cover
           {{ ansible_play_hosts_all | join(', ') }}
         quiet: true
 

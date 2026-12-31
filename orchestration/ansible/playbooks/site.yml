@@ -33,7 +33,7 @@
           - site_host in groups['managed_linux'] | default([])
           - "'proxmox' not in site_groups"
         fail_msg: >-
-          {{ 'Proxmox nodes have a target of their own: make proxmox-converge PROXMOX_LIMIT=' ~ site_host if 'proxmox' in site_groups
+          {{ 'Proxmox nodes have a target of their own: make proxmox-converge LIMIT=' ~ site_host if 'proxmox' in site_groups
              else 'This runs on one managed host at a time: --limit with its name, not ' ~ (site_host | default('without a limit', true)) ~ '.' }}
         quiet: true
       tags: [always]
