@@ -207,17 +207,6 @@ docs/specifications/technical-specification.md:
     unchecked: >-
       That a saved Terraform plan was made at the commit that applies it. That a new script which changes a live
       system without make asks for the core's commit; the test names those of today.
-  terraform-roots-and-modules:
-    files: [scripts/checkout_paths.py, scripts/private-tf, scripts/sandbox-host-tf, Makefile]
-    checks:
-      - tests/test_terraform_core_dir.py
-      - tests/test_private_tf.py
-      - tests/test_sandbox_host_tf.py
-      - tests/test_publication_check.py
-      - make tf-check
-    unchecked: >-
-      That the state never leaves the configuration, and that a root is initialised again after the module
-      source or the checkouts' layout changes.
   the-github-organization:
     files: [scripts/github_check.py]
     checks: [make github-check, tests/test_github_check.py, tests/test_agent_host_github.py]
@@ -301,11 +290,6 @@ docs/specifications/technical-specification.md:
     checks: [tests/test_identity_bring_up.py, make validate SERVICE=agent-host]
     unchecked: >-
       That an installation keeps a copy of the backups off both servers.
-  ansible-on-the-automation-hosts:
-    files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
-    checks: [tests/test_playbook_runner.py, tests/test_pod_layout_move.py, tests/test_automation_host_key.py]
-    unchecked: >-
-      That a host has built the image whose list of versions it shows.
   lab-watcher:
     files:
       - orchestration/ansible/playbooks/filter_plugins/lab_watcher.py
@@ -359,22 +343,6 @@ docs/specifications/technical-specification.md:
     checks: [tests/test_proxmox_ldap_realm.py, tests/test_proxmox_playbooks.py]
     unchecked: >-
       That the realm run follows at once when somebody leaves the group.
-  vmid-allocation-policy:
-    files:
-      - scripts/proxmox_config.py
-      - scripts/cloud_images.py
-      - scripts/pve_templates.py
-      - iac/terraform/modules/proxmox-vm/main.tf
-    checks: [tests/test_proxmox_config.py, tests/test_pve_templates.py, tests/test_cloud_images.py]
-    unchecked: >-
-      The address-derived VMID of online VMs other than the sandbox host and documented exceptions, a free VMID
-      for a VM restored on another node, and selecting templates only by tags.
-  vm-size-classes:
-    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py, iac/terraform/modules/proxmox-vm/variables.tf]
-    checks: [tests/test_vm_size_classes.py, make config-validate]
-    unchecked: >-
-      That a class's minimum memory is enough to run the VM's workload; that a private root hands `cpu_type` on to the
-      module; and that two VMs that stand in for each other are changed one after the other.
   backup-jobs:
     files:
       - scripts/pve_backup_jobs.py
@@ -465,17 +433,6 @@ docs/specifications/technical-specification.md:
     unchecked: >-
       That the test runs every 7 days and after a reset, that its record is committed, that a broken host is not
       repaired by hand, and updates of nodes by hand.
-  proxmox-pools:
-    files: [orchestration/ansible/roles/proxmox_access, scripts/proxmox_config.py]
-    checks: [tests/test_installation_values.py, tests/test_pve_replicate.py]
-    unchecked: >-
-      That every identity gets VM write rights only on a pool (tested only for nodes with replicated templates),
-      and that VMs not built by the framework are in no such pool.
-  infrastructure-workflow:
-    files: [iac/terraform/modules/proxmox-vm/main.tf]
-    checks: [tests/test_ansible_login.py]
-    unchecked: >-
-      That the module makes a full clone. It is set in the module, but no test looks at it.
   podman-workflow:
     files:
       - orchestration/ansible/roles/ufw_firewall
@@ -1044,10 +1001,12 @@ docs/specifications/infrastructure-as-code-specification.md:
       That a module has no fact as a default, that the state never leaves the configuration, and that a root is
       initialised again after a change of place.
   where-a-value-comes-from:
-    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml]
+    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py, iac/terraform/modules/proxmox-vm/variables.tf]
     checks: [tests/test_vm_size_classes.py, make config-validate]
     unchecked: >-
-      That a root holds no fact and a module no size (core#644), and that a class's minimum memory is enough for the workload.
+      That a root holds no fact and a module no size (core#644); that a class's minimum memory is enough for the workload;
+      that a private root hands `cpu_type` on to the module; and that two VMs that stand in for each other are changed one
+      after the other.
   from-a-change-to-a-real-machine:
     files: [scripts/private-tf, scripts/vm_replace_plan.py, iac/terraform/modules/proxmox-vm/main.tf]
     checks: [tests/test_private_tf.py]

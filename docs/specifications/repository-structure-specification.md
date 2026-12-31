@@ -35,7 +35,7 @@ The root holds only what a tool or a reader looks for there, such as `README.md`
 
 ## Configuration management vs orchestration
 
-Configuration management brings a **single host** to its state: packages, accounts, settings, services. It is `orchestration/ansible/roles/` and the converge playbooks ([rules](./technical-specification.md#configuration-management)). Orchestration says **when, where and in which order** changes run over several systems ([rules](./orchestration-specification.md)).
+Configuration management brings a **single host** to its state: packages, accounts, settings, services. It is `orchestration/ansible/roles/` and the converge playbooks ([rules](./ansible-specification.md)). Orchestration says **when, where and in which order** changes run over several systems ([rules](./orchestration-specification.md)).
 
 ## Repo-specific tool mapping
 

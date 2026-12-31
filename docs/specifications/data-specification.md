@@ -224,7 +224,7 @@ These properties make placement, recovery, and automation behavior easier to rea
 
 ### VM size fields
 
-A VM sized by class (rules: [VM size classes](./technical-specification.md#vm-size-classes)) carries these fields in its host data under `hosts/`:
+A VM sized by class (rules: [VM size classes](./infrastructure-as-code-specification.md#where-a-value-comes-from)) carries these fields in its host data under `hosts/`:
 
 | Property | Purpose |
 |---|---|

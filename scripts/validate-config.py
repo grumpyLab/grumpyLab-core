@@ -212,7 +212,7 @@ def main() -> int:
     except yaml.YAMLError:
         size_pending = []  # validate() above already reported the file
     for item in size_pending:
-        print(f"pending (DISCOVER, see docs/specifications/technical-specification.md#vm-size-classes): {item}")
+        print(f"pending (DISCOVER, see docs/specifications/infrastructure-as-code-specification.md#where-a-value-comes-from): {item}")
     try:
         ldap_errors, ldap_pending = identity_server_config.validate(root)
         ldap_warnings = identity_server_config.unknown_logins(root)

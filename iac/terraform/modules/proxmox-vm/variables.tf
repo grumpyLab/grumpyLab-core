@@ -31,7 +31,7 @@ variable "template_vm_id" {
 }
 
 variable "cpu_type" {
-  description = "Processor type: the node's own, unless the VM's host data has an exception (docs/specifications/technical-specification.md#vm-size-classes). A change restarts a running VM"
+  description = "Processor type: the node's own, unless the VM's host data has an exception (docs/specifications/infrastructure-as-code-specification.md#where-a-value-comes-from). A change restarts a running VM"
   type        = string
   default     = "host"
   nullable    = false

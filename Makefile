@@ -143,7 +143,7 @@ REPIN_HOST ?=
 REPIN_ARGS ?=
 # The Terraform roots are in the configuration tree; their modules stay in the
 # core, which each root finds through TF_VAR_core_dir, relative to the root
-# (docs/specifications/technical-specification.md#terraform-roots-and-modules).
+# (docs/specifications/infrastructure-as-code-specification.md#layout).
 PRIVATE_TF_DIR := $(CONFIG_DIR)/iac/terraform/environments/private
 SANDBOX_TF_DIR := $(CONFIG_DIR)/iac/terraform/environments/agent-sandbox
 # terraform in the root $(1), with TF_VAR_core_dir; a failed lookup stops the recipe.

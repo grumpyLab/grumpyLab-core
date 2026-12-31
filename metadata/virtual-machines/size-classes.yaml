@@ -2,7 +2,7 @@
 # VM size classes: the single source for what each class provides. A VM names
 # its class (`size_class`) in its host data and departs from it only through
 # `size_overrides`, each with a reason. Rules:
-# docs/specifications/technical-specification.md#vm-size-classes.
+# docs/specifications/infrastructure-as-code-specification.md#where-a-value-comes-from.
 #
 # Read by the private Terraform root (iac/terraform/environments/private/vms.tf)
 # and checked by `make config-validate` (scripts/vm_size_classes.py).
