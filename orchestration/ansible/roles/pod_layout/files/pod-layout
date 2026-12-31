@@ -58,6 +58,8 @@ NO_NOTE = ("its note is missing although the storage answers. Look whether anoth
            "on the host that shall run it: sudo pod-layout take {service}")
 EMPTY = ("its note is empty, so it names no host. Look whether another host runs it; if none does, "
          "on the host that shall run it: sudo pod-layout take {service}")
+CUT_OFF = ("only its empty folder is left, without a note, and this host had it: a deletion was probably cut off. To finish that: sudo pod-layout "
+           "drop {service}. If the service stays on this host: sudo pod-layout take {service}, then converge")
 GONE = ("its folder is gone from {pods}, but this host had it there. Look whether the right share is mounted, and whether "
         "its files are somewhere else. Only if they are lost or not needed: sudo pod-layout take {service} --empty, then converge")
 NO_RECORD = ("it has no folder in {pods}, and this host has no record of one there. Look whether the right share is mounted, and whether "
@@ -65,7 +67,7 @@ NO_RECORD = ("it has no folder in {pods}, and this host has no record of one the
 UNREADABLE = ("its note can't be read ({why}). In the share's folder on the storage server, look at the owner and the rights of {service}/ and "
               "{service}/holder, and whether another host runs the service")
 OTHERS = ("this host ran it without the share, and the share has a folder of it already. Look whose files these are. If they are "
-          "nobody's any more, move {pods}/{service} away, then converge")
+          "nobody's any more, rename {service}/ in the share's folder on the storage server, then converge")
 MOVE = "/usr/local/sbin/pod-layout-move"
 SECONDS = 5  # for one question to the storage
 DROP_SECONDS = 1800  # for deleting a whole cache on network storage
@@ -177,25 +179,29 @@ def after_name(data, at):
 
 def addresses_in(answer, question):
     """The IPv4 addresses in a DNS answer, with those of the name that a CNAME leads to. None if it answers something
-    else; LookupError if this server can't say it."""
+    else; LookupError if this server can't say it, also when it names another name and not where that one leads."""
     number, flags, _, count = struct.unpack_from("!4H", answer)
     if number != struct.unpack_from("!H", question)[0] or not flags & 0x8000 or answer[12:len(question)].lower() != question[12:].lower():
         return None
     if flags & 0x0200 or flags & 0x000F not in (0, 3):  # cut off; and neither an answer nor "there is no such name"
         raise LookupError("no answer")
-    found, at = [], len(question)
+    found, led, at = [], False, len(question)
     for _ in range(count):
         at = after_name(answer, at)
         kind, family, _, size = struct.unpack_from("!2HIH", answer, at)
         if (kind, family, size) == (1, 1, 4):
             found.append(socket.inet_ntoa(answer[at + 10:at + 14]))
+        led = led or (kind, family) == (5, 1)
         at += 10 + size
+    if led and not found:
+        raise LookupError("a name that leads to another one, without its address")
     return found
 
 
 def ask_dns(name):
     """The addresses that the DNS has for a name. The host's own resolver isn't asked: with the host's full name at 127.0.1.1 in /etc/hosts, as
-    cloud-init writes it, that one answers a CNAME to this host from there. The first server that answers counts."""
+    cloud-init writes it, that one answers a CNAME to this host from there. The first server with a whole answer decides, also when
+    that is "no such name" or "no address": the next one may still have an old address."""
     question = struct.pack("!6H", secrets.randbelow(65536), 0x0100, 1, 0, 0, 0)
     question += b"".join(bytes([len(label)]) + label for label in name.rstrip(".").encode("ascii").split(b".")) + b"\0" + struct.pack("!2H", 1, 1)
     for server in nameservers():
@@ -365,12 +371,12 @@ def share(folder, server, export, host=None, me="", services=()):
     host, what = host or Host.__new__(Host), f"{server}:{export}"
     asked = [one for one in services if host.held_without_a_note(one.partition(":")[0])]
     if host.mounted_from(folder) == what:
-        return refuse_others(folder, [name for name, _, number in (one.partition(":") for one in asked) if has_files(folder, name, number, me)])
+        return refuse_others([name for name, _, number in (one.partition(":") for one in asked) if has_files(folder, name, number, me)])
     if not shutil.which("mount.nfs", path="/sbin:/usr/sbin:/bin:/usr/bin"):
         print(f"pod-layout: nobody has looked whether {what} can be mounted: this host has no programs for NFS yet", file=sys.stderr)
         return NO_NFS
     try:
-        return refuse_others(folder, host.try_to_mount(what, me, asked))
+        return refuse_others(host.try_to_mount(what, me, asked))
     except Silent as exc:
         print(f"pod-layout: {what}, the share for {folder}, can't be mounted or read: {exc}. Nothing of the pod layout was changed", file=sys.stderr)
         return 1
@@ -434,9 +440,9 @@ def write(folder, server, export, host=None, me="", services=()):
     return 1 if why else 0
 
 
-def refuse_others(folder, services):
+def refuse_others(services):
     for service in services:
-        print(f"pod-layout: {service}: {OTHERS.format(service=service, pods=folder)}. Nothing of the pod layout was changed", file=sys.stderr)
+        print(f"pod-layout: {service}: {OTHERS.format(service=service)}. Nothing of the pod layout was changed", file=sys.stderr)
     return 1 if services else 0
 
 
@@ -477,7 +483,10 @@ def why_no_note(host, service, empty=False):
     """What a person does about a note that isn't there or is empty: the same words as the converge's."""
     if host.has_folder(service):
         if host.held_without_a_note(service):  # whose files these are, nobody knows
-            return OTHERS.format(service=service, **PLACES)
+            return OTHERS.format(service=service)
+        with contextlib.suppress(Silent):  # nobody can look into it: then it is only a missing note
+            if left_by_drop(host, service):
+                return CUT_OFF.format(service=service)
         return (EMPTY if empty else NO_NOTE).format(service=service)
     had = host.held_last(service) and not host.held_without_a_note(service)
     return (GONE if had else NO_RECORD).format(service=service, **PLACES)
@@ -716,7 +725,7 @@ def make_service(service, uid, name, check, held=False, first=False):
     `first`: this host ran the service when there was no share. Then nothing of it may be there yet, but the note of a run that was cut off."""
     folder = f"{PLACES['pods']}/{service}"
     if first and os.path.lexists(folder) and (os.listdir(folder) != ["holder"] or Path(folder, "holder").read_text().strip() != name):
-        raise LookupError(OTHERS.format(service=service, **PLACES))
+        raise LookupError(OTHERS.format(service=service))
     if os.path.lexists(folder):
         done = make_folder(folder, uid, uid, 0o711, check)
         try:
@@ -768,6 +777,8 @@ def folders(host, check):
                 if not check:
                     host.remember(service, True, note=False)
             elif not missing:
+                if left_by_drop(host, service):
+                    raise LookupError(CUT_OFF.format(service=service))
                 first = host.held_without_a_note(service)
                 held = host.held_last(service) and not first
                 tell(f"{PLACES['pods']}/{service}", as_account(entry["uid"], lambda: make_service(service, entry["uid"], host.name, check, held, first)))
@@ -808,7 +819,7 @@ def take(host, service, empty=False):
             return 1
         if limited(lambda: os.path.lexists(folder)):
             if not host.note(service) and host.held_without_a_note(service):
-                print(f"pod-layout: nothing was written: {OTHERS.format(service=service, **PLACES)}", file=sys.stderr)
+                print(f"pod-layout: nothing was written: {OTHERS.format(service=service)}", file=sys.stderr)
                 return 1
 
             def write():
@@ -915,7 +926,7 @@ def look_before_clear(folder, parts, noted):
         return False
     for path in (folder, *(f"{folder}/{part}" for part in parts)):
         if os.path.islink(path):
-            raise LookupError(f"{path} is a link, and leads to {os.path.realpath(path)}. Look who made it, and delete the link")
+            raise LookupError(a_link(path))
         if os.path.lexists(path) and not os.path.isdir(path):
             raise LookupError(f"{path} is no folder. Look who made it")
     if unknown := sorted(left for left in os.listdir(folder) if left not in parts and not (noted and (left == "holder" or left.startswith((".holder.", TRY))))):
@@ -947,11 +958,27 @@ def clear(folder, parts, name=""):
     return f"deleted: {folder}"
 
 
+def not_made_again(entry):
+    """Whether it has something that nobody could make again, so that `drop` never deletes it."""
+    return bool(set(entry["parts"]) - {"config", "cache"}) or "local" in entry["parts"].values() or not entry["note"]
+
+
+def a_link(path):
+    return f"{path} is a link, and leads to {os.path.realpath(path)}. Look who made it, and delete the link"
+
+
 def left_by_drop(host, service):
-    """Whether only the empty folder is left of a `drop` that was cut off behind the note: this host remembers that the service was here."""
-    if not host.held_last(service) or host.held_without_a_note(service) or host.note(service) is not None:
+    """Whether only the empty folder is left of a `drop` that was cut off behind the note, or while it wrote the note again: this host
+    remembers that the service was here."""
+    if not_made_again(host.services[service]) or not host.held_last(service) or host.held_without_a_note(service):
         return False
-    return as_account(host.services[service]["uid"], lambda: os.listdir(Path(PLACES["pods"], service))) == []  # root may not list it there
+    if not host.has_folder(service) or host.note(service) is not None:
+        return False
+
+    def look():  # root may not list it there
+        folder = Path(PLACES["pods"], service)
+        return not folder.is_symlink() and all(left.startswith(".holder.") and left[len(".holder."):].rpartition(".")[0] == host.name for left in os.listdir(folder))
+    return as_account(host.services[service]["uid"], look)
 
 
 def drop(host, service, check=False, state=unit_state):
@@ -959,7 +986,7 @@ def drop(host, service, check=False, state=unit_state):
     entry = host.services.get(service)
     if entry is None:
         why = "no entry gives it to this host"
-    elif set(entry["parts"]) - {"config", "cache"} or "local" in entry["parts"].values() or not entry["note"]:
+    elif not_made_again(entry):
         why = f"it has {', '.join(sorted(entry['parts']))}, and only a service with nothing but config/ and cache/ on network storage can be made again"
     elif not check and (now := state(f"{entry['unit']}.service").get("ActiveState", "")) not in ("inactive", "failed"):
         why = f"{entry['unit']}.service is {now or 'in an unknown state'}, and has to be stopped"
@@ -969,9 +996,13 @@ def drop(host, service, check=False, state=unit_state):
         # Whoever deletes a folder goes into what is mounted in it, and deletes that too.
         inside = sorted(at for at, _ in host.mounts() if any(f"{at}/".startswith(f"{folder}/") for folder, _, _ in work))
         try:
+            answered = all(host.answers(place) for place in places)
+            links = [folder for folder, _, _ in work if answered and limited(lambda: os.path.islink(folder))]
             if inside:
                 why = f"{', '.join(inside)} is mounted in its folders. Unmount it first"
-            elif all(host.answers(place) for place in places) and (not host.has_folder(service) or left_by_drop(host, service)):
+            elif links:  # also one that leads nowhere
+                why = limited(lambda: a_link(links[0]))
+            elif answered and (not host.has_folder(service) or left_by_drop(host, service)):
                 why = ""
             else:
                 why = why_not_here(host, service, *places)
