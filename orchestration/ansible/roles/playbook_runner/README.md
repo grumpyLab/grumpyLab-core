@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-25
+**Last updated:** 2026-12-30
 
 What runs Ansible on an automation host: the command `run-playbook`, the image it uses, and the checkouts of the core and of the configuration. The rules are in the [technical specification](../../../../docs/technical-specification.md#ansible-on-the-automation-hosts); the playbook is `converge-playbook-runner.yml` (`make playbook-runner-converge`).
 
@@ -19,14 +19,18 @@ sudo run-playbook converge-base --limit app01 --apply    # changes app01
 
 | On the host | What |
 |---|---|
-| `/etc/playbook-runner/key` | The private key for Ansible's login, for root alone. The role makes it when there is none, and never replaces one |
+| `/local/pods/playbook-runner/secrets/key` | The private key for Ansible's login, for root alone. The role makes it when there is none, and never replaces one |
 | `/etc/playbook-runner/deploy-key` | The key that reads the configuration's repository, made and kept the same way |
 | `/usr/local/share/playbook-runner/` | The public halves of both, for everyone on the host: `ansible-login.pub`, `deploy-key.pub` |
-| `/var/lib/playbook-runner/core`, `config` | The two checkouts. A run refuses them once someone has edited them |
+| `/local/pods/playbook-runner/config/core`, `config/config` | The two checkouts. A run refuses them once someone has edited them |
+| `/var/lib/playbook-runner/` | The command's own locks |
 | `/var/log/playbook-runner/` | The output of each run, for root only, removed after 90 days |
+
+`/local/pods` is the [pod layout](../pod_layout/README.md)'s base folder on the host's own disk. An installation that has set another one in `podman_pod_folders` has it here too. **It is chosen before the first converge:** while the runner's files are in one, a converge and its preview refuse another one and name both, because it would make a new key there.
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `playbook_runner_local` | `""` | That base folder; the playbook passes it |
 | `playbook_runner_core_repository` | The core on GitHub | Checked out at the commit in the configuration's `core.ref` |
 | `playbook_runner_config_repository`, `playbook_runner_config_branch` | `""`, `main` | The configuration's repository. Empty: the folder must be there already, as in the sandbox |
 | `playbook_runner_known_hosts` | `""` | The pinned SSH host keys; the Git server's must be among them |
@@ -35,6 +39,12 @@ sudo run-playbook converge-base --limit app01 --apply    # changes app01
   1. `make playbook-runner-converge` makes them. It then stops, because the host may not read the configuration's repository.
   2. `make automation-host-key AUTOMATION_HOST=runner01` opens a pull request on hold with the key for Ansible's login, in the place of the host's older one. It also prints the deploy key, and where an administrator of the repository adds it.
   3. After both, `make playbook-runner-converge` again, and `make base-converge`, from which on the hosts accept the key.
+- **From before the pod layout** the key was in `/etc/playbook-runner` and the checkouts in `/var/lib/playbook-runner`. While they are there, a converge makes no key, changes nothing of the runner and stops, and runs go on as before. Then, each Tier 3 and the moves first with `ANSIBLE_CHECK=1`:
+  1. `make pod-move-in SERVICE=playbook-runner` moves them, one automation host after the other. It refuses while a playbook, the weekly rebuild or a converge runs. From then on no run starts.
+  2. `make playbook-runner-converge` brings the command that knows the new place, and lets runs start again. The key is the same, so no host has to learn a new one. Try a preview with `run-playbook`.
+  3. `make pod-remove-old SERVICE=playbook-runner` deletes the old files, once the image has been rebuilt well since the move: each week, or by hand (below).
+
+  **The way back,** until step 3: `make pod-move-back SERVICE=playbook-runner` brings the key, today's checkouts and the old command back, and runs start at once.
 - **A preview** (`ANSIBLE_CHECK=1`) of a host that was never converged passes. It says `NOT PREVIEWED` for the two keys, the checkouts and the image, because it can't show them. Between step 1 and the deploy key a preview stops where the converge does: the host can't read the repository.
 - **To get a new key,** move the old one away on the host and take the same steps. A key that can't be used is refused, never replaced.
 - **Output.** At a terminal the command shows everything. Without one, as from a timer, a scheduler or a pipe, it prints only its first and its last line, because a preview can show what a file on a host holds and such output goes to a log that others may read. The whole output is in root's log either way; `--show` prints it all the same.

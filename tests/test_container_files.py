@@ -115,10 +115,17 @@ def core_containers() -> dict[str, tuple[str, list]]:
             found[service] = text, mounts
     job = certificate_job()
     found["cert-get-put"] = job, FILES.quadlet(job)[1]
-    runner = load(ROOT / "orchestration/ansible/roles/playbook_runner/files/run-playbook", "run_playbook_files")
-    command = runner.container_command("image", "play.yml", None, False)
+    command = runner_command("/local/pods")
     found["playbook-runner"] = " ".join(command), FILES.command_mounts(command)
     return found
+
+
+def runner_command(local: str) -> list[str]:
+    """How the playbook runner starts its container, with the base folder that its role writes into the program."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder, "run-playbook")
+        path.write_text((ROOT / "orchestration/ansible/roles/playbook_runner/files/run-playbook").read_text().replace("@LOCAL@", local))
+        return load(path, "run_playbook_files").container_command("image", "play.yml", None, False)
 
 
 def waits(service: str, text: str, mounts: list, allowed: dict) -> list[str]:
@@ -158,12 +165,21 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(wrong, [])
 
     def test_another_base_folder_is_the_only_thing_that_changes(self):
-        """The certificate job follows the setting. The others come with their tickets, and are in OLD_PLACES until then."""
         folders = {"local": "/srv/of-this-lab/pods"}
-        mounts = FILES.quadlet(certificate_job(folders))[1]
-        self.assertGreater(len(mounts), 1)
-        self.assertEqual({FILES.problem("cert-get-put", mount, given=folders) for mount in mounts}, {""})
-        self.assertEqual({"outside this service" in FILES.problem("cert-get-put", mount) for mount in mounts}, {True})
+        for service, mounts in (("cert-get-put", FILES.quadlet(certificate_job(folders))[1]), ("playbook-runner", FILES.command_mounts(runner_command(folders["local"])))):
+            with self.subTest(service=service):
+                self.assertGreater(len(mounts), 1)
+                self.assertEqual({FILES.problem(service, mount, given=folders) for mount in mounts}, {""})
+                self.assertEqual({"outside this service" in FILES.problem(service, mount) for mount in mounts}, {True})
+
+    def test_the_runners_old_places_are_what_its_container_got(self):
+        """Its program on the host keeps files beside them, which stay."""
+        for path in ("/etc/playbook-runner/key", "/var/lib/playbook-runner/core", "/var/lib/playbook-runner/config"):
+            found = FILES.container_files([json.dumps({"Name": "playbook-runner", "Mounts": [{"Type": "bind", "Source": path, "Destination": "/x", "RW": False}]})])
+            self.assertEqual((found["wrong"], found["old"]), ([], [f"playbook-runner: {path} is to be moved: make pod-move-in SERVICE=playbook-runner"]))
+            self.assertIn(path, FILES.old_folders())
+        self.assertNotIn("/etc/playbook-runner", FILES.old_folders())
+        self.assertNotIn("/var/lib/playbook-runner", FILES.old_folders())
 
     def test_the_list_of_old_places_only_gets_shorter(self):
         used = {(service, folder) for service, mounts in self.mounts.items() for mount in mounts if FILES.problem(service, mount)

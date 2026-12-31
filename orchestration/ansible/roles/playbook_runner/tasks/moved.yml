@@ -1,0 +1,85 @@
+---
+# The runner has no entry in the pod layout, because it runs on several hosts. So its role brings the program that moves its files, and what
+# that needs to know (docs/technical-specification.md#moving-an-installation-into-the-layout).
+- name: Create the folder that says what may move
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/etc/grumpylab, /etc/grumpylab/pod-moves]
+
+- name: Say where its files lay before
+  ansible.builtin.copy:
+    content: "{{ _described | to_nice_json(sort_keys=true) }}\n"
+    dest: /etc/grumpylab/pod-moves/playbook-runner.json
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    _described:
+      host: "{{ inventory_hostname }}"
+      folders: {local: "{{ playbook_runner_local }}"}
+      services:
+        playbook-runner: {name: "", unit: playbook-runner-image, uid: 0, note: false, timer: true, parts: {config: local, secrets: local}}
+      moves:
+        playbook-runner:
+          converge: make playbook-runner-converge
+          # No run starts while its files move, and none before its converge has ended.
+          pause: {hold: [/usr/local/sbin/run-playbook, --hold], release: [/usr/local/sbin/run-playbook, --release], mark: /var/lib/playbook-runner/converging}
+          programs: [/usr/local/sbin/run-playbook]
+          files:
+            - {from: /var/lib/playbook-runner/core, to: config/core, modes: kept}
+            - {from: /var/lib/playbook-runner/config, to: config/config, modes: kept}
+            - {from: /etc/playbook-runner/key, to: secrets/key}
+
+- name: Install the program that moves them
+  ansible.builtin.include_role:
+    name: pod_layout
+    tasks_from: move-program
+
+- name: Ask whether they are still in the old place
+  when: not ansible_check_mode
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/pod-layout-move, needed, playbook-runner]
+  register: playbook_runner_move
+  changed_when: false
+  failed_when: playbook_runner_move.rc not in [0, 3]
+
+- name: Stop before a key is made
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that: playbook_runner_move.rc == 0
+    fail_msg: "{{ inventory_hostname }}: {{ playbook_runner_move.stdout | trim }}. Nothing of the runner was changed, and runs go on as before."
+    quiet: true
+
+- name: Ask that in a preview too, where a converge has put the program and its settings
+  when: ansible_check_mode
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/pod-layout-move, needed, playbook-runner]
+  register: playbook_runner_asked
+  changed_when: false
+  failed_when: false
+  check_mode: false  # it only reads
+
+# Where the program isn't there yet, or doesn't know the runner, this looks itself.
+- name: Look for the key in both places
+  when: ansible_check_mode and playbook_runner_asked.rc not in [0, 3]
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop: [/etc/playbook-runner/key, "{{ playbook_runner_local }}/playbook-runner/secrets/key"]
+  register: playbook_runner_keys
+
+- name: End the preview where a converge would stop
+  when: ansible_check_mode and (playbook_runner_asked.rc == 3 or playbook_runner_asked.rc != 0 and playbook_runner_keys.results[0].stat.exists and not playbook_runner_keys.results[1].stat.exists)
+  block:
+    - name: Say what comes first
+      ansible.builtin.debug:
+        msg: >-
+          NOT PREVIEWED: the rest of the runner. A converge makes no key and stops:
+          {{ playbook_runner_asked.stdout | trim if playbook_runner_asked.rc == 3 else "the runner's files are still in the place from before the pod layout; move them first: make pod-move-in SERVICE=playbook-runner" }}.
+
+    - name: End the role
+      ansible.builtin.meta: end_role

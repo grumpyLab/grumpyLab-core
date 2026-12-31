@@ -207,7 +207,7 @@ class RoleTests(unittest.TestCase):
         self.private, self.public = self.root / "etc", self.root / "share"
         self.private.mkdir(mode=0o700)
         role = ROOT / "orchestration/ansible/roles/playbook_runner/tasks"
-        moved = (role / "key.yml").read_text().replace("/etc/playbook-runner", str(self.private)).replace("/usr/local/share/playbook-runner", str(self.public))
+        moved = (role / "key.yml").read_text().replace("/usr/local/share/playbook-runner", str(self.public))
         tasks = yaml.safe_load(moved)
 
         def without_owner(task):
@@ -223,6 +223,9 @@ class RoleTests(unittest.TestCase):
         (self.root / "key.yml").write_text(yaml.safe_dump(tasks))
         call = next(task for task in yaml.safe_load((role / "main.yml").read_text()) if task.get("ansible.builtin.include_tasks") == "key.yml")
         call["ansible.builtin.include_tasks"] = str(self.root / "key.yml")
+        self.folders = [pair["folder"] for pair in call["loop"]]
+        for pair in call["loop"]:
+            pair["folder"] = str(self.private)
         (self.root / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "connection": "local", "tasks": [call]}]))
 
     def converge(self, *more):
@@ -273,6 +276,8 @@ class RoleTests(unittest.TestCase):
                      if task.get("ansible.builtin.include_tasks") == "key.yml")
         self.assertEqual(reader.PUBLIC, [f"/usr/local/share/playbook-runner/{pair['public']}" for pair in pairs])
         self.assertEqual([pair["file"] for pair in pairs], ["key", "deploy-key"])
+        # Only the first one goes into the container.
+        self.assertEqual(self.folders, ["{{ playbook_runner_local }}/playbook-runner/secrets", "/etc/playbook-runner"])
 
 
 if __name__ == "__main__":

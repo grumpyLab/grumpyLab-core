@@ -22,6 +22,7 @@ PLACES = (
 SETTINGS = {
     "agent-host-status.json": "settings of the session status", "guardrail-check.json": "settings of the guardrail check",
     "sandbox-idle.json": "settings of the sandbox host's shutdown", "pod-layout.json": "settings of the pod layout",
+    "pod-moves": "what may move into the pod layout and has no entry in it",
     "github-app": "settings of the GitHub App's helpers", "github-app-key": "the GitHub App's key",
     "agent-secrets": "settings of the secrets' fetch", "agent-secrets-token": "the token for the secrets' fetch, and its last day",
 }

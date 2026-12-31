@@ -991,7 +991,7 @@ A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `m
 
 #### The pod layout
 
-Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. It holds for every container on a Podman host, whether a timer, a playbook or a person starts it; the toolbox and test containers are none. The container of the [playbook runner](#ansible-on-the-automation-hosts) follows its paths only. The role [`pod_layout`](../orchestration/ansible/roles/pod_layout/README.md) (`make podman-converge`) mounts the shares, makes the folders and has each container ask before it starts. `make config-check` refuses an entry that breaks these rules, `make check` a quadlet or a start of a container in the core, and `make podman-validate` a container of root's Podman on the host, whoever started it; a link counts where it leads. What is missing has its ticket: the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
+Where the files of a container lie, on every Podman host in the same way, so that a host holds nothing that belongs to a service alone and a service can move to another host. It holds for every container on a Podman host, whether a timer, a playbook or a person starts it; the toolbox and test containers are none. The container of the [playbook runner](#ansible-on-the-automation-hosts) follows its paths, and the three commands that [move an installation](#moving-an-installation-into-the-layout) hold for it (`SERVICE=playbook-runner`), on every automation host one after the other. The role [`pod_layout`](../orchestration/ansible/roles/pod_layout/README.md) (`make podman-converge`) mounts the shares, makes the folders and has each container ask before it starts. `make config-check` refuses an entry that breaks these rules, `make check` a quadlet or a start of a container in the core, and `make podman-validate` a container of root's Podman on the host, whoever started it; a link counts where it leads. What is missing has its ticket: the command that moves a service ([#466](https://github.com/grumpyLab/grumpyLab-core/issues/466)).
 
 | Path | What |
 |---|---|
@@ -1006,7 +1006,7 @@ Where the files of a container lie, on every Podman host in the same way, so tha
 
 - They are the same on every Podman host, because a service moves between them. `make config-check` **MUST** refuse one for a single host or group.
 - Each is a full path of at least two folders, none lies in another one, and none in a place of the system's own, such as `/etc`, `/usr`, `/home` or `/var`. None is in, on or above a folder of homes that a setting names, such as `agent_access_home_base`.
-- **A host remembers its base folders.** While files of a service are in the old one, a converge **MUST** refuse another one before it changes anything, and name both. Otherwise the service would start without its data. Nothing moves them yet ([#547](https://github.com/grumpyLab/grumpyLab-core/issues/547)).
+- **A host remembers its base folders.** While files of a service, or of the playbook runner, are in the old one, a converge **MUST** refuse another one before it changes anything, and name both. Otherwise the service would start without its data, and the runner with a new key. Nothing moves them yet ([#547](https://github.com/grumpyLab/grumpyLab-core/issues/547)).
 - **Local is what the file system says, not what the path says.** The converge and each start **MUST** follow the links of every local part, `tmp/` among them, and refuse one that isn't on a disk of the host.
 - The defaults are written out in the role's rules alone. The role, its programs, the checks and the validation read them there, or from the host's own settings.
 
@@ -1113,7 +1113,7 @@ A converge **MUST NOT** move a service's files. When it finds them in an old pla
 
 ##### What isn't there yet
 
-Still in old places, which the checks know and only name: the playbook runner ([#532](https://github.com/grumpyLab/grumpyLab-core/issues/532)). The three commands are there; each service gets its move and its stop with its own ticket. Until its move a service goes on in its old place, a renewed certificate among it. But that place **MUST NOT** get a file of another service, or a kind of file that it doesn't hold already.
+Until its move a service goes on in its old place, a renewed certificate among it. But that place **MUST NOT** get a file of another service, or a kind of file that it doesn't hold already. No container of the core has an old place without a move any more.
 
 **The folder where all containers' secrets lay together,** `/etc/grumpylab/podman`, is cleared by the converge and the deploy. A file **MUST** be deleted only when an entry has written it to its new place and no unit of the system names the old folder any more, enabled or not, in any folder where Podman or systemd reads such units and through any link; a unit that can't be read counts as one that does. Any other file **MUST** stay, and is named by its path, never by its content, in the preview too. The folder goes once it is empty.
 

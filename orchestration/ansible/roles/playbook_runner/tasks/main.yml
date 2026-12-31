@@ -5,6 +5,21 @@
     fail_msg: The role is written and tried for the Debian family. Elsewhere SELinux would keep the checkouts from the container.
     quiet: true
 
+- name: Check the base folder that the playbook gave
+  ansible.builtin.assert:
+    that: playbook_runner_local is match('(/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}$')
+    fail_msg: "playbook_runner_local isn't the pod layout's local base folder: '{{ playbook_runner_local }}'"
+    quiet: true
+
+- name: Look whether that folder is on a disk of this host
+  ansible.builtin.include_role:
+    name: pod_layout
+    tasks_from: disk
+  vars: {pod_layout_disk_folder: "{{ playbook_runner_local }}"}
+
+- name: Look whether it is the one that this host had
+  ansible.builtin.include_tasks: base-folder.yml
+
 - name: Install Git
   ansible.builtin.package:
     name: git
@@ -13,12 +28,25 @@
 
 - name: Create the runner's folders
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
     owner: root
     group: root
-    mode: "0700"
-  loop: [/etc/playbook-runner, /var/lib/playbook-runner, /var/log/playbook-runner]
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/playbook-runner, mode: "0700"}
+    - {path: /var/lib/playbook-runner, mode: "0700"}
+    - {path: /var/log/playbook-runner, mode: "0700"}
+    - {path: "{{ playbook_runner_local }}", mode: "0755"}
+    - {path: "{{ playbook_runner_local }}/playbook-runner", mode: "0755"}
+    - {path: "{{ playbook_runner_local }}/playbook-runner/config", mode: "0700"}
+    - {path: "{{ playbook_runner_local }}/playbook-runner/secrets", mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+# The move needs the empty folders above. With the key still in the old place, the tasks below would make a new one, and no host knows that.
+- name: Stop while its files are in the place from before the pod layout
+  ansible.builtin.include_tasks: moved.yml
 
 # The output of a run can show what a file on a host holds, so it isn't kept for ever.
 - name: Remove kept output after 90 days
@@ -33,7 +61,7 @@
 
 - name: Install the command
   ansible.builtin.copy:
-    src: run-playbook
+    content: "{{ lookup('ansible.builtin.file', 'run-playbook', rstrip=false) | replace('@LOCAL@', playbook_runner_local) }}"
     dest: /usr/local/sbin/run-playbook
     owner: root
     group: root
@@ -43,8 +71,8 @@
 - name: Make the host's two keys, or keep the ones it has
   ansible.builtin.include_tasks: key.yml
   loop:
-    - {file: key, public: ansible-login.pub, use: "Ansible's login"}
-    - {file: deploy-key, public: deploy-key.pub, use: "reading the configuration's repository"}
+    - {folder: "{{ playbook_runner_local }}/playbook-runner/secrets", file: key, public: ansible-login.pub, use: "Ansible's login"}
+    - {folder: /etc/playbook-runner, file: deploy-key, public: deploy-key.pub, use: "reading the configuration's repository"}
   loop_control:
     loop_var: playbook_runner_pair
     label: "{{ playbook_runner_pair.file }}"

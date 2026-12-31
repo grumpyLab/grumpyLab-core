@@ -85,6 +85,8 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 
 **Nothing starts from the old place** after a move, whoever asks: a restart of the host, a timer, a person. Until the service's converge has written its new unit, `pod-layout may-start` refuses and names that converge, and the timer doesn't try again. It refuses too while files are being moved, and after a way back that was cut off. Before a move, after one that failed and after a whole way back the old place counts, and the service starts there.
 
+**The playbook runner** has no entry, because it runs on several hosts. Its role describes its move in `/etc/grumpylab/pod-moves/playbook-runner.json`, in the form of the settings here. `modes: kept` on a folder keeps its files executable, as a Git checkout needs. `pause` names how its own program lets nothing start, and `programs` those that know the old place, which the way back brings back.
+
 **A number that somebody else has.** With the move a service's account gets the number of its entry, and its old one is free. Both ways ask first who has the number that they need, in the preview too, and refuse before anything moves.
 - **On the way in** another account has the entry's number: choose another number in the entry, or give that account another one.
 - **On the way back** the distribution has given the old number to a new account, which the message names. The service runs on in the new place, and nothing was changed. If it has to go back, that account needs another number first: stop what runs as it, `usermod --uid <free number> <account>`, and for its group `groupmod --gid`; then give it its files outside its home again, which `find / -xdev -uid <old number>` lists. Then try the way back once more.

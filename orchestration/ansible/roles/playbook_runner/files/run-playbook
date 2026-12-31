@@ -37,10 +37,13 @@ import subprocess
 import sys
 import time
 
+# What the container gets lies where the pod layout has a container's files; the role writes the installation's base folder here.
+PLACE = Path("@LOCAL@/playbook-runner")
+CORE = PLACE / "config/core"
+CONFIG = PLACE / "config/config"
+KEY = PLACE / "secrets/key"
+# This program's own.
 STATE = Path("/var/lib/playbook-runner")
-CORE = STATE / "core"
-CONFIG = STATE / "config"
-KEY = Path("/etc/playbook-runner/key")
 LOGS = Path("/var/log/playbook-runner")
 # In a folder that only root can enter: in /run/lock any login could hold it, and so stop every run.
 LOCK = STATE / "lock"

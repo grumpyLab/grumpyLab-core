@@ -1,0 +1,8 @@
+---
+# For the role playbook_runner: its host may have no layout. The layout itself asks the same in main.yml.
+- name: Stop when the local base folder isn't on a disk of this host
+  ansible.builtin.script:
+    cmd: "pod-layout disk {{ pod_layout_disk_folder | quote }}"
+    executable: python3
+  check_mode: false
+  changed_when: false

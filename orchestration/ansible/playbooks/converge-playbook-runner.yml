@@ -40,6 +40,7 @@
       ufw_firewall_rules: []
     - podman_runtime
     - role: playbook_runner
+      playbook_runner_local: "{{ ((lookup('file', lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml'), errors='ignore') | default('{}', true) | from_yaml | default({}, true)).podman_pod_folders | default({}, true) | pod_folders).local }}"
       playbook_runner_config_repository: "{{ (playbook_runner | default({})).configuration.repository | default('') }}"
       playbook_runner_config_branch: "{{ (playbook_runner | default({})).configuration.branch | default('main') }}"
       playbook_runner_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"

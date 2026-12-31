@@ -266,10 +266,9 @@ docs/technical-specification.md:
       That an installation keeps a copy of the backups off both servers.
   ansible-on-the-automation-hosts:
     files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
-    checks: [tests/test_playbook_runner.py, tests/test_automation_host_key.py]
+    checks: [tests/test_playbook_runner.py, tests/test_pod_layout_move.py, tests/test_automation_host_key.py]
     unchecked: >-
-      That a host has built the image whose list of versions it shows. The files' new places, and that no key is made
-      beside an old one, come with #532.
+      That a host has built the image whose list of versions it shows.
   lab-watcher:
     files:
       - orchestration/ansible/playbooks/filter_plugins/lab_watcher.py

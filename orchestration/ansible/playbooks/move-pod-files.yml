@@ -4,6 +4,7 @@
 #   make pod-move-in SERVICE=lab-watcher [ANSIBLE_CHECK=1]
 #   make pod-move-back SERVICE=lab-watcher [ANSIBLE_CHECK=1]
 #   make pod-remove-old SERVICE=lab-watcher [ANSIBLE_CHECK=1]
+# SERVICE=playbook-runner has no entry: that moves on every automation host, one after the other.
 - name: Require a host for the service
   hosts: localhost
   gather_facts: false
@@ -15,10 +16,18 @@
       ansible.builtin.include_tasks: tasks/pod-service-host.yml
       vars: {pod_service_entry: "{{ podman_pod_services | selectattr('name', 'equalto', pod_service) | first }}"}
 
+    - name: Require a host for the playbook runner
+      when: pod_service == 'playbook-runner'
+      ansible.builtin.assert:
+        that: groups['automation_hosts'] | default([]) | length > 0
+        fail_msg: "Nothing was done: the inventory group automation_hosts has no host."
+        quiet: true
+
 - name: Move a service's files
-  hosts: podman_hosts
+  hosts: "{{ 'automation_hosts' if pod_service | default('') == 'playbook-runner' else 'podman_hosts' }}"
   become: true
   gather_facts: false
+  serial: "{{ 1 if pod_service | default('') == 'playbook-runner' else '100%' }}"  # one automation host keeps working
   vars_files:
     - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   tasks:
@@ -26,17 +35,18 @@
       ansible.builtin.assert:
         that:
           - pod_move in ['in', 'back', 'remove']
-          - podman_pod_services | default([]) | selectattr('name', 'equalto', pod_service) | length == 1
-        fail_msg: "SERVICE is a name in podman_pod_services (podman/services.yaml)"
+          - pod_service == 'playbook-runner' or podman_pod_services | default([]) | selectattr('name', 'equalto', pod_service) | length == 1
+        fail_msg: "SERVICE is a name in podman_pod_services (podman/services.yaml), or playbook-runner"
         quiet: true
       run_once: true
 
     - name: Look for its host in this run
+      when: pod_service != 'playbook-runner'
       ansible.builtin.include_tasks: tasks/pod-service-host.yml
       vars: {pod_service_entry: "{{ podman_pod_services | selectattr('name', 'equalto', pod_service) | first }}"}
 
     - name: Go on with the service's host only
-      when: podman_pod_services | selectattr('name', 'equalto', pod_service) | selectattr('host', 'equalto', inventory_hostname) | length == 0
+      when: pod_service != 'playbook-runner' and podman_pod_services | selectattr('name', 'equalto', pod_service) | selectattr('host', 'equalto', inventory_hostname) | length == 0
       ansible.builtin.meta: end_host
 
     - name: Move
