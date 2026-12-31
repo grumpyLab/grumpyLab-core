@@ -1,3 +1,4 @@
+# check-fast: slow (102 s)
 """scripts/certificates-run: the operator's certificate run, with stand-ins (grumpyLab-core#299).
 
 The real script and real Git checkouts. The toolbox is a stand-in that answers as

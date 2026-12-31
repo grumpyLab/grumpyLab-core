@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (407 s)
 """site.yml: one host at a time, every layer in order, and nothing that a playbook's own target wouldn't do (core#37)."""
 
 import contextlib

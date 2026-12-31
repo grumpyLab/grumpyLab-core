@@ -1,3 +1,4 @@
+# check-fast: slow (121 s)
 """make identity-bring-up: a new directory on LDAP servers that have none (grumpyLab-core, docs/runbooks/converge-identity-server.md)."""
 
 import contextlib

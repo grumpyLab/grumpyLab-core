@@ -1205,7 +1205,7 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 
 | Part | What it checks | Time alone |
 |---|---|---|
-| `test` | every module in `tests/`, four in parallel (`tests/run.py`) | 250 s |
+| `test` | every module in `tests/`, one for each CPU at a time, and the longest first (`tests/run.py`) | 250 s |
 | `ansible-lint` | playbooks and roles | 58 s |
 | `ansible-syntax` | every playbook in one Ansible start | 7 s |
 | `publication-check` | that no file of a configuration is in the core; an installation's values only when run [with its configuration](./data-specification.md#publication-check) | 7 s with one |
@@ -1221,7 +1221,7 @@ Times measured on 2026-12-17 on an agent host with four CPUs. Run one after anot
 
 It leaves out:
 - **`ansible-lint`** (58 s);
-- **every module marked slow:** a module that takes over 20 s in `make check` says so in its first line (`# check-fast: slow`), and `check-fast` lists the slow modules it left out;
+- **every module marked slow:** a module that takes more than a minute on an agent host with four CPUs says so in its first line, with those seconds (`# check-fast: slow (105 s)`; `tests/run.py --slowest 30` measures them), and `check-fast` lists the slow modules it left out;
 - **modules unrelated to the change.**
 
 So a change can pass `check-fast` and still fail `check`.

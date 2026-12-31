@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (250 s)
 """Zone transfers and NOTIFY between a primary and its own secondaries are signed with a key
 that the primary makes and the converge hands on (bind9_server, dns-server.yaml transfer_key)."""
 

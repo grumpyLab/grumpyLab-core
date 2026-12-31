@@ -1,4 +1,3 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
 """The toolbox fits an agent VM, and preflight checks the Podman machine on macOS only."""
 
 from pathlib import Path

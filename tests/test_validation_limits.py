@@ -1,3 +1,4 @@
+# check-fast: slow (154 s)
 """The validations of the Podman services and the mail hub end when the storage of a container's folder is silent (core#551).
 
 Their own tasks run here, with programs in the place of podman, realpath and grep that hang, and with limits of a second.

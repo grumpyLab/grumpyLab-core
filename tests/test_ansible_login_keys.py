@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (263 s)
 """Extra keys for Ansible's login, each accepted from its own address only (grumpyLab-core#416)."""
 
 import contextlib

@@ -1,3 +1,4 @@
+# check-fast: slow (126 s)
 """The package cache: its settings are checked, and a host fetches directly whenever the cache doesn't answer (core#57)."""
 
 import base64

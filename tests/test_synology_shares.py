@@ -1,3 +1,4 @@
+# check-fast: slow (166 s)
 """make storage-shares: the module synology_shares against a stand-in for DSM's `synowebapi`, with invented shares."""
 
 import ast

@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (65 s)
 """An automation host's own keys: made on the host by the role playbook_runner, proposed by automation-host-key (grumpyLab-core#418).
 
 The machine and gh are faked; Git, ssh-keygen and Ansible are real, in temporary folders.

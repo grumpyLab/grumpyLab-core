@@ -26,6 +26,7 @@
     pod_job_entries: "{{ podman_pod_services | default([], true) | selectattr('name', 'equalto', pod_service) | list }}"
     pod_job_unit: "{{ pod_job_entries[0].unit | default(pod_service) }}"
     pod_job_seconds: 3600  # how long it may run while this waits
+    pod_job_look_every: 5  # seconds between two looks
   tasks:
     - name: Require a service that a timer starts
       ansible.builtin.assert:
@@ -115,7 +116,7 @@
           ansible.builtin.command:
             argv: [systemctl, start, --wait, "{{ pod_job_unit }}.service"]
           async: "{{ pod_job_seconds }}"
-          poll: 5
+          poll: "{{ pod_job_look_every }}"
           register: pod_job_run
           changed_when: true
           failed_when: false

@@ -1,3 +1,4 @@
+# check-fast: slow (209 s)
 """proxmox-access-bootstrap pins a node's API CA, and again after a rebuild (core#253).
 
 The tasks run for real with ansible-playbook on this machine: a folder stands in for

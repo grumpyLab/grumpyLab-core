@@ -1,3 +1,4 @@
+# check-fast: slow (114 s)
 """On Ubuntu the base removes snap completely, but never a snap that somebody installed (grumpyLab-core#421)."""
 
 import json

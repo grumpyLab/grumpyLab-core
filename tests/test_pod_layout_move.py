@@ -1,3 +1,4 @@
+# check-fast: slow (164 s)
 """The program that moves an installation into the pod layout and back (role pod_layout), on invented files and an invented machine."""
 
 import contextlib

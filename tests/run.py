@@ -27,6 +27,7 @@ import io
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 import time
@@ -39,9 +40,10 @@ import whole_tree  # noqa: E402
 sys.path.pop(0)  # a test module finds its own way to scripts/
 
 TESTS = ROOT / "tests"
-# A module that takes more than about 20 seconds says so with this line, so that
-# `make check-fast` can leave it out; `make check` always runs it.
+# A module that takes more than a minute on an agent host with four CPUs says so with this line and its seconds, so that
+# `make check-fast` can leave it out and `make check`, which always runs it, starts the longest ones first.
 SLOW_MARK = "# check-fast: slow"
+MARKED_SECONDS = re.compile(re.escape(SLOW_MARK) + r" \((\d+) s\)")
 
 
 class GitError(Exception):
@@ -83,6 +85,12 @@ def names_for(changed: list[str], tracked: list[str] | None = None) -> set[str]:
         if "roles" in parts[:-1]:
             names.add(parts[parts.index("roles") + 1])
     return names
+
+
+def longest_first(module: Path) -> tuple[int, int, str]:
+    """By the seconds in its mark, then the largest file: a long module that starts last would run alone in the end."""
+    marked = MARKED_SECONDS.match(module.read_text(errors="replace"))
+    return (-int(marked[1]) if marked else 0, -module.stat().st_size, module.name)
 
 
 def related(module: Path, changed: list[str], names: set[str]) -> bool:
@@ -130,8 +138,7 @@ def main() -> int:
     parser.add_argument("pattern", nargs="?", default="test*.py")
     args = parser.parse_args()
 
-    # Largest files first: they hold the slowest modules, which then start early.
-    modules = sorted(TESTS.glob(args.pattern), key=lambda p: (-p.stat().st_size, p.name))
+    modules = sorted(TESTS.glob(args.pattern), key=longest_first)
     if args.changed:
         try:
             changed = changed_files()

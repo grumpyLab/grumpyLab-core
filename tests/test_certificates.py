@@ -1,3 +1,4 @@
+# check-fast: slow (718 s)
 """Certificates through the cert_get_put collection (grumpyLab-core#180).
 
 The wiring only: the collection's own tests cover what it does. Nothing here

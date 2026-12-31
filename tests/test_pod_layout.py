@@ -1,3 +1,4 @@
+# check-fast: slow (64 s)
 """The role pod_layout: the program on the host (its start check, folders and notes) and what it is given."""
 
 import contextlib

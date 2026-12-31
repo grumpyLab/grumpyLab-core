@@ -1,4 +1,4 @@
-# check-fast: slow (over 20 s in make check; make check-fast leaves it out)
+# check-fast: slow (105 s)
 """Configuration values that go into files on hosts can't add lines or settings there
 (config-private#337, security review S16).
 
