@@ -272,14 +272,16 @@ def root_keys_working(both: dict, own: str, file: str = FILE) -> dict:
 def root_keys_would_lose(now: dict, wanted: dict, entries: list, own: str, file: str = FILE) -> dict:
     """The installed keys whose change would leave no listed key that works, though the list still has one. Then a person has to decide first.
 
-    changed: the names of those whose entry is still there, by the key or by the name. withdrawn: of those whose entry is gone.
+    changed: the names of those whose key is still listed, with other addresses. replaced: of those whose entry has another key now.
+    withdrawn: of those whose entry is gone.
     """
     working = root_keys_working(now, own, file)
     if not entries or not working or root_keys_working(wanted, own, file):
-        return {"changed": [], "withdrawn": []}
+        return {"changed": [], "replaced": [], "withdrawn": []}
     listed, names = _by_key(entries), {entry["name"] for entry in entries}
     those = [(blob, name) for blob, name in _installed(now["keys"]) if blob in working]
-    return {"changed": [listed[blob]["name"] if blob in listed else name for blob, name in those if blob in listed or name in names],
+    return {"changed": [listed[blob]["name"] for blob, _ in those if blob in listed],
+            "replaced": [name for blob, name in those if blob not in listed and name in names],
             "withdrawn": [name for blob, name in those if blob not in listed and name not in names]}
 
 

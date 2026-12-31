@@ -304,7 +304,7 @@ class DecidesTests(unittest.TestCase):
 class LastWayTests(unittest.TestCase):
     """On a host where the role doesn't decide, a changed entry must not cost root its last way in."""
 
-    OURS, NOTHING = filters.FILE, {"changed": [], "withdrawn": []}
+    OURS, NOTHING = filters.FILE, {"changed": [], "replaced": [], "withdrawn": []}
 
     def installed(self, entries, was="yes"):
         return {"keys": filters.root_keys_text(entries), "sshd": filters.root_keys_settings(entries, says(was), "prohibit-password")["text"]}
@@ -318,14 +318,17 @@ class LastWayTests(unittest.TestCase):
             now = self.installed([TWO], was)
             for change in ({"addresses": ["192.0.2.50"]}, {"public_key": key(3)}, {"addresses": ["192.0.2.50"], "name": "bastion09"}):
                 with self.subTest(was=was, change=change):
-                    self.assertEqual(self.lost(now, [{**TWO, **change}], says(was)), {"changed": [change.get("name", "bastion02")], "withdrawn": []})
+                    self.assertEqual(self.lost(now, [{**TWO, **change}], says(was)), {"changed": [] if "public_key" in change else [change.get("name", "bastion02")], "replaced": ["bastion02"] if "public_key" in change else [], "withdrawn": []})
 
     def test_a_withdrawn_key_is_not_called_a_changed_entry(self):
         now, new = self.installed([ONE]), {**TWO, "name": "bastion03", "public_key": key(3)}
-        self.assertEqual(self.lost(now, [new]), {"changed": [], "withdrawn": ["bastion01"]})
+        self.assertEqual(self.lost(now, [new]), {"changed": [], "replaced": [], "withdrawn": ["bastion01"]})
         # As the message says: with no entry for the host it goes.
         self.assertEqual(self.lost(now, []), self.NOTHING)
-        self.assertEqual(filters.root_keys_leave(now, [])["keys"], "")
+        gone = filters.root_keys_leave(now, [])
+        self.assertEqual(gone["keys"], "")
+        # And as it says too: what is put back counts as new, and waits.
+        self.assertEqual(filters.root_keys_leave(gone, [ONE, new]), gone)
 
     def test_what_still_leaves_a_key_goes_on(self):
         now = self.installed([ONE, TWO])
@@ -336,7 +339,7 @@ class LastWayTests(unittest.TestCase):
         everywhere = {"keys": filters.root_keys_text([TWO]), "sshd": ""}
         own = says("prohibit-password", files="/etc/ssh/authorized_keys.d/%u")
         self.assertEqual(self.lost(everywhere, [{**TWO, "addresses": ["192.0.2.50"]}], own), self.NOTHING)
-        self.assertEqual(self.lost(everywhere, [{**TWO, "public_key": key(3)}], own), {"changed": ["bastion02"], "withdrawn": []})
+        self.assertEqual(self.lost(everywhere, [{**TWO, "public_key": key(3)}], own), {"changed": [], "replaced": ["bastion02"], "withdrawn": []})
 
     def test_an_added_address_works_when_another_key_comes_from_it(self):
         now = self.installed([ONE, TWO])

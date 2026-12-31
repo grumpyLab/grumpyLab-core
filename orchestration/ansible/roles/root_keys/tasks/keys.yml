@@ -26,7 +26,7 @@
     root_keys_due: "{{ _kept | length > 0 or _wanted != _now }}"
     root_keys_opening: "{{ _wanted.sshd | root_keys_opening }}"
     root_keys_going: "{{ _now['keys'] | root_keys_gone(root_keys_list) }}"
-    root_keys_lost: "{{ _now | root_keys_would_lose(_wanted, root_keys_list, root_keys_own_answer.stdout, root_keys_file) if root_keys_left else {'changed': [], 'withdrawn': []} }}"
+    root_keys_lost: "{{ _now | root_keys_would_lose(_wanted, root_keys_list, root_keys_own_answer.stdout, root_keys_file) if root_keys_left else {'changed': [], 'replaced': [], 'withdrawn': []} }}"
     root_keys_opened: "{{ '' if root_keys_left else _settings.opened }}"
     # Said once: later runs find the password refused already.
     root_keys_stops: "{{ not root_keys_left and _settings.stops and 'PasswordAuthentication no' not in _before.sshd }}"
@@ -44,16 +44,29 @@
 
 - name: Stop before a change that would leave no listed key that works
   ansible.builtin.assert:
-    that: (root_keys_lost.changed + root_keys_lost.withdrawn) | length == 0
+    that: root_keys_lost.values() | flatten | length == 0
     fail_msg: >-
       Root's keys and sshd's settings on {{ inventory_hostname }} are as they were.
-      {{ "The entry for " ~ root_keys_lost.changed | join(', ') ~ " in root-keys.yaml has changed. The new one can't work here before a person has decided, while the old one still does."
+      {{ "The entry for " ~ root_keys_lost.changed | join(', ') ~ " in root-keys.yaml has other addresses now. They can't work here before a person has decided, while the old ones still do."
          if root_keys_lost.changed else "" }}
-      {{ "The key of " ~ root_keys_lost.withdrawn | join(', ') ~ " has left root-keys.yaml and STILL WORKS here: without it no listed key would work before a person has decided. If it has to go at once, take every entry for this host out of root-keys.yaml for one converge. It goes then, and the run says which way in is left."
+      {{ "The entry for " ~ root_keys_lost.replaced | join(', ') ~ " in root-keys.yaml has another key now. It can't work here before a person has decided, and the OLD KEY STILL WORKS."
+         if root_keys_lost.replaced else "" }}
+      {{ "The key of " ~ root_keys_lost.withdrawn | join(', ') ~ " has left root-keys.yaml and STILL WORKS here: without it no listed key would work before a person has decided."
          if root_keys_lost.withdrawn else "" }}
+      {{ _at_once if root_keys_lost.replaced or root_keys_lost.withdrawn else "" }}
       {{ root_keys_left_says }}
-      The run ends here. What it did before root's keys is done, what comes after them isn't, and hosts that come after this one weren't reached.
+      {{ _ends }}
     quiet: true
+  vars:
+    _at_once: >-
+      If the old key has to go at once: take every entry that covers this host out of root-keys.yaml, converge this host ALONE, and put the entries back.
+      Without the limit a key whose entry names a group would go from every host that is converged meanwhile. The old key goes with that
+      converge, which warns before when it sees no way in over SSH any more. What it costs: the entries that you put back count as new here and wait for the
+      decision, so this host has no listed key until then.
+    _ends: >-
+      {{ "This preview ends here. A run would stop at the same place, after the parts of the base that come before root's keys, and wouldn't reach the hosts after this one."
+         if ansible_check_mode else
+         "The run ends here. What it did before root's keys is done, what comes after them isn't, and hosts that come after this one weren't reached." }}
 
 - name: Name root's other keys
   ansible.builtin.import_tasks: others.yml

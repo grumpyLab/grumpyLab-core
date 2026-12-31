@@ -39,4 +39,4 @@
   ansible.builtin.assert:
     that:
       - "lost.says in rehearsal_said and 'are as they were' in rehearsal_said and 'a person has to decide' in rehearsal_said and 'The run ends here' in rehearsal_said"
-      - rehearsal_said is not search('Nothing was changed')
+      - ("converge this host ALONE" in rehearsal_said) == ("STILL WORKS" in rehearsal_said)
