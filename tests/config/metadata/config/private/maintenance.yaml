@@ -1,0 +1,7 @@
+# Test data: invented, written for the tests (core#10).
+# Hosts that serve together. A maintenance run takes one of each pair at most (docs/specifications/orchestration-specification.md).
+---
+maintenance:
+  pairs:
+    - [infra01, infra02]
+    - [node01, node02, node03]
