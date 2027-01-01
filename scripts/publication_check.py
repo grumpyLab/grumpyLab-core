@@ -541,6 +541,7 @@ SHARED_SKIPPED = (".terraform.lock.hcl",)
 SHARED_ACCEPTED = {
     "1000": "the offset of the VMID rule in the technical specification",
     "1209600": "the SOA expire RFC 1912 recommends",
+    "3142": "apt-cacher-ng's port, fixed in the package cache's image",
     "3600": "the usual DNS TTL and SOA refresh",
     "6000": "the start of the sandbox's VMID range, technical specification",
     "6999": "the end of the sandbox's VMID range, technical specification",
