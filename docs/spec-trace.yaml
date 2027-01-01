@@ -982,8 +982,8 @@ docs/specifications/ai-pdlc-specification.md:
     files: [scripts/agent-guard]
     checks: [tests/test_agent_guard.py]
     unchecked: >-
-      Everything but merging and opening drafts, such as the review session's other limits, announced prompts
-      and the silence check.
+      Everything but merging and opening drafts, such as the review session's other limits, announced prompts,
+      the silence check and the pause at 85 % of a usage limit.
 docs/specifications/repository-structure-specification.md:
   top-level-folders:
     files: [.gitignore, metadata/configuration-layout.tsv, scripts/config_check.py]

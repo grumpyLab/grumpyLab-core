@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, operator  
-**Last updated:** 2026-12-30  
+**Last updated:** 2027-01-01  
 **Status:** Accepted baseline  
 **Scope:** Rules for agent-delivered work: lifecycle, entry gate, deferral, backlog, loop disruptions, identity, hand-off, pull requests, parallel work, and sessions  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -274,3 +274,7 @@ When several agent sessions work at once, usually under a coordinating session:
   - **Its limits.** It **MUST NOT** merge or turn on auto-merge. It **MUST NOT** write code for a PR it reviews: its findings go to the PR's owner through the coordinator. It **MUST NOT** lift a guardrail PR the operator opened; it reports its findings only.
 - **Announce prompts.** Before any step that may stop at a permission prompt or a question for the operator, an agent-host session **MUST** first send the coordinator one line: "About to ask the operator for X (why)". When the prompt is refused, or still waiting, it **MUST** say so. Those prompts show only in the agent host's own session, which the coordinator cannot read, so a waiting agent looks the same as a working one. A sub-session's prompts show in the operator's app, and need no announcement.
 - **Silence check.** After giving an agent work, the coordinator **MUST** tell the operator which agent has gone quiet when it has sent nothing for 20 minutes.
+- <a id="usage-pause"></a>**The pause at 85 %.** The coordinator **MUST** watch how much of the account's usage limits is used, and pause the agents when 85 % of one is. All sessions of the account count together.
+  - A paused agent takes no new ticket. It brings its current one to a safe state, pushed and with a note on the ticket, and stops.
+  - Work goes on when the limit has reset. Before that only the operator can override the pause, for a stated time or up to a stated percentage, and the coordinator records it.
+  - When the usage can't be read, the coordinator says so and doesn't guess.
