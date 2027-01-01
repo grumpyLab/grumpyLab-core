@@ -119,9 +119,10 @@ class FakeService:
         return next(g for g in self.guests() if g.vmid == vmid)
 
     def _clone(self, source, name, expires, claim=None, timeout=1800):
-        claim(6000)
-        self.api.vms[6000] = {"vmid": 6000, "name": name, "status": "stopped", "tags": fw.TEMPLATE_TAG}
-        return 6000
+        vmid = next(n for n in range(6000, 7000) if n not in self.api.vms)
+        claim(vmid)
+        self.api.vms[vmid] = {"vmid": vmid, "name": name, "status": "stopped", "tags": fw.TEMPLATE_TAG}
+        return vmid
 
     def destroy(self, vmid, force=False, expect=None):
         if "sandbox" not in ci.parse_tags(self.api.vms[vmid].get("tags")):
@@ -660,6 +661,36 @@ class FirewallTests(unittest.TestCase):
                 self.assertEqual([name for name, _ in ran], [fw.SEED_SCRIPT, ".sandbox/trial.py"])
                 self.assertEqual(ran[1][1], f"{firewall.url} {fw.REMOTE_CREDENTIALS}")
                 self.assertEqual(sorted(api.vms), [9040])
+
+    def test_a_pair_is_two_firewalls_in_one_run_and_both_go_either_way(self):
+        for stop in (None, 2, 4):  # the script's first turn, and its second
+            with self.subTest(stop=stop):
+                seen = []
+
+                def during():
+                    seen.append(sorted(vm["name"] for vm in api.vms.values() if "fw-test" in vm["name"]))
+                    if len(seen) == stop:
+                        raise SandboxError("stopped here")
+                firewall, api, driver = self.firewall(FakeApi([OLD]), during=during)
+                self.credentials()
+                if stop:
+                    with self.assertRaisesRegex(SandboxError, "stopped here"):
+                        firewall.test("wt", script=".sandbox/trial.py", pair=True)
+                else:
+                    firewall.test("wt", script=".sandbox/trial.py", pair=True)
+                    self.assertEqual([len(names) for names in seen], [1, 1, 2, 2])
+                    ran = [call[1].split()[-1] for call in driver.calls if call[2:] == (".sandbox/trial.py",)]
+                    self.assertEqual(ran, ["first", "second"])
+                self.assertEqual(firewall.service.quota[0], 2 * firewall.image["memory_mib"])
+                self.assertEqual(sorted(api.vms), [9040])
+                self.assertEqual([p.name for p in (self.root / fw.RECORDS).iterdir()], ["credentials.json"])
+
+    def test_a_pair_without_a_script_starts_nothing(self):
+        firewall, _, driver = self.firewall(FakeApi([OLD]))
+        self.credentials()
+        with self.assertRaisesRegex(SandboxError, "needs a script"):
+            firewall.test("wt", pair=True)
+        self.assertEqual(driver.calls, [])
 
     def test_a_wrong_script_name_stops_before_the_host_is_asked(self):
         for name in (".sandbox/no-such-trial.sh", "/etc/hostname", "tests"):
