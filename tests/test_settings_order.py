@@ -150,6 +150,19 @@ class OrderTests(Tree):
         self.assertEqual(said["one"], {"said_all": "shared", "said_group": "inventory", "said_host": "shared"})
         self.assertEqual(said["three"], {"said_all": "shared", "said_group": "shared", "said_host": "inventory"})
 
+    def test_a_missing_file_stops_every_play_while_a_host_needs_it(self):
+        for host, stops in (({}, True), ({"sandbox_guest": True}, False)):
+            with self.subTest(host=host):
+                self.write("metadata/inventory/private/hosts.yml", {"all": {"children": {"outer": {"children": {"podman_hosts": {"hosts": {"one": host}}}}}}})
+                code, said = self.play("SAID it")
+                self.assertEqual((code != 0, "SAID" not in said, f"{SCOPE} is missing" in " ".join(said.split())), (stops, stops, stops), said)
+        self.assertIn(f"{SCOPE} is missing", settings_files.problems(self.config)[0])
+        self.write("metadata/inventory/private/hosts.yml", {"all": {"children": {"podman_hosts": {"children": {"inner": None}}, "inner": {"hosts": {"one": {}}}}}})
+        self.assertIn(f"{SCOPE} is missing", settings_files.problems(self.config)[0])
+        self.assertIn("package-cache.yaml is missing", settings_files.missing(self.config, {"package_cache"}.__contains__)[0])
+        self.write(SCOPE, {"podman_pod_services": []})
+        self.assertEqual((self.play("SAID it")[0], settings_files.problems(self.config)), (0, []))
+
     def test_a_setting_may_name_another_one(self):
         self.write(SHARED, {"base": "shared", "built": "{{ base }}-x"})
         self.write(f"{HOSTS}/one.yaml", {"base": "host"})
