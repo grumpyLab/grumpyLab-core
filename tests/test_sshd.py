@@ -33,6 +33,7 @@ echo "$*" >> "$LAB/asked"
 user=${3#user=}
 { cat "$LAB/first" "$LAB/ssh/sshd_config.d/00-grumpylab.conf" "$LAB/ssh/sshd_config.d/10-grumpylab-agents.conf" 2>/dev/null; echo Match; cat "$LAB/own"; } | awk -v "user=${user%%,*}" '
   /^(#|$)/ {next} $1 == "Match" {other = $3 != "" && ($3 ~ /^[*]/ ? index($3 ",", ",!" user ",") : !index("," $3 ",", "," user ",")); next} other {next}
+  tolower($1) == "allowusers" {for (i = 2; i <= NF; i++) print "allowusers " $i; next}
   {name = tolower($1); if (!seen[name]++) {$1 = name; print}}'
 '''
 SYSTEMD = '#!/bin/sh\necho "$(basename "$0") $*" >> "$LAB/systemd"\n[ "$1" != reload ] || [ ! -e "$LAB/no-reload" ]\n'
@@ -84,7 +85,7 @@ class RoleTests(unittest.TestCase):
     def own(self, text):
         (self.lab / "own").write_text(text)
 
-    def run_role(self, settings=OFF, keys=(ONE,), *extra, accounts=("agent-ro",), tasks="main", directory=False):
+    def run_role(self, settings=OFF, keys=(ONE,), *extra, accounts=("agent-ro",), tasks="main", directory=False, allow=()):
         copy = self.lab / "roles/sshd"
         subprocess.run(["cp", "-r", str(ANSIBLE / "roles/sshd"), str(copy.parent) if copy.parent.is_dir() else str(copy.parent.mkdir() or copy.parent)], check=True)
         for name in ("change.yml", "accounts.yml"):
@@ -93,7 +94,7 @@ class RoleTests(unittest.TestCase):
             (copy / "tasks" / name).write_text(text.replace("ansible.builtin.systemd_service:\n      name: '{{ sshd_unit }}'\n      state: reloaded",
                                                             "ansible.builtin.command: systemctl reload {{ sshd_unit }}"))
             self.assertIn("command: systemctl reload", (copy / "tasks" / name).read_text())
-        values = {"sshd_settings": settings, "sshd_root_keys": list(keys), "sshd_penalty_exempt": ["192.0.2.47"], "sshd_folder": str(self.lab / "ssh"),
+        values = {"sshd_settings": settings, "sshd_root_keys": list(keys), "sshd_allow_users": list(allow), "sshd_penalty_exempt": ["192.0.2.47"], "sshd_folder": str(self.lab / "ssh"),
                   "sshd_program": str(self.lab / "sshd"), "sshd_kept": str(self.lab / "kept/before"), "sshd_accounts": list(accounts),
                   "sshd_people_records": [str(self.lab / "people"), str(self.lab / "people-old")], "sshd_people_from_directory": directory,
                   "ansible_facts": {"os_family": "Debian"}, "ansible_user": "deploy", "ansible_python_interpreter": sys.executable}
@@ -166,6 +167,22 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(self.run_role(keys=())[0], 0)
         self.assertNotIn("ssh-ed25519", self.keys.read_text())
         self.assertNotIn("Match User root", self.settings.read_text())
+
+    def test_an_agent_host(self):
+        strict = yaml.safe_load((ANSIBLE / "playbooks/converge-base.yml").read_text())[0]["vars"]["base_agent_host_sshd"]
+        old = self.lab / "ssh/sshd_config.d/10-grumpylab-agent-host.conf"
+        old.touch()
+        # Without this run's own login among them everybody who converges the host would be shut out.
+        code, said = self.run_role(strict, (), accounts=("agent", "agent-ro"), allow=("agent", "agent-ro"))
+        self.assertNotEqual(code, 0)
+        self.assertIn("wants: a login by key (for deploy from 192.0.2.1)", said)
+        self.assertTrue(old.exists() and not self.settings.exists())
+        code, said = self.run_role(strict, (), accounts=("agent", "agent-ro"), allow=("agent", "deploy", "agent-ro"))
+        self.assertEqual(code, 0, said)
+        for line in ("PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin no", "AllowAgentForwarding no", "X11Forwarding no",
+                     "AllowUsers agent deploy agent-ro", "Match User agent,agent-ro"):
+            self.assertIn(line, self.settings.read_text().splitlines())
+        self.assertFalse(old.exists())
 
     def test_a_preview_writes_nothing(self):
         code, said = self.run_role(OFF, (ONE,), "--check", "--diff")
