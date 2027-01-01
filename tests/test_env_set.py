@@ -151,6 +151,13 @@ class EnvSetTests(EnvSetFixture):
         self.assertFalse(path.exists())
         self.assertIn("node01-agent-ro.json: deleted", self.out)
 
+    def test_from_token_push_fails_when_none_of_the_files_is_there(self):
+        words = ["from-token", "--token-dir", str(self.tokens), "--identity", "agent-ro", "node01", "node02"]
+        self.assertEqual((self.run_env_set(*words), self.run_env_set(*words, "--push"), self.runs), (0, 1, []))
+        self.assertIn(f"Nothing was pushed: none of the token files is there, in {self.tokens}", self.out)
+        self.token("node02")
+        self.assertEqual((self.run_env_set(*words, "--push"), len(self.runs)), (0, 1))
+
     def test_documented_agent_ro_command_matches_the_role_and_config(self):
         # docs/runbooks/manage-secrets.md and the decision D hand-off use this exact command.
         args = env_set.parse_args("from-token --identity agent-ro node01 node02 node03 "

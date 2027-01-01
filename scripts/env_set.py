@@ -11,10 +11,11 @@
   env-set [--env-file PATH] [--dry-run] read-token
 
 from-token  Copy each new Proxmox token secret, written by the proxmox_access
-            role to secrets/runtime/proxmox-tokens/<node>-<identity>.json, into
-            the key the file names (its secret_env). With --push, push those
-            keys to Secrets Manager; with --delete-files as well, delete the
-            token files once the push has succeeded.
+            role to the configuration's secrets/runtime/proxmox-tokens/<node>-<identity>.json,
+            into the key the file names (its secret_env). With --push, push
+            those keys to Secrets Manager, and fail when none of the files is
+            there; with --delete-files as well, delete the token files once
+            the push has succeeded.
 rename      Rename keys in place, keeping each line's form. A key already
             renamed is left alone; an old and new key with the same value
             collapse to the new one; different values stop the run. With
@@ -82,7 +83,7 @@ import tempfile
 import time
 from typing import Callable
 
-from checkout_paths import operator_env_file, require_core_commit, require_live, secrets_dir, tree
+from checkout_paths import on_host, operator_env_file, require_core_commit, require_live, secrets_dir, tree
 import login_key
 from operator_env import NAME, present, read_env, recipe_environment
 from secrets_manager_catalog import UNNAMED, project_ids
@@ -351,8 +352,11 @@ def cmd_from_token(ctx: Context) -> int:
     ctx.save()
     if problems:
         return 1
-    if not consumed or not args.push:
+    if not args.push:
         return 0
+    if not consumed:
+        ctx.out(f"Nothing was pushed: none of the token files is there{'' if args.file else f', in {on_host(args.token_dir)}'}")
+        return 1
     if ctx.push([key for _, key in consumed]) != 0:
         ctx.out("Push failed: the token files are kept")
         return 1

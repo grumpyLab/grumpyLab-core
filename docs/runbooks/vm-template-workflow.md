@@ -19,7 +19,7 @@ How templates are built, tested, copied and named, and which command is in which
    ```
 
    It creates the `templates` pool, the `template-builder` token and its rights, and pins the node's API CA. Commit that CA file in a pull request. It also turns on the node's datacenter firewall, with [host policies that let everything through](../specifications/access-specification.md#proxmox-api-identities).
-3. Store each new token secret from `secrets/runtime/proxmox-tokens/` in Secrets Manager under its `secret_env` name, put it in `.env`, and delete the file.
+3. Store each new token secret from the configuration's `secrets/runtime/proxmox-tokens/` in Secrets Manager under its `secret_env` name, put it in `.env`, and delete the file.
 4. On a node that builds, set the target's `build_network.addresses` in `proxmox-templates.yaml` to free static addresses.
 
 ## Phase 1: Build, test, and promote templates

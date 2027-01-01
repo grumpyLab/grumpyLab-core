@@ -16,7 +16,7 @@ What the sandbox is, its rules and <a id="daily-use-tier-2"></a>how agents use i
 4. `make sandbox-host-key`. Verify the key, then add the printed line to the configuration's `metadata/config/private/ssh/known_hosts` in a pull request, and merge it before step 5.
 5. `make sandbox-host-converge` (first run, as `outer.bootstrap_user`). It also pins the inner CA as `metadata/config/private/proxmox/ca/sandbox.pem` and creates the `agent@pve` token:
    - if `SANDBOX_TOKEN_SECRET` is set, the token gets that secret, and the converge checks that the host's API accepts it;
-   - otherwise the new secret is in `secrets/runtime/proxmox-tokens/`. Store it as `SANDBOX_TOKEN_SECRET`.
+   - otherwise the new secret is in the configuration's `secrets/runtime/proxmox-tokens/`. Store it as `SANDBOX_TOKEN_SECRET`.
 6. `make template-build TEMPLATE_TARGET=sandbox`, then test and promote the inner templates.
 7. `make sandbox-baseline` takes the snapshot `clean-baseline` of the converged host (`SANDBOX_ARGS=--replace` retakes it).
 
@@ -53,4 +53,4 @@ Each identity's token is listed in the configuration's `metadata/config/private/
 1. Delete the token on its node: `pveum user token remove <user> grumpylab`.
 2. Run the bootstrap or converge playbook again. It creates a new one. For the sandbox host's own token use `make sandbox-host-converge SANDBOX_NEW_TOKEN=1`: without that setting the new token gets the stored secret again.
 3. Store the new secret under the same `secret_env`.
-4. Delete its file in `secrets/runtime/proxmox-tokens/`.
+4. Delete its file in the configuration's `secrets/runtime/proxmox-tokens/`.
