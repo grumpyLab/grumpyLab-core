@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-28  
+**Last updated:** 2027-01-01  
 **Status:** Draft: written from the tools and from Bitwarden's help pages, not tried yet  
 **Scope:** What to do when a token of Bitwarden Secrets Manager is lost or was revoked, or when only the offline copy is left; also as a trial
 
@@ -37,9 +37,9 @@ Take the three parts in this order, on a quiet day. Each can be tried alone. Wri
 
 ## 1. The workstation's token
 
-The token belongs to the machine account `grumpylab-bootstrap`. **That account may also write,** so whoever has its token can change every secret, not only read it.
+The token belongs to the machine account `grumpylab-workstation-read`, which can only read. Whoever has it can read every secret, and change none. **If your stored token still belongs to `grumpylab-bootstrap`,** it can change them too: take [the steps for changing over](./manage-secrets.md#change-over-to-a-token-that-only-reads) instead of this part.
 
-1. **If somebody may have seen the token, revoke it first:** in the web vault, `https://vault.bitwarden.com` or `https://vault.bitwarden.eu`, under Secrets Manager, Machine accounts, choose `grumpylab-bootstrap`, then Access tokens, the token's menu, Revoke access token. Everything that uses it stops until step 5. In a trial, leave it for step 6.
+1. **If somebody may have seen the token, revoke it first:** in the web vault, `https://vault.bitwarden.com` or `https://vault.bitwarden.eu`, under Secrets Manager, Machine accounts, choose `grumpylab-workstation-read`, then Access tokens, the token's menu, Revoke access token. Everything that uses it stops until step 5. In a trial, leave it for step 6.
 2. In the same place choose Create access token. Give it a name with today's date, and an expiry date. **Its value is shown only once.**
 3. Open a new terminal, so that no old token is left in the shell.
 4. **On a new workstation only:** there is no `.env` yet, and the next step would stop with "does not exist". Make it, and put in the two projects' IDs by hand, `BWS_PROJECT_ID` and `BWS_PROJECT_ID_AGENTS`. They are no secrets; Bitwarden shows them in the list of projects under Secrets Manager. Type nothing else into the file.
@@ -64,7 +64,7 @@ The token belongs to the machine account `grumpylab-bootstrap`. **That account m
 
    Expect: every key is found.
 
-**The write token** is stored nowhere, so there is nothing to replace on the workstation. If it is lost, revoke it and create a new one the same way. The next push shows whether it works ([steps](./manage-secrets.md#2-push-what-env-holds)): a key that is stored with the same value is reported as `Unchanged`.
+**The write token** is stored nowhere, so there is nothing to replace on the workstation. It belongs to `grumpylab-bootstrap`. If it is lost, revoke it there, and create a new one when you next store a secret. The next push shows whether it works ([steps](./manage-secrets.md#2-push-what-env-holds)): a key that is stored with the same value is reported as `Unchanged`.
 
 ## 2. The agent hosts' tokens
 
@@ -106,7 +106,7 @@ This is the way back when the usual device and the password manager are gone.
 4. If it asks you to log in, do so with the e-mail address and the master password. Until two-step login is on again, Bitwarden sends a code to your e-mail address on a device it doesn't know. **So you need your mailbox too,** without the password manager.
 5. Turn two-step login on again, under Settings, Security, Two-step login. The old device is gone, so this needs a new second factor: the spare key or the phone from the list below.
 6. There, choose View recovery code, and put the new one into the offline copy in the place of the old one.
-7. **You are in.** Show that you have the secrets manager back: open Secrets Manager, create an access token for `grumpylab-bootstrap`, and take part 1 with it from step 3 on. In a trial you may revoke it at once instead.
+7. **You are in.** Show that you have the secrets manager back: open Secrets Manager, create an access token for `grumpylab-workstation-read`, and take part 1 with it from step 3 on. In a trial you may revoke it at once instead.
 
 ### What the offline copy needs
 

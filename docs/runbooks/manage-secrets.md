@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-26  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making the Ansible key
 
@@ -12,16 +12,17 @@ The rules are in the [access specification](../specifications/access-specificati
 
 1. Check the subscription and what it still has room for. The [Free plan](https://bitwarden.com/help/secrets-manager-plans/) allows two users, three projects and three machine accounts.
 2. Create the projects: `grumpyLab-main`, and `grumpyLab-agents` for the agents' keys ([what belongs where](../specifications/technical-specification.md#two-projects)).
-3. Create the machine accounts ([permissions](https://bitwarden.com/help/machine-accounts/)). Use at most these two and keep the third free:
+3. Create the machine accounts ([permissions](https://bitwarden.com/help/machine-accounts/)). These three are all that the Free plan allows. In each one's **Projects** tab, add the projects and choose the permission:
 
-   | Account | For | May |
+   | Account | For | Permission |
    |---|---|---|
-   | `grumpylab-bootstrap` | Your workstation | Read and write both projects |
-   | `grumpylab-agents-read` | The agent hosts | Read `grumpyLab-agents` only |
+   | `grumpylab-workstation-read` | Your workstation: the read token, which `.env` stores | **Can read** on both projects |
+   | `grumpylab-bootstrap` | Storing secrets: the write token, which you type | **Can read, write** on both projects |
+   | `grumpylab-agents-read` | The agent hosts | **Can read** on `grumpyLab-agents` only |
 
 4. When you first make `.env` from its example, fill in the two projects' IDs by hand, `BWS_PROJECT_ID` and `BWS_PROJECT_ID_AGENTS`. They are no secrets. **Type no token and no secret into the file.**
-5. Store the secrets, each with [step 3](#3-store-one-secret-without-env), and the Ansible key with [step 5](#5-make-the-ansible-key). A push needs only the write token, which it asks for.
-6. Store the read token, with an expiry date set in Bitwarden, once every key of the catalog is stored:
+5. Store the secrets, each with [step 3](#3-store-one-secret-without-env), and the Ansible key with [step 5](#5-make-the-ansible-key). A push needs only the write token, which it asks for. Make that token when you need it, under `grumpylab-bootstrap`, with a short expiry, and store it nowhere.
+6. Store the read token, made under `grumpylab-workstation-read` with an expiry date, once every key of the catalog is stored:
 
    ```bash
    scripts/toolbox make env-set ENV_SET_ARGS=read-token
@@ -37,6 +38,37 @@ read -rs BWS_ACCESS_TOKEN && export BWS_ACCESS_TOKEN
 ```
 
 `scripts/toolbox` passes it on. Afterwards: `unset BWS_ACCESS_TOKEN`. With other lines pasted behind it, the shell would take the next line as the token, and show the real one when you type it.
+
+### Change over to a token that only reads
+
+For an installation whose stored token belongs to `grumpylab-bootstrap`, which can also change and delete every secret. No secret is touched, and the agent hosts go on as before.
+
+1. See that every key can be read now:
+
+   ```bash
+   scripts/toolbox python3 scripts/secrets-manager-env.py --check
+   ```
+
+   Expect: `Found once, with a value:` and the names. If a key is missing, settle that first: step 4 would refuse the new token for it.
+
+   **Then find out which token `.env` holds:** look at the names under `grumpylab-bootstrap`, tab **Access tokens**, and write its name down. If a copy of the same token is your way back from offline, or your write token, make a new one for that copy first. Until that is done, leave out step 6.
+2. In Bitwarden's web app, under Secrets Manager: **New**, **Machine account**, the name `grumpylab-workstation-read`, **Save**. Open it, and in the tab **Projects** add `grumpyLab-main` and `grumpyLab-agents`, each with **Can read**.
+3. In its tab **Access tokens**: **Create access token**, a name with today's date, and a date at **Expires** (it stands at "Never"). The value is shown only once. Leave the window open until step 4 is done.
+4. Open a new terminal, and store the token. Paste it only when the hidden prompt is on the screen: earlier, it lands in the shell and its history. It is stored only if it can fetch every key:
+
+   ```bash
+   scripts/toolbox make env-set ENV_SET_ARGS=read-token
+   ```
+
+   **Go on only if** it says `BWS_ACCESS_TOKEN: replaced`. After any other answer revoke nothing: the old token is still in use.
+5. Look at the **Projects** tab of `grumpylab-workstation-read` once more: both say **Can read**. That is the proof that the stored token can't write. Don't try it with a push: a token that can write after all would change a real secret.
+6. Open `grumpylab-bootstrap`, tab **Access tokens**, and revoke the one token that `.env` held, with its menu and **Revoke access token**. No other one: a token there may be somebody's way back. A program that had logged in before may go on for up to an hour.
+7. Run step 1 again. Expect the same answer. In a shell where the old token is exported: `unset BWS_ACCESS_TOKEN`.
+8. Delete the `.env` backup that step 4 made (it prints the name): it holds the old token, which is worthless now, and the rest of `.env`.
+
+**From now on** a push needs a new token from `grumpylab-bootstrap`. A push that is given the read token stores nothing and says that the operation failed.
+
+**If step 4 refuses the token,** `.env` is unchanged and the old token still works. Look at the two projects and their permission, then run it again.
 
 ## 2. Push what `.env` holds
 
@@ -139,6 +171,7 @@ Both print names only and change nothing.
 |---|---|
 | A tool stops and names `BWS_PROJECT_ID` or `BWS_PROJECT_ID_AGENTS` | The two are equal, or the token can't read that project. Correct the ID or the account's access |
 | A push refuses a key because it is in the other project | Move it in Bitwarden first; `--force` doesn't help |
+| A push says `operation failed` for each key that it would store | The token that you typed can only read. Make one under `grumpylab-bootstrap` |
 | A push refuses a new agents key | `BWS_PROJECT_ID_AGENTS` is empty. Set it first |
 | `ansible-key` finds two keys that differ, and stores nothing | Find out which one the hosts accept before you change either |
 | A command says that a value which `.env` holds is not set | Its target doesn't declare the name ([how](../specifications/technical-specification.md#runtime-retrieval)). That is a change of the `Makefile` |

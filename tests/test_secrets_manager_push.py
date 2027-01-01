@@ -250,6 +250,52 @@ class WriteTokenTests(unittest.TestCase):
                 self.assertNotIn(hidden, output.getvalue())
 
 
+class TwoAccountsTests(unittest.TestCase):
+    """What only reads works with a token that can only read, and storing needs the other one (core#624). Every value is invented."""
+
+    def setUp(self):
+        self.folder, self.server, self.token = Path(self.enterContext(tempfile.TemporaryDirectory())), FakeClient([UUID(int=1)], [entry("ONE", "a", [UUID(int=1)])]), []
+        create = self.server.create
+
+        def login(token):
+            self.token[:] = [token]
+            return SimpleNamespace(success=True, data=None)
+
+        def only_with_the_other_token(*given):
+            if self.token != ["may-write"]:
+                raise Exception("no right to write")
+            return create(*given)
+        self.server.login_access_token = login
+        self.server.create = self.server.update = self.server.delete = only_with_the_other_token
+        sdk = SimpleNamespace(BitwardenClient=lambda _settings: self.server, DeviceType=SimpleNamespace(SDK="SDK"), client_settings_from_dict=dict)
+        self.enterContext(mock.patch.dict(sys.modules, {"bitwarden_sdk": sdk}))
+        self.env, self.catalog = self.folder / "env", self.folder / "catalog.yaml"
+        self.env.write_text(f"TWO=b\nBWS_ACCESS_TOKEN=only-reads\nBWS_PROJECT_ID={UUID(int=1)}\n")
+        self.enterContext(mock.patch.dict(os.environ, configuration.child_env(), clear=True))
+
+    def run_it(self, program, keys, *given):
+        self.catalog.write_text(f"keys: [{keys}]\n")
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["x", "--env-file", str(self.env), "--catalog", str(self.catalog), *given]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return program.main(), out.getvalue()
+
+    def test_reading(self):
+        reader = importlib.util.module_from_spec(found := importlib.util.spec_from_file_location("reader", path.with_name("secrets-manager-env.py")))
+        found.loader.exec_module(reader)
+        for given in (["--check"], ["--write-env", str(self.folder / "new")]):
+            code, said = self.run_it(reader, "ONE", *given)
+            self.assertEqual((code, self.token), (0, ["only-reads"]), said)
+        for ask in (reader.holders, reader.everywhere):
+            self.assertTrue(ask(["ONE"], "only-reads", {"main": UUID(int=1)})["ONE"])
+
+    def test_storing(self):
+        for typed, code, stored in (("only-reads", 1, []), ("may-write", 0, [("TWO", "b", [UUID(int=1)])])):
+            with mock.patch.object(module, "write_token", return_value=typed):
+                self.assertEqual(self.run_it(module, "TWO")[0], code, typed)
+            self.assertEqual((self.token, self.server.created), ([typed], stored))
+
+
 class TwoProjectPushTests(unittest.TestCase):
     CATALOG = {"PLAIN": "main", "AGENT": "agents"}
     VALUES = {"PLAIN": "new-plain", "AGENT": "new-agent"}

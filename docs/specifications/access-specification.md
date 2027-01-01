@@ -156,7 +156,7 @@ Three different accounts are called `agent`: the two above, and `agent@pve` belo
 | Directory administrator, `cn=admin` | Changes to the directory |
 | Directory reader, `cn=directory-reader` | `make ldap-ids-plan`; replication between the directory servers; [never on a client](#the-directory-ldap) |
 | Directory bind account, `cn=service-bind` | Lookups by every client ([rules](#the-directory-ldap)); no write access, no password hashes |
-| Bitwarden machine accounts | Adding and reading secrets, each limited to the projects it needs: `grumpylab-bootstrap` (the operator's workstation, read and write on `grumpyLab-main` and `grumpyLab-agents`) and `grumpylab-agents-read` (the agent hosts, read-only on `grumpyLab-agents`) |
+| Bitwarden machine accounts | Adding and reading secrets, each limited to the projects it needs: `grumpylab-workstation-read` (the operator's workstation, read-only on `grumpyLab-main` and `grumpyLab-agents`), `grumpylab-bootstrap` (only for storing a secret, read and write on both; its token is typed, never stored) and `grumpylab-agents-read` (the agent hosts, read-only on `grumpyLab-agents`) |
 | Cloudflare token | Public DNS and certificates |
 | OPNsense API user, read-only | Firewall checks |
 | GitHub Apps, one per agent | Repository work of each agent, the coordinator included, each with its own App and key: tokens of at most one hour, no workflow files, no administration ([rules](#github-apps)) |
@@ -551,12 +551,12 @@ Changes to the root `.env`:
 Keys and accounts:
 
 - Each sensitive value **MUST** be one Secrets Manager secret. The key is the **exact, case-sensitive environment variable name** consumed by the relevant workflow.
-- **Two machine accounts:** one that can read and write, `grumpylab-bootstrap`, for the operator's workstation, and one that can only read the agents project, `grumpylab-agents-read`, for the agent hosts. Another one **MUST** have the operator's approval.
-- **The write token** is typed at a hidden prompt on each push. `BWS_ACCESS_TOKEN` is the read token, and a push **MUST NOT** use it. Where the stored read token belongs to an account that can write, the installation **MUST** record that risk, its conditions and the ticket that ends it in its private records.
+- **Three machine accounts,** each for one purpose. `grumpylab-workstation-read` can only read both projects, and its token is the one that the operator's workstation stores. `grumpylab-bootstrap` can read and write both; its token is typed for a push and **MUST NOT** be stored. `grumpylab-agents-read` can only read the agents project, for the agent hosts. Another one **MUST** have the operator's approval.
+- **The write token** is typed at a hidden prompt on each push. `BWS_ACCESS_TOKEN` is the read token, and a push **MUST NOT** use it. Until an installation has [changed over](../runbooks/manage-secrets.md#change-over-to-a-token-that-only-reads), its stored token belongs to an account that can write; it **MUST** record that risk, its conditions and the ticket that ends it in its private records.
 - Rotation, revocation and offline recovery of the tokens **MUST** be defined and tried. The steps are in the runbook [Get back into the secrets manager](../runbooks/get-back-into-the-secrets-manager.md); an installation records when it tried each part, and the result.
 - Keys **MUST NOT** be duplicated, each machine account **MUST** be restricted to the projects it needs, and secret keys that could alter shell or program behavior (for example `PATH` or `LD_PRELOAD`) **MUST NOT** be created.
 
-While the stored token can write, a leak of `.env` exposes the whole project, survives rotation of individual secrets until the token is revoked, and allows secrets to be changed. So `.env` **MUST** be kept at mode `0600`, the token **MUST** have an expiry, and it **MUST** be revoked immediately if `.env` may have been exposed.
+A leak of `.env` exposes every secret that the stored token can read, and survives rotation of individual secrets until the token is revoked. While that token can write, it also allows secrets to be changed. So `.env` **MUST** be kept at mode `0600`, the token **MUST** have an expiry, and it **MUST** be revoked immediately if `.env` may have been exposed.
 
 ### Secret references
 
