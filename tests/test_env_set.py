@@ -321,6 +321,12 @@ class EnvSetTests(EnvSetFixture):
         self.assertNotIn("recreate", self.out[-1])
         self.assertNotIn("old-read-token", "\n".join(self.out) + self.err)
 
+    def test_read_token_says_replaced_only_once_it_is_written(self):
+        self.env.write_text(self.env.read_text() + "BWS_ACCESS_TOKEN=old-read-token\n")
+        with mock.patch.object(env_set, "atomic_write", side_effect=OSError("disk full")):
+            self.assertEqual(self.run_env_set("read-token"), 1)
+        self.assertNotIn("replaced", "\n".join(self.out))
+
     def test_read_token_that_cannot_fetch_changes_nothing(self):
         before = self.env.read_text()
         self.runner_rc = 1

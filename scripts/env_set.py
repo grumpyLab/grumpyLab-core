@@ -738,8 +738,9 @@ def cmd_read_token(ctx: Context) -> int:
     if ctx.runner("secrets-manager-env.py", args, child) != 0:
         ctx.out("The new token could not fetch every catalog key: .env unchanged")
         return 1
-    ctx.out(f"BWS_ACCESS_TOKEN: {ctx.env.set('BWS_ACCESS_TOKEN', token)}")
-    ctx.save()
+    status = ctx.env.set("BWS_ACCESS_TOKEN", token)
+    ctx.save()  # first: whoever reads the next line revokes the old token
+    ctx.out(f"BWS_ACCESS_TOKEN: {status}")
     ctx.out("Next: revoke the old token in Bitwarden. Every command uses the new one from now on, except in a shell "
             "where BWS_ACCESS_TOKEN is exported: unset it there.")
     return 0
