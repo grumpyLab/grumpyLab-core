@@ -107,7 +107,3 @@ class CertificateDaysTests(unittest.TestCase):
     def test_config_check_asks_it(self):
         self.days(45)
         self.assertTrue([error for error in config_check.check(self.tree, []) if "renew_before_days 45" in error])
-
-
-if __name__ == "__main__":
-    unittest.main()

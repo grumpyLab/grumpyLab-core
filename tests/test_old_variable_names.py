@@ -78,7 +78,3 @@ class OldNames(unittest.TestCase):
             text = file.read_text()
             if re.search(r"defaults/(legacy-baseline|podman)[.]yaml", text):
                 self.assertTrue("tasks/refuse-old-names.yml" in text or "import_playbook: converge-base.yml" in text, file.name)
-
-
-if __name__ == "__main__":
-    unittest.main()

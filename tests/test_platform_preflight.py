@@ -210,7 +210,3 @@ class Ask(unittest.TestCase):
         def runner(argv, **_):
             raise subprocess.TimeoutExpired(argv, 1)
         self.assertFalse(preflight.ask("a", "true", runner)[0])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -299,7 +299,3 @@ class MainTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(folder), "add", "-A"], check=True)
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(pinned_images.main([str(folder)], lambda name: Registry(name, server)), wanted)
-
-
-if __name__ == "__main__":
-    unittest.main()

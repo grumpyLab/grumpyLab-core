@@ -326,7 +326,3 @@ class Roles(unittest.TestCase):
         self.assertTrue(volumes and all(re.match(r"Volume=\{\{ package_cache_(config|cache)_folder \}\}:", line) for line in volumes), volumes)
         defaults = yaml.safe_load((SERVER / "defaults/main.yml").read_text())
         self.assertEqual((defaults["package_cache_config_folder"], defaults["package_cache_cache_folder"]), ("", ""))
-
-
-if __name__ == "__main__":
-    unittest.main()

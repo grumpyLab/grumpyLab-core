@@ -130,7 +130,3 @@ class EveryQuestionTests(unittest.TestCase):
                 for word in [str(play.get("vars", {}))] + [str(task) for task in play.get("tasks") or []]:
                     if "'podman', 'exec'" in word:
                         self.assertRegex(word, r"'timeout', '--kill-after=5', '\d+', 'podman', 'exec'", path.name)
-
-
-if __name__ == "__main__":
-    unittest.main()

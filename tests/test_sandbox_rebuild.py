@@ -182,7 +182,3 @@ class RebuildTests(unittest.TestCase):
                 if "make" in command:
                     target = command[command.index("make") + 1]
                     self.assertRegex(makefile, rf"(?m)^[^\t#\n]*\b{target}\b[^=\n]*:")
-
-
-if __name__ == "__main__":
-    unittest.main()

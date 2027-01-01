@@ -76,7 +76,3 @@ class ToolboxImageCacheTests(unittest.TestCase):
         for step in self.steps():
             if step.get("uses", "").startswith(("actions/cache@", "actions/cache/restore@")):
                 self.assertNotIn("restore-keys", step.get("with", {}))
-
-
-if __name__ == "__main__":
-    unittest.main()

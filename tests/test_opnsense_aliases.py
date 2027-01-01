@@ -77,7 +77,3 @@ class DiffTests(unittest.TestCase):
     def test_aliases_the_configuration_does_not_name_are_left_out(self):
         rows = [self.row(), self.row(name="bogons", type="URL Table (IPs)", content="")]
         self.assertEqual(aliases.opnsense_alias_diff([alias()], rows), {"missing": [], "different": []})
-
-
-if __name__ == "__main__":
-    unittest.main()

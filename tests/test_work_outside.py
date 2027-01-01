@@ -191,7 +191,3 @@ class SettingsTests(unittest.TestCase):
         for wrong in ("['robot-a[bot]']", "['other[bot]']", "[sam]", "pat", "[1]"):
             with self.subTest(wrong), self.assertRaisesRegex(wn.WorkError, "approvers"):
                 self.load(f"  approvers: {wrong}\n")
-
-
-if __name__ == "__main__":
-    unittest.main()

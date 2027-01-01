@@ -215,7 +215,3 @@ class DocumentKindTests(unittest.TestCase):
         self.assertNotIn(kind_lines("# T\n\n**Kind:** spec\n")[0].group("kind"), KINDS)
         self.assertIsInstance(kind_lines("# T\n\n**Kind:**\n")[0], str)
         self.assertEqual(kind_lines("# T\n\n**Kind:** runbook (in review)\n")[0].group("review"), " (in review)")
-
-
-if __name__ == "__main__":
-    unittest.main()

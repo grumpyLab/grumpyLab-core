@@ -218,7 +218,3 @@ class MountTests(Fixture):
         self.assertNotIn("podman compose", makefile)
         for target, step in (("bootstrap-compose-up bootstrap-quickstart", ""), ("bootstrap-recreate", " recreate")):
             self.assertIn(f"\n{target}:\n\t@$(TOOLBOX_UP){step}\n", makefile)
-
-
-if __name__ == "__main__":
-    unittest.main()

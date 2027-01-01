@@ -111,7 +111,3 @@ class SeedTests(unittest.TestCase):
             subprocess.run(["openssl", "verify", "-x509_strict", "-purpose", "sslserver", "-verify_ip", "192.0.2.1",
                             "-CAfile", str(ca), str(server)], check=True, capture_output=True)
         self.assertTrue(seed.password_hash("throwaway").startswith("$6$"))
-
-
-if __name__ == "__main__":
-    unittest.main()

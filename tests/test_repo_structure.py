@@ -61,7 +61,3 @@ class RepositoryStructureTests(unittest.TestCase):
         scripts = [path for path in committed() if path.startswith("scripts/")]
         self.assertEqual([path for path in scripts if Path(path).name.startswith("test_")
                           or re.search(r"(?m)^class \w+\(unittest\.TestCase\)", (ROOT / path).read_text(errors="replace"))], [])
-
-
-if __name__ == "__main__":
-    unittest.main()

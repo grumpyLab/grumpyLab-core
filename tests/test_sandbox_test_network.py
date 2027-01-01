@@ -62,7 +62,3 @@ class TestNetworkTests(unittest.TestCase):
     def test_the_playbook_passes_the_setting(self):
         play = (ANSIBLE / "playbooks/converge-sandbox-host.yml").read_text()
         self.assertIn("sandbox_host_test_bridge: \"{{ inner.test_bridge | default('') }}\"", play)
-
-
-if __name__ == "__main__":
-    unittest.main()

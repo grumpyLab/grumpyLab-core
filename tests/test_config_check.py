@@ -110,7 +110,3 @@ class ConfigCheckTests(unittest.TestCase):
         run = subprocess.run([sys.executable, str(ROOT / "scripts/validate-config.py")], capture_output=True, text=True,
                              env={**os.environ, "GRUMPYLAB_CONFIG_DIR": str(ROOT / "tests/config")})
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()

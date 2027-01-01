@@ -517,7 +517,3 @@ class ToolboxClockTests(unittest.TestCase):
         result, calls = self.run_toolbox(system="Linux", vm_behind=600)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check"])
-
-
-if __name__ == "__main__":
-    unittest.main()

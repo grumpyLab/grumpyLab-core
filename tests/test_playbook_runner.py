@@ -534,7 +534,3 @@ class RunPlaybook(unittest.TestCase):
         code, _, _ = self.run_command("converge-base")
         thread.join()
         self.assertEqual(code, 7)
-
-
-if __name__ == "__main__":
-    unittest.main()

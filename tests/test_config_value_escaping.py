@@ -129,7 +129,3 @@ class TxtRecordTests(unittest.TestCase):
 
 def tearDownModule():
     RECORDER.check()
-
-
-if __name__ == "__main__":
-    unittest.main()

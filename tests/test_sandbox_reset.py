@@ -54,7 +54,3 @@ class ResetTests(unittest.TestCase):
         self.assertLess(text.index("                check_reset("), text.index("                reset_host("))
         self.assertTrue(sandbox.parse_args(["reset", "--host-broken"]).host_broken)
         self.assertFalse(sandbox.parse_args(["reset"]).host_broken)
-
-
-if __name__ == "__main__":
-    unittest.main()

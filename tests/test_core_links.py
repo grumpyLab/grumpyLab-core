@@ -74,7 +74,3 @@ class CoreLinkTests(unittest.TestCase):
 
     def test_this_repository_passes(self):
         self.assertEqual(publication_check.core_link_errors(ROOT), [])
-
-
-if __name__ == "__main__":
-    unittest.main()

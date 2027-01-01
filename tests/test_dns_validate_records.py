@@ -57,7 +57,3 @@ class RecordsCheck(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("primary 192.0.2.53 failed the transfer (exit 9): ; Transfer failed.", " ".join(said.split()))
         self.assertNotEqual(self.check([], [])[0], 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

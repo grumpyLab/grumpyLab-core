@@ -77,7 +77,3 @@ class RunbookTests(unittest.TestCase):
 
     def test_the_test_data_passes(self):
         self.assertEqual(validate_config.validate_runbooks(checkout_paths.Tree(ROOT, ROOT / "tests/config")), [])
-
-
-if __name__ == "__main__":
-    unittest.main()

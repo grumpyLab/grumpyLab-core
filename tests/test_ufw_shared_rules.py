@@ -92,7 +92,3 @@ class WithoutSsh(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         for name, (*_, passes) in cases.items():
             self.assertEqual(f"REFUSED<{name}>" in run.stdout, not passes, name)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -109,7 +109,3 @@ class RecordTests(unittest.TestCase):
 
     def test_config_check_runs_it(self):
         self.assertRegex((ROOT / "Makefile").read_text(), r"\nconfig-check:\n(\t.*\n)*\tpython3 scripts/bootstrap_levels\.py\n")
-
-
-if __name__ == "__main__":
-    unittest.main()

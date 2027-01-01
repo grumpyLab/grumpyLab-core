@@ -165,7 +165,3 @@ class CommandTests(unittest.TestCase):
         for value in ("-1", "601", "soon", "nan"):
             with self.subTest(value), self.assertRaises(SystemExit):
                 self.run_main("--wait", value)
-
-
-if __name__ == "__main__":
-    unittest.main()

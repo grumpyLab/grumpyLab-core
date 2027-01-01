@@ -74,7 +74,3 @@ class PveApiTests(unittest.TestCase):
 
     def test_encode_params_joins_lists(self):
         self.assertEqual(encode_params({"a": ["x", "y"], "b": True}), {"a": "x,y", "b": "1"})
-
-
-if __name__ == "__main__":
-    unittest.main()

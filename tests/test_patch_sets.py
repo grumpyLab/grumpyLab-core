@@ -172,7 +172,3 @@ class DumpAndRestoreTests(unittest.TestCase):
     def test_it_never_removes_a_vm_that_it_did_not_restore(self):
         self.assertEqual(self.run_script(existing=True), (1, True, []))
         self.assertEqual(self.run_script(restore_fails=True), (1, False, []))
-
-
-if __name__ == "__main__":
-    unittest.main()

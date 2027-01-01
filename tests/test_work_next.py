@@ -492,7 +492,3 @@ class SettingsTests(unittest.TestCase):
     def test_the_code_names_no_organization(self):
         settings = wn.load_settings()
         self.assertNotIn(settings.owner, (ROOT / "scripts/work_next.py").read_text())
-
-
-if __name__ == "__main__":
-    unittest.main()

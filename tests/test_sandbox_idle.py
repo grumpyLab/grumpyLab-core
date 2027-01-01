@@ -134,7 +134,3 @@ class ShutdownTests(unittest.TestCase):
     def test_the_ports_are_the_ones_the_outer_firewall_admits(self):
         ports = Config(ROOT).sandbox["outer"]["firewall"]["inbound_tcp_ports"]
         self.assertEqual(IDLE.PORTS, ",".join(map(str, ports)))
-
-
-if __name__ == "__main__":
-    unittest.main()

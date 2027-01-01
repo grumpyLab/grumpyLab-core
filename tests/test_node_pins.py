@@ -148,7 +148,3 @@ class NameTests(unittest.TestCase):
             target.api_via = None
             proxmox_config.api_for(target)
             self.assertIsNone(client.call_args.kwargs["tls_name"])
-
-
-if __name__ == "__main__":
-    unittest.main()
