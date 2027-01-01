@@ -1083,7 +1083,7 @@ docs/specifications/orchestration-specification.md:
     files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, orchestration/ansible/playbooks/orchestrate-package-maintenance.yml, scripts/maintenance_pairs.py, scripts/proxmox-patch-apply]
     checks: [tests/test_maintenance_pairs.py, tests/test_proxmox_patch_apply.py]
     unchecked: >-
-      The pause between the two of a pair and the test copy (core#106), a real restart (core#51), and an update by hand.
+      The test copy (core#106), a real restart (core#51), and an update by hand.
   the-scheduler-and-the-automation-hosts:
     files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
     checks: [tests/test_playbook_runner.py, tests/test_pod_layout_move.py, tests/test_automation_host_key.py]

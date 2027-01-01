@@ -6,6 +6,7 @@
     autoremove: false
     autoclean: false
   when: ansible_facts.os_family == 'Debian'
+  register: package_updates_debian
 
 - name: Remove unused packages on Debian-family hosts
   ansible.builtin.apt:
@@ -24,3 +25,4 @@
     name: "*"
     state: latest  # noqa: package-latest
     update_cache: true
+  register: package_updates_redhat

@@ -5,9 +5,7 @@
 #
 # Hosts that serve together are in the configuration's metadata/config/private/maintenance.yaml. Two of them in one run are refused
 # before any host is touched.
-#
-# NOT FOR A REAL HOST YET: the pause between two hosts that serve together is missing (grumpyLab-core#106). Until it is there, a
-# person restarts one host after the other, and looks at each before the next. It has no make target either.
+# It has no make target yet (grumpyLab-core#106).
 #
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME orchestrate-reboots.yml --group managed_linux'   (Tier 2)
 - name: Restart the hosts that ask for it, one at a time

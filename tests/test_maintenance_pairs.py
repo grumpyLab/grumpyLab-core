@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 import yaml
@@ -19,6 +20,27 @@ ANSIBLE = shutil.which("ansible-playbook")
 
 
 class PairTests(unittest.TestCase):
+    def refused(self, tree, options, says):
+        done = subprocess.run([ANSIBLE, "-i", tree / "hosts.yml", "-c", "local", "--check", "-e", "ansible_become=false", *options, *([] if options[-1].endswith(".yml") else ["playbooks/orchestrate-reboots.yml"])],
+                              cwd=ROOT / "orchestration/ansible", env={**os.environ, "ANSIBLE_CONFIG": "ansible.cfg"}, capture_output=True, text=True)
+        self.assertIn(says, " ".join(done.stdout.split()), done.stdout + done.stderr)
+        self.assertEqual(len(re.findall("(?:failed|unreachable)=1", done.stdout)), 1, "the run goes on to another host")
+        self.assertNotIn("Read the host's family", done.stdout)
+
+    def test_a_host_waits_for_the_one_that_serves_with_it(self):
+        tree = configuration.live_copy(self, {"systemctl": '#!/bin/sh\n[ "$1" = is-system-running ] && echo running || echo broken.service\n'})
+        (tree / "hosts.yml").write_text(yaml.safe_dump({"managed_linux": {"hosts": dict.fromkeys(("infra01", "infra02", "node01", "node02", "node03"))}}))
+        (tree / "notes").mkdir()
+        options = ["--limit", "infra02", "-e", "reboot_own_boot_id=another-machine", "-e", f"maintenance_folder={tree}/notes"]
+        (tree / "notes/done").touch()
+        self.refused(tree, options, "infra01 serves together with it, and had its own less than 3 days ago")
+        os.utime(tree / "notes/done", (time.time() - 4 * 86400,) * 2)
+        self.refused(tree, options, "Failed: broken.service")  # no longer the pause
+        (tree / "notes/begun").touch()
+        self.refused(tree, options, "its maintenance was broken off")
+        for name in ("reboots", "package-maintenance"):  # the last word has the check
+            self.assertIn("maintenance-end.yml", str(yaml.safe_load((ROOT / f"orchestration/ansible/playbooks/orchestrate-{name}.yml").read_text())[0]["tasks"][-1]))
+
     def test_what_must_not_go_together_stops_the_run_before_a_change(self):
         """The real playbooks as a preview on this machine; systemctl is a stand-in that reports one failed service."""
         tree = configuration.live_copy(self, {"systemctl": '#!/bin/sh\n[ "$1" = is-system-running ] && { echo degraded; exit 1; }\necho broken.service\n'})
@@ -41,11 +63,7 @@ class PairTests(unittest.TestCase):
             with self.subTest(says=says, options=options):
                 if settings is not None:
                     (tree / maintenance_pairs.FILE).write_text(settings)
-                done = subprocess.run([ANSIBLE, "-i", tree / "hosts.yml", "-c", "local", "--check", "-e", "ansible_become=false", *options, *([] if options[-1].endswith(".yml") else ["playbooks/orchestrate-reboots.yml"])],
-                                      cwd=ROOT / "orchestration/ansible", env={**os.environ, "ANSIBLE_CONFIG": "ansible.cfg"}, capture_output=True, text=True)
-                self.assertIn(says, " ".join(done.stdout.split()), done.stdout + done.stderr)
-                self.assertEqual(len(re.findall("(?:failed|unreachable)=1", done.stdout)), 1, "the run goes on to another host")
-                self.assertNotIn("Read the host's family", done.stdout)
+                self.refused(tree, options, says)
         (tree / maintenance_pairs.FILE).write_text("maintenance: {pairs: [[infra01, typo02]]}")
         said = " ".join(maintenance_pairs.validate(tree))  # a server that left its pair
         self.assertIn("typo02 is not a host", said)

@@ -52,7 +52,7 @@
 - name: Ask the hosts that serve together with this one how they are
   ansible.builtin.command: systemctl is-system-running  # noqa: command-instead-of-module
   delegate_to: "{{ item }}"
-  loop: "{{ maintenance.pairs | select('contains', inventory_hostname) | flatten | unique | difference([inventory_hostname]) }}"
+  loop: "{{ maintenance_partners }}"
   register: reboot_partners
   changed_when: false
   failed_when: false
@@ -68,6 +68,28 @@
   loop: "{{ reboot_partners.results }}"
   loop_control:
     label: "{{ item.item }}"
+
+- name: Look when the hosts that serve together with this one had their maintenance
+  ansible.builtin.stat:
+    path: "{{ maintenance_folder }}/{{ item.1 }}"
+    get_checksum: false
+  delegate_to: "{{ item.0 }}"
+  loop: "{{ maintenance_partners | product(['begun', 'done']) | list }}"
+  register: maintenance_seen
+
+- name: Refuse a host while another one that serves with it isn't done, or only just
+  ansible.builtin.assert:
+    that: >-
+      not item.stat.exists or (item.item.1 == 'done'
+      and now(utc=true).timestamp() - item.stat.mtime > maintenance.pause_days | default(3) * 86400)
+    fail_msg: >-
+      Nothing was changed on {{ inventory_hostname }}. {{ item.item.0 }} serves together with it, and
+      {{ "its maintenance was broken off: finish it there first" if item.item.1 == 'begun' else
+         "had its own less than " ~ maintenance.pause_days | default(3) ~ " days ago (maintenance.pause_days): wait until it has shown that it works" }}.
+    quiet: true
+  loop: "{{ maintenance_seen.results }}"
+  loop_control:
+    label: "{{ item.item | join(': ') }}"
 
 - name: Read which services have failed
   ansible.builtin.command: systemctl list-units --state=failed --plain --no-legend  # noqa: command-instead-of-module
@@ -89,6 +111,33 @@
   register: reboot_services
   changed_when: false
   check_mode: false
+
+- name: Look for a run that was broken off here
+  ansible.builtin.slurp:
+    src: "{{ maintenance_folder }}/begun"
+  register: maintenance_begun
+  failed_when: maintenance_begun.content is not defined and 'File not found' not in maintenance_begun.msg | default('')
+
+- name: Note what has to run again
+  ansible.builtin.set_fact:
+    maintenance_services: "{{ (maintenance_begun.content | b64decode).split() if maintenance_begun.content is defined else reboot_services.stdout_lines }}"
+
+- name: Make the folder for the host's notes
+  ansible.builtin.file:
+    path: "{{ maintenance_folder }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep it on the host until the run has passed its check
+  ansible.builtin.copy:
+    content: "{{ maintenance_services | join('\n') }}\n"
+    dest: "{{ maintenance_folder }}/begun"
+    owner: root
+    group: root
+    mode: "0644"
+  changed_when: false  # it is gone at the end
 
 - name: Read the host's family
   ansible.builtin.setup:

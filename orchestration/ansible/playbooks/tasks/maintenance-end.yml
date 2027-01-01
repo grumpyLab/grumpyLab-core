@@ -21,6 +21,7 @@
   ansible.builtin.reboot:
     reboot_timeout: 1800
     msg: "Restart for maintenance, started by Ansible"
+  register: maintenance_restart
 
 - name: Wait until every service runs again
   when: not ansible_check_mode
@@ -30,7 +31,7 @@
   register: reboot_services_after
   changed_when: false
   failed_when: false
-  until: reboot_services.stdout_lines | difference(reboot_services_after.stdout_lines) | length == 0
+  until: maintenance_services | difference(reboot_services_after.stdout_lines) | length == 0
   retries: 30
   delay: 10
 
@@ -49,7 +50,24 @@
     fail_msg: >-
       {{ inventory_hostname }} doesn't serve as before, and the run stops here: no other host is touched.
       Not running: {{ reboot_missing | join(', ') or 'none' }}.
-      Failed: {{ reboot_failed_after.stdout_lines | map('split') | map('first') | join(', ') or 'none' }}
+      Failed: {{ reboot_failed_after.stdout_lines | map('split') | map('first') | join(', ') or 'none' }}.
+      Repair it and start the run again. A service that is gone for good: take its line out of {{ maintenance_folder }}/begun there.
     quiet: true
   vars:
-    reboot_missing: "{{ reboot_services.stdout_lines | difference(reboot_services_after.stdout_lines) }}"
+    reboot_missing: "{{ maintenance_services | difference(reboot_services_after.stdout_lines) }}"
+
+# From here on its partners wait. A run that changed nothing doesn't make them wait, but a run that was broken off may have.
+- name: Note when the host had its maintenance
+  when: not ansible_check_mode and (maintenance_restart is changed or maintenance_packages | default(false) or maintenance_begun.content is defined)
+  ansible.builtin.file:
+    path: "{{ maintenance_folder }}/done"
+    state: touch
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Take the note of the run away
+  ansible.builtin.file:
+    path: "{{ maintenance_folder }}/begun"
+    state: absent
+  changed_when: false
