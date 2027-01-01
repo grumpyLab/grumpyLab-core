@@ -1,27 +1,21 @@
 ---
-# Everything comes from two of the configuration's files, whose paths the playbook
-# passes. It looks up each file, not their folder, so that the lookup judges the file
-# itself. A missing setting cannot leave a host without the accounts.
-agent_accounts_shared_file: ""   # metadata/config/shared/defaults/agent-access.yaml
-agent_accounts_private_file: ""  # metadata/config/private/agent-access.yaml
-agent_accounts_shared: "{{ lookup('ansible.builtin.file', agent_accounts_shared_file) | from_yaml }}"
-agent_accounts_private: "{{ lookup('ansible.builtin.file', agent_accounts_private_file) | from_yaml }}"
-
-agent_accounts_public_keys: "{{ agent_accounts_private.agent_access_public_keys }}"
-agent_accounts_key_sources: "{{ agent_accounts_private.agent_access_key_sources }}"
+# Everything comes from the configuration's settings agent_access_*, in its two agent-access.yaml. None has a default here:
+# a missing one stops the run.
+agent_accounts_public_keys: "{{ agent_access_public_keys }}"
+agent_accounts_key_sources: "{{ agent_access_key_sources }}"
 
 # Every other host takes the agents' keys from the jump hosts. A jump host takes them from
 # where the agents are, listed for each account (agent_access_jump_host_sources).
 agent_accounts_jump_hosts: >-
-  {{ agent_accounts_private.agent_access_jump_hosts | default([agent_accounts_private.agent_access_jump_host | default('')], true) }}
+  {{ agent_access_jump_hosts | default([agent_access_jump_host | default('')], true) }}
 agent_accounts_is_jump_host: >-
   {{ inventory_hostname | split('.') | first in agent_accounts_jump_hosts | map('split', '.') | map('first') }}
 
 # The accounts this host gets: all, except those withheld from one of its groups.
 agent_accounts_withheld: >-
-  {{ group_names | select('in', agent_accounts_private.agent_access_withheld)
-     | map('extract', agent_accounts_private.agent_access_withheld) | flatten }}
-agent_accounts_list: "{{ agent_accounts_shared.agent_access_accounts | rejectattr('user', 'in', agent_accounts_withheld) | list }}"
+  {{ group_names | select('in', agent_access_withheld)
+     | map('extract', agent_access_withheld) | flatten }}
+agent_accounts_list: "{{ agent_access_accounts | rejectattr('user', 'in', agent_accounts_withheld) | list }}"
 
 # agent-rw's sudo, as agent_access_sudo_hours: empty leaves a running grant
 # alone. Only the bootstrap and sandbox host playbooks set it.

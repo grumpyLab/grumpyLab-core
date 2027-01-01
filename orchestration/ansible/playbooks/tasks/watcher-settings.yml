@@ -1,20 +1,25 @@
 ---
 # Shared by converge-watcher.yml and validate-watcher.yml: the settings, checked, and every check.
-- name: Read the settings and the servers
+# The settings themselves, `watcher`, come from the configuration's watcher.yaml.
+- name: Read the servers
   when: not (sandbox_guest | default(false) | bool)
   vars:
     infra_vms: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml')) | from_yaml).infra_vms | default([], true) }}"
     infra_physical_file: "{{ lookup('grumpylab_path', 'hosts/infra/infra-physical.yaml') }}"
     physical: "{{ (lookup('ansible.builtin.file', infra_physical_file) | from_yaml).infra_physical_hosts | default([], true) if infra_physical_file is file else [] }}"
   ansible.builtin.set_fact:
-    watcher: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/watcher.yaml')) | from_yaml).watcher }}"
     watcher_vms: "{{ infra_vms + physical }}"
-    watcher_outside_dns: >-
-      {{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml')) | from_yaml).outside_secondaries
-         | default([], true) }}
+    watcher_outside_dns: "{{ outside_secondaries | default([], true) }}"
     watcher_inventory: "{{ groups | watcher_inventory(hostvars) }}"
 
-# A guest never reads the real settings, so the sandbox works before they exist.
+# `zones` is always in dns-server.yaml, `outside_secondaries` only where there are some.
+- name: Require both files with settings
+  when: not (sandbox_guest | default(false) | bool)
+  ansible.builtin.assert:
+    that: [watcher is defined, zones is defined]
+    fail_msg: watcher.yaml or dns-server.yaml is missing in metadata/config/private, or has no `watcher` or `zones`. Nothing of the watcher was changed.
+
+# A guest never uses the real settings: these win over them. So the sandbox works before they exist.
 - name: Take the sandbox's settings instead
   when: sandbox_guest | default(false) | bool
   ansible.builtin.set_fact:

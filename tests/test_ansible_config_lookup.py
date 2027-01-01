@@ -125,15 +125,14 @@ class NoFixedPathTests(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_no_playbook_or_role_loads_a_settings_file(self):
-        """The vars plugin gives them (ansible-specification.md#settings). The ones that are still looked up go with grumpyLab-core#36."""
-        left = {f"metadata/config/{name}.yaml" for name in ("shared/defaults/agent-access", "private/agent-access", "private/package-cache", "private/dns-server")}
+        """The vars plugin gives them (ansible-specification.md#settings). Two files that the layout list doesn't mark are still looked up (grumpyLab-core#36)."""
         named, loaded = set(), []
         for path in yaml_files():
             text = "\n".join(line for _, line in code_lines(path))
             named |= {name for name in re.findall(r"grumpylab_path', *'([^']+)'", text) if any(regex.match(name) for regex in settings_files.patterns())}
             loaded += [f"{path.relative_to(ROOT)}: {name}" for block in re.findall(r"vars_files:\n((?:\s+- .*\n?)+)|include_vars:(.*(?:\n\s+file:.*)?)", text)
                        for name in re.findall(r"metadata/config/[^']+", "".join(block))]
-        self.assertEqual((loaded, named), ([], left))
+        self.assertEqual((loaded, named), ([], set()))
 
     def test_ansible_cfg_names_no_configuration_path(self):
         text = (ANSIBLE / "ansible.cfg").read_text()

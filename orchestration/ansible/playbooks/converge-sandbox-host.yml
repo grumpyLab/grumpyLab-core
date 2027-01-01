@@ -33,9 +33,6 @@
 - name: Converge the sandbox host
   hosts: agent_sandbox
   gather_facts: false  # the base gathered them
-  vars:
-    agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
   become: true
   pre_tasks:
     - name: Ensure the controller token directory exists

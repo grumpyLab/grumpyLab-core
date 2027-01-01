@@ -408,11 +408,19 @@ class RoleTests(Case):
         for handler in yaml.safe_load((ROLE / "handlers/main.yml").read_text()):
             self.assertEqual(handler["when"], "not ansible_check_mode", handler["name"])
 
+    @unittest.skipUnless(ansible_play.AVAILABLE, "needs ansible-core")
+    def test_the_watcher_needs_both_files(self):
+        [task] = [t for t in yaml.safe_load((PLAYBOOKS / "tasks/watcher-settings.yml").read_text()) if t["name"] == "Require both files with settings"]
+        asked = ansible_play.Condition(" and ".join(task["ansible.builtin.assert"]["that"]))
+        said = ansible_play.play_render([(given, asked) for given in ({"watcher": {}}, {"zones": []}, {"watcher": {}, "zones": []})])
+        self.assertEqual((task["when"], said), ("not (sandbox_guest | default(false) | bool)", [(True, False), (True, False), (True, True)]))
+
     def test_the_sandboxs_settings_are_valid(self):
         tasks = yaml.safe_load((PLAYBOOKS / "tasks/watcher-settings.yml").read_text())
         real, sandbox = (next(task for task in tasks if task.get("when") == when) for when in (
             "not (sandbox_guest | default(false) | bool)", "sandbox_guest | default(false) | bool"))
-        self.assertEqual(set(real["ansible.builtin.set_fact"]), set(sandbox["ansible.builtin.set_fact"]))
+        # A real host has `watcher` from the configuration; on a guest the fact wins over it.
+        self.assertEqual(set(real["ansible.builtin.set_fact"]) | {"watcher"}, set(sandbox["ansible.builtin.set_fact"]))
         self.assertNotIn("lookup", str(sandbox))
         watcher = sandbox["ansible.builtin.set_fact"]["watcher"]
         watcher["metrics"], watcher["email"] = {"enabled": False}, None

@@ -145,7 +145,7 @@ class PodLayoutConfigTests(unittest.TestCase):
     def test_no_base_folder_is_among_homes(self):
         def named(local):
             return [error for error in self.result(ENTRY, podman_pod_folders={"local": local})[0] if "has homes in" in error]
-        # The role's default, which this configuration doesn't use, and other places beside it.
+        self.change("metadata/config/shared/defaults/agent-access.yaml", agent_access_home_base="/local/home")
         for local, refused in (("/local/home", True), ("/local/home/pods", True), ("/local/homes", False), ("/local/pods", False), ("/srv/people/pods", False)):
             self.assertEqual(bool(named(local)), refused, local)
         # What a configuration sets, in either form of a list, for all or for one host.

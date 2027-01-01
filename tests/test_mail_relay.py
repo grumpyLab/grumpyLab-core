@@ -10,6 +10,8 @@ import unittest
 import jinja2
 import yaml
 
+import ansible_play
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -134,6 +136,13 @@ class RoleTests(unittest.TestCase):
             self.assertNotIn("ufw_firewall", str(play["roles"]))
             included = [task["ansible.builtin.include_role"] for task in play["pre_tasks"] if "ansible.builtin.include_role" in task]
             self.assertEqual(included, [{"name": "ufw_firewall", "tasks_from": "own-rules"}])
+
+    @unittest.skipUnless(ansible_play.AVAILABLE, "needs ansible-core")
+    def test_the_relay_needs_its_settings_before_it_changes_anything(self):
+        first = yaml.safe_load(PLAYBOOK.read_text())[-1]["pre_tasks"][0]
+        asked = ansible_play.Condition(first["ansible.builtin.assert"]["that"])
+        said = ansible_play.play_render([({}, asked), ({"mail": None}, asked), ({"mail": {"hub": {}}}, asked)])
+        self.assertEqual((first["when"], said), ("not mail_sandbox", [(True, False), (True, False), (True, True)]))
 
     def test_taking_the_kernel_setting_back_overrules_nobody(self):
         block = next(task for task in yaml.safe_load((ROLE / "tasks/main.yml").read_text()) if "block" in task)["block"]

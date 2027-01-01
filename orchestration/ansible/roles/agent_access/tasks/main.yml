@@ -15,6 +15,7 @@
       - agent_access_uid | int >= 1000
       - agent_access_effective_gid | int >= 1000
       - agent_access_home_base is match('^/')
+      - agent_access_shell is match('^/')
       - agent_access_public_keys | length in [1, 2]
       - agent_access_public_keys | reject('match', _public_key) | list | length == 0
       - agent_access_key_sources is not string  # joined, it would become from="1,9,2,…"
