@@ -45,7 +45,8 @@ TESTS = ROOT / "tests"
 # `make check-fast` can leave it out and `make check`, which always runs it, starts the longest ones first.
 SLOW_MARK = "# check-fast: slow"
 MARKED_SECONDS = re.compile(re.escape(SLOW_MARK) + r" \((\d+) s\)")
-# With --part a module that takes longer than this is divided, so that no part waits for one module.
+# With --part a module that takes longer than this is divided, so that no part waits for one module. Into one piece for each part at the
+# most: what its tests share is made anew in each piece.
 PIECE_SECONDS, UNMARKED_SECONDS = 40, 5
 
 
@@ -104,7 +105,7 @@ def seconds(module: Path) -> int:
 def parts(modules: list[Path], count: int) -> list[list[tuple[str, int, int]]]:
     """Every module in pieces (module, number, of how many), the longest first, each to the part that has the least so far."""
     pieces = [(seconds(module) / of, (str(module), number, of)) for module in modules
-              for of in [-(-seconds(module) // PIECE_SECONDS)] for number in range(of)]
+              for of in [min(count, -(-seconds(module) // PIECE_SECONDS))] for number in range(of)]
     found, load = [[] for _ in range(count)], [0.0] * count
     for length, piece in sorted(pieces, key=lambda one: (-one[0], one[1])):
         least = load.index(min(load))
