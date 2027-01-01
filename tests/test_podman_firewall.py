@@ -98,16 +98,18 @@ class Playbooks(unittest.TestCase):
             self.assertEqual((len(program[1]), runs), (everyone, (True, bool(wanted))))
 
     @unittest.skipUnless(ansible_play.AVAILABLE, "needs Ansible (run in the toolbox)")
-    def test_an_address_that_leaves_the_list_arms_the_way_back_while_the_firewall_is_on(self):
+    def test_an_address_that_leaves_the_list_goes_last_and_a_way_back_waits_only_then(self):
         play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
-        arm = ansible_play.Condition(play["pre_tasks"][-1]["when"])
+        *_, note, arm = play["pre_tasks"]
+        self.assertEqual(arm["when"], "not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)")
+        self.assertEqual(play["tasks"][-1]["block"][-1]["when"], "ssh_closes_last")
         self.assertIn("ufw_stale_rules(ssh_rules, 'ssh (agent-hosts.yaml)')", play["vars"]["ssh_closing"])
         now = "".join(f"### tuple ### allow tcp 22 0.0.0.0/0 any {source} in comment={b'ssh (agent-hosts.yaml)'.hex()}\n" for source in ("192.0.2.1", "192.0.2.2"))
         cases = []
-        for sources, on, waiting, armed in ((["192.0.2.1"], True, False, True), (["192.0.2.2", "192.0.2.1", "192.0.2.3"], True, False, False),
-                                            (["192.0.2.1", "192.0.2.2"], True, True, True), (["192.0.2.1", "192.0.2.2"], False, False, True)):
+        for sources, on, waiting, last in ((["192.0.2.1"], True, False, True), (["192.0.2.2", "192.0.2.1", "192.0.2.3"], True, False, False),
+                                            (["192.0.2.1"], True, True, False), (["192.0.2.1"], False, False, False)):
             closing = RULES.ufw_stale_rules(now, [{"port": 22, "proto": "tcp", "from_ip": source} for source in sources], "ssh (agent-hosts.yaml)")
-            cases.append(({"ansible_check_mode": False, "ufw_firewall_is_on": on, "ufw_firewall_way_back_waiting": waiting, "ssh_closing": closing}, arm, armed))
+            cases.append(({"ufw_firewall_is_on": on, "ufw_firewall_way_back_waiting": waiting, "ssh_closing": closing}, note["ansible.builtin.set_fact"]["ssh_closes_last"], last))
         self.assertEqual(ansible_play.play_render([case[:2] for case in cases]), [(True, case[2]) for case in cases])
 
     def test_the_role_itself_never_turns_it_on_here(self):

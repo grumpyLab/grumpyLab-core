@@ -1,0 +1,51 @@
+---
+# For converge-podman-firewall.yml: an address has left an agent host's list while the firewall is on. The last step of the run, and the
+# way back waits only during it, so a stop for another reason, before it or in the check afterwards, leaves the firewall on.
+- name: Arm the way back, and note when
+  when: not ansible_check_mode
+  ansible.builtin.include_role:
+    name: ufw_firewall
+    tasks_from: "{{ step }}"
+  loop: [way-back, turn-on]  # turn-on.yml gives a way back that waits its whole time, and notes when that began
+  loop_control:
+    loop_var: step
+
+- name: Say what happens if this run stops now
+  when: not ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      SSH closes now for {{ ssh_closing | map(attribute='from_ip') | join(', ') }}. If no new login works after it, or this run stops before it says that
+      the firewall stays on, the whole firewall goes off by itself {{ ufw_firewall_way_back_minutes | default(15) }} minutes from now. To prevent that,
+      run make validate SERVICE=podman-firewall LIMIT={{ inventory_hostname }} before then: it has to pass.
+
+- name: Delete the rules of who left the list
+  ansible.builtin.include_role:
+    name: ufw_firewall
+    tasks_from: own-rules
+  vars:
+    ufw_firewall_rules: "{{ ssh_rules }}"
+    ufw_firewall_prune_comment: ssh (agent-hosts.yaml)
+    ufw_firewall_own_open: ""
+
+- name: Drop the connection of this run
+  ansible.builtin.meta: reset_connection
+
+- name: Log in anew
+  when: not ansible_check_mode
+  ansible.builtin.wait_for_connection:
+    timeout: 60
+    connect_timeout: 10
+
+- name: Prove that this login is a new one, and take the way back away
+  when: not ansible_check_mode
+  ansible.builtin.include_role:
+    name: ufw_firewall
+    tasks_from: "{{ step }}"
+  loop: [way-back-check, way-back-end]
+  loop_control:
+    loop_var: step
+
+- name: Say that it stays on
+  when: not ansible_check_mode
+  ansible.builtin.debug:
+    msg: A new login works, so the firewall stays on.
