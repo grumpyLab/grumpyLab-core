@@ -4,7 +4,7 @@
 **Audience:** Operators, agents and contributors working in this folder  
 **Last updated:** 2026-12-31
 
-Writes sshd's settings into one file that sshd reads first, `/etc/ssh/sshd_config.d/00-grumpylab.conf`, and root's listed keys into `/etc/ssh/authorized_keys.d/root`. Part of the [base](../../../../docs/specifications/technical-specification.md#base-configuration). The rules are in the [access specification](../../../../docs/specifications/access-specification.md#ssh-settings).
+Writes sshd's settings into one file that sshd reads first, `/etc/ssh/sshd_config.d/00-grumpylab.conf`, and root's listed keys into `/etc/ssh/authorized_keys.d/root`. For the accounts in `sshd_accounts`, the agents', sshd reads only the keys in that folder, which the role that makes the account writes. Part of the [base](../../../../docs/specifications/technical-specification.md#base-configuration). The rules are in the [access specification](../../../../docs/specifications/access-specification.md#ssh-settings).
 
 ```yaml
 # metadata/config/private/sshd.yaml
@@ -25,6 +25,8 @@ A change goes like this:
 2. The new files are written. When sshd refuses them, or wouldn't do what they say, the old ones go back at once and the run stops.
 3. sshd takes them in, the run logs in anew, and only then the timer is stopped.
 
+- **Without a change** the run still asks sshd where it reads the accounts' keys, in a preview too, and stops when that isn't only root's folder.
+- **A new Proxmox node's first login** is one connection with a password typed once, so nothing can log in anew there. `tasks_from: accounts` writes only the accounts' part, in a file of its own, and the first converge of the base replaces it.
 - **A run that was killed** needs nothing: the host goes back by itself, or the next run does it first.
 - **Restarted within these minutes,** the host has the new files and no timer. The next run puts the old ones back first and starts again. If nobody gets in, [the console](../../../../docs/runbooks/vm-without-ssh.md) is left.
 - **A listed key is refused:** `journalctl -u ssh -u sshd` on the host shows the address that it came from.

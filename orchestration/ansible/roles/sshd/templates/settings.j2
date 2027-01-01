@@ -5,6 +5,11 @@
 {% if sshd_penalty_exempt and 'persourcepenaltyexemptlist ' in sshd_now.stdout %}
 PerSourcePenaltyExemptList {{ sshd_penalty_exempt | join(',') }}
 {% endif %}
+{% if sshd_accounts %}
+
+Match User {{ sshd_accounts | join(',') }}
+    AuthorizedKeysFile {{ sshd_folder }}/authorized_keys.d/%u
+{% endif %}
 {% if sshd_root_keys %}
 
 Match User root

@@ -46,11 +46,13 @@
         argv: ["{{ sshd_program }}", -t]
       changed_when: false
 
-    # Root and the login of this run, from elsewhere, and root from each listed key's addresses.
+    # Root, the login of this run and the accounts, from elsewhere, and root from each listed key's addresses.
     - name: Ask sshd what it would do now
       ansible.builtin.command:
         argv: ["{{ sshd_program }}", -T, -C, "user={{ item.0 }},host=check.invalid,addr={{ item.1 }}"]
-      loop: "{{ [['root', '192.0.2.1'], [sshd_login, '192.0.2.1']] + (['root'] | product(sshd_root_keys | map(attribute='addresses') | flatten | unique) | list) }}"
+      loop: >-
+        {{ (['root', sshd_login] + sshd_accounts) | unique | product(['192.0.2.1']) | map('list') | list
+           + ['root'] | product(sshd_root_keys | map(attribute='addresses') | flatten | unique) | map('list') | list }}
       register: sshd_then
       changed_when: false
 
@@ -65,6 +67,7 @@
           - >-
             item.item.1 == '192.0.2.1' or
             ('permitrootlogin no' not in _lines and _lines | select('match', 'authorizedkeysfile .*/authorized_keys.d/root$') | length == 1)
+          - item.item.0 not in sshd_accounts or sshd_accounts_line | lower in _lines
         fail_msg: "{{ _wanted | difference(_lines) | join(', ') or 'a login by key' }} (for {{ item.item | join(' from ') }})"
         quiet: true
       loop: "{{ sshd_then.results }}"
@@ -112,8 +115,10 @@
     - name: Stop here, because the host goes back by itself
       ansible.builtin.fail:
         msg: >-
-          No new login to {{ inventory_hostname }} worked with sshd's new settings. Within {{ sshd_way_back_seconds }} seconds the host puts the
-          old ones back by itself, also without this run. Then look at what the settings close.
+          {{ 'sshd on ' ~ inventory_hostname ~ ' was not reloaded (' ~ ansible_failed_result.msg | default('no reason given', true) | trim ~ ').'
+             if ansible_failed_task.name == 'Reload the SSH server'
+             else 'No new login to ' ~ inventory_hostname ~ ' worked with the new settings of sshd. Look at what they close.' }}
+          Within {{ sshd_way_back_seconds }} seconds the host puts the old ones back by itself, also without this run.
 
 - name: Stop the way back, because the new login worked
   ansible.builtin.command:

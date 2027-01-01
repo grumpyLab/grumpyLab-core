@@ -1,9 +1,10 @@
-# check-fast: slow (122 s)
+# check-fast: slow (158 s)
 """sshd's settings and root's listed keys: the file's check, what a host gets, and the role with a stand-in for sshd."""
 
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,12 +28,14 @@ DATA = {"sshd": {"all": OFF, "groups": {"proxmox": {"PasswordAuthentication": No
 # Answers as sshd does: the first value counts, its own ones come last; $LAB/first holds lines that come before all files.
 SSHD = r'''#!/bin/sh
 echo "$*" >> "$LAB/asked"
-[ ! -e "$LAB/refuses" ] || { echo "Bad configuration option" >&2; exit 255; }
+[ "$1" != -t ] || [ ! -e "$LAB/refuses" ] || { echo "Bad configuration option" >&2; exit 255; }
 [ "$1" = -T ] || exit 0
-cat "$LAB/first" "$LAB/ssh/sshd_config.d/00-grumpylab.conf" 2>/dev/null | sed 's/^ *//' | cat - "$LAB/own" \
-  | awk '/^(#|$|Match)/ {next} {name = tolower($1); if (!seen[name]++) {$1 = name; print}}'
+user=${3#user=}
+{ cat "$LAB/first" "$LAB/ssh/sshd_config.d/00-grumpylab.conf" "$LAB/ssh/sshd_config.d/10-grumpylab-agents.conf" 2>/dev/null; echo Match; cat "$LAB/own"; } | awk -v "user=${user%%,*}" '
+  /^(#|$)/ {next} $1 == "Match" {other = $3 != "" && !index("," $3 ",", "," user ","); next} other {next}
+  {name = tolower($1); if (!seen[name]++) {$1 = name; print}}'
 '''
-SYSTEMD = '#!/bin/sh\necho "$(basename "$0") $*" >> "$LAB/systemd"\n'
+SYSTEMD = '#!/bin/sh\necho "$(basename "$0") $*" >> "$LAB/systemd"\n[ "$1" != reload ] || [ ! -e "$LAB/no-reload" ]\n'
 
 
 class FileTests(unittest.TestCase):
@@ -81,40 +84,64 @@ class RoleTests(unittest.TestCase):
     def own(self, text):
         (self.lab / "own").write_text(text)
 
-    def run_role(self, settings=OFF, keys=(ONE,), *extra):
-        role = yaml.safe_load((ANSIBLE / "roles/sshd/tasks/change.yml").read_text())
-        # Without systemd here: its module gives way to the stand-in, and the files belong to whoever runs the test.
-        text = yaml.safe_dump(role, sort_keys=False).replace("ansible.builtin.systemd_service:\n      name: '{{ sshd_unit }}'\n      state: reloaded",
-                                                            "ansible.builtin.command: systemctl reload {{ sshd_unit }}")
-        self.assertIn("command: systemctl reload", text)
+    def run_role(self, settings=OFF, keys=(ONE,), *extra, accounts=("agent-ro",), tasks="main"):
         copy = self.lab / "roles/sshd"
         subprocess.run(["cp", "-r", str(ANSIBLE / "roles/sshd"), str(copy.parent) if copy.parent.is_dir() else str(copy.parent.mkdir() or copy.parent)], check=True)
-        (copy / "tasks/change.yml").write_text(text)
+        for name in ("change.yml", "accounts.yml"):
+            # Without systemd here: its module gives way to the stand-in, and the files belong to whoever runs the test.
+            text = yaml.safe_dump(yaml.safe_load((copy / "tasks" / name).read_text()), sort_keys=False)
+            (copy / "tasks" / name).write_text(text.replace("ansible.builtin.systemd_service:\n      name: '{{ sshd_unit }}'\n      state: reloaded",
+                                                            "ansible.builtin.command: systemctl reload {{ sshd_unit }}"))
+            self.assertIn("command: systemctl reload", (copy / "tasks" / name).read_text())
         values = {"sshd_settings": settings, "sshd_root_keys": list(keys), "sshd_penalty_exempt": ["192.0.2.47"], "sshd_folder": str(self.lab / "ssh"),
-                  "sshd_program": str(self.lab / "sshd"), "sshd_kept": str(self.lab / "kept/before"), "sshd_replaces": [str(self.lab / "ssh/old.conf")],
+                  "sshd_program": str(self.lab / "sshd"), "sshd_kept": str(self.lab / "kept/before"), "sshd_accounts": list(accounts),
                   "ansible_facts": {"os_family": "Debian"}, "ansible_user": "deploy", "ansible_python_interpreter": sys.executable}
-        (self.lab / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "connection": "local", "roles": ["sshd"]}]))
+        (self.lab / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "connection": "local",
+                                                            "tasks": [{"include_role": {"name": "sshd", "tasks_from": tasks}}]}]))
         run = subprocess.run(["ansible-playbook", "-i", "app01,", str(self.lab / "play.yml"), "-e", json.dumps(values), *extra], capture_output=True, text=True,
                              cwd=ANSIBLE, env={**os.environ, "LAB": str(self.lab), "PATH": f"{self.lab}:{os.environ['PATH']}", "ANSIBLE_ROLES_PATH": str(copy.parent)})
         return run.returncode, " ".join((run.stdout + run.stderr).split())
 
     def test_the_files_and_a_second_run_that_changes_nothing(self):
-        (self.lab / "ssh/old.conf").touch()
+        old = [self.lab / "ssh/sshd_config.d" / name for name in ("20-grumpylab-penalty-exempt.conf", "10-grumpylab-agents.conf", "10-grumpylab-agent-agent-ro.conf")]
+        for file in old:
+            file.touch()
         code, said = self.run_role()
         self.assertEqual(code, 0, said)
         self.assertEqual(self.settings.read_text().split("\n", 1)[1], "PasswordAuthentication no\nPermitRootLogin prohibit-password\nPerSourcePenaltyExemptList 192.0.2.47\n\n"
-                         f"Match User root\n    AuthorizedKeysFile .ssh/authorized_keys {self.keys}\n")
+                         f"Match User agent-ro\n    AuthorizedKeysFile {self.lab}/ssh/authorized_keys.d/%u\n\nMatch User root\n    AuthorizedKeysFile .ssh/authorized_keys {self.keys}\n")
         self.assertIn(f'\nfrom="192.0.2.47,198.51.100.47" {KEY.rsplit(" ", 1)[0]} bastion01\n', self.keys.read_text())
-        self.assertFalse((self.lab / "ssh/old.conf").exists() or (self.lab / "kept/before").exists())
+        self.assertFalse(any(file.exists() for file in old) or (self.lab / "kept/before").exists())
         # The way back is armed before sshd takes anything in, and stopped after that.
         self.assertRegex((self.lab / "systemd").read_text(), r"^systemd-run .*--on-active=600 .*\nsystemctl reload ssh.service\nsystemctl stop grumpylab-sshd-back.timer\n$")
         self.assertIn("changed=0", self.run_role()[1])
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root, as in the toolbox")
+    def test_each_account_removes_its_old_key_file_with_its_own_rights(self):
+        (self.lab / "getent").write_text('#!/bin/sh\necho "$2:x:1:1::$LAB/$2:/bin/sh"\n')  # two accounts of any system, with homes of this test
+        (self.lab / "getent").chmod(0o755)
+        self.lab.chmod(0o711)
+        for account, owner in (("nobody", "root"), ("daemon", "daemon")):  # the first may not change its folder
+            (self.lab / account / ".ssh").mkdir(parents=True)
+            (self.lab / account / ".ssh/authorized_keys").touch()
+            shutil.chown(self.lab / account / ".ssh", owner)
+        code, said = self.run_role(accounts=("nobody", "daemon"))
+        self.assertEqual(code, 0, said)
+        self.assertEqual([(self.lab / account / ".ssh/authorized_keys").exists() for account in ("nobody", "daemon")], [True, False], said)
+
+    def test_a_line_that_came_later_stops_a_run_without_a_change(self):
+        self.assertEqual(self.run_role()[0], 0)
+        (self.lab / "first").write_text("Match User agent-ro\nAuthorizedKeysFile /etc/keys/%u\nMatch\n")
+        for extra in ((), ("--check",)):
+            code, said = self.run_role(OFF, (ONE,), *extra)
+            self.assertNotEqual(code, 0)
+            self.assertIn("doesn't read the keys of agent-ro only from root's folder", said)
 
     def test_a_key_that_left_is_gone(self):
         self.assertEqual(self.run_role()[0], 0)
         self.assertEqual(self.run_role(keys=())[0], 0)
         self.assertNotIn("ssh-ed25519", self.keys.read_text())
-        self.assertNotIn("Match", self.settings.read_text())
+        self.assertNotIn("Match User root", self.settings.read_text())
 
     def test_a_preview_writes_nothing(self):
         code, said = self.run_role(OFF, (ONE,), "--check", "--diff")
@@ -126,11 +153,12 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(self.run_role({"PermitRootLogin": "prohibit-password"})[0], 0)
         before = self.settings.read_text(), self.keys.read_text()
         (self.lab / "systemd").unlink()
-        for name, text, why in (("first", "PasswordAuthentication yes\n", "wants: passwordauthentication no (for root from 192.0.2.1)"), ("first", "PubkeyAuthentication no\n", "wants: a login by key (for deploy from 192.0.2.1)"),
-                                ("first", "AllowUsers deploy\n", "wants: a login by key (for root from 192.0.2.47)"), ("first", "AuthorizedKeysFile /etc/keys/%u\n", "wants: a login by key (for root from 192.0.2.47)")):
-            with self.subTest(why=text):
+        for name, text, why, *accounts in (("first", "PasswordAuthentication yes\n", "wants: passwordauthentication no (for root from 192.0.2.1)"), ("first", "PubkeyAuthentication no\n", "wants: a login by key (for deploy from 192.0.2.1)"),
+                                ("first", "AllowUsers deploy\n", "wants: a login by key (for root from 192.0.2.47)"), ("first", "AuthorizedKeysFile /etc/keys/%u\n", "wants: a login by key (for root from 192.0.2.47)"),
+                                ("first", "AuthorizedKeysFile /etc/keys/%u\n", "wants: a login by key (for agent-ro from 192.0.2.1)", "agent-ro")):
+            with self.subTest(why=text, accounts=accounts):
                 (self.lab / name).write_text(text)
-                code, said = self.run_role()
+                code, said = self.run_role(accounts=accounts)
                 self.assertNotEqual(code, 0)
                 self.assertIn(why, said)
                 self.assertIn("A person has to decide.", said)
@@ -139,6 +167,43 @@ class RoleTests(unittest.TestCase):
                 # Not reloaded: that could switch on a line of the host's own that isn't active yet, and lock everybody out.
                 self.assertNotIn("reload", (self.lab / "systemd").read_text())
                 (self.lab / name).unlink()
+
+    def test_a_key_that_would_be_good_from_elsewhere_is_refused(self):
+        wrong = {"none": [], "network": ["192.0.2.0/24"], "pattern": ["192.0.2.47", "*"], "text": "192.0.2.47"}
+        code, said = self.run_role(keys=[{**ONE, "name": name, "addresses": addresses} for name, addresses in wrong.items()])
+        self.assertNotEqual(code, 0)
+        for name in wrong:
+            self.assertIn(f"root_keys, {name}: list one or two", said)
+        self.assertFalse(self.settings.exists() or self.keys.exists() or (self.lab / "systemd").exists())
+
+    def test_a_failed_reload_is_called_that_and_the_host_goes_back(self):
+        (self.lab / "no-reload").touch()
+        code, said = self.run_role()
+        self.assertNotEqual(code, 0)
+        self.assertIn("sshd on app01 was not reloaded (The command exited with a non-zero return code.).", said)
+        self.assertIn("Within 600 seconds the host puts the old ones back", said)
+        self.assertNotIn("No new login", said)
+        self.assertTrue((self.lab / "kept/before/reloaded").exists())
+        self.assertNotIn("stop", (self.lab / "systemd").read_text())
+
+    def test_the_accounts_alone_on_a_new_node(self):
+        file = self.lab / "ssh/sshd_config.d/10-grumpylab-agents.conf"
+        for name in ("refuses", "first"):  # sshd -t, and a line of the host's own that comes first
+            (self.lab / name).write_text("AuthorizedKeysFile /etc/keys/%u\n")
+            code, said = self.run_role(tasks="accounts")
+            self.assertNotEqual(code, 0)
+            self.assertIn("Its settings are as they were.", said)
+            self.assertFalse(file.exists() or (self.lab / "systemd").exists())
+            (self.lab / name).unlink()
+        self.assertEqual(self.run_role(tasks="accounts")[0], 0)
+        # Nothing but that: no other login, and no setting for all of them.
+        self.assertEqual(file.read_text().split("\n", 1)[1], f"Match User agent-ro\n    AuthorizedKeysFile {self.lab}/ssh/authorized_keys.d/%u\n")
+        self.assertFalse(self.settings.exists())
+        self.assertEqual((self.lab / "systemd").read_text(), "systemctl reload ssh.service\n")
+        self.assertIn("changed=0", self.run_role(tasks="accounts")[1])
+        self.assertEqual(self.run_role()[0], 0)  # the base: its file says the same, and this one goes
+        self.assertIn("\nMatch User agent-ro\n", self.settings.read_text())
+        self.assertFalse(file.exists())
 
     def test_a_run_that_was_broken_off_is_put_back_first(self):
         kept = self.lab / "kept/before"

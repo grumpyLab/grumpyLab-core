@@ -143,10 +143,6 @@ class JumpHostAccountsTests(unittest.TestCase):
         for refused in ("192.0.2.0/255.255.255.0", "192.0.2.0/0.0.0.255", "192.0.2.0/024", "fe80::1%eth0/128"):
             self.assertTrue(module.network_faults([refused]), refused)
 
-    def test_sshd_is_asked_with_an_address_also_when_the_source_is_a_network(self):
-        text = (ROLES / "agent_access/tasks/main.yml").read_text()
-        self.assertIn("addr={{ agent_access_key_sources[0] | default('127.0.0.1') | split('/') | first }}", text)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,17 @@
 ---
 # sshd's settings, in one file that sshd reads first, and root's listed keys. The distribution's own files stay as they are.
+# from= would also take a network, a pattern or a name, and without an address the key would be good from everywhere.
+- name: Refuse a listed key without one or two plain addresses
+  ansible.builtin.assert:
+    that:
+      - item.addresses is sequence and item.addresses is not string and item.addresses | length in [1, 2]
+      - item.addresses | map('string') | reject('match', '^[0-9]{1,3}([.][0-9]{1,3}){3}$') | list | length == 0
+    fail_msg: "root_keys, {{ item.name }}: list one or two hosts' own IPv4 addresses. Nothing was changed."
+    quiet: true
+  loop: "{{ sshd_root_keys }}"
+  loop_control:
+    label: "{{ item.name }}"
+
 - name: Require that sshd reads its drop-in folder
   ansible.builtin.command:
     argv: [grep, -Eq, '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf', "{{ sshd_folder }}/sshd_config"]
@@ -46,8 +58,44 @@
     - not ansible_check_mode
   ansible.builtin.include_tasks: change.yml
 
+# change.yml asks this too, but a line of the host's own can come later, when nothing of this role changes.
+- name: Ask sshd where it reads the accounts' keys
+  when: sshd_compared is not changed
+  ansible.builtin.command:
+    argv: ["{{ sshd_program }}", -T, -C, "user={{ item }},host=check.invalid,addr=192.0.2.1"]
+  loop: "{{ sshd_accounts }}"
+  register: sshd_still
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Require that it is only root's folder
+  when: sshd_compared is not changed
+  ansible.builtin.assert:
+    that: sshd_accounts_line in item.stdout_lines
+    fail_msg: >-
+      sshd on {{ inventory_hostname }} doesn't read the keys of {{ item.item }} only from root's folder.
+      Probably a line of the host's own comes first. sshd's files are as they were. A person has to decide.
+    quiet: true
+  loop: "{{ sshd_still.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
 - name: Remove the files that this one replaces
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
   loop: "{{ sshd_replaces }}"
+
+# Each account removes its own old key file, with its own rights and without this run's terminal. One that stays does no harm.
+- name: Remove the accounts' own keys, which sshd no longer reads
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - 'home="$(getent passwd "$1" | cut -d: -f6)"; [ -z "$home" ] || exec setsid --wait runuser -u "$1" -- rm -fv -- "$home/.ssh/authorized_keys" < /dev/null'
+      - sh
+      - "{{ item }}"
+  loop: "{{ sshd_accounts }}"
+  register: sshd_own_keys
+  changed_when: sshd_own_keys.stdout | length > 0
+  failed_when: false

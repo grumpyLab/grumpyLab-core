@@ -154,7 +154,7 @@ exceptions:
     roles: [podman_runtime]
     reason: Only its task that clears the folder from before the pod layout, once each secret is in its new place
   bootstrap-agent-access.yml:
-    roles: [agent_accounts, common_baseline]
+    roles: [agent_accounts, common_baseline, sshd]
     no_base: true
     reason: Connects as root or agent-rw, before the nodes have Ansible's login
   bootstrap-proxmox-access.yml:
