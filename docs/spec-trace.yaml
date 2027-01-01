@@ -1019,9 +1019,9 @@ docs/specifications/infrastructure-as-code-specification.md:
       initialised again after a change of place.
   where-a-value-comes-from:
     files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py, iac/terraform/modules/proxmox-vm/variables.tf]
-    checks: [tests/test_vm_size_classes.py, make config-validate]
+    checks: [tests/test_vm_size_classes.py, tests/test_terraform_facts.py, make config-validate]
     unchecked: >-
-      That a root holds no fact and a module no size (core#644); that a class's minimum memory is enough for the workload;
+      That a module has no default for the least memory; that a class's minimum memory is enough for the workload;
       that a private root hands `cpu_type` on to the module; and that two VMs that stand in for each other are changed one
       after the other.
   from-a-change-to-a-real-machine:
@@ -1088,7 +1088,7 @@ docs/specifications/orchestration-specification.md:
     files: [Makefile]
     checks: [tests/test_toolbox_only.py, tests/test_core_commit.py]
     unchecked: >-
-      That a new target was needed, that it is in the help (core#644), and that its arguments have the common names.
+      That a new target was needed, that the help gives its arguments and its tier, and that its arguments have the common names.
   when-to-change-this-specification:
     files: []
     checks: []
