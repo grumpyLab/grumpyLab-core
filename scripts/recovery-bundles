@@ -8,7 +8,7 @@
 
 Recovery copies (docs/specifications/bootstrap-order-specification.md#recovery-copies): a rebuild without GitHub
 starts from these. `create` bundles `origin/main` of the configuration and the core as
-last fetched (`make github-fetch` first), and
+last fetched (`make github-fetch` first), says when a remote has a newer one, and
 clones the collection from the URL in the requirements file in effect (the
 configuration's certificates-collection.yaml, else the core's requirements.yml),
 at the version given there. DIR must be outside every checkout, or a folder that Git
@@ -16,7 +16,7 @@ ignores there, such as the core's recovery-bundles/ (the default of `make
 recovery-bundles`). In the toolbox only the second is possible, because the host sees
 nothing else that is written there; another DIR is refused. The configuration's bundle holds the installation's private
 facts. The files are the owner's only (mode 0600, the folder 0700). MANIFEST lists
-each bundle's ref and commit, and SHA256SUMS their checksums. Storing DIR offline is the operator's.
+each bundle's ref, commit and its date, and SHA256SUMS their checksums. Storing DIR offline is the operator's.
 """
 
 from __future__ import annotations
@@ -103,8 +103,8 @@ def private_dir(path: Path) -> Path:
     return path
 
 
-def bundle(repo: Path, ref: str, out: Path) -> str:
-    """Bundle ref of repo, with its history, as the branch main; returns the commit.
+def bundle(repo: Path, ref: str, out: Path) -> tuple[str, str]:
+    """Bundle ref of repo, with its history, as the branch main; returns the commit and its date.
 
     Through a throwaway bare repository, so that the checkout gains no ref and a
     clone of the bundle checks out main."""
@@ -115,7 +115,23 @@ def bundle(repo: Path, ref: str, out: Path) -> str:
         git("symbolic-ref", "HEAD", "refs/heads/main", cwd=Path(tmp))
         git("bundle", "create", "--quiet", str(out), "HEAD", "main", cwd=Path(tmp))
     os.chmod(out, 0o600)
-    return commit
+    return commit, git("show", "--no-patch", "--format=%cI", commit, cwd=repo)
+
+
+def compared(name: str, repo: Path, ref: str = "origin/main") -> str:
+    """Whether the remote has a newer main than the one that was bundled. The remote is asked without a login."""
+    commit = git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=repo)
+    try:
+        done = subprocess.run(["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"], cwd=repo, capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"})
+        there = done.stdout.split()[0] if done.returncode == 0 else ""
+    except subprocess.TimeoutExpired:
+        there = ""
+    if not there:
+        return f"{name}: NOT compared with its remote, which can't be asked from here without a login. It is as last fetched: run `make github-fetch` first."
+    if there == commit:
+        return f"{name}: the remote's main is the same."
+    return f"{name}: WARNING, the remote's main is {there}, and the bundle holds {commit}. Run `make github-fetch`, and make the bundles again."
 
 
 def sha256(path: Path) -> str:
@@ -129,9 +145,9 @@ def sha256(path: Path) -> str:
 def create(core: Path, config: Path, out: Path, *, ref: str = "origin/main") -> list[str]:
     out = private_dir(out)
     config_name, core_name = "config", "core"
-    rows = [(config_name, bundle(config, ref, out / f"{config_name}.bundle"))]
+    rows = [(config_name, *bundle(config, ref, out / f"{config_name}.bundle"))]
     # The core's main, which holds core.ref: the rebuild checks it out at that commit.
-    rows.append((core_name, bundle(core, ref, out / f"{core_name}.bundle")))
+    rows.append((core_name, *bundle(core, ref, out / f"{core_name}.bundle")))
     core_ref = (show(config, rows[0][1], CORE_REF) or "").strip()
     if not core_ref:
         raise BundleError(f"the configuration's {ref} has no {CORE_REF}")
@@ -144,12 +160,12 @@ def create(core: Path, config: Path, out: Path, *, ref: str = "origin/main") -> 
     with tempfile.TemporaryDirectory() as tmp:
         clone = Path(tmp) / COLLECTION
         git("clone", "--quiet", "--bare", url, str(clone))
-        rows.append((COLLECTION, bundle(clone, version, out / f"{COLLECTION}.bundle")))
-    for name, commit in rows:
-        lines.append(f"{name} main {commit}")
+        rows.append((COLLECTION, *bundle(clone, version, out / f"{COLLECTION}.bundle")))
+    for name, commit, date in rows:
+        lines.append(f"{name} main {commit} {date}")
     lines.append(f"{COLLECTION} source {url} {version}")
     (out / "MANIFEST").write_text("\n".join(lines) + "\n")
-    sums = [f"{sha256(out / f'{name}.bundle')}  {name}.bundle" for name, _ in rows]
+    sums = [f"{sha256(out / f'{name}.bundle')}  {name}.bundle" for name, *_ in rows]
     (out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
     for name in ("MANIFEST", "SHA256SUMS"):
         os.chmod(out / name, 0o600)
@@ -161,7 +177,7 @@ def check(out: Path) -> list[str]:
     problems = []
     manifest = (out / "MANIFEST").read_text().split("\n")
     core_ref = next(line.split()[1] for line in manifest if line.startswith("core.ref "))
-    commits = {line.split()[0]: line.split()[2] for line in manifest if len(line.split()) == 3 and line.split()[1] == "main"}
+    commits = {line.split()[0]: line.split()[2] for line in manifest if line.split()[1:2] == ["main"]}  # a date may follow
     for line in (out / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split("  ", 1)
         if sha256(out / name) != digest:
@@ -206,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "create":
             for line in create(core, config, args.dir):
                 print(line)
+            for name, repo in (("config", config), ("core", core)):
+                print(compared(name, repo))
             print(f"Bundles written to {args.dir.resolve()}. Check them with: make recovery-bundles-check BUNDLE_DIR=...")
             return 0
         problems = check(args.dir.resolve())
