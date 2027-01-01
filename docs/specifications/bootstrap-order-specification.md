@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, agents  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Accepted  
 **Scope:** The platform's dependency layers, the order of the build with the level of each step, and the order of a recovery  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -147,7 +147,7 @@ These are levels of single steps, not separate bootstraps. The direction beyond 
 | 2 | The organization is set up by hand from a description. A setting that is forgotten shows only when `make github-check` runs | [#122](https://github.com/grumpyLab/grumpyLab-core/issues/122) |
 | 3 | The toolbox starts on a workstation with Podman alone, but nobody has gone through the whole step from nothing yet, with an empty `.env` and no key. A gap in it would show at a rebuild | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 4 | The operator's GitHub steps run in the toolbox, but the coordinator's sessions use the workstation's own Git and `gh`. For them the step depends on what is installed there | [#475](https://github.com/grumpyLab/grumpyLab-core/issues/475) |
-| 5 | To be assessed. Apart from the containers' shares, the exports are configured by hand and only validated, so a rebuilt appliance depends on its own backup | [#358](https://github.com/grumpyLab/grumpyLab-core/issues/358) |
+| 5 | `make storage-shares` makes only the shares that the configuration describes for it. The others are made by hand and only compared, and the appliance's first set-up isn't described. So a rebuilt appliance depends on its own backup | [#688](https://github.com/grumpyLab/grumpyLab-core/issues/688) |
 | 6 | The first login was tried on a nested node only, and nobody has checked yet whether real nodes take `root`'s password over SSH. Installing a node, its bridges and its storage is work by hand. A build from nothing can stop there | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 8 | The firewall is configured on its own pages. Only the aliases are compared, so a wrong or lost rule isn't noticed by a check | [#281](https://github.com/grumpyLab/grumpyLab-core/issues/281), [#33](https://github.com/grumpyLab/grumpyLab-core/issues/33) |
 | 10 | A jump host as an ordinary VM was tried alone, not in the order and with no hop through it, and agent keys are rotated by hand. A later step can find the way closed, or a key can run out | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136), [#24](https://github.com/grumpyLab/grumpyLab-core/issues/24) |
@@ -158,7 +158,7 @@ These are levels of single steps, not separate bootstraps. The direction beyond 
 | 16 | Not built yet. Checks and builds depend on the workstation, the agent VMs and GitHub's runners | [#120](https://github.com/grumpyLab/grumpyLab-core/issues/120) |
 | 17 | The directory has no encrypted daily export off its hosts. Losing every directory server at once would lose what changed since the last VM backup | [#54](https://github.com/grumpyLab/grumpyLab-core/issues/54) |
 | 18 | `make site-converge` leaves out several playbooks and only names them: above all the DNS servers', which finds its hosts itself, and those that need a secret or a safety step of their own ([each with its reason](../../orchestration/ansible/layers.yml)). Their order is the operator's to keep. Nobody has run the whole order from nothing yet, so a gap in it would show at a rebuild | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
-| 19 | To be assessed. Nothing builds these hosts yet, so the toolbox on the workstation runs Ansible | [#358](https://github.com/grumpyLab/grumpyLab-core/issues/358) |
+| 19 | The hosts' VMs, the runner and its key come from code, but each part was tried alone in the sandbox, and nobody has built these hosts in the order. A gap would show at the first build. Until they run, Ansible depends on one workstation | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 20 | Not built yet. A failure is noticed by a person, not by an alert | [#43](https://github.com/grumpyLab/grumpyLab-core/issues/43) |
 | 21 | Containers can be delivered, Kubernetes workloads can't: Argo CD has no real repository and no applications yet | [#58](https://github.com/grumpyLab/grumpyLab-core/issues/58), [#59](https://github.com/grumpyLab/grumpyLab-core/issues/59) |
 | 22 | Optional. The role for the cache is there, but it names no published image yet, so no real host can run it. Every host fetches its packages from the internet, and an outage there stops a build | [#620](https://github.com/grumpyLab/grumpyLab-core/issues/620) |
