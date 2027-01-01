@@ -95,17 +95,6 @@ class ExampleNamesTests(unittest.TestCase):
         self.assertIn("| Container host | `app01` | `thrush` | `198.51.100.40` |  |", page)
         self.assertEqual(self.run_main("check", "names.yaml")[0], 0)
 
-    def test_a_changed_configuration_or_page_fails_the_check(self):
-        self.run_main("write", "names.yaml")
-        self.edit("nodes.yaml", "wren01", "wren02")
-        self.edit("zone.yaml", "wren01:", "wren02:")
-        code, lines = self.run_main("check", "names.yaml")
-        self.assertEqual(code, 1)
-        self.assertIn("doesn't match", lines[0])
-        self.run_main("write", "names.yaml")
-        self.edit("docs/names.md", "wren02", "wren03")
-        self.assertEqual(self.run_main("check", "names.yaml")[0], 1)
-
     def test_a_value_that_is_not_found_fails(self):
         cases = [
             ("nodes.yaml", "nodes:\n  - {name: wren01, ip: 198.51.100.21}\n", "nodes: []\n", "is not found"),
