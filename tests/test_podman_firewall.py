@@ -79,9 +79,7 @@ class Playbooks(unittest.TestCase):
 
     def test_the_way_back_is_armed_first_and_the_firewall_comes_on_last(self):
         play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
-        self.assertEqual([task["ansible.builtin.include_role"]["tasks_from"] for task in play["pre_tasks"][1:]], ["state", "way-back"])
-        # Also in a second run, where the firewall is on and the way back of the first one still waits.
-        self.assertEqual(play["pre_tasks"][2]["when"], "not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)")
+        self.assertEqual([task["ansible.builtin.include_role"]["tasks_from"] for task in play["pre_tasks"][1:] if "ansible.builtin.include_role" in task], ["state", "way-back"])
         names = [task["name"] for task in play["tasks"][-1]["block"]]
         on = next(name for name in names if name.startswith("Turn it on"))
         self.assertLess(names.index("Refuse to cut off a service that no rule names"), names.index(on))
@@ -98,6 +96,19 @@ class Playbooks(unittest.TestCase):
             rules, program, runs = ansible_play.play_render([(known, role["ufw_firewall_rules"]), (known, role["ufw_firewall_application_rules"]), (known, listed)])
             self.assertEqual([(rule["port"], rule["from_ip"]) for rule in rules[1]], [(22, source) for source in wanted], rules)
             self.assertEqual((len(program[1]), runs), (everyone, (True, bool(wanted))))
+
+    @unittest.skipUnless(ansible_play.AVAILABLE, "needs Ansible (run in the toolbox)")
+    def test_an_address_that_leaves_the_list_arms_the_way_back_while_the_firewall_is_on(self):
+        play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
+        arm = ansible_play.Condition(play["pre_tasks"][-1]["when"])
+        self.assertIn("ufw_stale_rules(ssh_rules, 'ssh (agent-hosts.yaml)')", play["vars"]["ssh_closing"])
+        now = "".join(f"### tuple ### allow tcp 22 0.0.0.0/0 any {source} in comment={b'ssh (agent-hosts.yaml)'.hex()}\n" for source in ("192.0.2.1", "192.0.2.2"))
+        cases = []
+        for sources, on, waiting, armed in ((["192.0.2.1"], True, False, True), (["192.0.2.2", "192.0.2.1", "192.0.2.3"], True, False, False),
+                                            (["192.0.2.1", "192.0.2.2"], True, True, True), (["192.0.2.1", "192.0.2.2"], False, False, True)):
+            closing = RULES.ufw_stale_rules(now, [{"port": 22, "proto": "tcp", "from_ip": source} for source in sources], "ssh (agent-hosts.yaml)")
+            cases.append(({"ansible_check_mode": False, "ufw_firewall_is_on": on, "ufw_firewall_way_back_waiting": waiting, "ssh_closing": closing}, arm, armed))
+        self.assertEqual(ansible_play.play_render([case[:2] for case in cases]), [(True, case[2]) for case in cases])
 
     def test_the_role_itself_never_turns_it_on_here(self):
         """What was read at the start may be long past: a way back may have turned the firewall off meanwhile."""

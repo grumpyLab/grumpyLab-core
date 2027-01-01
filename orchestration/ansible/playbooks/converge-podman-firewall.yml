@@ -6,7 +6,8 @@
 # The first time: a way back is armed before anything changes, then the firewall is set up while it is off, with the rules
 # of the services that run here. Directly before it comes on, the way back's time starts anew. The way back turns it off
 # again after ufw_firewall_way_back_minutes, unless the validation passes, which logs in anew. While the firewall is on already,
-# this only keeps its rules; a way back that still waits gets its whole time again.
+# this only keeps its rules; a way back that still waits gets its whole time again. When an address leaves an agent host's list,
+# the way back is armed as the first time.
 - name: Take one container host or agent host only
   hosts: localhost
   gather_facts: false
@@ -31,6 +32,11 @@
     has_watcher: "{{ inventory_hostname in groups['lab_watcher'] | default([]) }}"
     is_agent_host: "{{ inventory_hostname in groups['agent_hosts'] | default([]) }}"
     ssh_from: "{{ agent_host_firewall_ssh_from | default([], true) if is_agent_host else [] }}"
+    ssh_rules: >-
+      {{ [{'port': 22, 'proto': 'tcp', 'comment': 'ssh (agent-hosts.yaml)'}]
+         | product(ssh_from | map('community.general.dict_kv', 'from_ip')) | map('combine') | list }}
+    # Who may log in now and no longer after this run.
+    ssh_closing: "{{ rules_now.content | default('') | b64decode | ufw_stale_rules(ssh_rules, 'ssh (agent-hosts.yaml)') }}"
     # An agent host's toolbox runs rootless, so the host forwards for no container; the role refuses one that root runs.
     container_networks: "{{ podman_container_networks | default([], true) if inventory_hostname in groups['podman_hosts'] | default([]) else [] }}"
     container_ports: "{{ podman_container_ports | default([], true) if inventory_hostname in groups['podman_hosts'] | default([]) else [] }}"
@@ -57,8 +63,14 @@
         name: ufw_firewall
         tasks_from: state
 
+    - name: Read the rules that are there
+      ansible.builtin.slurp:
+        src: /etc/ufw/user.rules
+      register: rules_now
+      failed_when: false  # none before the first time
+
     - name: Arm the way back
-      when: not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)
+      when: not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting or ssh_closing | length > 0)
       ansible.builtin.include_role:
         name: ufw_firewall
         tasks_from: way-back
@@ -67,9 +79,7 @@
       ufw_firewall_leave_state: true  # it comes on below, once every service has its rule
       # Role parameters, so no file can add a rule, or take SSH away. An agent host lets in only who is on its list.
       ufw_firewall_application_rules: "{{ [] if is_agent_host else [{'name': 'OpenSSH', 'rule': 'allow'}] }}"
-      ufw_firewall_rules: >-
-        {{ [{'port': 22, 'proto': 'tcp', 'comment': 'ssh (agent-hosts.yaml)'}]
-           | product(ssh_from | map('community.general.dict_kv', 'from_ip')) | map('combine') | list }}
+      ufw_firewall_rules: "{{ ssh_rules }}"
       ufw_firewall_prune_comment: ssh (agent-hosts.yaml)
       ufw_firewall_container_networks: "{{ container_networks }}"
       ufw_firewall_container_ports: "{{ container_ports }}"
