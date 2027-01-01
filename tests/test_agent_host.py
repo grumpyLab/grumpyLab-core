@@ -212,7 +212,3 @@ class CheckModeTests(unittest.TestCase):
         [install] = [task for task in tasks if "ansible.builtin.apt" in task]
         self.assertNotIn("state", install["ansible.builtin.apt"])  # an upgrade in place, never absent first
         self.assertFalse(any(task.get("ansible.builtin.apt", {}).get("state") == "absent" for task in tasks))
-
-
-if __name__ == "__main__":
-    unittest.main()

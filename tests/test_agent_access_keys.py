@@ -54,7 +54,3 @@ class AgentKeyTests(unittest.TestCase):
         self.assertIn("/etc/ssh/authorized_keys.d/{{ agent_accounts_item.user }}", text)
         self.assertNotIn(".ssh/authorized_keys", text)
         self.assertIn("/usr/sbin/sshd, -T, -C", text)  # what sshd takes, not only the file
-
-
-if __name__ == "__main__":
-    unittest.main()
