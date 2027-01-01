@@ -3,6 +3,7 @@
   ansible.builtin.package:
     name: "{{ autofs_client_packages }}"
     state: present
+  register: autofs_client_installed
 
 - name: Manage autofs master map include
   ansible.builtin.template:
@@ -32,6 +33,7 @@
   failed_when: false
 
 - name: Start autofs with its map, now and at boot
+  when: not (ansible_check_mode and autofs_client_installed is changed)  # a preview has no service yet
   ansible.builtin.service:
     name: "{{ autofs_client_service_name }}"
     state: "{{ 'started' if autofs_client_newer.rc == 0 and autofs_client_newer.stdout | length == 0 else 'restarted' }}"
