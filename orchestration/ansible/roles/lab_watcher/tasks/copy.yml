@@ -34,9 +34,10 @@
     - lab_watcher_copy | length > 0 and not ansible_check_mode
     - now().timestamp() | int - lab_watcher_copied.stdout | default(0, true) | int > 3600
   block:
-    - name: Wait until a new watcher has its database
+    - name: Wait until a new watcher has made its database, before which it doesn't listen
       ansible.builtin.wait_for:
-        path: "{{ lab_watcher_folder }}/data/gatus.db"
+        host: 127.0.0.1
+        port: "{{ lab_watcher_local_port }}"
         timeout: 60
 
     - name: Copy it

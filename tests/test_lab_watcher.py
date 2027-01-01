@@ -503,15 +503,35 @@ class CopyTests(unittest.TestCase):
         new.parent.mkdir()
         self.assertEqual(self.run_it().returncode, 0)
         good = self.copy.read_bytes()
-        self.copy.write_bytes(b"no database at all" * 500)
-        self.assertNotEqual(back().returncode, 0)
-        self.assertEqual(list(new.parent.iterdir()), [])
+        for broken in (b"no database at all" * 500, b""):
+            self.copy.write_bytes(broken)
+            self.assertNotEqual(back().returncode, 0)
+            self.assertEqual(list(new.parent.iterdir()), [])
         self.copy.write_bytes(good)
         self.assertEqual(back().returncode, 0)
         with contextlib.closing(sqlite3.connect(new)) as found:
             self.assertEqual(found.execute("SELECT count(*) FROM results").fetchone()[0], 100)
         self.assertIn("already", back().stderr)  # never over a database that is there
         self.assertEqual(self.copy.read_bytes(), good)
+
+    @unittest.skipUnless(shutil.which("ansible-playbook") and os.geteuid() == 0, "ansible-core and root are needed, as in the toolbox")
+    def test_after_a_stop_at_the_copy_nothing_starts_the_watcher(self):
+        """Its unit asks for the database, and only a converge that knows about the copy makes one."""
+        data, layout = self.folder / "data", self.folder / "pod-layout"
+        data.mkdir()
+        (data / "gatus.db-wal").write_text("the log of a database that is gone")
+        unit = (ROLE / "templates/lab-watcher.container.j2").read_text().replace("{{ lab_watcher_folder }}", str(self.folder))
+        [condition] = [line.partition("=")[2].split() for line in unit.splitlines() if line.startswith("ExecCondition=")]
+        tasks = (ROLE / "tasks/database.yml").read_text().replace("/usr/local/sbin", str(self.folder)).replace("src: lab-watcher-copy", f"src: {ROLE}/files/lab-watcher-copy")
+        (self.folder / "tasks.yml").write_text(tasks)
+        (self.folder / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "connection": "local", "tasks": [{"ansible.builtin.include_tasks": "tasks.yml"}],
+                                                               "vars": {"lab_watcher_folder": str(self.folder), "lab_watcher_copy": str(self.copy.parent), "lab_watcher_uid": 0}}]))
+        for answer, files in ((1, ["gatus.db-wal"]), (0, ["gatus.db"])):  # the share is silent; it answers, and has no copy
+            layout.write_text(f"#!/bin/sh\nexit {answer}\n")
+            layout.chmod(0o755)
+            done = subprocess.run(["ansible-playbook", "-i", "app01,", str(self.folder / "play.yml")], capture_output=True, text=True, check=False)
+            self.assertEqual((done.returncode == 0, sorted(path.name for path in data.iterdir())), (answer == 0, files), done.stdout)
+            self.assertEqual(subprocess.run(condition, check=False).returncode, answer)
 
     def test_the_unit_asks_before_it_copies_and_a_missing_share_is_a_failure(self):
         text = (ROLE / "templates/lab-watcher-copy.service.j2").read_text()

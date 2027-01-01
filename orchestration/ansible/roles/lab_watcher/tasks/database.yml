@@ -2,6 +2,7 @@
 # Before the first start on a host: a rebuilt one goes on with the copy of its database. Started without it, the watcher would make an
 # empty database, and the next copy would replace the good one.
 - name: Install the program that copies it
+  when: lab_watcher_copy | length > 0
   ansible.builtin.copy:
     src: lab-watcher-copy
     dest: /usr/local/sbin/lab-watcher-copy
@@ -15,8 +16,8 @@
     get_checksum: false
   register: lab_watcher_database
 
-- name: Take the copy when there is no database
-  when: not lab_watcher_database.stat.exists
+- name: Look for its copy when there is no database
+  when: not lab_watcher_database.stat.exists and lab_watcher_copy | length > 0
   vars:
     lab_watcher_as_itself: ["setpriv", "--reuid={{ lab_watcher_uid }}", "--regid={{ lab_watcher_uid }}", "--clear-groups", "timeout", "300"]
   block:
@@ -40,8 +41,31 @@
       ansible.builtin.debug:
         msg: "The watcher {{ 'would go' if ansible_check_mode else 'goes' }} on with the copy of its database from {{ lab_watcher_found.stdout }}."
 
+- name: Give it a database
+  when: not lab_watcher_database.stat.exists
+  vars:
+    lab_watcher_as_itself: ["setpriv", "--reuid={{ lab_watcher_uid }}", "--regid={{ lab_watcher_uid }}", "--clear-groups", "timeout", "300"]
+  block:
+    # SQLite would play such a log into whatever database comes now.
+    - name: Delete the logs of a database that is gone
+      ansible.builtin.file:
+        path: "{{ lab_watcher_folder }}/data/gatus.db{{ item }}"
+        state: absent
+      loop: [-wal, -shm, -journal]
+
     - name: Put the copy into its place
-      when: lab_watcher_found.rc == 0
+      when: lab_watcher_copy | length > 0 and lab_watcher_found.rc == 0
       ansible.builtin.command:
         argv: "{{ lab_watcher_as_itself + ['/usr/local/sbin/lab-watcher-copy', '--back', lab_watcher_folder ~ '/data/gatus.db', lab_watcher_copy ~ '/gatus.db'] }}"
         creates: "{{ lab_watcher_folder }}/data/gatus.db"
+
+    # Its unit doesn't start without the file. SQLite makes a new database of an empty one.
+    - name: Let a new watcher begin with an empty one
+      when: lab_watcher_copy | length == 0 or lab_watcher_found.rc != 0
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ lab_watcher_folder }}/data/gatus.db"
+        owner: "{{ lab_watcher_uid }}"
+        group: "{{ lab_watcher_uid }}"
+        mode: "0600"
+        force: false

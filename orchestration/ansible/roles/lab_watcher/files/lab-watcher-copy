@@ -37,6 +37,9 @@ def main(database, target, back=False):
             if (said := copy.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
                 print(f"lab-watcher-copy: the copy isn't whole: {said}", file=sys.stderr)
                 return 1
+            if not copy.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]:  # SQLite takes an empty file for a whole database
+                print(f"lab-watcher-copy: {database} holds nothing", file=sys.stderr)
+                return 1
         with open(made, "rb") as source, open(new, "wb") as copy:
             os.fchmod(copy.fileno(), 0o600)
             shutil.copyfileobj(source, copy)
