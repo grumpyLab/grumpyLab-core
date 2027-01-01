@@ -143,7 +143,7 @@ These are levels of single steps, not separate bootstraps. The direction beyond 
 
 | Step | Shortcut and risk | Ticket |
 |---|---|---|
-| 1 | The target model isn't there yet: an identity that only reads beside one that may write, and a way back into the secrets manager that somebody has tried. Until then a workstation's token can change every secret, and a gap in the way back would show only when it is needed. The tools also know only one of the service's regions | [#624](https://github.com/grumpyLab/grumpyLab-core/issues/624), [#542](https://github.com/grumpyLab/grumpyLab-core/issues/542) |
+| 1 | Nobody has tried the way back into the secrets manager yet, so a gap in it would show only when it is needed. An installation from before the account that only reads still has to change over; until then its workstation's token can change every secret. The tools also know only one of the service's regions | [#624](https://github.com/grumpyLab/grumpyLab-core/issues/624), [#542](https://github.com/grumpyLab/grumpyLab-core/issues/542) |
 | 2 | The organization is set up by hand from a description. A setting that is forgotten shows only when `make github-check` runs | [#122](https://github.com/grumpyLab/grumpyLab-core/issues/122) |
 | 3 | The toolbox starts on a workstation with Podman alone, but nobody has gone through the whole step from nothing yet, with an empty `.env` and no key. A gap in it would show at a rebuild | [#136](https://github.com/grumpyLab/grumpyLab-core/issues/136) |
 | 4 | The operator's GitHub steps run in the toolbox, but the coordinator's sessions use the workstation's own Git and `gh`. For them the step depends on what is installed there | [#475](https://github.com/grumpyLab/grumpyLab-core/issues/475) |
