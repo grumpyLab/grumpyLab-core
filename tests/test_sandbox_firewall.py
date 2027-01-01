@@ -486,7 +486,8 @@ class FirewallTests(unittest.TestCase):
                 firewall, api, _ = self.firewall()
                 real = api.get
                 api.get = lambda path, params=None, real=real, change=change: (
-                    {**real(path, params), **change} if path.endswith("/config") else real(path, params))
+                    {key: value for key, value in {**real(path, params), **change}.items() if value}  # no digest: not even its key
+                    if path.endswith("/config") else real(path, params))
                 with self.assertRaisesRegex(SandboxError, "WAN stays unplugged"):
                     firewall.build("wt")
                 self.assertFalse([data for _, _, data in api.calls if "digest" in data])
@@ -506,7 +507,7 @@ class FirewallTests(unittest.TestCase):
 
                 def call(method, node, path, data=None, timeout=None, real=real, api=api, change=change):
                     if path.endswith("/9040/template"):
-                        api.vms[9040].update(change)
+                        api.vms[9040] = {**api.vms[9040], **change}  # a new record: an older look doesn't change with it
                     real(method, node, path, data, timeout)
 
                 api.call = call

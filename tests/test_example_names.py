@@ -85,6 +85,7 @@ class ExampleNamesTests(unittest.TestCase):
         path.write_text(path.read_text().replace(old, new))
 
     def test_the_page_names_each_real_value_and_links_the_rule_from_its_folder(self):
+        (self.root / "docs/names.md").write_text("an older page\n")
         self.assertEqual(self.run_main("write", "names.yaml"), (0, ["Wrote docs/names.md."]))
         page = (self.root / "docs/names.md").read_text()
         self.assertIn("| Lab domain | `lab.example.net` | `home.example.org` |  |  |", page)
