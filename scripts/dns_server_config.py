@@ -262,7 +262,8 @@ def service_names(vms: list, zone: str) -> dict[str, dict]:
     for index, vm in enumerate(dns, 1):
         # A service address, when the VM has one, carries the name: it can move to
         # another VM without the name changing (service_addresses in the VM data).
-        address = (vm.get("service_addresses") or [vm.get("address")])[0]
+        service = vm.get("service_addresses")
+        address = service[0] if isinstance(service, list) and service else vm.get("address")
         names[DERIVED_NAMES["dns"].format(index)] = {"type": "A", "value": address, "vm": vm.get("name")}
     for index, vm in enumerate((vm for vm in vms if "ldap" in (vm.get("roles") or [])), 1):
         names[DERIVED_NAMES["ldap"].format(index)] = {"type": "CNAME", "value": f"{vm.get('name')}.{zone}.", "vm": vm.get("name")}
@@ -574,17 +575,20 @@ def validate(root: Path) -> tuple[list[str], list[str]]:
 
 
 def _address_clashes(zones: dict[str, dict], vms: list) -> list[str]:
-    """A records of other names on an infra VM's address (a stale or reused address)."""
+    """A records of other names on an infra VM's address (a stale or reused address).
+
+    The server's own ns name is none: without a service address, service_names puts it there."""
     owners = {str(vm["address"]): str(vm.get("name")) for vm in vms
               if isinstance(vm, dict) and vm.get("address") is not None}
     errors = []
     for zone, records in zones.items():
+        derived = {name: str(want["value"]) for name, want in service_names(vms, zone).items() if want["type"] == "A"}
         for owner, entry in (records or {}).items():
             for record in _entries(entry):
                 if not isinstance(record, dict) or record.get("type") != "A":
                     continue
                 for value in [record.get("value")] + list(record.get("values") or []):
-                    if str(value) in owners and owner != owners[str(value)]:
+                    if str(value) in owners and owner != owners[str(value)] and derived.get(owner) != str(value):
                         errors.append(f"zone {zone}: {owner!r} A {value} uses the address of "
                                       f"{owners[str(value)]} ({VMS.parent})")
     return errors
