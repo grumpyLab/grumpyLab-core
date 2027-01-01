@@ -2,13 +2,13 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2027-01-01
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
 ## Purpose
 
-Apply routine package maintenance on Debian-family hosts.
+Apply routine package maintenance on Debian-family and Red Hat-family hosts.
 
 ## Status
 
@@ -20,6 +20,7 @@ Active maintenance-oriented role used by higher-level update and reboot workflow
 - performs a dist-upgrade on Debian-family hosts
 - removes unused packages with purge
 - runs `fstrim -av` after package maintenance
+- on Red Hat-family hosts, upgrades every package with `dnf`
 
 ## Notes
 

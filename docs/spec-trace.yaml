@@ -1075,7 +1075,7 @@ docs/specifications/orchestration-specification.md:
     unchecked: >-
       All of it, until core#106 is built: who starts a run keeps to it.
   reboots-and-patch-rounds:
-    files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, scripts/maintenance_pairs.py, scripts/proxmox-patch-apply]
+    files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, orchestration/ansible/playbooks/orchestrate-package-maintenance.yml, scripts/maintenance_pairs.py, scripts/proxmox-patch-apply]
     checks: [tests/test_maintenance_pairs.py, tests/test_proxmox_patch_apply.py]
     unchecked: >-
       The pause between the two of a pair and the test copy (core#106), a real restart (core#51), and an update by hand.

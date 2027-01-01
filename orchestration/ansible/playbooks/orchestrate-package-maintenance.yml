@@ -1,8 +1,24 @@
 ---
-- name: Coordinate package maintenance across Linux hosts
-  hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
+# Updates the packages of a limit's hosts, one host after the other, and restarts each that asks for it. The same rules as for
+# orchestrate-reboots.yml: a limit, never two that serve together, and a stop at the first host that doesn't serve as before.
+# Not for Proxmox nodes, which get exactly the versions that passed the weekly patch test
+# (docs/specifications/orchestration-specification.md#reboots-and-patch-rounds). It has no make target yet (grumpyLab-core#106).
+#
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME orchestrate-package-maintenance.yml --group managed_linux'   (Tier 2)
+- name: Update the packages, one host at a time
+  hosts: managed_linux  # with the Proxmox nodes, so that one in the limit is refused by name
   become: true
-  gather_facts: true
+  gather_facts: false
   serial: 1
-  roles:
-    - package_updates
+  any_errors_fatal: true
+  vars_files: [vars/maintenance.yml]
+  tasks:
+    - name: Refuse what must not go together, and note how the host serves
+      ansible.builtin.import_tasks: tasks/maintenance-start.yml
+
+    - name: Update the packages
+      ansible.builtin.include_role:
+        name: package_updates
+
+    - name: Restart the host if it asks for it, and check
+      ansible.builtin.import_tasks: tasks/maintenance-end.yml
