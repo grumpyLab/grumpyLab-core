@@ -119,9 +119,10 @@ class FakeService:
         return next(g for g in self.guests() if g.vmid == vmid)
 
     def _clone(self, source, name, expires, claim=None, timeout=1800):
-        claim(6000)
-        self.api.vms[6000] = {"vmid": 6000, "name": name, "status": "stopped", "tags": fw.TEMPLATE_TAG}
-        return 6000
+        vmid = next(n for n in range(6000, 7000) if n not in self.api.vms)
+        claim(vmid)
+        self.api.vms[vmid] = {"vmid": vmid, "name": name, "status": "stopped", "tags": fw.TEMPLATE_TAG}
+        return vmid
 
     def destroy(self, vmid, force=False, expect=None):
         if "sandbox" not in ci.parse_tags(self.api.vms[vmid].get("tags")):
@@ -641,6 +642,23 @@ class FirewallTests(unittest.TestCase):
                 self.assertEqual([name for name, _ in ran], [fw.SEED_SCRIPT, ".sandbox/trial.py"])
                 self.assertEqual(ran[1][1], f"{firewall.url} {fw.REMOTE_CREDENTIALS}")
                 self.assertEqual(sorted(api.vms), [9040])
+
+    def test_a_pair_is_two_firewalls_in_one_run_and_both_go(self):
+        seen = []
+
+        def during():
+            seen.append(sum("fw-test" in vm["name"] for vm in api.vms.values()))
+            if len(seen) == 4:  # the script's second turn
+                raise SandboxError("stopped here")
+        firewall, api, driver = self.firewall(FakeApi([OLD]), during=during)
+        self.credentials()
+        with self.assertRaisesRegex(SandboxError, "stopped here"):
+            firewall.test("wt", script=".sandbox/trial.py", pair=True)
+        ran = [call[1].split()[-1] for call in driver.calls if call[2:] == (".sandbox/trial.py",)]
+        self.assertEqual((ran, seen), (["first", "second"], [1, 1, 2, 2]))
+        self.assertEqual(firewall.service.quota[0], 2 * firewall.image["memory_mib"])
+        self.assertEqual(sorted(api.vms), [9040])
+        self.assertFalse((self.root / fw.RECORDS / "second.json").exists())
 
     def test_a_wrong_script_name_stops_before_the_host_is_asked(self):
         for name in (".sandbox/no-such-trial.sh", "/etc/hostname", "tests"):
