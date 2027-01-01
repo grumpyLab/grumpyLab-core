@@ -688,6 +688,11 @@ docs/specifications/access-specification.md:
     checks: [tests/test_command_token.py, tests/test_github_steps.py, tests/test_coordinator_github.py]
     unchecked: >-
       That the coordinator's App key is on no agent host.
+  protection-classes:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. There is no automation yet that could change a workload, and no identity for it.
   reads-as-agent-ro:
     files: [scripts/agent-guard, scripts/agent-ssh, scripts/pending-prompt]
     checks: [tests/test_agent_guard.py, tests/test_pending_prompt.py]

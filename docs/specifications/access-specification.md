@@ -294,6 +294,19 @@ A command's tier is the higher of the class of what it touches and the identity 
 | **Guardrail** | `allow` | No question for reads as `agent-ro`; for other identities `allow` inside a grant (session-scoped), otherwise `ask` | `allow` for the class's Make targets | `ask` or `deny` |
 | **Record** | Commit and CI | Results that matter in the work backlog; a grant, where one is needed, recorded before use | A run record in the work backlog | A run record in the work backlog with the command's output |
 
+### Protection classes
+
+What a machine does decides how strictly it is protected:
+
+| Class | What it holds | Who changes it |
+|---|---|---|
+| Foundation | Hypervisors, storage, firewalls, DNS and directory servers | The operator only |
+| Workload | The machines that run services | The operator. Automation only later, with an identity of its own |
+| Sandbox | Throwaway machines | The agents |
+
+- Automation **MUST NOT** change a workload before the operator has approved that identity.
+- The classes change no right and no [tier](#access-tiers). A change that the operator approved as an exact command counts as the operator's, also when an agent runs it.
+
 ### Reads as `agent-ro`
 
 Reads as `agent-ro` have the operator's standing approval, so that discovery costs as little as possible, and need no grant. They are logins with `scripts/agent-ssh agent-ro@<host>` on every host that has the account, and reads that use its Proxmox token or login, such as `make pve-read`, `make agent-access-sudo-report`, `make agent-host-status` and `make preflight`. The account has no sudo, so the host's own permissions are the limit. These rules hold for every such read:
