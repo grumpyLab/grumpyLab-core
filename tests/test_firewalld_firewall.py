@@ -44,7 +44,7 @@ class RoleTests(unittest.TestCase):
         stop = self.names.index("Stop if the rules would go into another zone")
         self.assertEqual(self.names[stop - 2:stop + 1], ["See whether firewalld runs", "Read the default zone", "Stop if the rules would go into another zone"])
         changing = ("ansible.posix.firewalld", "ansible.builtin.template", "ansible.builtin.systemd_service")
-        self.assertGreater(min(n for n, task in enumerate(self.tasks) if any(key in task for key in changing)), stop)
+        self.assertGreater(min(n for n, task in enumerate(self.tasks) if any(key in task for key in changing)), self.names.index("Stop if an interface or a source is in another zone"))
 
     def test_firewalld_reads_the_sets_before_a_rule_names_one(self):
         order = ["Write each set of sources", "Start firewalld, now and at every boot",
@@ -68,19 +68,23 @@ class RoleTests(unittest.TestCase):
 class RunningFirewallTests(unittest.TestCase):
     """The tasks between the start and the rules, in a real play; firewall-cmd is a stand-in that notes its reloads."""
 
+    ZONES = "drop (active)\n  target: DROP\n  interfaces: {}\n  sources: {}\n  services: \n\npublic (default, active)\n  target: default\n  interfaces: eth0\n  sources: 192.0.2.0/24\n"
+
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.tmp / "firewall-cmd").write_text(
             f'#!/bin/sh\ncd {self.tmp}\ncase "$*" in\n  --reload) echo reload >> reloads;;\n'
-            "  --get-default-zone) cat zone;;\n  *--get-entries) test -e entries || exit 1; cat entries;;\nesac\n")
+            "  --get-default-zone) cat zone;;\n  --list-all-zones) cat zones;;\n  --permanent*) cat zones-kept;;\n  *--get-entries) test -e entries || exit 1; cat entries;;\nesac\n")
         (self.tmp / "firewall-cmd").chmod(0o755)
-        (self.tmp / "firewall-offline-cmd").write_text(f"#!/bin/sh\ncat {self.tmp}/zone-stopped\n")
+        (self.tmp / "firewall-offline-cmd").write_text(f"#!/bin/sh\ncase $1 in --list-all-zones) cat {self.tmp}/zones-stopped;; *) cat {self.tmp}/zone-stopped;; esac\n")
         (self.tmp / "firewall-offline-cmd").chmod(0o755)
         (self.tmp / "zone-stopped").write_text("public\n")
         (self.tmp / "zone").write_text("public\n")
+        for name in ("zones", "zones-kept", "zones-stopped"):
+            (self.tmp / name).write_text(self.ZONES.format("", ""))
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         names = [task["name"] for task in tasks]
-        self.zone = tasks[names.index("Read the default zone"):names.index("Stop if the rules would go into another zone") + 1]
+        self.zone = tasks[names.index("Read the default zone"):names.index("Stop if an interface or a source is in another zone") + 1]
         self.tasks = self.zone + tasks[names.index("Read the sets before the rules name them"):names.index("Open each port to its sources")]
 
     def play(self, sources=("192.0.2.0/24", "198.51.100.7", "192.0.2.0/24"), zone="public", runs=True, tasks=None):
@@ -118,6 +122,8 @@ class RunningFirewallTests(unittest.TestCase):
         code, said, _ = self.play()
         self.assertNotEqual(code, 0)
         self.assertIn("the default zone of two is internal", said)
+        for name in ("zones", "zones-kept"):
+            (self.tmp / name).write_text(self.ZONES.format("", "").replace("public", "internal"))
         self.assertEqual(self.play(zone="internal")[0], 0)
 
     def test_a_stopped_firewalld_is_asked_through_its_settings(self):
@@ -128,6 +134,16 @@ class RunningFirewallTests(unittest.TestCase):
         self.assertEqual(self.play(runs=True, tasks=self.zone)[0], 0)
         (self.tmp / "zone-stopped").write_text("public\n")
         self.assertEqual(self.play(runs=False, tasks=self.zone)[0], 0)
+
+    def test_an_interface_or_a_source_in_another_zone_stops_it(self):
+        for name, runs, listed, said in (("zones", True, ("eth1", ""), "interfaces: eth1"), ("zones-kept", True, ("", "192.0.2.9"), "sources: 192.0.2.9"),
+                                         ("zones-stopped", False, ("eth0", ""), "interfaces: eth0")):
+            with self.subTest(name=name):
+                (self.tmp / name).write_text(self.ZONES.format(*listed))
+                code, shown, _ = self.play(runs=runs, tasks=self.zone)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"drop has the {said}.", shown)
+                (self.tmp / name).write_text(self.ZONES.format("", ""))
 
 
 class DnsPlaybookTests(unittest.TestCase):
