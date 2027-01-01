@@ -32,7 +32,7 @@ echo "$*" >> "$LAB/asked"
 [ "$1" = -T ] || exit 0
 user=${3#user=}
 { cat "$LAB/first" "$LAB/ssh/sshd_config.d/00-grumpylab.conf" "$LAB/ssh/sshd_config.d/10-grumpylab-agents.conf" 2>/dev/null; echo Match; cat "$LAB/own"; } | awk -v "user=${user%%,*}" '
-  /^(#|$)/ {next} $1 == "Match" {other = $3 != "" && !index("," $3 ",", "," user ","); next} other {next}
+  /^(#|$)/ {next} $1 == "Match" {other = $3 != "" && ($3 ~ /^[*]/ ? index($3 ",", ",!" user ",") : !index("," $3 ",", "," user ",")); next} other {next}
   {name = tolower($1); if (!seen[name]++) {$1 = name; print}}'
 '''
 SYSTEMD = '#!/bin/sh\necho "$(basename "$0") $*" >> "$LAB/systemd"\n[ "$1" != reload ] || [ ! -e "$LAB/no-reload" ]\n'
@@ -84,7 +84,7 @@ class RoleTests(unittest.TestCase):
     def own(self, text):
         (self.lab / "own").write_text(text)
 
-    def run_role(self, settings=OFF, keys=(ONE,), *extra, accounts=("agent-ro",), tasks="main"):
+    def run_role(self, settings=OFF, keys=(ONE,), *extra, accounts=("agent-ro",), tasks="main", directory=False):
         copy = self.lab / "roles/sshd"
         subprocess.run(["cp", "-r", str(ANSIBLE / "roles/sshd"), str(copy.parent) if copy.parent.is_dir() else str(copy.parent.mkdir() or copy.parent)], check=True)
         for name in ("change.yml", "accounts.yml"):
@@ -95,6 +95,7 @@ class RoleTests(unittest.TestCase):
             self.assertIn("command: systemctl reload", (copy / "tasks" / name).read_text())
         values = {"sshd_settings": settings, "sshd_root_keys": list(keys), "sshd_penalty_exempt": ["192.0.2.47"], "sshd_folder": str(self.lab / "ssh"),
                   "sshd_program": str(self.lab / "sshd"), "sshd_kept": str(self.lab / "kept/before"), "sshd_accounts": list(accounts),
+                  "sshd_people_records": [str(self.lab / "people"), str(self.lab / "people-old")], "sshd_people_from_directory": directory,
                   "ansible_facts": {"os_family": "Debian"}, "ansible_user": "deploy", "ansible_python_interpreter": sys.executable}
         (self.lab / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "connection": "local",
                                                             "tasks": [{"include_role": {"name": "sshd", "tasks_from": tasks}}]}]))
@@ -135,7 +136,30 @@ class RoleTests(unittest.TestCase):
         for extra in ((), ("--check",)):
             code, said = self.run_role(OFF, (ONE,), *extra)
             self.assertNotEqual(code, 0)
-            self.assertIn("doesn't read the keys of agent-ro only from root's folder", said)
+            self.assertIn("doesn't let agent-ro in only with a key from root's folder", said)
+
+    def test_the_peoples_keys_are_roots_and_a_password_never_lets_them_in(self):
+        (self.lab / "people").write_text("optwo\nopone\n")
+        (self.lab / "people-old").write_text("opone\nopgone\n")
+        (self.lab / "getent").write_text('#!/bin/sh\n[ "$1" != -s ] || printf "%s:x:0:\\n" root deploy:x:1000:1000::/: mail:x:8:8::/:\n')
+        (self.lab / "getent").chmod(0o755)
+        old = [self.lab / name for name in ("ssh/sshd_config.d/11-grumpylab-operators.conf", "people-sshd.earlier", "people-old-sshd.earlier")]
+        for file in old:
+            file.touch()
+        (self.lab / "first").write_text("AuthenticationMethods any\n")
+        code, said = self.run_role()
+        self.assertNotEqual(code, 0)
+        self.assertIn("wants: a login by key (for opgone from 192.0.2.1)", said)
+        self.assertTrue(all(file.exists() for file in old) and not self.settings.exists())
+        (self.lab / "first").unlink()
+        rule = f"\n    AuthorizedKeysFile {self.lab}/ssh/authorized_keys.d/%u\n    AuthenticationMethods publickey\n"
+        for directory, match in ((False, "opgone,opone,optwo"), (True, "*,!agent-ro,!deploy,!root")):  # and with one, nobody else either
+            code, said = self.run_role(directory=directory)
+            self.assertEqual(code, 0, said)
+            self.assertIn(f"\nMatch User {match}{rule}", self.settings.read_text())
+        self.assertFalse(any(file.exists() for file in old))
+        (self.lab / "first").write_text("Match User opone\nAuthenticationMethods any\nMatch\n")  # came later, and nothing else changes
+        self.assertIn("doesn't let opone in only with a key from root's folder", self.run_role(directory=True)[1])
 
     def test_a_key_that_left_is_gone(self):
         self.assertEqual(self.run_role()[0], 0)
@@ -213,7 +237,3 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(self.run_role()[0], 0)
         self.assertNotIn("PermitRootLogin no", self.settings.read_text())
         self.assertTrue((self.lab / "systemd").read_text().startswith("systemctl stop grumpylab-sshd-back.timer grumpylab-sshd-back.service\n"))
-
-
-if __name__ == "__main__":
-    unittest.main()

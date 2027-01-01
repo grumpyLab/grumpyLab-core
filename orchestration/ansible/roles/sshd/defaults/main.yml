@@ -5,16 +5,24 @@ sshd_settings: {}
 sshd_root_keys: []
 # Accounts whose keys sshd reads only from root's folder, authorized_keys.d, so that they can't add one themselves.
 sshd_accounts: []
+# The people with their own login here: the same for them, and never a password. Null: whom the role local_users has written down
+# on the host, for a run that leaves that role out.
+sshd_people:
+# Whether people have their accounts from a directory here. Then it holds for everybody but the local accounts.
+sshd_people_from_directory: false
 # Addresses that sshd never penalizes for failed logins: the jump hosts, from which every agent login comes.
 sshd_penalty_exempt: []
 # Without a new login after a change, the host puts the old files back by itself after this time.
 sshd_way_back_seconds: 600
 # Files whose lines are in this role's file now. They go after the new login.
 sshd_replaces: >-
-  {{ [sshd_folder ~ '/sshd_config.d/20-grumpylab-penalty-exempt.conf', sshd_folder ~ '/sshd_config.d/10-grumpylab-agents.conf']
+  {{ [sshd_folder ~ '/sshd_config.d/20-grumpylab-penalty-exempt.conf', sshd_folder ~ '/sshd_config.d/10-grumpylab-agents.conf',
+      sshd_folder ~ '/sshd_config.d/11-grumpylab-operators.conf']
+     + sshd_people_records | map('regex_replace', '$', '-sshd.earlier') | list
      + sshd_accounts | map('regex_replace', '^(.+)$', sshd_folder ~ '/sshd_config.d/10-grumpylab-agent-\1.conf') | list }}
 
 # Only the tests set others.
 sshd_folder: /etc/ssh
 sshd_program: /usr/sbin/sshd
 sshd_kept: /var/lib/grumpylab/sshd-before
+sshd_people_records: [/var/lib/grumpylab/operators, /etc/grumpylab/operators]  # the second until every host is converged (core#556)

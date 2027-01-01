@@ -9,13 +9,17 @@
         local_users_managed_users: []
         local_users_operators: "{{ rehearsal_operators }}"
 
+    - name: "Let sshd read their keys: {{ round }}"
+      ansible.builtin.include_role:
+        name: sshd
+
     - name: "Say that it did not stop: {{ round }}"
       ansible.builtin.set_fact:
         rehearsal_why: it did not stop
   rescue:
     - name: "Keep why it stopped: {{ round }}"
       ansible.builtin.set_fact:
-        rehearsal_why: "{{ ansible_failed_result.msg }}"
+        rehearsal_why: "{{ ansible_failed_result.msg ~ ansible_failed_result.stderr | default('') }}"
 
 - name: "Require the stop and its reason: {{ round }}"
   ansible.builtin.assert:

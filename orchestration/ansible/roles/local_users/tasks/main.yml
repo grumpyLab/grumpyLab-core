@@ -99,7 +99,9 @@
   loop_control:
     label: "{{ item.name }}"
 
+# One that broke off stays noted while its account isn't in the list: it may come back.
 - name: Forget the moves, which have ended
+  when: local_users_broken_off.stdout_lines | length == 0
   ansible.builtin.file:
     path: "{{ local_users_moves_record }}"
     state: absent

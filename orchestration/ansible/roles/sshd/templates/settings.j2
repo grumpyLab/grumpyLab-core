@@ -10,6 +10,12 @@ PerSourcePenaltyExemptList {{ sshd_penalty_exempt | join(',') }}
 Match User {{ sshd_accounts | join(',') }}
     AuthorizedKeysFile {{ sshd_folder }}/authorized_keys.d/%u
 {% endif %}
+{% if sshd_people_match %}
+
+Match User {{ sshd_people_match }}
+    AuthorizedKeysFile {{ sshd_folder }}/authorized_keys.d/%u
+    AuthenticationMethods publickey
+{% endif %}
 {% if sshd_root_keys %}
 
 Match User root
