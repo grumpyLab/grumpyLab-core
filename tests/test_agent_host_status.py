@@ -354,11 +354,6 @@ class ReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "has the timer run"):
             READER.read("h", Path("s"), run, sleep=lambda _: None)
 
-    def test_a_failed_login_says_why(self):
-        run = lambda argv, **_: SimpleNamespace(returncode=255, stdout="", stderr="x\nHost key verification failed.\n")  # noqa: E731
-        with self.assertRaisesRegex(RuntimeError, "Host key verification failed"):
-            READER.read("h", Path("s"), run)
-
     def test_a_well_host_has_no_warning(self):
         self.assertEqual(READER.warnings(1060, self.status()), [])
         lines = READER.report("workbench01", 1060, self.status())

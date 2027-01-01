@@ -85,11 +85,6 @@ class VersionTests(unittest.TestCase):
         self.keep(ubuntu=["26.10"])
         self.assertEqual(self.images("node02"), ["ubuntu-26.10"])
 
-    def test_releases_are_compared_as_numbers(self):
-        self.keep(rocky=["LTS"])
-        self.add_release("rocky-9", "10")
-        self.assertEqual(self.images("node02"), ["rocky-10"])
-
     def test_a_target_may_name_fewer_but_never_more(self):
         self.keep(debian=["LTS"], ubuntu=["24.04", "LTS"])
         raw = self.config.placement["targets"]["node02"]

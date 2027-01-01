@@ -163,6 +163,22 @@ class OrderTests(Tree):
         self.write(SCOPE, {"podman_pod_services": []})
         self.assertEqual((self.play("SAID it")[0], settings_files.problems(self.config)), (0, []))
 
+    def test_a_file_that_the_configuration_names_has_to_be_there(self):
+        sshd = "metadata/config/private/sshd.yaml"
+        self.write(sshd, {})
+        self.assertIn(f"{sshd} is there, and grumpylab-config.yaml doesn't name it", settings_files.problems(self.config)[0])
+        self.write("grumpylab-config.yaml", {"example": False, "files": [sshd]})
+        self.assertEqual((self.play("SAID it")[0], settings_files.problems(self.config)), (0, []))
+        (self.config / sshd).unlink()
+        code, said = self.play("SAID it")
+        self.assertEqual((code != 0, "SAID" in said, f"{sshd} is missing, and grumpylab-config.yaml names it" in " ".join(said.split())), (True, False, True), said)
+        self.assertIn(f"{sshd} is missing", settings_files.problems(self.config)[0])
+        for wrong, words in ((None, "write a list of paths"), (["/etc/hosts"], "is not the path of a file inside"), ([7], "is not the path of a file inside"),
+                             (["scripts/x.py"], "is not one of the configuration's files")):
+            with self.subTest(files=wrong):
+                self.write("grumpylab-config.yaml", {"example": False, "files": wrong})
+                self.assertIn(words, settings_files.problems(self.config)[0])
+
     def test_a_setting_may_name_another_one(self):
         self.write(SHARED, {"base": "shared", "built": "{{ base }}-x"})
         self.write(f"{HOSTS}/one.yaml", {"base": "host"})

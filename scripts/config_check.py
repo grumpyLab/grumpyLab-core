@@ -8,7 +8,7 @@ Refuses a link that doesn't lead to another of the configuration's files, before
 anything is read through it, a YAML file that isn't valid, a required path that is
 missing, a file that matches no line of the list (unknown), firewall rules in the settings that all hosts
 share, a file that holds a password's hash, days of a certificate's renewal
-that don't fit together (certificate_days.py), and a node's pinned CA file with another
+that don't fit together (certificate_days.py), hosts that serve together and are in no pair (maintenance_pairs.py), and a node's pinned CA file with another
 certificate in it than it may hold (node_pins.py). Only the configuration's side is looked at (scripts/checkout_paths.py
 CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
 every file when the tree is not a Git checkout. The YAML is read here first, so that
@@ -25,6 +25,7 @@ import sys
 import yaml
 
 import certificate_days
+import maintenance_pairs
 import node_pins
 import package_cache_config
 from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
@@ -51,8 +52,8 @@ def read_layout(path: Path = LAYOUT) -> list[tuple[str, bool, re.Pattern]]:
             continue
         name, _, kind = line.partition("\t")
         kind, _, mark = kind.partition("\t")
-        if kind not in ("required", "optional") or not re.fullmatch(r"|settings(\t\w+)?", mark):
-            raise ValueError(f"{path.name}:{number}: say required or optional after a tab, and after another one settings or nothing; "
+        if kind not in ("required", "optional", "named") or not re.fullmatch(r"|settings(\t\w+)?", mark):
+            raise ValueError(f"{path.name}:{number}: say required or optional or named after a tab, and after another one settings or nothing; "
                              "after settings a group may follow")
         entries.append((name, kind == "required", pattern(name)))
     return entries
@@ -125,7 +126,7 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
                # A program that Terraform fetched holds such text too; Git ignores that folder.
                if "/.terraform/" not in f"/{file}" and (folder / file).is_file() and PASSWORD_HASH.search((folder / file).read_bytes())]
     return (errors + old_variable_names(folder) + shared_firewall_rules(folder) + package_cache_config.validate(folder)
-            + certificate_days.validate(folder) + node_pins.validate(folder))
+            + certificate_days.validate(folder) + maintenance_pairs.validate(folder) + node_pins.validate(folder))
 
 
 def main(argv: list[str]) -> int:

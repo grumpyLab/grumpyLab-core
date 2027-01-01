@@ -1,0 +1,42 @@
+---
+# Reads only. The host reads its own accounts first, so an entry of the directory with the number of a local account
+# is hidden here, and the two share their files: `getent passwd NUMBER` answers with the local one. So the directory is
+# asked alone. getent says the same for "nobody has it" and for "no answer": a silent directory stops nothing here.
+- name: Read this host's own accounts and groups
+  ansible.builtin.command:
+    argv: [getent, -s, files, "{{ item }}"]
+  loop: [passwd, group]
+  register: ldap_client_local
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Ask the directory alone for their numbers
+  when: _numbers | length > 0  # without a number getent would list everything
+  ansible.builtin.command:
+    argv: "{{ ['getent', '-s', 'sss', item.item] + _numbers }}"
+  vars:
+    _numbers: >-
+      {{ item.stdout_lines | map('split', ':') | map(attribute=2) | map('int') | select('ge', ldap_client_min_id | int)
+         | unique | map('string') | list }}
+  loop: "{{ ldap_client_local.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: ldap_client_shared
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: ldap_client_shared.rc not in [0, 2]  # 2: at least one of them isn't there
+
+- name: Refuse a number that the directory gives to another name
+  ansible.builtin.assert:
+    that: _name in _local
+    fail_msg: >-
+      {{ 'UID' if item.0.item.item == 'passwd' else 'GID' }} {{ _number }} is {{ _local | join(', ') }} on {{ inventory_hostname }}
+      and {{ _name }} in the directory. They would share their files here. Give one of them another number, then run this again.
+    quiet: true
+  vars:
+    _name: "{{ item.1.split(':')[0] }}"
+    _number: "{{ item.1.split(':')[2] }}"
+    _local: "{{ item.0.item.stdout_lines | map('split', ':') | selectattr(2, 'equalto', _number) | map('first') | list }}"
+  loop: "{{ ldap_client_shared.results | rejectattr('skipped', 'defined') | subelements('stdout_lines') }}"
+  loop_control:
+    label: "{{ item.0.item.item }} {{ _number }}"

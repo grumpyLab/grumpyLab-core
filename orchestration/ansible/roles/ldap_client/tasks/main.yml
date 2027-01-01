@@ -171,3 +171,10 @@
     name: sssd
     state: started
     enabled: true
+
+- name: Let sssd read a new configuration before it is asked
+  ansible.builtin.meta: flush_handlers
+
+- name: Look for a number that the directory gives to another name
+  when: not (ansible_check_mode and ldap_client_installed is changed)
+  ansible.builtin.include_tasks: numbers.yml

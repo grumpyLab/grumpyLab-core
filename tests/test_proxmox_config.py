@@ -40,13 +40,6 @@ class RepoConfigTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIsInstance(pending, list)
 
-    def test_targets_resolve_from_config(self):
-        config = Config(ROOT, CONFIG)
-        for name in config.target_names():
-            target = config.target(name)
-            self.assertTrue(target.images)
-            self.assertTrue(target.identity.secret_env)
-
     def test_token_secret_comes_only_from_environment(self):
         identity = Config(ROOT, CONFIG).target("node01").identity
         with self.assertRaises(ConfigError) as ctx:

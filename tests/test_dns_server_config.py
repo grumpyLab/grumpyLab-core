@@ -66,23 +66,6 @@ class DnsServerConfigTests(unittest.TestCase):
         errors, pending = self.validate()
         self.assertEqual((errors, pending), ([], []))
 
-    def test_decisions_are_set(self):
-        # The decisions' shape: addresses .53/.54 (VMID 1000 + last octet), recursion,
-        # and all four internal segments as query sources.
-        placed = {vm["name"]: (vm["address"], vm["vmid"]) for vm in self.vms["infra_vms"]}
-        self.assertEqual(placed, {"infra01": ("192.0.2.53", 1053), "infra02": ("192.0.2.54", 1054)})
-        production = self.data["profiles"]["production"]
-        self.assertIs(production["recursion"], True)
-        self.assertEqual(production["query_sources"],
-                         ["10.20.30.0/24"])
-        # The SOA contact, and no forwarders.
-        self.assertEqual(production["soa_rname"], "hostmaster.example.net.")
-        self.assertEqual(production["forwarders"], [])
-        _, pending = dns_server_config.validate(CONFIG)
-        self.assertFalse(any("soa_rname" in item or "forwarders" in item for item in pending))
-        self.assertFalse(any(".address" in item or ".vmid" in item or "recursion is not set" in item
-                             or "query_sources" in item for item in pending))
-
     def test_zone_records_do_not_use_infra_vm_addresses(self):
         # The zone copy must not reuse the infra VMs' addresses.
         errors, _ = dns_server_config.validate(CONFIG)

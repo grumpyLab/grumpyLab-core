@@ -57,6 +57,11 @@ class RealConfigurationTests(unittest.TestCase):
         code, stderr = self.real_checks(("test_rc_one.py", self.CHECK))
         self.assertEqual(code, 0, stderr)
 
+    def test_a_check_that_fails_is_counted_and_nothing_says_passed(self):
+        code, stderr = self.real_checks(("test_rc_three.py", self.CHECK.replace("pass\n", "self.fail()\n")))
+        self.assertEqual(code, 1)
+        self.assertIn("real-configuration checks: 1 of 1 failed", stderr)
+
     def test_a_test_module_that_does_not_load_fails_the_real_checks(self):
         # With another number of nodes, an unpacking at import would raise like this.
         code, stderr = self.real_checks(("test_rc_two.py", self.CHECK),

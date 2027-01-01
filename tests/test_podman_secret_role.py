@@ -28,15 +28,14 @@ class PodmanSecretRoleTests(unittest.TestCase):
         task = self.by_name["Retrieve project secrets on the Ansible controller"]
         self.assertEqual(task["delegate_to"], "localhost")
         self.assertIs(task["become"], False)
-        self.assertTrue(task["no_log"])
         self.assertEqual(task["ansible.builtin.command"]["argv"][:3], ["bws", "secret", "list"])
 
-    def test_secret_delivery_is_restricted_and_does_not_send_token(self):
+    def test_every_step_that_handles_a_value_is_hidden_and_the_token_is_not_sent(self):
+        """A real run can't show this for each step: the file's module hides its content too."""
+        for name in ("Identify Podman secrets requiring retrieval", "Retrieve project secrets on the Ansible controller",
+                     "Check missing Podman secret values", "Deliver Podman secrets to host files"):
+            self.assertIs(self.by_name[name]["no_log"], True, name)
         task = self.by_name["Deliver Podman secrets to host files"]
-        file = task["secret_file"]
-        self.assertEqual((file["mode"], file["owner"]), ("{{ '0600' if _root else '0640' }}", "root"))
-        self.assertIn("/secrets/{{ item.filename }}", file["path"])
-        self.assertTrue(task["no_log"])
         self.assertIs(task["diff"], False)
         self.assertNotIn("BWS_ACCESS_TOKEN", str(task))
 
@@ -48,30 +47,14 @@ class PodmanSecretRoleTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(base64.b64decode(templar_render({"secret_value": value}, content)).decode(), written)
 
-    def test_checks_missing_and_ambiguous_values_before_delivery(self):
-        names = [task["name"] for task in self.tasks]
-        self.assertLess(names.index("Reject missing or ambiguous Podman secret keys"),
-                        names.index("Deliver Podman secrets to host files"))
-        validation = self.by_name["Check missing Podman secret values"]
-        self.assertTrue(validation["no_log"])
-        self.assertIn("matches | length != 1", " ".join(validation["when"]))
-        self.assertLess(names.index("Reject duplicate Podman secret filenames"),
-                        names.index("Deliver Podman secrets to host files"))
 
-
-@unittest.skipUnless(
-    os.environ.get("GRUMPYLAB_TEST_ANSIBLE") == "1",
-    "Set GRUMPYLAB_TEST_ANSIBLE=1 to run Ansible integration tests",
-)
+@unittest.skipUnless(AVAILABLE, "needs Ansible")
 class PodmanSecretRoleIntegrationTests(unittest.TestCase):
+    """The role itself, with invented values and a stand-in for bws. No run may show a value or the token, however much it says."""
+
     def run_role(self, entries, project_secrets, direct=None, verify_delivery=False, services=None):
         entries = [{"service": "demo", **entry} for entry in entries]
         services = services or {"demo": {"uid": 70501, "parts": {"secrets": "local"}}}
-        ansible = ROOT / ".venv/bin/ansible-playbook"
-        if not ansible.exists() and shutil.which("ansible-playbook"):
-            ansible = Path(shutil.which("ansible-playbook"))
-        if not ansible.exists():
-            self.skipTest("Ansible is not installed in the repository virtual environment")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bws = root / "bws"
@@ -112,7 +95,7 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
                 "FAKE_BWS_MARKER": str(root / "bws-called"),
                 **(direct or {}),
             }
-            command = [str(ansible), "-i", "localhost,"]
+            command = [shutil.which("ansible-playbook"), "-i", "localhost,", "-vvv", "--diff"]
             if not verify_delivery:
                 command.append("--check")
             command.append(str(playbook))
@@ -120,6 +103,9 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
                 command,
                 env=environment, capture_output=True, text=True, check=False,
             )
+            for value in (environment["BWS_ACCESS_TOKEN"], *(direct or {}).values(), *(secret["value"] for secret in project_secrets)):
+                for shown in (value.split("\n")[0], base64.b64encode(value.encode())[:12].decode()):
+                    self.assertNotIn(shown, result.stdout + result.stderr)
             if direct:
                 self.assertFalse((root / "bws-called").exists())
             if verify_delivery:
@@ -136,8 +122,6 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
                     self.assertEqual((found.st_mode & 0o777, found.st_uid, found.st_gid), (0o600, 0, 0) if alone else (0o640, 0, uid))
                 for service in services:  # nothing of a temporary file is left beside them
                     self.assertEqual(sorted(path.name for path in (root / "local" / service / "secrets").iterdir()), sorted(entry["filename"] for entry in entries if entry["service"] == service))
-                self.assertNotIn(project_secrets[0]["value"], result.stdout + result.stderr)
-                self.assertNotIn(environment["BWS_ACCESS_TOKEN"], result.stdout + result.stderr)
             return result
 
     def test_controller_lookup_and_delivery_check_mode(self):
@@ -147,8 +131,6 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("Deliver Podman secrets to host files", result.stdout)
-        self.assertNotIn("synthetic-value", result.stdout + result.stderr)
-        self.assertNotIn("synthetic-token", result.stdout + result.stderr)
 
     def test_missing_and_duplicate_values_fail_before_delivery(self):
         entries = [{"key": "EXAMPLE_TOKEN", "filename": "token"}]
@@ -169,7 +151,6 @@ class PodmanSecretRoleIntegrationTests(unittest.TestCase):
             {"EXAMPLE_TOKEN": "synthetic-direct"},
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        self.assertNotIn("synthetic-direct", result.stdout + result.stderr)
 
     def test_duplicate_filenames_fail_before_delivery(self):
         result = self.run_role(

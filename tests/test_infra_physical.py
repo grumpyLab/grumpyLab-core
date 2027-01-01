@@ -85,7 +85,7 @@ class CheckTests(WithHost):
 
     def test_the_layout_knows_the_file(self):
         lines = (ROOT / "metadata/configuration-layout.tsv").read_text().splitlines()
-        self.assertIn(f"{dns_server_config.HOSTS}\toptional", lines)
+        self.assertIn(f"{dns_server_config.HOSTS}\tnamed", lines)
 
     def test_other_rules_know_its_address(self):
         zone = self.config / "services/dns/zones/lab.example.net.yaml"

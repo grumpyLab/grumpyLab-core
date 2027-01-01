@@ -203,6 +203,8 @@ class Validation(unittest.TestCase):
         program = tmp / "podman"
         program.write_text(f"#!/bin/bash\necho \"$*\" >>{tmp}/asked\n{podman}\n")
         program.chmod(0o755)
+        (tmp / "curl").write_text("#!/bin/bash\necho -n 503\n")
+        (tmp / "curl").chmod(0o755)
         first = [task["name"] for task in self.PLAY["tasks"]].index("Ask the cache whether it is well")
         tasks = copy.deepcopy(self.PLAY["tasks"][first:first + 2] + [task for task in self.PLAY["tasks"] if task["name"] in more])
         self.assertEqual(len(tasks), 2 + len(more))
@@ -212,7 +214,7 @@ class Validation(unittest.TestCase):
             limits[name] = [{"--kill-after=5": "--kill-after=1", real: short}.get(word, word) for word in self.PLAY["vars"][name]]
             self.assertEqual(limits[name][:3], ["timeout", "--kill-after=1", short])
         playbook = tmp / "play.yml"
-        playbook.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {**self.PLAY["vars"], **limits}, "tasks": tasks}], sort_keys=False))
+        playbook.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {**self.PLAY["vars"], **limits, "address": "http://x", "package_cache": {"distributions": ["debian"]}}, "tasks": tasks}], sort_keys=False))
         began = time.monotonic()
         done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(playbook)], cwd=ROOT, capture_output=True, text=True, timeout=120,
                               env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg"), "ANSIBLE_NOCOLOR": "1"})
@@ -234,6 +236,11 @@ class Validation(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("The cache is not well: no space", text)
         self.assertGreater(len(asked), 1)
+
+    def test_a_name_that_was_not_looked_up_is_said(self):
+        code, text, _, _ = self.ask("exit 0", "Fetch a small file of each distribution", "Require each of them")
+        self.assertNotEqual(code, 0)
+        self.assertRegex(text, "Not fetched: debian [(]503 [)].*could not look up a server's name")
 
     COUNT = ("Read how full it is", "Require that it said so", "Show it")
 

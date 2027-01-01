@@ -129,8 +129,8 @@ docs/specifications/architecture-specification.md:
       The boundaries between networks, separate human and machine identities, and that public logins do not
       depend on private identity.
   source-control-secret-exposure-controls:
-    files: [.gitleaks.toml, .pre-commit-config.yaml, .github/workflows/secret-scan.yml, Makefile]
-    checks: [tests/test_gitleaks_config.py, tests/test_ci_workflows.py, make secret-scan]
+    files: [.gitleaks.toml, .pre-commit-config.yaml, .github/workflows/secret-scan.yml, scripts/secret_scan.py, Makefile]
+    checks: [tests/test_gitleaks_config.py, tests/test_secret_scan.py, tests/test_ci_workflows.py, make secret-scan]
     unchecked: >-
       That the hook is installed in each checkout, that a finding blocks the merge on GitHub, and that this text
       leaves details to the technical specification.
@@ -330,7 +330,7 @@ docs/specifications/technical-specification.md:
       - orchestration/ansible/roles/ldap_client
       - orchestration/ansible/playbooks/tasks/ldap-client-settings.yml
       - orchestration/ansible/playbooks/validate-ldap-client.yml
-    checks: [tests/test_ldap_client.py, make validate SERVICE=ldap-client, make validate SERVICE=agent-host]
+    checks: [tests/test_ldap_client.py, tests/test_ldap_client_numbers.py, make validate SERVICE=ldap-client, make validate SERVICE=agent-host]
     unchecked: >-
       That each person is listed directly in a group that login_groups names; the other rules, but for the order in PAM, are checked only
       on a host, not by make check.
@@ -1019,9 +1019,9 @@ docs/specifications/infrastructure-as-code-specification.md:
       initialised again after a change of place.
   where-a-value-comes-from:
     files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py, iac/terraform/modules/proxmox-vm/variables.tf]
-    checks: [tests/test_vm_size_classes.py, make config-validate]
+    checks: [tests/test_vm_size_classes.py, tests/test_terraform_facts.py, make config-validate]
     unchecked: >-
-      That a root holds no fact and a module no size (core#644); that a class's minimum memory is enough for the workload;
+      That a module has no default for the least memory; that a class's minimum memory is enough for the workload;
       that a private root hands `cpu_type` on to the module; and that two VMs that stand in for each other are changed one
       after the other.
   from-a-change-to-a-real-machine:
@@ -1075,10 +1075,10 @@ docs/specifications/orchestration-specification.md:
     unchecked: >-
       All of it, until core#106 is built: who starts a run keeps to it.
   reboots-and-patch-rounds:
-    files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, scripts/proxmox-patch-apply]
-    checks: [tests/test_proxmox_patch_apply.py]
+    files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, scripts/maintenance_pairs.py, scripts/proxmox-patch-apply]
+    checks: [tests/test_maintenance_pairs.py, tests/test_proxmox_patch_apply.py]
     unchecked: >-
-      The rings and the check after each reboot (core#106, core#51), and an update by hand.
+      The pause between the two of a pair and the test copy (core#106), a real restart (core#51), and an update by hand.
   the-scheduler-and-the-automation-hosts:
     files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
     checks: [tests/test_playbook_runner.py, tests/test_pod_layout_move.py, tests/test_automation_host_key.py]
@@ -1088,7 +1088,7 @@ docs/specifications/orchestration-specification.md:
     files: [Makefile]
     checks: [tests/test_toolbox_only.py, tests/test_core_commit.py]
     unchecked: >-
-      That a new target was needed, that it is in the help (core#644), and that its arguments have the common names.
+      That a new target was needed, that the help gives its arguments and its tier, and that its arguments have the common names.
   when-to-change-this-specification:
     files: []
     checks: []
