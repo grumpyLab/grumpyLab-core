@@ -754,6 +754,7 @@ override define identity_bring_up_row
 	export) word export "$${steps[1]}. Everything that was changed after it is lost, passwords too"; \
 		steps=(export "$${steps[@]:2}"); converge; certificates; load ;; \
 	finish) word directory "Now the unfinished directory is finished, as shown above" ;; \
+	finish-export) word export "Now the unfinished directory, which came from an export, is finished, as shown above" ;; \
 	*) echo "$@: the first step left no plan; nothing was changed" >&2; exit 1 ;; \
 	esac; \
 	finish; validate; finished; \

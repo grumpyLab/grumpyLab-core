@@ -2,7 +2,7 @@
 # Managed by Ansible (openldap_server role).
 #
 # grumpylab-ldap-load FILE.ldif [--replace]   load a directory export
-# grumpylab-ldap-load FILE.ldif --note ENTRIES PEOPLE   the same for a new directory, and note it for the bring-up
+# grumpylab-ldap-load FILE.ldif --note ENTRIES PEOPLE [SUM]   the same for a new directory, and note it for the bring-up
 # grumpylab-ldap-load --backup COMMIT --replace   load a backup (git -C /var/backups/ldap log)
 # grumpylab-ldap-load --empty --replace       empty the directory, to copy it from the other server
 #
@@ -12,8 +12,8 @@
 # then kept in /var/lib/ldap.replaced-<time>, for you to delete. What it can't
 # read, it neither replaces nor deletes: it stops with slapcat's own words.
 #
-# --note says how many entries the file has and how many of them are in ou=People.
-# It writes both, when it was loaded and the directory's contextCSN to
+# --note says how many entries the file has, how many of them are in ou=People, and
+# the checksum of the export that they came from, if any. It writes these, when it was loaded and the directory's contextCSN to
 # /var/lib/grumpylab-ldap-bring-up.json, before slapd starts and anybody can change an
 # entry. make identity-bring-up tells its own unfinished run by it. Every other
 # load takes an older note away.
@@ -28,7 +28,7 @@ umask 077
 
 die() { echo "grumpylab-ldap-load: $*" >&2; exit 1; }
 
-file="" replace="" empty="" note=""
+file="" replace="" empty="" note="" sum=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --replace) replace=1 ;;
@@ -37,6 +37,10 @@ while [[ $# -gt 0 ]]; do
       [[ ${2-} =~ ^[0-9]+$ && ${3-} =~ ^[0-9]+$ ]] || die "give the numbers of entries and people after --note"
       note=$2 people=$3
       shift 2
+      if [[ ${2-} =~ ^[0-9a-f]{64}$ ]]; then
+        sum=$2
+        shift
+      fi
       ;;
     --backup)
       [[ -z $file && $# -gt 1 ]] || die "give one commit after --backup, and no file"
@@ -52,7 +56,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ -n $file || -n $empty ]] ||
-  die "usage: grumpylab-ldap-load FILE.ldif [--replace | --note ENTRIES PEOPLE] | --backup COMMIT --replace | --empty --replace"
+  die "usage: grumpylab-ldap-load FILE.ldif [--replace | --note ENTRIES PEOPLE [SUM]] | --backup COMMIT --replace | --empty --replace"
 [[ -z $file || -z $empty ]] || die "give a file or --empty, not both"
 [[ -z $note || -n $file && -z $replace ]] || die "--note is for a new directory from a file, without --replace"
 
@@ -126,7 +130,7 @@ fi
 if [[ -n $note ]]; then
   marks=$(slapcat -n 1 -o ldif-wrap=no | sed -n 's/^contextCSN: *\(.*\)$/"\1"/p' | sort | paste -sd,)
   [[ -n $marks ]] || failed
-  printf '{"time": "%s", "csn": [%s], "entries": %d, "people": %d}\n' "$(date --iso-8601=seconds)" "$marks" "$note" "$people" >/var/lib/grumpylab-ldap-bring-up.json.new
+  printf '{"time": "%s", "csn": [%s], "entries": %d, "people": %d, "export": "%s"}\n' "$(date --iso-8601=seconds)" "$marks" "$note" "$people" "$sum" >/var/lib/grumpylab-ldap-bring-up.json.new
   mv /var/lib/grumpylab-ldap-bring-up.json.new /var/lib/grumpylab-ldap-bring-up.json
 fi
 trap - HUP INT TERM ERR

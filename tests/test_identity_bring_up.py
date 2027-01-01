@@ -61,6 +61,16 @@ class DecisionTests(unittest.TestCase):
         for other in (server("b"), server("b", 6, ["1"])):
             self.assertEqual(self.decide(server("a", 6, ["1"], ["1"]), other)["do"], "finish")
 
+    def test_an_unfinished_run_goes_on_only_with_the_export_that_it_loaded(self):
+        """FROM was forgotten, the run stopped after the loading, and started again with FROM: that is no directory from the export."""
+        empty, loaded = server("a", 6, ["1"], ["1"]), server("a", 606, ["1"], ["1"])
+        loaded["note"]["export"] = "sum"
+        for first, source, do, why in ((empty, "sum", "refuse", "without an export"), (loaded, "other", "refuse", "FROM names another one"), (loaded, "sum", "finish-export", "the one that FROM names"),
+                                       (loaded, "", "finish-export", "from an export"), (empty, "", "finish", "nobody is in it")):
+            found = rules.directory_bring_up([first, server("b")], source)
+            self.assertEqual(found["do"], do, found)
+            self.assertIn(why, found["why"])
+
     def test_a_directory_in_use_is_refused(self):
         for first, other, why in (
                 (server("a", 6, ["1"]), server("b", 6, ["1"]), "in use"),  # no note: a finished run, or none
@@ -90,7 +100,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_the_sections_it_names_are_there(self):
         runbook = (ROOT / rules.RUNBOOK).read_text()
-        for title in ("One server lost", "A bring-up that was killed"):
+        for title in ("One server lost", "A bring-up that was killed", "A bring-up with the wrong entries"):
             self.assertIn(f"# {title}", runbook)
 
     def test_each_server_needs_a_certificate_of_its_own(self):
@@ -142,7 +152,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.look("true"), self.EMPTY)
         (self.folder / "note").write_text('{"time": "t", "csn": ["2#", "1#"], "entries": 9, "people": 3}')
         found = self.look("printf 'dn: dc=x\ncontextCSN: 2#\ncontextCSN: 1#\nuserPassword:: invented\n\ndn: uid=ann, OU=People,dc=x\n\ndn:: dWlkPWLDtmIsb3U9cGVvcGxlLGRjPXg=\n\ndn: ou=people,dc=x\n'")
-        self.assertEqual(found, {"entries": 4, "people": 2, "csn": ["1#", "2#"], "note": {"time": "t", "csn": ["1#", "2#"], "entries": 9, "people": 3}, "why": ""})
+        self.assertEqual(found, {"entries": 4, "people": 2, "csn": ["1#", "2#"], "note": {"time": "t", "csn": ["1#", "2#"], "entries": 9, "people": 3, "export": ""}, "why": ""})
 
     def test_whatever_slapcat_can_not_read_is_not_empty(self):
         """Also without a database file, and with slapd's own words."""
@@ -215,7 +225,7 @@ sn: Invented
         return found
 
     def test_a_whole_one(self):
-        self.assertEqual(self.look(), {"entries": 5, "people": 1, "problems": [], "age": "Its last change is from 2026-03-01 12:00 UTC, 40 days ago"})
+        self.assertEqual(self.look(), {"sum": export.hashlib.sha256(self.TEXT.encode()).hexdigest(), "entries": 5, "people": 1, "problems": [], "age": "Its last change is from 2026-03-01 12:00 UTC, 40 days ago"})
 
     def test_one_that_was_cut_off(self):
         for end in range(1, len(self.TEXT)):
@@ -295,10 +305,10 @@ class LoadTests(unittest.TestCase):
         for given in (("--note",), ("--note", "2"), ("--note", "3", "0"), ("--note", "x", "0"), ("--note", "2", "0", "--replace")):
             code, said, steps = self.load(self.given, *given)
             self.assertEqual((code != 0, steps, self.data.read_text()), (True, [], ""), given)
-        code, said, steps = self.load(self.given, "--note", "2", "0")
+        code, said, steps = self.load(self.given, "--note", "2", "0", "a" * 64)
         self.assertEqual((code, steps), (0, ["stop", "start"]), said)
         note = json.loads(self.note.read_text())
-        self.assertEqual((note["csn"], note["entries"], note["people"]), (["5#"], 2, 0))
+        self.assertEqual((note["csn"], note["entries"], note["people"], note["export"]), (["5#"], 2, 0, "a" * 64))
         self.assertIn("dn: cn=admin,dc=new", self.data.read_text())
 
     def test_what_it_can_not_read_stays(self):
@@ -442,8 +452,12 @@ for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*
         self.assertEqual([step.split("-e identity_bring_up_from=")[1] for step in steps if "identity_bring_up_from" in step], ["/x/a.ldif"] * 2)
 
     def test_an_unfinished_run_converges_and_loads_nothing(self):
-        code, steps, said = self.run_it("finish\\na-ldap\\n")
-        self.assertEqual((code, steps), (0, ["identity-bring-up-look", self.WORD, *self.LAST]), said)
+        words = self.folder / "words"
+        with mock.patch.dict(os.environ, {"WORDS": str(words)}):
+            for plan in ("finish", "finish-export"):
+                code, steps, said = self.run_it(f"{plan}\\na-ldap\\n")
+                self.assertEqual((code, steps), (0, ["identity-bring-up-look", self.WORD, *self.LAST]), said)
+        self.assertEqual(re.findall(r"asked_word=(\w+)", words.read_text()), ["directory", "export"])
 
     def test_it_stops_at_the_first_step_that_is_not_right(self):
         for fails, last in (("identity-bring-up-look",) * 2, ("identity-server-converge",) * 2, ("ANSIBLE_CHECK=1", f"{self.ISSUE}a-ldap ANSIBLE_CHECK=1"),
@@ -569,6 +583,8 @@ class PlaybookTests(unittest.TestCase):
         self.assertRegex(plan.read_text(), r"^export\nThe export has 5 entries, 1 of them in ou=People\. Its last change is from 2026-01-01 00:00 UTC, \d+ days ago\ninfra01-ldap\ninfra02-ldap\n$")
         self.assertIn("get the passwords that are stored now", said)
         self.assertNotIn("ann", said.replace("annot", ""))
+        code, said = run("-e", f"identity_bring_up_from={folder}/none", second="ssh")  # before anything else
+        self.assertEqual((code != 0, "nobody can look at it" in said, plan.exists()), (True, True, False), said)
         file.write_text(file.read_text()[:-5])
         code, said = run("-e", f"identity_bring_up_from={file}")
         self.assertEqual((code != 0, "it was cut off" in said, plan.exists()), (True, True, False), said)

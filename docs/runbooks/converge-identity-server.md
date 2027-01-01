@@ -99,6 +99,10 @@ To empty a server that isn't rebuilt, so that it copies the other one: `grumpyla
 
 The folder with the first entries, `/run/grumpylab-ldap-bring-up` on `infra01`, holds password hashes too. It is in memory only. The next start of the command removes it; if you don't start it again, delete the folder yourself.
 
+### A bring-up with the wrong entries
+
+With `FROM`, the command says that the unfinished directory was loaded without an export, or from another one. That happens when `FROM` was forgotten and the run was stopped. The directory hasn't been used, and the export isn't in it. Go by steps 2 to 5 of "It belongs to `openldap`" [above](#a-bring-up-that-was-killed), and start the command with `FROM`.
+
 ### Going back to a backup
 
 **Entries deleted or changed by mistake.** To go back to a backup on both servers:
@@ -124,11 +128,11 @@ Only the copy that is kept off both servers helps: an export (`directory.ldif` o
    scripts/toolbox make identity-bring-up FROM=/workspace/config/secrets/runtime/directory.ldif ANSIBLE_CHECK=1
    ```
 
-4. The same without `ANSIBLE_CHECK=1`. It asks for the word `export`, not `directory`; if it asks for `directory`, `FROM` is missing and you would get an empty directory. It then does the same as for [a new directory](#a-new-directory), and at the end compares the number of entries and people on both servers with the export.
+4. The same without `ANSIBLE_CHECK=1`. It asks for the word `export`, which always means that the directory comes from an export. If it asks for `directory`, it doesn't: `FROM` is missing. Don't type the word. It then does the same as for [a new directory](#a-new-directory), and at the end shows how many entries and people each server has.
 5. The three service accounts have the passwords that are stored now. People have those from the export: whoever changed theirs since needs a new one.
-6. Delete the export from the key folder.
+6. Compare these numbers with the export's own, from step 3. Only when both servers have the same, delete the export from the key folder.
 
-**It stopped?** Start it again in the same way, with `FROM`.
+**It stopped?** Start it again in the same way, with `FROM`. If the entries were loaded already, the plan says "from an export, the one that `FROM` names", and the word is `export` again.
 
 ### Undo LDAP on a server that stays a DNS server
 

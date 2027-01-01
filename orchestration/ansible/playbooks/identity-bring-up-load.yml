@@ -20,6 +20,10 @@
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
   tasks:
+    - name: Read the export again
+      when: identity_bring_up_from | default('') | length > 0
+      ansible.builtin.include_tasks: tasks/identity-bring-up-export.yml
+
     - name: Look at every directory again
       ansible.builtin.import_tasks: tasks/identity-bring-up-state.yml
 
@@ -29,10 +33,6 @@
         that: identity_bring_up.do == 'new'
         fail_msg: "Nothing was loaded: {{ identity_bring_up.why }}."
         quiet: true
-
-    - name: Read the export again
-      when: identity_bring_up_from | default('') | length > 0
-      ansible.builtin.include_tasks: tasks/identity-bring-up-export.yml
 
     - name: End a preview here
       when: ansible_check_mode
@@ -87,7 +87,7 @@
         - name: Load them
           ansible.builtin.command: >-
             grumpylab-ldap-load /run/grumpylab-ldap-bring-up/first.ldif --note
-            {{ identity_bring_up_export.entries ~ ' ' ~ identity_bring_up_export.people if identity_bring_up_from | default('') else '6 0' }}
+            {{ [identity_bring_up_export.entries, identity_bring_up_export.people, identity_bring_up_export.sum] | join(' ') if identity_bring_up_from | default('') else '6 0' }}
           changed_when: true
       always:
         - name: Remove them

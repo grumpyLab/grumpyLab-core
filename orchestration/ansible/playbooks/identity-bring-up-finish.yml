@@ -77,6 +77,11 @@
               {{ _loaded.people }} were loaded. {{ identity_bring_up_state.why }} The directory isn't done.
             quiet: true
 
+        - name: Say what it holds
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }} has {{ identity_bring_up_state.entries }} entries, {{ identity_bring_up_state.people }} of them in ou=People, as many as were loaded.
+
         - name: Back up the directory for the first time
           ansible.builtin.systemd_service:
             name: grumpylab-ldap-backup.service

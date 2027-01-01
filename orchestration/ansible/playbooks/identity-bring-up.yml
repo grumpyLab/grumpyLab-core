@@ -8,7 +8,7 @@
 #
 # With -e identity_bring_up_from=FILE (FROM=FILE) the entries come from an export instead of the new base.
 #
-# For make it writes the plan to identity_bring_up_plan: "new" or "finish", or "export" and a
+# For make it writes the plan to identity_bring_up_plan: "new", "finish" or "finish-export", or "export" and a
 # line with what it holds and its age; then the servers' certificates, one on each line.
 - name: Find the LDAP servers
   hosts: localhost
@@ -42,8 +42,14 @@
         Converge {{ groups['identity_servers'] | join(', then ') }}. Then their certificates from Let's Encrypt, each after a word of its own.
         Then the export on {{ groups['identity_servers'] | first }}, which the others copy. {{ identity_bring_up_holds }}.
         The three service accounts get the passwords that are stored now. Then a first backup on each, and the validation.
-      finish: Wait until every server has copied the directory. Then a first backup on each, and the validation. No converge and no loading.
+      finish: &finish Wait until every server has copied the directory. Then a first backup on each, and the validation. No converge and no loading.
+      finish-export: *finish
+    identity_bring_up_step: "{{ 'export' if identity_bring_up.do == 'new' and identity_bring_up_export is defined else identity_bring_up.do }}"
   tasks:
+    - name: Read the export
+      when: identity_bring_up_from | default('') | length > 0
+      ansible.builtin.include_tasks: tasks/identity-bring-up-export.yml
+
     - name: Look at every directory
       ansible.builtin.import_tasks: tasks/identity-bring-up-state.yml
 
@@ -69,14 +75,10 @@
           {{ 'Without a value: ' ~ _missing | join(', ') ~ '. ' if _missing else '' }}{{ identity_bring_up_certificates.problems | join('; ') }}
         quiet: true
 
-    - name: Read the export
-      when: identity_bring_up.do == 'new' and identity_bring_up_from | default('') | length > 0
-      ansible.builtin.include_tasks: tasks/identity-bring-up-export.yml
-
     - name: Show the plan
       run_once: true
       ansible.builtin.debug:
-        msg: "{{ [identity_bring_up.why ~ '.', identity_bring_up_do['export' if identity_bring_up_export is defined else identity_bring_up.do]] }}"
+        msg: "{{ [identity_bring_up.why ~ '.', identity_bring_up_do[identity_bring_up_step]] }}"
 
     - name: Write the plan for make
       run_once: true
@@ -86,6 +88,6 @@
       check_mode: false
       changed_when: false
       ansible.builtin.copy:
-        content: "{{ ((['export', identity_bring_up_holds] if identity_bring_up_export is defined else [identity_bring_up.do]) + identity_bring_up_certificates.names) | join('\n') }}\n"
+        content: "{{ ([identity_bring_up_step] + ([identity_bring_up_holds] if identity_bring_up_step == 'export' else []) + identity_bring_up_certificates.names) | join('\n') }}\n"
         dest: "{{ identity_bring_up_plan }}"
         mode: "0600"

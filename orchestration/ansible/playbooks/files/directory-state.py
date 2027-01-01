@@ -4,7 +4,7 @@ on one without OpenLDAP, changes nothing, and prints JSON without a name or a va
   entries  how many there are, in all databases together
   people   how many of them are in ou=People
   csn      the marks of the last change that each server made (contextCSN), sorted
-  note     what the bring-up's own loading left there ({time, csn, entries, people}), or null
+  note     what the bring-up's own loading left there ({time, csn, entries, people, export}), or null
   why      why nobody knows, or "". Then the other three say nothing: it isn't "empty"
 
 Empty is a server without slapd or without a configuration for it, and with no file where a database would lie. With a configuration
@@ -34,7 +34,7 @@ def note():
             found = json.load(file)
     except FileNotFoundError:
         return None
-    return {"time": str(found["time"]), "csn": sorted(map(str, found["csn"])), "entries": int(found["entries"]), "people": int(found["people"])}
+    return {"time": str(found["time"]), "csn": sorted(map(str, found["csn"])), "entries": int(found["entries"]), "people": int(found["people"]), "export": str(found.get("export", ""))}
 
 
 def read(program, number):

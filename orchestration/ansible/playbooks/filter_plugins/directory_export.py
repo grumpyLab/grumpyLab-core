@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
+import hashlib
 import os
 import re
 import stat
@@ -101,25 +102,27 @@ def _age(marks: list[tuple[str, str]], now: datetime) -> str:
 
 
 def directory_export(path: str, base: str, accounts: list, key_folder: str = "", checkouts: list | None = None, now: datetime | None = None) -> dict:
-    """{entries, people, age, problems} of an export: how much it holds, and why it can't become this installation's directory."""
-    empty = {"entries": 0, "people": 0, "age": ""}
+    """{entries, people, age, sum, problems} of an export: how much it holds, its checksum, and why it can't become this installation's directory."""
+    empty = {"entries": 0, "people": 0, "age": "", "sum": ""}
     if problems := _place(path, key_folder, checkouts or []):
         return {**empty, "problems": problems}
     try:
-        entries = dict(_entries(_lines(path)))
+        lines = _lines(path)
+        entries = dict(_entries(lines))
     except Unreadable as error:
         return {**empty, "problems": [str(error)]}
     base = _plain(base)
     if base not in entries or any(dn != base and not dn.endswith(f",{base}") for dn in entries):
         problems.append(f"it isn't an export of {base} alone")
     for account in accounts:
-        lines = entries.get(_plain(account))
-        if lines is None:
+        found = entries.get(_plain(account))
+        if found is None:
             problems.append(f"it has no {account}")
-        elif sum(bool(re.match(r"userPassword[;:]", text, re.I)) for _, _, text in lines) != 1:
+        elif sum(bool(re.match(r"userPassword[;:]", text, re.I)) for _, _, text in found) != 1:
             problems.append(f"{account} doesn't have exactly one password in it")
-    marks = [match.groups() for lines in entries.values() for _, _, text in lines if (match := CSN.match(text))]
-    return {"entries": len(entries), "people": sum(PEOPLE in dn for dn in entries), "problems": problems, "age": _age(marks, now or datetime.now(timezone.utc))}
+    marks = [match.groups() for entry in entries.values() for _, _, text in entry if (match := CSN.match(text))]
+    return {"entries": len(entries), "people": sum(PEOPLE in dn for dn in entries), "problems": problems,
+            "sum": hashlib.sha256("\n".join(lines).encode()).hexdigest(), "age": _age(marks, now or datetime.now(timezone.utc))}
 
 
 def export_with_passwords(path: str, hashes: dict) -> str:
