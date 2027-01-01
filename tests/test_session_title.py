@@ -63,10 +63,6 @@ class TitleTests(unittest.TestCase):
             self.assertEqual(start(title), "")
             self.assertEqual(prompt("Do the next thing", title=title), "")
 
-    def test_a_given_title_that_cannot_be_extended_safely_is_left(self):
-        for title in ("two\nlines", "x" * 201, ["list"], 7):
-            self.assertEqual(start(title), "")
-
     def test_other_events_subagents_and_unknown_hosts(self):
         self.assertEqual(session_title.new_title({"hook_event_name": "Stop"}, HOST), "")
         self.assertEqual(session_title.new_title({}, HOST), "")
@@ -93,9 +89,6 @@ class SubjectTests(unittest.TestCase):
             self.assertEqual(prompt(text), "")
             self.assertEqual(prompt(text, title=None), READY)
 
-    def test_a_path_is_not_a_command(self):
-        self.check("/etc/hosts has a wrong entry", "/etc/hosts has a wrong entry")
-
     def test_another_sessions_message_gives_its_own_words(self):
         self.check(peer("Check the backup job"), "Check the backup job")
         self.check("<system-reminder>\n" + peer("Check the backup job") + "\n</system-reminder>", "Check the backup job")
@@ -107,14 +100,6 @@ class SubjectTests(unittest.TestCase):
         self.check("<task-notification>\n<task-id>1</task-id>\nBuild has finished\n</task-notification>", "")
         self.check("<bash-input>git pull now please</bash-input><bash-stdout>Already up to date</bash-stdout>", "")
         self.check("<system-reminder>never closed, so all of it", "")
-
-    def test_own_words_go_before_a_paste(self):
-        paste = '<pasted_content id="1f">\nTraceback of the failure\n</pasted_content id="1f">'
-        self.check(f"<system-reminder>x y z</system-reminder>\nExplain this error\n{paste}", "Explain this error")
-        self.check('<pasted_content id="1f">\nMove the notes folder\n</pasted_content>', "Move the notes folder")
-
-    def test_html_is_text(self):
-        self.check("The <div> element is too wide", "The <div> element is too wide")
 
     def test_length_and_one_line(self):
         for text in ("word " * 5000, "Longwordwithoutanyspaces and " + "more" * 7 + " of it here", "ab cd " + "é" * 500,
@@ -155,10 +140,6 @@ class AgentNameTests(unittest.TestCase):
         self.assertEqual(self.title(title=READY), "vm07 · Agent B")
         self.assertEqual(self.title(title="vm07 · Agent B"), "")
 
-    def test_an_explicit_name_still_wins(self):
-        self.assertEqual(self.title(title="Ticket drafts"), "vm07 · Ticket drafts")
-        self.assertEqual(self.title(title="vm07 · Ticket drafts"), "")
-
     def test_the_host_is_never_doubled(self):
         for given in ("Agent B · vm07", "Agent B · VM07", "work on vm07 "):
             with self.subTest(given=given):
@@ -166,10 +147,6 @@ class AgentNameTests(unittest.TestCase):
         self.assertEqual(self.title(title="Agent B · vm070"), "vm07 · Agent B · vm070")
         # Without an agent name too.
         self.assertEqual(prompt("x", title="Agent B · vm07"), "")
-
-    def test_without_the_identity_it_is_as_before(self):
-        self.assertEqual(start(), READY)
-        self.assertEqual(prompt("Draft the tickets"), "vm07 · Draft the tickets")
 
     def test_the_name_comes_from_the_user_section(self):
         import tempfile

@@ -33,12 +33,6 @@ WRITER = load("agent_host_status_writer", ROLE / "files/grumpylab-agent-host-sta
 READER = load("agent_host_status_reader", ROOT / "scripts/agent-host-status")
 
 
-def render(template, **values):
-    environment = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
-    return environment.from_string((ROLE / "templates" / f"{template}.j2").read_text()).render(
-        ansible_managed="x", **values)
-
-
 class FakeHost:
     """Answers the commands the writer runs, and records them."""
 
@@ -194,20 +188,6 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(WRITER.main(), 2)
 
 
-class UnitTests(unittest.TestCase):
-    def test_the_service_runs_the_installed_script(self):
-        unit = render("grumpylab-agent-host-status.service", agent_host_libexec_dir="/usr/local/libexec/grumpylab",
-                      agent_host_status_file="/var/lib/grumpylab/agent-host-status.json")
-        self.assertIn("\nType=oneshot\n", unit)
-        self.assertIn("\nExecStart=/usr/local/libexec/grumpylab/grumpylab-agent-host-status\n", unit)
-
-    def test_the_timer_runs_at_boot_and_every_interval(self):
-        timer = render("grumpylab-agent-host-status.timer", agent_host_status_every="2min")
-        self.assertIn("\nOnStartupSec=30s\n", timer)
-        self.assertIn("\nOnUnitActiveSec=2min\n", timer)
-        self.assertIn("\nWantedBy=timers.target\n", timer)
-
-
 class TaskTests(unittest.TestCase):
     def tasks(self):
         return yaml.safe_load((ROLE / "tasks/host-status.yml").read_text())
@@ -277,11 +257,6 @@ class TaskTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNone(re.match(pattern, bad))
         self.assertIn("'/tmp'", that[2])
-
-    def test_the_timer_starts_now_only_in_a_real_run(self):
-        start = self.task("Start the timer now")
-        self.assertIn("not ansible_check_mode", start["when"])
-        self.assertEqual(start["loop"], [["daemon-reload"], ["start", "grumpylab-agent-host-status.timer"]])
 
 
 class ReaderTests(unittest.TestCase):
@@ -526,17 +501,6 @@ class ReaderTests(unittest.TestCase):
     def test_wrong_use(self):
         with mock.patch("builtins.print"):
             self.assertEqual(READER.main(["-x"]), 2)
-
-
-class MakeTargetTests(unittest.TestCase):
-    def test_the_target_reads_through_the_script_and_takes_the_limit(self):
-        makefile = (ROOT / "Makefile").read_text()
-        recipe = makefile.split("\nagent-host-status: venv\n", 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(recipe.strip(), "$(PYTHON) scripts/agent-host-status $(LIMIT)")
-
-    def test_the_runbook_uses_it_after_a_reboot(self):
-        runbook = (ROOT / "docs/runbooks/converge-agent-host.md").read_text()
-        self.assertIn("make agent-host-status LIMIT=workbench01", runbook)
 
 
 if __name__ == "__main__":

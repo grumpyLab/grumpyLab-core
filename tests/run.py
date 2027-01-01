@@ -50,6 +50,11 @@ MARKED_SECONDS = re.compile(re.escape(SLOW_MARK) + r" \((\d+) s\)")
 PIECE_SECONDS, UNMARKED_SECONDS = 40, 5
 
 
+def lines_below_the_ceiling() -> int:
+    """How far tests/*.py is below the number in tests/ceiling.txt; test_ceiling.py fails when it is above."""
+    return int((TESTS / "ceiling.txt").read_text().split("\n", 1)[0]) - sum(len(path.read_bytes().splitlines()) for path in TESTS.glob("*.py"))
+
+
 class GitError(Exception):
     """git could not answer; the message says what it said."""
 
@@ -158,7 +163,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # The CPUs this process may use; macOS has no affinity call.
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    parser.add_argument("-j", "--jobs", type=int, default=cpus)
+    # With more than four CPUs two more: there the tests wait much of the time (277 s to 224 s with seven). Four slow ones are busy anyway.
+    parser.add_argument("-j", "--jobs", type=int, default=cpus + 2 if cpus > 4 else cpus)
     parser.add_argument("--slowest", type=int, default=0, metavar="N",
                         help="then list the N slowest modules with their seconds")
     parser.add_argument("--changed", action="store_true", help="only the modules related to what changed")
@@ -234,6 +240,8 @@ def main() -> int:
         print("FAILED: no tests ran")
         return 1
     print(f"OK (skipped={skipped})" if skipped else "OK")
+    if (TESTS / "ceiling.txt").exists() and (room := lines_below_the_ceiling()) >= 500:
+        print(f"The tests are {room} lines below the number in tests/ceiling.txt: lower it, in a change of its own.")
     return 0
 
 

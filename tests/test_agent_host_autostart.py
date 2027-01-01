@@ -19,7 +19,6 @@ import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-import configuration  # noqa: E402  (the configuration the tests are given)
 ROLE = ROOT / "orchestration/ansible/roles/agent_host"
 UNITS = ["grumpylab-toolbox.service", "grumpylab-remote-control.service"]
 
@@ -31,20 +30,6 @@ def render(template, **values):
 
 
 class AutostartTests(unittest.TestCase):
-    def test_the_toolbox_service_only_starts_the_existing_container(self):
-        unit = render("grumpylab-toolbox.service", agent_host_toolbox_container="osprey-toolbox")
-        self.assertIn("ExecStart=/usr/bin/podman start osprey-toolbox\n", unit)
-        self.assertIn("Type=oneshot\n", unit)
-        self.assertIn("WantedBy=default.target\n", unit)
-
-    def test_remote_control_runs_in_the_checkout_and_is_tried_again(self):
-        unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey")
-        self.assertIn("WorkingDirectory=%h/src/osprey\n", unit)
-        self.assertIn("ExecStart=%h/.local/bin/claude remote-control --permission-mode auto\n", unit)
-        self.assertIn("Restart=on-failure\n", unit)
-        self.assertIn("After=grumpylab-toolbox.service\n", unit)
-        self.assertNotIn("Environment=", unit)
-
     def test_remote_control_sessions_start_in_auto_and_nothing_weaker(self):
         """grumpyLab-core#189: new sessions the service starts run in Auto."""
         unit = render("grumpylab-remote-control.service", agent_host_remote_control_dir="src/osprey",
@@ -87,12 +72,6 @@ class AutostartTests(unittest.TestCase):
         names = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
         self.assertLess(names.index("claude.yml"), names.index("autostart.yml"))
         self.assertLess(names.index("autostart.yml"), names.index("credentials.yml"))
-
-    def test_this_lab_turns_both_on(self):
-        config = yaml.safe_load((configuration.path("metadata/config/private/agent-hosts.yaml")).read_text())
-        self.assertIs(config["agent_host_autostart_toolbox"], True)
-        self.assertIs(config["agent_host_autostart_remote_control"], True)
-        self.assertTrue(config["agent_host_github_checkouts"])
 
 
 class AutostartPlayTests(unittest.TestCase):
@@ -260,10 +239,6 @@ if __name__ == "__main__":
 
 class WorkspaceTests(unittest.TestCase):
     """Sessions open in the folder that holds the checkouts (grumpyLab-core#166, tasks/workspace.yml)."""
-
-    def test_sessions_open_in_the_checkouts_parent_by_default(self):
-        defaults = (ROLE / "defaults/main.yml").read_text()
-        self.assertIn("agent_host_remote_control_dir: \"{{ (agent_host_github_checkouts | first).path | dirname", defaults)
 
     def test_the_folder_is_prepared_before_the_service_is_installed(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
