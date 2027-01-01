@@ -148,7 +148,8 @@ class InvalidConfigTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        for relative in list(PATHS.values()) + ["orchestration/ansible/playbooks/build-pve-template.yml"]:
+        for relative in [*PATHS.values(), "orchestration/ansible/playbooks/build-pve-template.yml",
+                         "metadata/virtual-machines/images/snippets/template-vendor.yaml"]:
             source = (ROOT if relative.startswith(("metadata/virtual-machines/", "orchestration/")) else CONFIG) / relative
             if source.exists():
                 (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -245,6 +246,11 @@ class InvalidConfigTests(unittest.TestCase):
         errors = self.errors()
         self.assertIn("unknown role MadeUp", errors)
         self.assertIn("undefined pool /pool/nope", errors)
+
+    def test_a_snippet_is_a_file_of_the_core(self):
+        self.assertNotIn("snippets", self.errors())
+        self.mutate("access", lambda d: d["pve_access_targets"]["node01"]["snippets"][0].update(src="metadata/old/vendor.yaml"))
+        self.assertIn("node01/snippets: src 'metadata/old/vendor.yaml' is not a file of the core", self.errors())
 
     def test_tier1_identity_is_pam_or_pve_and_read_only(self):
         def change(d):
