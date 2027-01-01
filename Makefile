@@ -426,7 +426,7 @@ help:
 	@echo "  make sandbox-host-plan | sandbox-host-apply (Tier 3) [SANDBOX_HOST_REBUILD=1] | sandbox-host-converge [SANDBOX_CONNECT_USER=agent-rw]"
 	@echo "  make sandbox-host-check [SANDBOX_ARGS='--empty --boundary'] | sandbox-host-rebuild [SANDBOX_REBUILD_FROM=STEP] (the operator's, in a terminal)"
 	@echo "  make sandbox-host-patch-test [PATCH_TEST_ARGS=--urgent]   (Tier 2, weekly: update the sandbox host, check it, record the versions)"
-	@echo "  make sandbox-up SANDBOX_ARGS='NAME [--image I] [--ttl H]' | sandbox-down SANDBOX_ARGS='NAME'   (one session's guest)"
+	@echo "  make sandbox-up SANDBOX_ARGS='NAME [--image I] [--ttl H] [--network nat|test|both]' | sandbox-down SANDBOX_ARGS='NAME'   (one session's guest)"
 	@echo "  make sandbox-exec SANDBOX_ARGS='sbx-NAME -- COMMAND' | sandbox-exec SANDBOX_ARGS='sbx-NAME --script FILE [-- ARGS]'"
 	@echo "  make sandbox-copy SANDBOX_ARGS='sbx-NAME push FILE GUEST_PATH' | SANDBOX_ARGS='sbx-NAME pull GUEST_PATH'"
 	@echo "  make sandbox-list | sandbox-create SANDBOX_ARGS='NAME [--ttl H]' | sandbox-extend | sandbox-destroy | sandbox-gc"

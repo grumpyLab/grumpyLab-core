@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Accepted implementation baseline  
 **Scope:** Concrete implementation choices, workflows, and operational guidance  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -744,6 +744,12 @@ outer node (outer.target)
 ```
 
 - <a id="sandbox-test-network"></a>**The isolated test network** is for test setups that need a network of their own. Where `inner.test_bridge` is set, the host's converge **MUST** keep a bridge of that name with no physical port and no address, DHCP or NAT on the host, with IPv4 forwarding and IPv6 off on it and incoming packets from it dropped, so that a guest on it reaches neither the host nor another network through it. A guest with a second NIC elsewhere can still route between the two. The bridge **MUST** be there after a reboot. The converge removes it when the setting is gone, and **MUST** refuse the NAT bridge and the host's own as its name. A reload of the network **MUST NOT** add the drop rule a second time. The sandbox's `agent` token needs no new right to put a NIC on it: it has `PVESDNUser` on the local network zone.
+  - **Any sandbox guest can be on it.** `sandbox-up` and `sandbox-create` take `--network test` for this network alone, or `--network both` for a second card on it beside the NAT network. Without the option a guest is on the NAT network only.
+  - **What a guest reaches.** On this network alone, only the other guests on it: no internet, no name server, no package source. One with both cards also reaches what the NAT network reaches.
+  - **Addresses.** Nothing serves DHCP there. Each guest gets a fixed address in 198.18.0.0/16, a range kept for tests, which follows from its VMID. It gets no gateway.
+  - **The way in.** A guest on this network alone is reached through a running guest of the same worktree that is on both networks, so that one is created first. `sandbox-exec` and `sandbox-copy` then work as for any guest, with both host keys pinned. `sandbox-converge` refuses it, because a playbook would find no packages: converge a guest with both cards instead.
+  - **Quotas and expiry** are those of every sandbox guest.
+  - **Never beside a test firewall.** While a guest of a [firewall run](#sandbox-firewall) exists, another guest **MUST NOT** join the network, and a firewall run **MUST NOT** start while another guest has a card on it, running or not. Each side looks again once the other can see it, so of two that start at the same moment at least one stops.
 - **Reach.** Agents reach the sandbox host through an agent jump host as `agent-ro` or `agent-rw`, and guests through the sandbox host with the targets below. Guest host keys are read through the guest agent, never trusted on first use.
 - **Capacity.** The host's memory and the guest quotas are sized for its node.
 
@@ -753,7 +759,7 @@ outer node (outer.target)
 A sandbox test runs from start to end through these targets, without a confirmation. From the host, put `scripts/toolbox` in front of each. Each **SHOULD** be its own command, not chained with others in a shell wrapper.
 
 ```bash
-make sandbox-up SANDBOX_ARGS='web --ttl 4'          # creates sbx-web, ready to use; optional --image/--cores/--memory/--disk
+make sandbox-up SANDBOX_ARGS='web --ttl 4'          # creates sbx-web, ready to use; optional --image/--cores/--memory/--disk/--network
 make sandbox-converge SANDBOX_ARGS='sbx-web converge-base.yml'          # with --check first
 make sandbox-exec SANDBOX_ARGS='sbx-web -- sudo ss -ltnp | head'                     # the guest's shell reads all of it
 make sandbox-exec SANDBOX_ARGS='sbx-web --script .sandbox/probe.sh -- one two'       # a script file, with arguments
@@ -772,7 +778,7 @@ make sandbox-down SANDBOX_ARGS='web'
 **What the tools refuse:**
 
 - creating a guest with a VMID outside `inner.vmid_range`, a TTL above `ttl.max_hours`, or anything over the quotas;
-- for `exec`, `copy` and `converge`: names other than `sbx-*`, guests missing from the generated SSH config, and addresses outside `inner.nat.cidr` or equal to its gateway;
+- for `exec`, `copy` and `converge`: names other than `sbx-*`, guests missing from the generated SSH config, and addresses outside `inner.nat.cidr` or equal to its gateway, except for `exec` and `copy` a guest on the [isolated test network](#sandbox-test-network) behind another sandbox guest;
 - for `exec` and `copy`: any option for SSH. Every SSH setting comes from the repository configuration, host keys stay pinned, and forwarding is off;
 - for `copy`: sending anything but files of this checkout, and always `.env`, `secrets/`, keys, Terraform state and Git data. Files from a guest are untrusted and land only in `.sandbox/<guest>/`.
 

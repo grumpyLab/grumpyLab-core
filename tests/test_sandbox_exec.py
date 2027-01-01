@@ -3,6 +3,7 @@ import importlib.util
 import contextlib
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from proxmox_config import Config  # noqa: E402
-from sandbox_converge import ConvergeError  # noqa: E402
+from sandbox_converge import ConvergeError, plan_converge  # noqa: E402
 from sandbox_exec import interpreter, plan_exec, plan_pull, plan_push, run_guest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +41,14 @@ Host sbx-named
 
 Host hv01
   HostName 10.10.0.102
+
+Host sbx-far
+  HostName 198.18.0.2
+  ProxyJump sbx-web
+
+Host sbx-astray
+  HostName 198.18.0.3
+  ProxyJump hv01
 """
 
 
@@ -144,6 +153,19 @@ class SandboxExecTests(unittest.TestCase):
         for name, value in {"StrictHostKeyChecking": "yes", "GlobalKnownHostsFile": "/dev/null", "ForwardAgent": "no",
                             "ClearAllForwardings": "yes", "PermitLocalCommand": "no", "BatchMode": "yes"}.items():
             self.assertEqual(options[name], value)
+
+    def test_a_guest_on_the_isolated_network_is_reached_through_another_guest_only(self):
+        options = self.options(self.plan(guest="sbx-far").argv)
+        self.assertEqual(options["HostName"], "198.18.0.2")
+        first = shlex.split(options["ProxyCommand"])
+        self.assertEqual(first[-4:], ["-W", "%h:%p", "--", "sbx-web"])
+        inner = self.options(first)
+        self.assertEqual((inner["HostName"], inner["StrictHostKeyChecking"]), ("10.200.0.101", "yes"))
+        self.assertIn("-W %%h:%%p ", inner["ProxyCommand"])  # for the inner ssh to fill in
+        with self.assertRaisesRegex(ConvergeError, "only sbx-"):
+            self.plan(guest="sbx-astray")
+        with self.assertRaisesRegex(ConvergeError, "on the isolated test network alone"):
+            plan_converge(self.config, "sbx-far", "converge-base.yml", root=self.root)
 
     @unittest.skipUnless(shutil.which("ssh"), "no ssh")
     def test_ssh_reads_nothing_from_the_command_as_an_option(self):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent sandbox guests in the nested Proxmox host (Tier 2; see docs/specifications/technical-specification.md#agent-sandbox).
 
-  sandbox up NAME [--image I] [--ttl HOURS] [--cores N] [--memory MIB] [--disk GIB] [--timeout S]
+  sandbox up NAME [--image I] [--ttl HOURS] [--cores N] [--memory MIB] [--disk GIB] [--network N] [--timeout S]
                            (remove expired guests, create sbx-NAME, wait for cloud-init,
                             write the SSH config)
   sandbox exec sbx-NAME [--timeout S] -- COMMAND
@@ -13,7 +13,7 @@
   sandbox down NAME        (destroy a guest this worktree created)
 
   sandbox list             (the host's age and power, then its guests; never starts the host)
-  sandbox create NAME [--image I] [--ttl HOURS] [--cores N] [--memory MIB] [--disk GIB]
+  sandbox create NAME [--image I] [--ttl HOURS] [--cores N] [--memory MIB] [--disk GIB] [--network N]
   sandbox extend VMID --hours H
   sandbox destroy VMID
   sandbox gc [--dry-run]
@@ -69,7 +69,7 @@ from sandbox_converge import ConvergeError, plan_converge, run_converge  # noqa:
 from sandbox_exec import (DEFAULT_TIMEOUT, SSH_FAILED, TIMED_OUT, local_file, plan_exec, plan_pull,  # noqa: E402
                           plan_push, run_guest)
 from sandbox_host import sandbox_host  # noqa: E402
-from sandbox_vms import (SandboxError, SandboxService, guest_lines, read_host_key, reset_host,  # noqa: E402
+from sandbox_vms import (NETWORKS, SandboxError, SandboxService, guest_lines, read_host_key, reset_host,  # noqa: E402
                          session_owner, take_baseline)
 
 SANDBOX_TARGET = "sandbox"
@@ -82,6 +82,8 @@ def add_guest_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--cores", type=int)
     parser.add_argument("--memory", type=int, help="MiB")
     parser.add_argument("--disk", type=int, help="GiB")
+    parser.add_argument("--network", choices=NETWORKS, default="nat",
+                        help="test: the isolated test network alone; both: a second card on it")
 
 
 def split_command(argv: list[str], environ: dict) -> tuple[list[str], str]:
@@ -383,11 +385,12 @@ def main(argv: list[str]) -> int:
             print("\n".join(guest_lines(service.guests())))
         elif args.command == "create":
             guest = service.create(args.name, args.image, args.ttl, args.cores, args.memory, args.disk,
-                                   public_key, owner=owner)
+                                   public_key, owner=owner, network=args.network)
             print(f"created {guest.name} ({guest.vmid}); run `sandbox ssh-config` once it has booted")
         elif args.command == "up":
             guest = service.up(args.name, owner, image_id=args.image, ttl_hours=args.ttl, cores=args.cores,
-                               memory_mib=args.memory, disk_gib=args.disk, public_key=public_key)
+                               memory_mib=args.memory, disk_gib=args.disk, public_key=public_key,
+                               network=args.network)
             service.wait_ready(
                 guest, write_ssh_config,
                 lambda command, timeout, quiet: run_guest(plan_exec(config, guest.name, command), root=config.root,
