@@ -118,16 +118,34 @@
   changed_when: false
   failed_when: false
 
+# Installing sssd's PAM part turns its profile on already, so no check can come before that. A host that isn't right is put back.
 - name: Require local accounts to be answered before sssd is asked
-  when: not ansible_check_mode
-  ansible.builtin.assert:
-    that:
-      - ldap_client_account.stdout_lines | length == 2
-      - ldap_client_account.stdout_lines[0] is search('^\d+:account\s+sufficient\s+pam_localuser\.so')
-      - ldap_client_account.stdout_lines[1] is search('pam_sss\.so')
-    fail_msg: >-
-      /etc/pam.d/common-account must have `account sufficient pam_localuser.so` before pam_sss,
-      or a failed sssd locks out local accounts: {{ ldap_client_account.stdout_lines }}
+  when:
+    - not ansible_check_mode
+    - >-
+      ldap_client_account.stdout_lines | first | default('') is not search('^\d+:account\s+sufficient\s+pam_localuser\.so')
+      or 'pam_sss.so' not in ldap_client_account.stdout
+  block:
+    # Not --remove: the tool would take the profile as a new one, and turn it on again with the next package that calls it.
+    - name: Take the directory out of the PAM stack again
+      ansible.builtin.command: pam-auth-update --disable sss
+      changed_when: true
+      failed_when: false  # the next step looks
+
+    - name: Look whether it is out
+      ansible.builtin.command: grep -c -F pam_sss.so /etc/pam.d/common-account
+      register: ldap_client_account_left
+      changed_when: false
+      failed_when: false
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          /etc/pam.d/common-account must have `account sufficient pam_localuser.so` before pam_sss,
+          or a failed sssd locks out local accounts: {{ ldap_client_account.stdout_lines }}.
+          {{ 'pam_sss is turned off again, so nobody from the directory can log in here.' if ldap_client_account_left.stdout == '0' else
+          'pam_sss is STILL in it, probably because somebody changed the file by hand: take it out before sssd fails.' }}
+          Then correct the order in /usr/share/pam-configs/sss, and converge again: that turns it on.
 
 - name: Let the admin group use sudo with the person's own password
   when: ldap_client_admin_group | length > 0
