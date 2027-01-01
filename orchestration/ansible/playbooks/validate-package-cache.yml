@@ -50,8 +50,19 @@
         argv: [curl, --silent, --show-error, --max-time, "60", --output, /dev/null, --write-out, "%{http_code}", "{{ address }}/{{ samples[item] }}"]
       register: package_cache_answers
       changed_when: false
-      failed_when: package_cache_answers.stdout != '200'
+      failed_when: false
       loop: "{{ package_cache.distributions | select('in', samples) | list }}"
+
+    - name: Require each of them
+      vars:
+        _missing: "{{ package_cache_answers.results | rejectattr('stdout', 'equalto', '200') | list }}"
+      ansible.builtin.assert:
+        that: _missing | length == 0
+        quiet: true
+        fail_msg: >-
+          Not fetched: {% for one in _missing %}{{ one.item }} ({{ one.stdout }} {{ one.stderr }}) {% endfor %}
+          {{ "503 usually says that the cache could not look up a server's name: see 'Error 503' in the README of the role package_cache."
+          if _missing | selectattr('stdout', 'equalto', '503') else '' }}
 
     - name: Ask for what no list names, for its own pages, and for a connection
       ansible.builtin.command:

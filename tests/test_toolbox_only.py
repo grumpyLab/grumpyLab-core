@@ -25,6 +25,27 @@ def targets():
     return found
 
 
+CHECK, KEYS, STEP = "a part of make check", "prepares what other targets need", "one step of the target named like it"
+# The targets that `make help` doesn't name, and why. One that it names goes from here.
+NOT_IN_HELP = {
+    "example-names-check": CHECK, "identity-check": CHECK, "test-changed": "a part of make check-fast", "check-without-tests": "CI starts it",
+    "ansible-keys-prepare": KEYS, "venv": KEYS, "validate-names": "make validate without a name starts it", "help": "the help itself",
+    "automation-host-key-read": STEP,
+    "identity-bring-up-look": STEP, "identity-bring-up-load": STEP, "identity-bring-up-finish": STEP,
+    **dict.fromkeys(("ansible-keys-check", "ansible-keys-clean", "config-check", "github-check", "sandbox-host-init", "sandbox-identity-bring-up"),
+                    "a person starts it, so its line belongs in the help and isn't there yet (core#644)"),
+}
+
+
+class Help(unittest.TestCase):
+    def test_every_target_is_in_the_help_or_says_why_not(self):
+        text = re.search(r"(?m)^help:.*\n((?:\t.*\n)+)", MAKEFILE)[1]
+        named = {target for target in targets() if re.search(rf"(?<![\w-]){re.escape(target)}(?![\w-])", text)}
+        self.assertGreater(len(named), 100)
+        self.assertEqual(targets() - named - set(NOT_IN_HELP), set(), "give it a line in make help, or the reason in NOT_IN_HELP")
+        self.assertEqual(set(NOT_IN_HELP) - (targets() - named), set(), "take it out of NOT_IN_HELP")
+
+
 class ToolboxOnly(unittest.TestCase):
     def make(self, *arguments):
         environment = {name: value for name, value in os.environ.items() if name not in ("MAKEFLAGS", "MAKELEVEL", "GRUMPYLAB_TOOLBOX")}

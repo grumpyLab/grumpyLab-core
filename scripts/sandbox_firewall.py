@@ -19,7 +19,7 @@ import os
 import secrets
 import signal
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -46,6 +46,8 @@ TEMPLATE_NAME = "tmpl-opnsense"
 CLIENT, BUILD_GUEST, TEST_GUEST = FIREWALL_GUESTS
 # The firewall guests of a run expire soon: `gc` removes one that a killed run left behind.
 RUN_HOURS = 3
+# The records of a run's firewall guests; `second` is the other one of a pair.
+RECORDED = ("build", "test", "second")
 # A run ends this long before its client, the lock, expires: time for its cleanup, which
 # may wait LOCK_WAIT for a task and then removes the guests, and some to spare.
 CLEANUP_MARGIN = dt.timedelta(minutes=30)
@@ -83,7 +85,7 @@ class Run:
     """The run that holds the lock."""
     client: Guest
     end: dt.datetime
-    guest: tuple[int, str] | None = None  # the number and name of its firewall guest
+    guests: list[tuple[int, str]] = field(default_factory=list)  # the number and name of its firewall guests
 
 
 class Driver(Protocol):
@@ -217,8 +219,9 @@ class Firewall:
         # Every run's client has the same name, so the tags tell them apart.
         if client.get("name") != run.client.name or ci.parse_tags(client.get("tags")) != run.client.tags:
             raise SandboxError(f"VM {run.client.vmid} is no longer this run's client, so the lock is lost")
-        if run.guest and vms.get(run.guest[0], {}).get("name") != run.guest[1]:
-            raise SandboxError(f"VM {run.guest[0]} is no longer {run.guest[1]}; leaving it alone")
+        for vmid, name in run.guests:
+            if vms.get(vmid, {}).get("name") != name:
+                raise SandboxError(f"VM {vmid} is no longer {name}; leaving it alone")
         return min(int(cap), left)
 
     @contextlib.contextmanager
@@ -237,7 +240,7 @@ class Firewall:
                 raise
             self._refuse_client(own=client.vmid)  # again, now that ours can be seen
             self._refuse_guests()
-            unclear = [kind for kind in ("build", "test") if not self._remove_recorded(kind, owner)]
+            unclear = [kind for kind in RECORDED if not self._remove_recorded(kind, owner)]
             for kind in ("build", "test"):
                 self._refuse_leftover(kind)
             if unclear:
@@ -413,7 +416,7 @@ class Firewall:
             finally:
                 with uninterrupted():
                     self._clean_up("build", owner, None if done or not copies else copies[0])
-            run.guest = None  # removed by the cleanup
+            run.guests.clear()  # removed by the cleanup
             for vmid in old:
                 timeout = self._step(run)
                 vm = self._vms().get(vmid) or {}
@@ -451,7 +454,7 @@ class Firewall:
             # The WAN stays unplugged while the factory login works.
             "serial0": "socket", **self._nics(wan_up=False),
         }, timeout=timeout)
-        run.guest = (vmid, name)
+        run.guests.append((vmid, name))
         # Tags only after the VM is in its pool; it is not started without them.
         timeout = self._step(run)
         tags = self._tags(owner)
@@ -494,44 +497,58 @@ class Firewall:
         if expires and expires <= self.service.now().timestamp():
             raise SandboxError("the template's test certificates have expired: build it again with --replace")
 
-    def test(self, owner: str, script: str | None = None) -> None:
+    def _start(self, run: Run, kind: str, name: str, source: int, owner: str) -> None:
+        """A guest from the template, started, whose API answers at the factory address."""
+        client = run.client.name
+        self.service._check_quota(self.service.guests(), self.image["memory_mib"], self.image["disk_gib"])
+
+        def claim(number: int) -> None:
+            self._step(run)
+            self._record(kind, number, name)
+
+        vmid = self.service._clone(source, name, self.service.now() + dt.timedelta(hours=RUN_HOURS),
+                                   claim=claim, timeout=self._step(run, 1800))
+        run.guests.append((vmid, name))
+        timeout = self._step(run)
+        self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner), **self._nics()}, timeout=timeout)
+        timeout = self._step(run)
+        self._api("POST", f"/{vmid}/status/start", timeout=timeout)
+        if self.driver.push(client, str(CREDENTIALS), REMOTE_CREDENTIALS, self._step(run)):
+            raise SandboxError("could not copy the credentials to the client guest")
+        check = f"check {self.url} {REMOTE_CREDENTIALS}"
+        if self.driver.script(client, SEED_SCRIPT, check, self._step(run, 1200)):
+            raise SandboxError("the firewall's API did not answer (above)")
+        self.log(f"the guest from template {source} answers on its API")
+
+    def test(self, owner: str, script: str | None = None, pair: bool = False) -> None:
         """A guest from the template starts, answers on its API, and is removed.
 
         `script`, a file of this checkout, runs in between on the client guest, with the firewall's
         URL and the credentials' file: a trial of something that needs a real firewall.
+        `pair`: the script runs twice, with `first` or `second` as its last argument. A second firewall
+        starts in between, at the same address, so the first run must move its firewall to another one.
         """
+        if pair and not script:
+            raise SandboxError("a pair needs a script: it moves the first firewall off the address both start with")
         self.check_bridge()
         templates = self.templates()
         if not templates:
             raise SandboxError("there is no firewall template: run `sandbox firewall build`")
         self._check_credentials()
         mark = secrets.token_hex(3)
-        name = f"sbx-{TEST_GUEST}-{mark}"
+        kinds = ("test", "second") if pair else ("test",)
         with interruptible(), self._alone(owner) as run:
-            client = run.client.name
             source = self.templates()[-1]
             try:
-                self.service._check_quota(self.service.guests(), self.image["memory_mib"], self.image["disk_gib"])
-
-                def claim(number: int) -> None:
-                    self._step(run)
-                    self._record("test", number, name)
-
-                vmid = self.service._clone(source, name, self.service.now() + dt.timedelta(hours=RUN_HOURS),
-                                           claim=claim, timeout=self._step(run, 1800))
-                run.guest = (vmid, name)
-                timeout = self._step(run)
-                self._api("POST", f"/{vmid}/config", {"tags": self._tags(owner), **self._nics()}, timeout=timeout)
-                timeout = self._step(run)
-                self._api("POST", f"/{vmid}/status/start", timeout=timeout)
-                if self.driver.push(client, str(CREDENTIALS), REMOTE_CREDENTIALS, self._step(run)):
-                    raise SandboxError("could not copy the credentials to the client guest")
-                check = f"check {self.url} {REMOTE_CREDENTIALS}"
-                if self.driver.script(client, SEED_SCRIPT, check, self._step(run, 1200)):
-                    raise SandboxError("the firewall's API did not answer (above)")
-                self.log(f"the guest from template {source} answers on its API")
-                if script and (code := self.driver.script(client, script, f"{self.url} {REMOTE_CREDENTIALS}", self._step(run, 5400))):
-                    raise SandboxError(f"{script} failed (exit {code})")
+                # Room for all of them before the first one starts.
+                self.service._check_quota(self.service.guests(), self.image["memory_mib"] * len(kinds),
+                                          self.image["disk_gib"] * len(kinds))
+                for kind, turn in zip(kinds, ("first", "second")):
+                    self._start(run, kind, f"sbx-{TEST_GUEST}-{mark}" + ("-2" if kind == "second" else ""), source, owner)
+                    arguments = f"{self.url} {REMOTE_CREDENTIALS}" + (f" {turn}" if pair else "")
+                    if script and (code := self.driver.script(run.client.name, script, arguments, self._step(run, 5400))):
+                        raise SandboxError(f"{script} failed (exit {code})")
             finally:
                 with uninterrupted():
-                    self._clean_up("test", owner)
+                    for kind in kinds:
+                        self._clean_up(kind, owner)

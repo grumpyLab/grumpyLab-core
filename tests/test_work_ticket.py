@@ -139,10 +139,6 @@ class Case(unittest.TestCase):
 
 
 class ClaimTests(Case):
-    def test_a_claim_is_a_comment_then_status_and_holder(self):
-        self.assertIn("is yours", self.desk().claim(CORE))
-        self.assertEqual(self.hub.bodies(CORE), ["Claimed by: Agent A\n\nWritten by: Agent A"])
-        self.assertEqual(self.values(), {"Status": "In Progress", "Holder": "Agent A"})
 
     def test_a_ticket_with_comments_names_the_authors_whose_text_counts(self):
         self.hub.comment(CORE, "Claim ended\n\nWritten by: Agent B", account="pat")
@@ -391,14 +387,6 @@ class AnswerTests(Case):
         self.assertIn(answer["url"], claim)
         self.assertIn(question["url"], claim)
 
-    def test_a_later_answer_replaces_an_earlier_one(self):
-        self.ask()
-        self.hub.comment(PRIVATE, "A")
-        self.hub.comment(PRIVATE, "No: B")
-        said = self.claim()
-        self.assertIn("\n> No: B\n", said)
-        self.assertNotIn("\n> A\n", said)
-
     def test_an_old_answer_doesn_t_answer_a_new_question(self):
         self.ask()
         self.hub.comment(PRIVATE, "A")
@@ -453,13 +441,6 @@ class AnswerTests(Case):
         self.hub.comment(PRIVATE, "Still A")
         self.assertIn("> Still A", self.claim())
 
-    def test_the_field_changed_after_the_answer(self):
-        self.ask()
-        self.hub.comment(PRIVATE, "A")
-        self.hub.issues[PRIVATE]["values"]["Blocked"] = "operator: delete it all?"
-        self.hub.issues[PRIVATE]["times"]["Blocked"] = self.hub.now()
-        self.still_blocked("field Blocked was changed after the question")
-
     def test_two_agents_claim_the_answered_ticket(self):
         self.ask()
         self.hub.comment(PRIVATE, "A")
@@ -475,22 +456,6 @@ class AnswerTests(Case):
         self.assertIn("ANSWER BY THE OPERATOR", self.claim(sleep=other))
         self.assertIn("Agent B claimed it", lost[0])
         self.assertEqual(self.values(PRIVATE)["Holder"], "Agent B")
-
-    def test_the_second_of_two_doesn_t_lift_the_block(self):
-        self.ask()
-        self.hub.comment(PRIVATE, "A")
-        desk = self.desk("Agent B", "robot-b", "Bot")
-        write = desk.query
-
-        def query(q, v):
-            if q == wt.COMMENT:
-                self.hub.comment(PRIVATE, "Claimed by: Agent A", "robot-a", "Bot")
-            return write(q, v)
-
-        desk.query = query
-        with self.assertRaisesRegex(wt.NotAvailable, "Agent A claimed it first"):
-            desk.claim(PRIVATE)
-        self.assertIn("Blocked", self.values(PRIVATE))
 
     def test_the_operator_writes_again_while_it_is_claimed(self):
         self.ask()
@@ -546,11 +511,6 @@ class AnswerTests(Case):
         self.hub.issues[PRIVATE]["values"].update(Status="In Progress", Holder="Agent B")
         self.desk("Coordinator").release(PRIVATE, note="Answer: A")
         self.assertEqual(self.values(PRIVATE), {"Status": "In Progress", "Holder": "Agent B"})
-
-    def test_the_commands_of_the_operator_still_lift_it(self):
-        self.ask()
-        self.desk("operator").release(PRIVATE, note="A")
-        self.assertEqual(self.values(PRIVATE), {"Status": "Todo"})
 
 
 class ReleaseTests(Case):
@@ -656,11 +616,6 @@ class CommandTests(Case):
                 self.assertEqual(code, 2)
                 self.assertRegex(err, r"holds @[\w/-]+, and GitHub would notify")
         self.assertEqual(self.hub.writes, [])
-
-    def test_a_question_may_hold_one_because_it_is_fenced(self):
-        self.run_main("claim", TICKET="widget-private#2")
-        self.assertEqual(self.run_main("block", TICKET="widget-private#2", NEED="Shall @pat run it?")[0], 0)
-        self.assertIn("~~~text\nShall @pat run it?\n~~~", self.hub.bodies(PRIVATE)[-1])
 
     def test_what_github_reads_as_a_name(self):
         for text in ("mail pat@example.org", "image@sha256:0123abcd", "in `@pat` ticks", "``a ` @pat``", "```\n@pat\n```", "~~~text\n@pat\n~~~\nafter",

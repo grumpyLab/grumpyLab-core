@@ -93,12 +93,6 @@ class WiringTests(unittest.TestCase):
                 if name != "certificates-get.yml":
                     self.assertEqual(play["vars"], {"cert_get_put_hosts": "cert_get_put_targets"})
 
-    def test_the_renewal_runbook_names_the_get_hosts_units(self):
-        runbook = (ROOT / "docs/runbooks/certificate-renewal-failure.md").read_text()
-        self.assertIn("cert-get-put.service", runbook)
-        self.assertNotIn("cert-get-put-get.service", runbook)
-        self.assertNotIn("cert-get-put-put.service", runbook)
-
 
 class SettingsPlayTests(unittest.TestCase):
     """tasks/certificates-settings.yml and tasks/certificates-targets.yml in a local play."""

@@ -201,6 +201,15 @@ Image, placement, access, sandbox, and size-class files are validated together b
 
 `GRUMPYLAB_CONFIG_DIR` **MAY** name another configuration tree by its absolute path; unset, the configuration is this checkout. Paths inside the tree are the same as in this repository. `scripts/checkout_paths.py` is the one place that decides which paths belong to the configuration, and `make` looks the tree up once and exports it. The tree's `grumpylab-config.yaml` says `example: true` or `example: false`; a checkout that still holds its own configuration needs no such file. A wrong, relative or empty value, or an unclear file, **MUST** stop the tool, and anything that reaches a live system **MUST** refuse an example.
 
+<a id="named-files"></a>
+**Files that must not get lost.** `files` in `grumpylab-config.yaml` **MAY** name files of the configuration. When a named one is missing, every playbook **MUST** stop before its first task, a preview and a sandbox run too, and `make config-check` refuses the configuration. A file whose absence would take something away from hosts is marked `named` in the [layout list](../../metadata/configuration-layout.tsv): if an installation has it, `files` **MUST** name it. An installation without such a file names nothing.
+
+```yaml
+example: false
+files:
+  - metadata/config/private/sshd.yaml
+```
+
 A setting that names a file **MUST** name one of the configuration's own files, by its path from the top of the tree. The checks refuse any other path before they read it. A link in the configuration **MUST** lead to another of its own files, with the same ending. An error about a file **SHOULD NOT** quote its text: for YAML it gives the line number.
 
 ---

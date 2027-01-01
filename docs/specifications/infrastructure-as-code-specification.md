@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who change what exists in the lab  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Proposed  
 **Scope:** What exists outside a single host (VMs, their networks and sizes, storage, the firewall's objects): where it is defined, how a definition becomes real, and how a difference is found  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -117,7 +117,7 @@ A VM that can't follow its address **MUST** say why in its entry. A number only 
 |---|---|
 | Format, and that every root and module is valid | `make tf-check` |
 | `core_dir`: missing, absolute or wrong | `tests/test_terraform_core_dir.py` |
-| No fact in a root; no default for a size | Not built: [core#644](https://github.com/grumpyLab/grumpyLab-core/issues/644). Review: search the change for an address or a name |
+| No fact in a root; no default for a size | `tests/test_terraform_facts.py`, for a real configuration in `make config-check`. It names what older roots still keep. `memory_min_mb` still has a default: [core#644](https://github.com/grumpyLab/grumpyLab-core/issues/644) |
 | Size classes, overrides and another processor type with a reason, a VM that fits its node | `make config-validate`, `tests/test_vm_size_classes.py` |
 | Only a saved plan, shown and confirmed; no file with values; secrets only in the environment | `tests/test_private_tf.py`, `tests/test_sandbox_host_tf.py` |
 | VMs protected by default; pools from the inventory | `tests/test_private_tf.py` |
