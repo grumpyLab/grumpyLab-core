@@ -418,6 +418,7 @@ How to grant, renew and revoke it is in the runbook [Grant agents sudo for a lim
   - for other Proxmox VMs, `scripts/pve-host-key` (`make pve-host-key`) is the check: it reads the key through the QEMU guest agent over the TLS-pinned API, refuses to overwrite a different pinned key without `--replace`, and pins only the IP addresses the guest itself reports;
   - any other host (hypervisors, appliances, hosts without a guest agent) is verified from its console by comparing fingerprints;
   - a key that has not been verified by one of these paths **MUST NOT** be pinned or used by any path that feeds automation
+  - a new host key **MUST NOT** be used before the pull request that pins it is merged, also not for the first converge after a rebuild; only the hosts that their tooling pins (above) need no pull request
 - agents **MUST NOT** read the root `.env`, runtime key material, Terraform state, `terraform.tfvars`, or saved Terraform plan files (`*.tfplan`), which can contain secret inputs and prior state; credentials are injected at runtime
 - client-side guardrails such as [`.claude/settings.json`](../../.claude/settings.json) and [`.github/hooks/agent-guard.json`](../../.github/hooks/agent-guard.json) deny or prompt for Tier 3 commands but are **not** a security boundary; credential scope is the boundary
 - [`scripts/agent-guard`](../../scripts/agent-guard) decides by what a command runs, not by the words in it:
