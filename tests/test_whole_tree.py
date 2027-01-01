@@ -75,8 +75,10 @@ class TreeTests(FamilyCase):
                 self.gone(members)
 
     def test_the_commands_own_end_leaves_nothing_and_keeps_its_exit_code(self):
-        run = self.start(then="exit 7")
+        # It ends only when all have begun: what hasn't by then is ended before it can write its number.
+        run = self.start(then='while [ ! -e "$1/go" ]; do sleep 0.05; done; exit 7')
         members = self.there()
+        (self.tmp / "go").touch()
         begun = time.monotonic()
         out, err = run.communicate(timeout=30)
         self.assertLess(time.monotonic() - begun, whole_tree.PATIENCE)  # one of them ignores the request to end
