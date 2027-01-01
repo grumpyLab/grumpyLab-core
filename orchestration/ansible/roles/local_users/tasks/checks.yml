@@ -162,6 +162,35 @@
   loop_control:
     label: "{{ item.item.name }}"
 
+# Between two file systems a move copies, and the account has its new home before the copy begins. main.yml notes each
+# move until it has ended: a noted one whose old folder is still there, while the account has the new one, broke off.
+- name: Look for a move that broke off
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - >-
+        [ ! -e "$1" ] || while IFS=: read -r name old new; do [ ! -e "$old" ] ||
+        [ "$(getent -s files passwd "$name" | cut -d: -f6)" != "$new" ] || echo "$name:$old:$new"; done < "$1"
+      - sh
+      - "{{ local_users_moves_record }}"
+  register: local_users_broken_off
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Refuse to go on after a move that broke off
+  ansible.builtin.assert:
+    that: _name not in local_users_accounts | map(attribute='name')
+    fail_msg: >-
+      The move of {{ _name }}'s home on {{ inventory_hostname }} from {{ _old }} to {{ _new }} broke off. {{ _old }} is the old home,
+      {{ _new }} may be empty or have only a part of it. Bring over what is missing, then rename or delete {{ _old }}, and run this again. Nothing was changed.
+    quiet: true
+  vars:
+    _name: "{{ item.split(':')[0] }}"
+    _old: "{{ item.split(':')[1] }}"
+    _new: "{{ item.split(':')[2] }}"
+  loop: "{{ local_users_broken_off.stdout_lines }}"
+
 # The home of an operator who is there already moves when the base folder changes (main.yml).
 - name: Work out whose home moves
   ansible.builtin.set_fact:
@@ -172,7 +201,15 @@
 
 - name: Look for a folder in the new place, and for programs of that account
   ansible.builtin.command:
-    argv: [sh, -c, 'if [ -e "$1" ]; then echo "it is there already"; elif pgrep -u "$2" >/dev/null; then echo "a program of that account runs"; fi', sh, "{{ item.home }}", "{{ item.uid }}"]
+    argv:
+      - sh
+      - -c
+      - >-
+        if [ -e "$1" ]; then echo "it is there already"; exit 0; fi; pgrep -u "$2" >/dev/null;
+        case $? in 0) echo "a program of that account runs";; 1) ;; *) echo "pgrep is missing or fails, so nobody can say whether a program of that account runs";; esac
+      - sh
+      - "{{ item.home }}"
+      - "{{ item.uid }}"
   loop: "{{ local_users_moves }}"
   loop_control:
     label: "{{ item.name }}"

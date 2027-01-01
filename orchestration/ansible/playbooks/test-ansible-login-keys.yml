@@ -36,7 +36,10 @@
       changed_when: false
 
     - name: Read the login's keys before
-      ansible.builtin.command: "cat /home/{{ rehearsal_login.stdout }}/.ssh/authorized_keys"
+      ansible.builtin.shell: &keys  # its home is below the base folder on a guest from a new template, and in /home on others
+        cmd: >-
+          set -o pipefail; folder="$(getent passwd "$SUDO_USER" | cut -d: -f6)" && cat "$folder/.ssh/authorized_keys"
+        executable: /bin/bash
       register: rehearsal_before
       changed_when: false
 
@@ -69,7 +72,7 @@
         label: "{{ try.round }}"
 
     - name: Require the login's keys as they were
-      ansible.builtin.command: "cat /home/{{ rehearsal_login.stdout }}/.ssh/authorized_keys"
+      ansible.builtin.shell: *keys
       register: rehearsal_after
       changed_when: false
       failed_when: rehearsal_after.stdout | trim != rehearsal_before.stdout | trim

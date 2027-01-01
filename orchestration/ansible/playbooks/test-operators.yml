@@ -519,11 +519,61 @@
           - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
           - {user: opfive, key: b, works: false}
 
+    # --- another base folder (core#661): first a move to a file system that is too small, then the move
+    - name: Leave a file in the home, and a small file system where the next one is to be
+      ansible.builtin.shell:
+        cmd: >-
+          head -c 20000000 /dev/urandom > /home/opone/big && chown opone:opone /home/opone/big && sha256sum < /home/opone/big &&
+          mkdir -p /srv/small && mount -t tmpfs -o size=8m,mode=755 none /srv/small
+      register: rehearsal_big
+      changed_when: true
+
+    - name: End what the last login left running
+      ansible.builtin.shell:
+        cmd: loginctl terminate-user opone; for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -u opone >/dev/null || exit 0; sleep 1; done; exit 1
+      changed_when: true
+
+    - name: A move that breaks off
+      ansible.builtin.include_tasks: tasks/test-operators-stop.yml
+      vars:
+        round: A move that breaks off
+        rehearsal_operators: ["{{ one | combine({'home': '/srv/small/opone'}) }}"]
+        rehearsal_reasons: [""]  # whatever usermod says; the next run is what counts
+
+    - name: The next run, which must not go on with half a home
+      ansible.builtin.include_tasks: tasks/test-operators-refuse.yml
+      vars:
+        refusal: {round: After a move that broke off, why: from /home/opone to /srv/small/opone broke off,
+                  list: ["{{ one | combine({'home': '/srv/small/opone'}) }}"]}
+
+    - name: Put things right by hand, the old home as it was
+      ansible.builtin.shell:
+        cmd: umount /srv/small && usermod -d /home/opone opone
+      changed_when: true
+
+    - name: The move
+      ansible.builtin.include_tasks: tasks/test-operators-try.yml
+      vars:
+        round: The move
+        rehearsal_operators: &moved ["{{ one | combine({'home': '/srv/people/opone'}) }}"]
+        rehearsal_logins:
+          - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
+
+    - name: Require the home with its file in the new place only, and no note of a move
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail; sha256sum < /srv/people/opone/big; stat -c '%U %G' /srv/people/opone/big; getent passwd opone | cut -d: -f6;
+          ls -d /home/opone /var/lib/grumpylab/operators-homes.moving 2>/dev/null
+        executable: /bin/bash
+      register: rehearsal_home
+      changed_when: false
+      failed_when: rehearsal_home.stdout_lines != [rehearsal_big.stdout, 'opone opone', '/srv/people/opone']
+
     - name: Read the state of every file, with its time and number
       ansible.builtin.shell: &files
         cmd: >-
           ls {{ old_record }} {{ old_kept_file }} {{ kept_file }} 2>/dev/null;
-          stat -c '%n %i %Y %U %a' {{ record }} /var/lib/grumpylab {{ operators_file }} /etc/passwd /etc/shadow /etc/group
+          stat -c '%n %i %Y %U %a' {{ record }} /var/lib/grumpylab {{ operators_file }} /etc/passwd /etc/shadow /etc/group /srv/people/opone/big
       register: rehearsal_files
       changed_when: false
 
@@ -531,7 +581,7 @@
       ansible.builtin.include_tasks: tasks/test-operators-try.yml
       vars:
         round: A second time
-        rehearsal_operators: ["{{ one }}"]
+        rehearsal_operators: *moved
         rehearsal_logins:
           - {user: opone, key: a, works: true, groups: [opone, "{{ admins }}", adm]}
 

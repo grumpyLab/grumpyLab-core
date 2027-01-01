@@ -61,6 +61,15 @@
     - local_users_skip_missing_groups | bool
     - _missing | length > 0
 
+- name: Note which homes move, and from where
+  when: local_users_moves | length > 0
+  ansible.builtin.copy:
+    dest: "{{ local_users_moves_record }}"
+    content: "{% for one in local_users_moves %}{{ one.name }}:{{ (local_users_passwd.stdout_lines | select('match', one.name ~ ':') | first).split(':')[5] }}:{{ one.home }}\n{% endfor %}"
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Ensure managed local users exist
   ansible.builtin.user:
     name: "{{ item.name }}"
@@ -89,6 +98,11 @@
   loop: "{{ local_users_accounts }}"
   loop_control:
     label: "{{ item.name }}"
+
+- name: Forget the moves, which have ended
+  ansible.builtin.file:
+    path: "{{ local_users_moves_record }}"
+    state: absent
 
 - name: Give the operators their keys
   ansible.builtin.import_tasks: operators-keys.yml

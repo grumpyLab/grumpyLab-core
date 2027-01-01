@@ -110,7 +110,7 @@ class FamilyMapTests(unittest.TestCase):
         variables = {**load(ROLES / "local_users/defaults/main.yml"), "local_users_managed_users": [], "local_users_accounts": [],
                      "local_users_uid_owner": {"results": []}, "local_users_gid_owner": {"results": []},
                      "local_users_operators_present": [], "local_users_operators_known": {"results": []},
-                     "local_users_moves": [], "local_users_in_the_way": {"results": []},
+                     "local_users_moves": [], "local_users_in_the_way": {"results": []}, "local_users_broken_off": {"stdout_lines": []},
                      "local_users_group_ids": {"results": []}, "ansible_facts": {"os_family": "Debian"}}
         # The record is looked for in its two places, whoever is in the list.
         loops = [t for name in ("checks", "main") for t in load(ROLES / f"local_users/tasks/{name}.yml")
