@@ -18,6 +18,34 @@
   changed_when: false
   check_mode: false  # read-only
 
+# Only a file that isn't there counts as none: one that can't be read would let those people's own keys count again.
+- name: Read whom the base has given a login of their own
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ sshd_people_records }}"
+  register: sshd_people_record
+  failed_when: sshd_people_record.content is not defined and 'File not found' not in sshd_people_record.msg | default('')
+
+- name: Look for the local accounts
+  when: sshd_people_from_directory | bool
+  ansible.builtin.command:
+    argv: [getent, -s, files, passwd]
+  register: sshd_passwd
+  changed_when: false
+  check_mode: false  # read-only
+
+# With a directory, everybody but root, the agents and the people's other local accounts, so no name has to stand here.
+- name: Work out for whom sshd reads only the keys in root's folder, and takes no password
+  ansible.builtin.set_fact:
+    sshd_people_names: "{{ _names }}"
+    sshd_people_match: "{{ '*,!' ~ (_local + sshd_accounts) | unique | sort | join(',!') if sshd_people_from_directory | bool else _names | join(',') }}"
+  vars:
+    _names: >-
+      {{ (sshd_people if sshd_people is not none
+          else sshd_people_record.results | selectattr('content', 'defined') | map(attribute='content') | map('b64decode') | map('split') | flatten)
+         | unique | sort }}
+    _local: "{{ sshd_passwd.stdout_lines | default([]) | select('match', '[^:]+:[^:]*:(0|[1-9][0-9]{3,}):') | map('split', ':') | map('first') | list }}"
+
 - name: Look for a change that was broken off
   ansible.builtin.stat:
     path: "{{ sshd_kept }}/back"
@@ -59,21 +87,23 @@
   ansible.builtin.include_tasks: change.yml
 
 # change.yml asks this too, but a line of the host's own can come later, when nothing of this role changes.
-- name: Ask sshd where it reads the accounts' keys
+- name: Ask sshd where it reads the accounts' and the people's keys
   when: sshd_compared is not changed
   ansible.builtin.command:
     argv: ["{{ sshd_program }}", -T, -C, "user={{ item }},host=check.invalid,addr=192.0.2.1"]
-  loop: "{{ sshd_accounts }}"
+  loop: "{{ (sshd_accounts + sshd_people_asked) | unique }}"
   register: sshd_still
   changed_when: false
   check_mode: false  # read-only
 
-- name: Require that it is only root's folder
+- name: Require that it is only root's folder, and that the people need a key
   when: sshd_compared is not changed
   ansible.builtin.assert:
-    that: sshd_accounts_line in item.stdout_lines
+    that:
+      - sshd_accounts_line in item.stdout_lines
+      - item.item not in sshd_people_asked or 'authenticationmethods publickey' in item.stdout_lines
     fail_msg: >-
-      sshd on {{ inventory_hostname }} doesn't read the keys of {{ item.item }} only from root's folder.
+      sshd on {{ inventory_hostname }} doesn't let {{ item.item }} in only with a key from root's folder.
       Probably a line of the host's own comes first. sshd's files are as they were. A person has to decide.
     quiet: true
   loop: "{{ sshd_still.results }}"

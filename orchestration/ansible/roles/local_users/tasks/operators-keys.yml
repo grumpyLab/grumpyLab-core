@@ -1,7 +1,7 @@
 ---
 # The keys are root's files, like the agent accounts' (agent_access): a home belongs to its
 # user, who could point ~/.ssh at another account's. The list is exact: a key that leaves it
-# is gone after the next run. sshd reads nothing from the operators' homes.
+# is gone after the next run. The role sshd has sshd read them only there.
 - name: Create the directory for root-owned authorized keys
   ansible.builtin.file:
     path: /etc/ssh/authorized_keys.d
@@ -40,6 +40,3 @@
   when: item.rc == 0 and item.stdout.split(':')[7] | length > 0
   changed_when: true
   no_log: true
-
-- name: Set up sshd for them
-  ansible.builtin.import_tasks: operators-sshd.yml

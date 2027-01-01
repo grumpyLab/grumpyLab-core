@@ -131,8 +131,8 @@ class LayerTests(unittest.TestCase):
         listed = [r["role"] for r in play["roles"]]
         # agent_accounts applies agent_access; the firewall is not in the base yet.
         self.assertCountEqual(listed, set(LAYERS["base"]["roles"]) - {"agent_access", "firewalld_firewall", "ufw_firewall"})
-        # sshd has to read the keys of the accounts, so it runs with their tag too.
-        self.assertTrue(all({"baseline", r["role"], *(["agent_accounts"] if r["role"] == "sshd" else [])} == set(r["tags"]) for r in play["roles"]))
+        # sshd has to read the keys of the accounts, so it runs with the tags of the two roles that make them too.
+        self.assertTrue(all({"baseline", r["role"], *(["agent_accounts", "local_users"] if r["role"] == "sshd" else [])} == set(r["tags"]) for r in play["roles"]))
         # agent_accounts comes before anything else that can fail, but after cloud-init is done.
         self.assertEqual(listed[:2], ["cloud_init_base", "agent_accounts"])
 
@@ -234,7 +234,3 @@ class LimitTests(unittest.TestCase):
         inventory = yaml.safe_load((ROOT / "tests/config/metadata/inventory/private/hosts.yml").read_text())["all"]["children"]
         linux = {host for name, group in inventory.items() if name not in ("opnsense", "synology") for host in group.get("hosts") or {}}
         self.assertEqual(found, linux)
-
-
-if __name__ == "__main__":
-    unittest.main()

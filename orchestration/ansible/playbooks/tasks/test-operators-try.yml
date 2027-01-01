@@ -9,6 +9,12 @@
     local_users_operators: "{{ rehearsal_operators }}"
     local_users_from_directory: "{{ rehearsal_from_directory | default(false) }}"
 
+- name: "Let sshd read their keys: {{ round }}"
+  ansible.builtin.include_role:
+    name: sshd
+  vars:
+    sshd_people_from_directory: "{{ rehearsal_from_directory | default(false) }}"
+
 - name: "Try each login: {{ round }}"
   ansible.builtin.command:
     argv: [ssh, -i, "/root/operators-test/{{ item.key }}", -o, BatchMode=yes, -o, IdentitiesOnly=yes, -o,

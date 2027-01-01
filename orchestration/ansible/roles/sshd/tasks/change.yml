@@ -46,12 +46,13 @@
         argv: ["{{ sshd_program }}", -t]
       changed_when: false
 
-    # Root, the login of this run and the accounts, from elsewhere, and root from each listed key's addresses.
+    # Root, the login of this run, the accounts and the people, from elsewhere, and root from each listed key's addresses.
+    # With a directory also somebody whom no list names.
     - name: Ask sshd what it would do now
       ansible.builtin.command:
         argv: ["{{ sshd_program }}", -T, -C, "user={{ item.0 }},host=check.invalid,addr={{ item.1 }}"]
       loop: >-
-        {{ (['root', sshd_login] + sshd_accounts) | unique | product(['192.0.2.1']) | map('list') | list
+        {{ (['root', sshd_login] + sshd_accounts + sshd_people_asked) | unique | product(['192.0.2.1']) | map('list') | list
            + ['root'] | product(sshd_root_keys | map(attribute='addresses') | flatten | unique) | map('list') | list }}
       register: sshd_then
       changed_when: false
@@ -61,13 +62,14 @@
         that:
           - _wanted | difference(_lines) | length == 0
           - >-
-            item.item == ['root', '192.0.2.1'] or
+            item.item == ['root', '192.0.2.1'] or item.item.0 in sshd_people_asked or
             ('pubkeyauthentication yes' in _lines
              and ('allowusers ' ~ item.item.0 in _lines or _lines | select('match', 'allowusers ') | length == 0))
           - >-
             item.item.1 == '192.0.2.1' or
             ('permitrootlogin no' not in _lines and _lines | select('match', 'authorizedkeysfile .*/authorized_keys.d/root$') | length == 1)
-          - item.item.0 not in sshd_accounts or sshd_accounts_line | lower in _lines
+          - item.item.0 not in sshd_accounts + sshd_people_asked or sshd_accounts_line | lower in _lines
+          - item.item.0 not in sshd_people_asked or 'authenticationmethods publickey' in _lines
         fail_msg: "{{ _wanted | difference(_lines) | join(', ') or 'a login by key' }} (for {{ item.item | join(' from ') }})"
         quiet: true
       loop: "{{ sshd_then.results }}"
