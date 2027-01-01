@@ -15,7 +15,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 
 | Step | Until then |
 |---|---|
-| 1, one loader | It is there. Still read with a lookup, until [grumpyLab-core#36](https://github.com/grumpyLab/grumpyLab-core/issues/36) is done: the agents' access, the operators, the login keys, `sshd.yaml`, the package cache in the base, mail, and the watcher |
+| 1, one loader | It is there. Still read with a lookup, until [grumpyLab-core#36](https://github.com/grumpyLab/grumpyLab-core/issues/36) is done: the list of Ansible's login keys and `sshd.yaml`, both in the base |
 | 2, three folders | Every playbook is in `playbooks/`, and `layers.yml` lists each one but the validations (`validate-`), also those outside the layers with their reason |
 | 3, the main playbook | Today's platforms and services keep their playbook and their `make` target until they move. **A new one gets neither:** if it comes before the main playbook exists, it is the first one on it |
 | 4, each role's check | A service is checked by a playbook of its own, `validate-<service>.yml` |
