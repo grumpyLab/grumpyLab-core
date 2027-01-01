@@ -711,6 +711,12 @@ docs/specifications/access-specification.md:
     checks: [tests/test_claude_settings.py]
     unchecked: >-
       Not every part of this section has a test.
+  grants-by-ticket-number:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. That the operator typed the message there or a coordinating session passed it on, that the
+      ticket wasn't edited since and the 24 hours aren't over, and that the session does no more than the section says.
   grants-by-pr-approval:
     files: []
     checks: []

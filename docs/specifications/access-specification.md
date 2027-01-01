@@ -348,6 +348,17 @@ A grant is the operator's permission, in the operator's own words, quoted verbat
 
 A grant **MAY** be given at any point in a session. A coordinating session **MAY** relay a grant to one named session, verbatim; a relayed grant without the operator's quoted words is invalid. A grant **MUST NOT** be widened, carried over to another session, or, beyond the standing approval for [reads as `agent-ro`](#reads-as-agent-ro), persisted as `allow` rules in `.claude/settings.json` or `.claude/settings.local.json`. In Claude Code a Tier 1 grant is applied as session-scoped allow rules (such as `--allowedTools`) or as per-prompt approval, and the `ask` rules and the agent guard's questions remain the default when no grant exists. An allow rule may not silence a question from the guard; then each read is approved at its prompt. Without a grant, the agent queues the action as a `DISCOVER` item or a Tier 3 backlog step ([AI-PDLC](./ai-pdlc-specification.md#in-the-loop)).
 
+### Grants by ticket number
+
+The operator **MAY** give a [grant](#grants) with no more than a ticket's number, for example "ticket 12 approved". Every rule under [Grants](#grants) applies here too: for Tier 3 the exact command, one session and one run. The ticket only saves repeating the words:
+
+- **The Approval section.** Before the operator is asked, the ticket **MUST** have a section titled "Approval" with the exact command, the hosts and paths, the one session that runs it, the preconditions, and what stops the work.
+- **What counts** is a message that the operator typed in the session that runs it. A coordinating session **MAY** also pass the operator's approval on, exactly as [Grants](#grants) allows it: to one named session, with the operator's own words and the ticket's number. Every other message, a comment or a label on the ticket, and a copy of the operator's words is only a record and never an approval. A PR approval counts only once [its own rule](#grants-by-pr-approval) is in force.
+- **What it covers** is the section as it stood when the operator was shown it. If the ticket's text was edited since, the session **MUST** ask again. It checks that right before the run.
+- **When it lapses.** 24 hours after the operator's message. The run **MUST** start before then.
+- **The record.** Before the run, the session copies the section and the operator's words into a comment on the ticket. The copy **MUST** say itself that it is a record and not an approval.
+- **Doing it.** If the preconditions hold, the session does exactly what the section says and posts what was checked, and the output without secrets. Anything outside the section, or a precondition that fails, **MUST** stop the work, and it goes back to the operator.
+
 ### Grants by PR approval
 
 This section says when a PR approval counts as a Tier 3 [grant](#grants).
