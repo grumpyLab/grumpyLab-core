@@ -1264,8 +1264,7 @@ identity-check:
 	python3 scripts/commit_identity.py
 
 secret-scan:
-	GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$(WORKDIR)" \
-		gitleaks git --config .gitleaks.toml --redact=100 --no-banner .
+	@python3 scripts/secret_scan.py
 
 # No value of an installation in the public core (docs/specifications/data-specification.md#publication).
 # The values come from the installation's configuration at run time: without a real one in
