@@ -64,7 +64,7 @@ class FakeApi:
         # Newest first, as Proxmox lists them.
         self.tasks = sorted(tasks, key=lambda t: -t[0]["starttime"])
         self.logs = {entry["upid"]: log for entry, log in tasks}
-        self.calls = []
+        self.calls, self.others = [], []
 
     def get(self, path, params=None):
         self.calls.append((path, params))
@@ -73,8 +73,9 @@ class FakeApi:
         if path.endswith("/qemu"):
             return self.vms
         if path.endswith("/tasks"):
-            assert params["typefilter"] == "vzdump" and params["source"] == "archive", params
-            entries = [entry for entry, _ in self.tasks]
+            assert params["source"] == "archive", params
+            entries = [task for task in [entry for entry, _ in self.tasks] + self.others
+                       if task["type"] == params["typefilter"]]
             return entries[params["start"]:params["start"] + params["limit"]]
         if "/tasks/" in path and path.endswith("/log"):
             log = self.logs[path.split("/tasks/")[1][:-len("/log")]]
@@ -90,7 +91,8 @@ class CheckTests(unittest.TestCase):
             path.write_text(yaml.safe_dump(config))
             code = check.main([], api_factory=lambda node: api, jobs_file=path, now=lambda: NOW,
                               out=lines.append, err=lines.append)
-        return code, lines
+        self.dates = [line for line in lines if line.startswith("BACKUP ")]
+        return code, lines[len(self.dates):]
 
     def test_everything_matches_and_is_fresh(self):
         api = FakeApi()
@@ -145,22 +147,27 @@ class CheckTests(unittest.TestCase):
             api = FakeApi(tasks=tasks)
             code, lines = self.run_check(api)
         self.assertEqual(code, 0, lines)
-        starts = [params["start"] for path, params in api.calls if path.endswith("/tasks")]
+        starts = [params["start"] for path, params in api.calls if (params or {}).get("typefilter") == "vzdump"]
         self.assertEqual(starts, [0, 3, 6])
         log_starts = [params["start"] for path, params in api.calls if path.endswith("/log")]
         self.assertIn(3, log_starts)
 
     def test_a_permanent_vm_in_no_job_is_reported_templates_and_listed_ones_are_not(self):
+        # node02 lists 104 as not permanent; on node01 it is still a permanent VM in no job.
         vms = VMS + [{"vmid": 104, "name": "app04"}]
         code, lines = self.run_check(FakeApi(vms=vms))
         self.assertEqual(code, 1)
         self.assertEqual(lines, ["NO JOB node01: 104 (app04) is in no backup job and not listed as not permanent"])
 
-    def test_a_vm_listed_as_not_permanent_on_another_node_is_still_reported(self):
-        # node02 lists 104; on node01 it is still a permanent VM in no job.
-        code, lines = self.run_check(FakeApi(vms=VMS + [{"vmid": 104, "name": "app04"}]))
-        self.assertEqual(code, 1)
-        self.assertEqual(lines, ["NO JOB node01: 104 (app04) is in no backup job and not listed as not permanent"])
+    def test_a_backup_from_before_a_destroy_is_not_the_new_vms_own_unless_it_was_restored(self):
+        api = FakeApi()  # the newest backup of 101 and 102 is two days old; both were destroyed after it
+        api.others = [{"type": kind, "id": vm, "status": "OK", "starttime": int(NOW.timestamp()) - hours * 3600}
+                      for kind, vm, hours in (("qmdestroy", "101", 9), ("qmdestroy", "102", 9), ("qmrestore", "102", 8))]
+        code, lines = self.run_check(api)
+        self.assertEqual((code, lines), (1, [
+            "NOT ITS OWN node01: 101 (app01) has no finished backup of its own: the newest, of 2026-12-19, "
+            "is of the VM 101 that was destroyed on 2026-12-21 (job backup-weekly)"]))
+        self.assertIn("BACKUP node01: 101 (app01) 2026-12-19 12:10 UTC", self.dates)
 
     def test_a_listed_vm_that_is_gone_or_in_a_job_is_reported(self):
         config = dict(CONFIG, not_permanent=[{"node": "node01", "vmid": 190, "reason": "gone"},

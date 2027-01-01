@@ -3,11 +3,12 @@
   pve-backup-check [NODE ...]
 
 Reads, as the Tier 1 identity (agent-ro, PVEAuditor), each node's backup jobs,
-its VMs and its vzdump tasks with their logs, and compares them with
+its VMs, its vzdump tasks with their logs and its qmdestroy and qmrestore tasks, and compares them with
 metadata/config/private/proxmox/backup-jobs.yaml (docs/specifications/technical-specification.md#backup-jobs):
 
   STALE       a VM in a job whose newest finished backup is older than the job's max_age_days,
               or that has none although the task history reaches back that far
+  NOT ITS OWN a VM in a job whose newest finished backup is of an earlier VM with the same number
   CAN'T TELL  a VM in a job with no finished backup in a task history shorter than max_age_days
   NO JOB      a permanent VM in no job: not a template and not listed in not_permanent for its node
   LISTED      a not_permanent entry whose VM doesn't exist on its node, or is in a job, so the list stays true
@@ -18,6 +19,14 @@ volumes (Proxmox shows one only with Datastore.Allocate on the storage, or
 Datastore.AllocateSpace there and VM.Backup on its VM), so the storage's list is
 empty for this identity. Sys.Audit, which PVEAuditor has, reads every task and its
 log, where "Finished Backup of VM N" marks a backup that ended.
+
+A backup is of an earlier VM when its number was destroyed after it and not
+restored since. The times in a VM's own `meta` setting can't tell that: a clone
+copies `ctime` from its template, and `rtime` is new after a restore, and at the
+first change of a VM that is older than that field. A VM whose configuration was
+removed by hand leaves no such task and isn't noticed.
+
+It first lists the newest finished backup of every VM in a job, with its time.
 
 It only reads, and prints names, numbers and dates. Exit 0: nothing found. 1: a
 finding. 2: the configuration or a node could not be read.
@@ -158,16 +167,31 @@ def task_history(api, node: str, since: int) -> tuple[int | None, dict[tuple[str
     return oldest, newest
 
 
+def replaced(api, node: str) -> dict[int, int]:
+    """For each VM number that was destroyed and not restored since, when the last destroy started."""
+    last: dict[str, dict[int, int]] = {}
+    for kind in ("qmdestroy", "qmrestore"):
+        last[kind] = {}
+        for task in pages(lambda p: api.get(f"/nodes/{node}/tasks", p), {"typefilter": kind, "source": "archive"}):
+            # A task that ended with warnings did its work; any other status is an error.
+            if str(task.get("status", "")).startswith(("OK", "WARNINGS")) and str(task.get("id", "")).isdigit():
+                vmid = int(task["id"])
+                last[kind][vmid] = max(last[kind].get(vmid, 0), int(task.get("starttime", 0)))
+    return {vm: at for vm, at in last["qmdestroy"].items() if at > last["qmrestore"].get(vm, 0)}
+
+
 def day(seconds: int) -> str:
     return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).strftime("%Y-%m-%d")
 
 
 def freshness(node: str, jobs: list[dict], vms: list[dict], oldest: int | None,
-              newest: dict[tuple[str | None, int], int], not_permanent: dict[int, str], now: dt.datetime) -> list[str]:
-    """STALE or CAN'T TELL for a VM in a job without a recent enough finished backup; NO JOB for a
-    permanent VM in none; LISTED for a not_permanent entry of this node that is gone or in a job.
-    A task without a storage in its log counts for every storage."""
-    found = []
+              newest: dict[tuple[str | None, int], int], gone: dict[int, int], not_permanent: dict[int, str],
+              now: dt.datetime) -> tuple[list[str], list[str]]:
+    """The newest backup of each VM in a job, and the findings: STALE, NOT ITS OWN or CAN'T TELL for
+    a VM in a job without a recent enough finished backup of its own; NO JOB for a permanent VM in
+    none; LISTED for a not_permanent entry of this node that is gone or in a job.
+    A task without a storage in its log counts for every storage. `gone` is from replaced()."""
+    dates, found = [], []
     in_job: dict[int, dict] = {}
     for job in jobs:
         for vm in job["vms"]:
@@ -177,7 +201,12 @@ def freshness(node: str, jobs: list[dict], vms: list[dict], oldest: int | None,
         label = f"{vm} ({names[vm]})" if names.get(vm) else str(vm)
         limit = dt.timedelta(days=job["max_age_days"])
         ended = max(newest.get((job["storage"], vm), 0), newest.get((None, vm), 0))
-        if ended:
+        at = dt.datetime.fromtimestamp(ended, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ended else "none found"
+        dates.append(f"BACKUP {node}: {label} {at}")
+        if ended and ended <= gone.get(vm, 0):
+            found.append(f"NOT ITS OWN {node}: {label} has no finished backup of its own: the newest, of {day(ended)}, "
+                         f"is of the VM {vm} that was destroyed on {day(gone[vm])} (job {job['id']})")
+        elif ended:
             age = now - dt.datetime.fromtimestamp(ended, dt.timezone.utc)
             if age > limit:
                 found.append(f"STALE {node}: {label}'s newest finished backup is {age / dt.timedelta(days=1):.1f} days old, "
@@ -199,15 +228,17 @@ def freshness(node: str, jobs: list[dict], vms: list[dict], oldest: int | None,
             found.append(f"LISTED {node}: {vmid} is listed as not permanent but is in job {in_job[vmid]['id']}")
         elif vmid not in names:
             found.append(f"LISTED {node}: {vmid} is listed as not permanent but no longer exists on the node")
-    return found
+    return dates, found
 
 
-def check_node(api, node: str, jobs: list[dict], not_permanent: dict[int, str], now: dt.datetime) -> list[str]:
+def check_node(api, node: str, jobs: list[dict], not_permanent: dict[int, str],
+               now: dt.datetime) -> tuple[list[str], list[str]]:
     live = [job for job in api.get("/cluster/backup") or [] if not job.get("node") or job.get("node") == node]
     vms = api.get(f"/nodes/{node}/qemu") or []
     window = max(job["max_age_days"] for job in jobs)
     oldest, newest = task_history(api, node, int((now - dt.timedelta(days=window)).timestamp()))
-    return drift(node, jobs, live) + freshness(node, jobs, vms, oldest, newest, not_permanent, now)
+    dates, found = freshness(node, jobs, vms, oldest, newest, replaced(api, node), not_permanent, now)
+    return dates, drift(node, jobs, live) + found
 
 
 def main(argv: list[str], *, config: Config | None = None, api_factory: Callable | None = None,
@@ -226,13 +257,15 @@ def main(argv: list[str], *, config: Config | None = None, api_factory: Callable
             raise CheckError(f"no job is configured for {', '.join(unknown)}")
         config = config if config is not None or api_factory else Config()
         factory = api_factory or (lambda node: node_api(config, node, TIER1_IDENTITY))
-        found = []
+        dates, found = [], []
         for node in nodes:
-            found += check_node(factory(node), node, wanted["nodes"][node], wanted["not_permanent"].get(node, {}), now())
+            listed, wrong = check_node(factory(node), node, wanted["nodes"][node], wanted["not_permanent"].get(node, {}), now())
+            dates += listed
+            found += wrong
     except (CheckError, ConfigError, ApiError, OSError) as exc:
         err(f"pve-backup-check: {exc}")
         return 2
-    for line in found:
+    for line in dates + found:
         out(line)
     if not found:
         out(f"Every job matches the configuration and every backup is fresh ({', '.join(nodes)}).")
