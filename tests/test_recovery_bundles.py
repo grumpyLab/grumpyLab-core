@@ -126,13 +126,22 @@ class RecoveryBundlesTests(unittest.TestCase):
         path = self.config / rb.REQUIREMENTS
         path.parent.mkdir(parents=True)
         path.write_text(f"collections:\n  - name: file://{self.collection}\n    type: git\n    version: {pinned}\n")
-        self.assertNotIn(f"{rb.COLLECTION} main {pinned}", self.create(), "an uncommitted pin counts")
+        self.assertNotIn(f"{rb.COLLECTION} main {pinned}", "\n".join(self.create()), "an uncommitted pin counts")
         shutil.rmtree(self.out)
         run("add", rb.REQUIREMENTS, cwd=self.config)
         run("commit", "--quiet", "-m", "pin", cwd=self.config)
         lines = self.create()
-        self.assertIn(f"{rb.COLLECTION} main {pinned}", lines)
+        self.assertIn(f"{rb.COLLECTION} main {pinned} {run('show', '--no-patch', '--format=%cI', pinned, cwd=self.collection)}", lines)
         self.assertEqual(rb.check(self.out), [])
+
+    def test_a_bundle_behind_its_remote_is_said(self):
+        clone = self.tmp / "clone"
+        run("clone", "--quiet", str(self.core), str(clone), cwd=self.tmp)
+        self.assertIn("the remote's main is the same", rb.compared("core", clone))
+        run("commit", "--quiet", "--allow-empty", "-m", "newer", cwd=self.core)
+        self.assertIn(f"WARNING, the remote's main is {run('rev-parse', 'HEAD', cwd=self.core)}", rb.compared("core", clone))
+        run("remote", "set-url", "origin", str(self.tmp / "gone"), cwd=clone)
+        self.assertIn("NOT compared", rb.compared("core", clone))
 
 
 if __name__ == "__main__":
