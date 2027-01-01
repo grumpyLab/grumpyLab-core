@@ -90,8 +90,8 @@ class CheckTests(WithHost):
     def test_other_rules_know_its_address(self):
         zone = self.config / "services/dns/zones/lab.example.net.yaml"
         records = yaml.safe_load(zone.read_text())
-        zone.write_text(yaml.safe_dump({**records, "stale": {"ttl": 3600, "type": "A", "value": HOST["address"]}}))
-        self.assertTrue(any("'stale' A 192.0.2.55 uses the address of dns03" in error for error in self.errors(HOST)))
+        zone.write_text(yaml.safe_dump({**records, **{name: {"type": "A", "value": HOST["address"]} for name in ("stale", "ns3")}}))  # ns3 is its own name
+        self.assertEqual(self.errors(HOST), ["zone lab.example.net: 'stale' A 192.0.2.55 uses the address of dns03 (hosts/infra)"])
 
     def test_it_gets_the_next_ns_name(self):
         machines = dns_server_config.load_machines(self.config)
