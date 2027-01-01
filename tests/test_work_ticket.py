@@ -457,6 +457,15 @@ class AnswerTests(Case):
         self.assertIn("Agent B claimed it", lost[0])
         self.assertEqual(self.values(PRIVATE)["Holder"], "Agent B")
 
+    def test_the_second_of_two_doesn_t_lift_the_block(self):
+        self.ask()
+        self.hub.comment(PRIVATE, "A")
+        # The other's claim arrives after this one's first look, just before its own.
+        self.hub.fail = lambda query: query == wt.COMMENT and not self.hub.comment(PRIVATE, "Claimed by: Agent A", "robot-a", "Bot")
+        with self.assertRaisesRegex(wt.NotAvailable, "Agent A claimed it first"):
+            self.claim()
+        self.assertIn("Blocked", self.values(PRIVATE))
+
     def test_the_operator_writes_again_while_it_is_claimed(self):
         self.ask()
         self.hub.comment(PRIVATE, "A")
