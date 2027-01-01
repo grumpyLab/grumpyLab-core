@@ -603,7 +603,13 @@ For all permanent VMs, not only new ones:
 
 In the sandbox (Tier 2) it runs on a nested Proxmox VE guest with a job file of its own, `-e proxmox_backup_jobs_file=<path in the repository>`, whose node is the guest's name.
 
-**Check:** `scripts/pve-backup-check`, as the Tier 1 identity, compares each node's jobs with the configuration's `metadata/config/private/proxmox/backup-jobs.yaml`, and reports a VM whose newest finished backup is too old, a permanent VM in no job, and a job that differs. It also lists the newest finished backup of every VM in a job with its time, and reports a VM whose newest one is of an earlier VM with the same number: one that was destroyed after that backup and not restored since. A VM that is not permanent is listed there with its node and the reason. Nothing runs it on a schedule yet.
+**Check:** `scripts/pve-backup-check`, as the Tier 1 identity, compares each node's jobs with the configuration's `metadata/config/private/proxmox/backup-jobs.yaml`, and reports a VM whose newest finished backup is too old, a permanent VM in no job, and a job that differs. It also lists the newest finished backup of every VM in a job with its time, and reports a VM whose newest one is of an earlier VM with the same number: one that was destroyed after that backup and not restored since. A VM that is not permanent is listed there with its node and the reason. Nothing runs it on a schedule yet ([grumpyLab-core#52](https://github.com/grumpyLab/grumpyLab-core/issues/52)).
+
+**Targets, and proof that they hold:**
+
+- An installation **MUST** have a recovery plan in its decision records. The plan says for each group of machines within which time it is back after a failure, and who may reach the place where the backups are.
+- The check above **MUST** run every day, once the tool that runs it on a schedule exists ([grumpyLab-core#52](https://github.com/grumpyLab/grumpyLab-core/issues/52)). Until then it is run by hand.
+- Every quarter at least one machine **MUST** be restored from its backup as a test, under a number and on a network where it can't meet the original. The result is recorded, a failed one too.
 
 #### Host names in operator commands
 

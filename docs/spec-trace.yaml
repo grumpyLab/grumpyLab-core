@@ -351,7 +351,8 @@ docs/specifications/technical-specification.md:
     checks: [tests/test_pve_backup_jobs.py, tests/test_pve_backup_check.py]
     unchecked: >-
       That building, moving or removing a VM includes its job, and that nobody changes a job by hand. Nothing
-      runs the comparison with the nodes on a schedule.
+      runs the comparison with the nodes on a schedule, and nothing notices a missing recovery plan or a quarter
+      without a test restore.
   host-names-in-operator-commands:
     files: []
     checks: []
@@ -688,6 +689,11 @@ docs/specifications/access-specification.md:
     checks: [tests/test_command_token.py, tests/test_github_steps.py, tests/test_coordinator_github.py]
     unchecked: >-
       That the coordinator's App key is on no agent host.
+  protection-classes:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. No test notices automation that changes a host before it was handed over.
   reads-as-agent-ro:
     files: [scripts/agent-guard, scripts/agent-ssh, scripts/pending-prompt]
     checks: [tests/test_agent_guard.py, tests/test_pending_prompt.py]
