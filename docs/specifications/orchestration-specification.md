@@ -77,7 +77,9 @@ The hosts in the inventory group `automation_hosts` run playbooks with one comma
 2. It has another [access tier](./access-specification.md#access-tiers), or asks a person for another confirmation.
 3. It is another task, one that a person would look for by another name in `make help`.
 
-**Arguments have one name everywhere:** `ANSIBLE_CHECK=1` for a preview, and with [core#645](https://github.com/grumpyLab/grumpyLab-core/issues/645) `LIMIT` for hosts and `SERVICE` for one service. A new target **MUST NOT** bring another name for one of these.
+What that means for a new service, also today: [when something new is allowed](./ansible-specification.md#when-something-new-is-allowed).
+
+**Arguments have one name everywhere:** `ANSIBLE_CHECK=1` for a preview, `LIMIT` for hosts, and `SERVICE` for one service. A new target **MUST NOT** bring another name for one of these.
 
 - A new target **MUST** be in `make help` with its arguments and its tier. For all of them that holds with core#644.
 - A new target **MUST** call a playbook or a script, and hold no logic of its own beyond checking its arguments.
