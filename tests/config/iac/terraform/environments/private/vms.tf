@@ -15,6 +15,7 @@ module "agent_vm" {
   node_name       = each.value.node
   template_image  = each.value.template_image
   cores           = local.size_classes[each.value.size_class].cores
+  cpu_type        = can(each.value.cpu_type) ? each.value.cpu_type.value : null
   memory_mb       = local.size_classes[each.value.size_class].memory_mb
   memory_min_mb   = local.size_classes[each.value.size_class].memory_min_mb
   disk_size       = local.size_classes[each.value.size_class].disk_size

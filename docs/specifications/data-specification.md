@@ -230,6 +230,7 @@ A VM sized by class (rules: [VM size classes](./technical-specification.md#vm-si
 |---|---|
 | `size_class` | Required. A class in `metadata/virtual-machines/size-classes.yaml` |
 | `size_overrides` | Optional. Maps a class field (`cores`, `memory_mb`, `memory_min_mb`, `disk_size`, `swap_mb`) to its `value` and the `reason` for departing from the class |
+| `cpu_type` | Optional. An exception from the node's own processor type: its `value`, for example `x86-64-v2-AES`, and the `reason` |
 
 ```yaml
 size_class: small

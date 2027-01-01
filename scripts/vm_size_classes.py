@@ -63,6 +63,13 @@ def resolve(vm: dict, classes: dict) -> dict:
 def _vm_errors(where: str, vm: dict, classes: dict) -> list[str]:
     errors = [f"{where}.{field}: sizes come from size_class; use size_overrides with a reason to depart from it"
               for field in MINIMUMS if field in vm]
+    # Another form would give the node's own type without a word, and so restart the VM.
+    if "cpu_type" in vm:
+        cpu = vm["cpu_type"]
+        if not isinstance(cpu, dict) or set(cpu) != {"value", "reason"} or not all(isinstance(text, str) and text.strip() for text in cpu.values()):
+            errors.append(f"{where}.cpu_type: set exactly value and reason, each a text; without it the VM has its node's own type")
+        elif cpu["value"] == "host":
+            errors.append(f"{where}.cpu_type: host is what every VM has; remove the exception")
     size_class = vm.get("size_class")
     if not isinstance(size_class, str) or size_class not in classes:
         return errors + [f"{where}.size_class: use one of {', '.join(classes)}"]

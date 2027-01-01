@@ -31,9 +31,10 @@ variable "template_vm_id" {
 }
 
 variable "cpu_type" {
-  description = "CPU model (use host for nested virtualization)"
+  description = "Processor type: the node's own, unless the VM's host data has an exception (docs/specifications/technical-specification.md#vm-size-classes). A change restarts a running VM"
   type        = string
-  default     = "x86-64-v2-AES"
+  default     = "host"
+  nullable    = false
 }
 
 variable "pool_id" {
