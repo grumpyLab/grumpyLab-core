@@ -102,7 +102,7 @@ This is the way back when the usual device and the password manager are gone.
 **Then**
 1. Take the offline copy, and nothing else: another device, or a private browser window without the extension. Look nothing up in the password manager. If you miss something, write down what: that is the result you are looking for.
 2. Open the page for the recovery code at the address in the offline copy: `https://vault.bitwarden.com/#/recover-2fa/`, or `https://vault.bitwarden.eu/#/recover-2fa/` for an account in the EU.
-3. Enter the e-mail address, the master password and the recovery code.
+3. Enter the e-mail address, the master password, and the recovery code.
 4. If it asks you to log in, do so with the e-mail address and the master password. Until two-step login is on again, Bitwarden sends a code to your e-mail address on a device it doesn't know. **So you need your mailbox too,** without the password manager.
 5. Turn two-step login on again, under Settings, Security, Two-step login. The old device is gone, so this needs a new second factor: the spare key or the phone from the list below.
 6. There, choose View recovery code, and put the new one into the offline copy in the place of the old one.
@@ -126,7 +126,7 @@ This is the way back when the usual device and the password manager are gone.
 
 Without the master password there is no way back into it. [Bitwarden's page](https://bitwarden.com/help/forgot-master-password/), `https://bitwarden.com/help/forgot-master-password/`, lists what can still help: another device that is still logged in, or an emergency contact. That contact gets into your own vault; the page says nothing about Secrets Manager.
 
-1. Make a new account, organization, projects and machine accounts ([steps](./manage-secrets.md#1-set-up-bitwarden)).
+1. Make a new account, organization, projects, and machine accounts ([steps](./manage-secrets.md#1-set-up-bitwarden)).
 2. Store the secrets that can't be made again, from the offline copy.
 3. Make every other secret new where it is issued, and store it ([classes of secret](../specifications/access-specification.md#classes-of-secret)). What is still in `.env` or on a running host can be read there first.
 4. Take parts 1 and 2.
