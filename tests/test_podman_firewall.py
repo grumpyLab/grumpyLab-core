@@ -10,6 +10,7 @@ import unittest
 
 import yaml
 
+import ansible_play
 import configuration  # the configuration the tests are given
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,6 +88,17 @@ class Playbooks(unittest.TestCase):
         self.assertLess(names.index("Add the watcher's rule"), names.index("Refuse to cut off a service that no rule names"))
         self.assertNotIn("when", play["tasks"][-1]["block"][names.index(on)])  # turn-on.yml looks again itself
 
+    @unittest.skipUnless(ansible_play.AVAILABLE, "needs Ansible (run in the toolbox)")
+    def test_ssh_on_an_agent_host_is_open_only_for_its_list(self):
+        play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
+        role, listed = play["roles"][0], ansible_play.Condition(play["pre_tasks"][0]["block"][1]["ansible.builtin.assert"]["that"])
+        for group, given, everyone in (("agent_hosts", ["192.0.2.1", "192.0.2.2"], 0), ("agent_hosts", None, 0), ("podman_hosts", ["192.0.2.1"], 1)):
+            known = {**play["vars"], "inventory_hostname": "one", "group_names": [group], "agent_host_firewall_ssh_from": given}
+            wanted = given or [] if group == "agent_hosts" else []
+            rules, program, runs = ansible_play.play_render([(known, role["ufw_firewall_rules"]), (known, role["ufw_firewall_application_rules"]), (known, listed)])
+            self.assertEqual([(rule["port"], rule["from_ip"]) for rule in rules[1]], [(22, source) for source in wanted], rules)
+            self.assertEqual((len(program[1]), runs), (everyone, (True, bool(wanted))))
+
     def test_the_role_itself_never_turns_it_on_here(self):
         """What was read at the start may be long past: a way back may have turned the firewall off meanwhile."""
         play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
@@ -163,7 +175,3 @@ class Make(unittest.TestCase):
                 done = subprocess.run(["make", *target, f"LIMIT={value}", "-o", "ansible-keys-prepare"], cwd=ROOT, capture_output=True, text=True)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("Usage: make", done.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()
