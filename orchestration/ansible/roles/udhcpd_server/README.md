@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-15
+**Last updated:** 2027-01-01
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
@@ -19,7 +19,7 @@ Active migration-oriented role for the small number of hosts that should provide
 - installs the `udhcpd` package
 - merges a host profile from `udhcpd_server_profiles` with `udhcpd_server_settings`
 - renders `/etc/default/udhcpd`
-- renders `/etc/udhcpd.conf`
+- renders `/etc/udhcpd.conf`, with as many leases (`max_leases`) as the range has addresses
 - ensures the service state matches `udhcpd_server_manage` and the effective profile
 
 Use `udhcpd_server_manage: true` only on intended DHCP servers.

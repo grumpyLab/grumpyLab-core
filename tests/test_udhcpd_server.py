@@ -41,9 +41,11 @@ class ProfileTests(unittest.TestCase):
 
     def test_a_label_gives_its_hosts_their_part_and_the_host_profile_wins(self):
         profiles = {"dhcp_lan": {"range_start": "192.0.2.100", "range_end": "192.0.2.149", "domain": "lab.example.net"},
-                    "dhcp-a": {"range_start": "192.0.2.100", "range_end": "192.0.2.124"}}
+                    "dhcp-a": {"range_start": "192.0.2.250", "range_end": "192.0.3.3"}}
         config = self.effective("dhcp-a", ["dhcp_lan", "linux"], profiles)
-        self.assertEqual((config["range_start"], config["range_end"]), ("192.0.2.100", "192.0.2.124"))
+        self.assertEqual((config["range_start"], config["range_end"]), ("192.0.2.250", "192.0.3.3"))
+        conf = RECORDER.render({"udhcpd_server_effective_config": config}, (ROLE / "templates/udhcpd.conf.j2").read_text())
+        self.assertIn("max_leases\t10\n", conf)  # 250 to 255 and 0 to 3
         self.assertEqual(config["domain"], "lab.example.net")
         self.assertEqual(config["router"], DEFAULTS["udhcpd_server_settings"]["router"])
 
@@ -81,14 +83,12 @@ class ValidationTests(unittest.TestCase):
         for theirs, expected in ((("192.0.2.180", "192.0.2.189"), True), (("192.0.2.175", "192.0.2.185"), False)):
             with self.subTest(theirs=theirs):
                 variables = {**OVERLAP["vars"], "item": "other",
-                             "udhcpd_server_effective_config": {"range_start": "192.0.2.170", "range_end": "192.0.2.179"},
-                                          "other": {"range_start": theirs[0], "range_end": theirs[1]}}
+                             "udhcpd_server_effective_config": {"range_start": "192.0.2.170", "range_end": "192.0.2.179"}, "other": {"range_start": theirs[0], "range_end": theirs[1]}}
                 self.assertEqual(RECORDER.condition(variables, condition), expected)
 
 
 def tearDownModule():
     RECORDER.check()
-
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
