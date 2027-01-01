@@ -15,6 +15,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 ANSIBLE = ROOT / "orchestration/ansible"
 sys.path[:0] = [str(ROOT / "scripts"), str(ANSIBLE / "playbooks/filter_plugins")]
+import config_check  # noqa: E402
 import sshd_config as check  # noqa: E402
 from sshd_for_host import sshd_for_host  # noqa: E402
 
@@ -56,7 +57,7 @@ class FileTests(unittest.TestCase):
 
             def errors(**change):
                 (root / check.CONFIG).write_text(yaml.safe_dump({**DATA, **change}))
-                return " ".join(check.validate(root))
+                return " ".join(config_check.check(root, [("**", False, config_check.pattern("**"))]))
 
             self.assertEqual(errors(), "")
             private = "-----BEGIN OPENSSH {0}----- c2VjcmV0".format("PRIVATE" + " KEY")  # as the scans never see it
