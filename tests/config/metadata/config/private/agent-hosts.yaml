@@ -8,6 +8,8 @@ agent_host_ssh_users: [agent, deploy, agent-ro]
 agent_host_authorized_keys:
   - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkpozLcczB9S1uxjykkMipg3JBzKb9aHpg8y9BKU7OQY operator@example
 agent_host_key_sources: []
+# Who may log in once the host has a firewall (make podman-firewall-converge LIMIT=workbench01): the jump hosts, and where Ansible runs.
+agent_host_firewall_ssh_from: [192.0.2.20, 192.0.2.21, 192.0.2.40]
 agent_host_managed_settings: metadata/config/private/claude/managed-settings.json
 agent_host_autostart_toolbox: true
 agent_host_autostart_remote_control: true

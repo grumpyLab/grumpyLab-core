@@ -1,13 +1,16 @@
 ---
-# The firewall of one container host as it runs. It changes nothing, except that it takes the way back away once
+# The firewall of one container host or agent host as it runs. It changes nothing, except that it takes the way back away once
 # everything has passed (roles/ufw_firewall/tasks/way-back.yml).
 #   make validate SERVICE=podman-firewall LIMIT=app01
 - name: Validate the container host's firewall
-  hosts: podman_hosts
+  hosts: podman_hosts:agent_hosts
   become: true
   gather_facts: true
   vars:
     has_watcher: "{{ inventory_hostname in groups['lab_watcher'] | default([]) }}"
+    # An agent host's toolbox runs rootless, so the host forwards for no container; the role refuses one that root runs.
+    container_networks: "{{ podman_container_networks | default([], true) if inventory_hostname in groups['podman_hosts'] | default([]) else [] }}"
+    container_ports: "{{ podman_container_ports | default([], true) if inventory_hostname in groups['podman_hosts'] | default([]) else [] }}"
     renewal: /etc/containers/systemd/cert-get-put.container
   tasks:
     - name: Take one host at a time
@@ -38,15 +41,15 @@
         name: ufw_firewall
         tasks_from: listeners
       vars:
-        ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) }}"
+        ufw_firewall_container_ports: "{{ container_ports }}"
 
     - name: Check that each container gets through, and nothing else
       ansible.builtin.include_role:
         name: ufw_firewall
         tasks_from: validate-containers
       vars:
-        ufw_firewall_container_networks: "{{ podman_container_networks | default([], true) }}"
-        ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) }}"
+        ufw_firewall_container_networks: "{{ container_networks }}"
+        ufw_firewall_container_ports: "{{ container_ports }}"
 
     - name: Load the watcher's settings
       when: has_watcher
@@ -141,7 +144,7 @@
   ansible.builtin.import_playbook: validate-watcher.yml
 
 - name: Keep the firewall on
-  hosts: podman_hosts
+  hosts: podman_hosts:agent_hosts
   become: true
   gather_facts: false
   tasks:

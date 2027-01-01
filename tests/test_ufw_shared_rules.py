@@ -48,7 +48,7 @@ class Playbooks(unittest.TestCase):
                     if isinstance(role, dict) and role.get("role") == "ufw_firewall":
                         found += 1
                         self.assertIn("ufw_firewall_rules", role, path.name)
-                        self.assertIn("OpenSSH", [rule["name"] for rule in role["ufw_firewall_application_rules"]], path.name)
+                        self.assertIn("'name': 'OpenSSH'", str(role["ufw_firewall_application_rules"]), path.name)  # a list, or a template that makes one
                     self.assertNotEqual(role, "ufw_firewall", path.name)
         self.assertGreaterEqual(found, 3)
 
