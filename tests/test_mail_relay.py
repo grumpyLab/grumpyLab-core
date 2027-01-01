@@ -159,7 +159,3 @@ class RoleTests(unittest.TestCase):
         for key in ("mail_relay_hub", "mail_relay_root_to"):
             self.assertNotIn("real", jinja2.Template(role[key]).render(mail_sandbox=True, mail=real))
             self.assertIn("real", jinja2.Template(role[key]).render(mail_sandbox=False, mail=real))
-
-
-if __name__ == "__main__":
-    unittest.main()

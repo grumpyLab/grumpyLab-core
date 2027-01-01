@@ -336,7 +336,3 @@ class PlaybookTests(unittest.TestCase):
         self.assertEqual(firewall["ufw_firewall_prune_comment"], "LDAP (directory.yaml)")
         self.assertEqual(play["serial"], 1)
         self.assertNotIn("bind9", "\n".join(role["role"] for role in play["roles"]))
-
-
-if __name__ == "__main__":
-    unittest.main()

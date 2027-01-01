@@ -113,7 +113,3 @@ class Bind9RecursionTests(unittest.TestCase):
             self.assertTrue(re.match(pattern, cidr), cidr)
         for cidr in ("0.0.0.0/0", "8.8.8.0/24", "172.32.0.0/16", "192.169.0.0/16"):
             self.assertFalse(re.match(pattern, cidr), cidr)
-
-
-if __name__ == "__main__":
-    unittest.main()
