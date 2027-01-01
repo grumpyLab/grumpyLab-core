@@ -175,9 +175,11 @@ class OrderTests(Tree):
 class CompareTests(unittest.TestCase):
     def test_only_a_variable_counts_as_used(self):
         text = "a: '{{ used + other.attribute }}'\nb: \"{{ lookup('x', 'metadata/config/shared/defaults/podman.yaml') }}\"\nwhen: bare is defined\nkey: 1\n"
-        found = settings_compare.uses(text)
-        self.assertLessEqual({"used", "other", "bare"}, found)
-        self.assertFalse({"attribute", "defaults", "podman", "config", "key"} & found)
+        text += "fail_msg: Name it in told\nmsg: \"{{ 'told (told)' ~ [1] }}{% for made in used %}{{ made }}{% endfor %}\"\n"
+        role = {"ansible.builtin.include_role": {"name": "x"}, "vars": {"given": "{{ used }}"}, "when": "given"}
+        passed = set()
+        self.assertEqual(settings_compare.in_tasks([yaml.safe_load(text), role], passed) - {"lookup", "is", "defined", "in", "for", "endfor"}, {"used", "other", "bare", "given"})
+        self.assertEqual(passed, {"given"})  # what a role is given by name wins over every setting
 
     def test_each_kind_of_change_is_named_with_its_hosts(self):
         play = {"playbook": "p.yml", "number": 1, "play": "P", "source": str(ANSIBLE / "playbooks/none.yml"), "text": "when: seen\n", "roles": []}
