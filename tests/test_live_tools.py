@@ -67,6 +67,7 @@ WITHOUT = {
     "pve-backup-jobs": "compares two texts that it is given",
     "recovery-bundles": PUBLIC,
     "sandbox-rebuild": MAKE,
+    "secret_scan.py": READS_FILES,
     "secrets-manager-env.py": "is started by make's shell alone, and make refuses the example before a recipe",
     "secrets_check.py": "is make secrets-check, and make refuses the example",
     "seed-agent-root-key.sh": "is given its hosts and its key as arguments, not a configuration",
