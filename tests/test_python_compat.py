@@ -35,7 +35,3 @@ class GoneCallTests(unittest.TestCase):
     def test_the_pattern_finds_the_call(self):
         self.assertTrue(GONE.search('X = SourceFileLoader("x", "y").' + 'load_module()'))
         self.assertFalse(GONE.search("loader.exec_module(module)"))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -263,7 +263,3 @@ class PlaybookTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("Nobody knows whether another account has containers here", said)
         self.assertIn("an invented error", said)
-
-
-if __name__ == "__main__":
-    unittest.main()

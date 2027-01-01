@@ -586,7 +586,3 @@ class ScriptTests(unittest.TestCase):
         body = re.search(r"^certificates-token-check:\n((?:\t[^\n]*\n)+)", makefile, re.M).group(1)
         self.assertEqual(body.count("$$CERT_GET_PUT_DNS_TOKEN"), 1)
         self.assertIn('[[ -n "$$CERT_GET_PUT_DNS_TOKEN" ]]', body)
-
-
-if __name__ == "__main__":
-    unittest.main()

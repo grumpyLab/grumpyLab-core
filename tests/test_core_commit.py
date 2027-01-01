@@ -236,7 +236,3 @@ class ScriptTests(unittest.TestCase):
 
     def test_the_toolbox_passes_the_named_commit_on(self):
         self.assertRegex((ROOT / "scripts/toolbox").read_text(), r"(?m)^FORWARD_VARS=\(.*\bCORE_COMMIT\b")
-
-
-if __name__ == "__main__":
-    unittest.main()

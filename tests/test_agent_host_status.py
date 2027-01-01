@@ -501,7 +501,3 @@ class ReaderTests(unittest.TestCase):
     def test_wrong_use(self):
         with mock.patch("builtins.print"):
             self.assertEqual(READER.main(["-x"]), 2)
-
-
-if __name__ == "__main__":
-    unittest.main()

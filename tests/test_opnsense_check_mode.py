@@ -188,7 +188,3 @@ class AliasPlayTests(PlayTestCase):
         result = run_play(self.config, self.folder, "opnsense-aliases.yml", MASTER, self.serve("master"), self.cert_file)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("firewall-policy.yaml: aliases[0]: name '9bad'", result.stdout)
-
-
-if __name__ == "__main__":
-    unittest.main()

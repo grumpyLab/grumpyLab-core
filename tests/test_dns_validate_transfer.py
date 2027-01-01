@@ -43,7 +43,3 @@ class RefusedTransferTests(unittest.TestCase):
         self.assertIn("AXFR", task["ansible.builtin.command"])
         self.assertIn("dns_server_target", task["ansible.builtin.command"])
         self.assertEqual(task["loop"], "{{ dns_server_zones }}")
-
-
-if __name__ == "__main__":
-    unittest.main()

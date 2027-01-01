@@ -356,7 +356,3 @@ class WithoutFlockTests(ToolboxTests):
             self.assertLess(time.monotonic(), end, "the writer goes on")
             time.sleep(0.1)
         self.gone(members, 20)
-
-
-if __name__ == "__main__":
-    unittest.main()

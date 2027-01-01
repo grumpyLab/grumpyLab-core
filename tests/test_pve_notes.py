@@ -153,7 +153,3 @@ class PlainReadTests(unittest.TestCase):
             code = pve_read.main(["node01", "/nodes/node01/x"], config=object(), api_factory=lambda name, get=get: SimpleNamespace(get=get),
                                  out=shown.append, err=errors.append)
             self.assertEqual((code, shown, errors), (1, [], [said]))
-
-
-if __name__ == "__main__":
-    unittest.main()

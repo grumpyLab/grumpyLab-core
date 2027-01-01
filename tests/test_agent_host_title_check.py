@@ -66,7 +66,3 @@ class TitleCheckTests(unittest.TestCase):
 
     def test_an_answer_to_no_input_fails(self):
         self.assertFalse(self.passes(self.title(""), org="", silent="{}"))
-
-
-if __name__ == "__main__":
-    unittest.main()

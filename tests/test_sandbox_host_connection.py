@@ -58,7 +58,3 @@ class KeyBodyTests(unittest.TestCase):
             with self.subTest(target=target):
                 recipe = re.search(rf"(?m)^{target}:.*\n((?:\t.*\n)+)", makefile)[1]
                 self.assertIn("$(AGENT_RW_PUBLIC_KEY_ENV)", recipe)
-
-
-if __name__ == "__main__":
-    unittest.main()

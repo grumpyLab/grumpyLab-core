@@ -81,7 +81,3 @@ class ToolboxOnly(unittest.TestCase):
     def test_no_script_looks_for_the_hosts_own_python(self):
         for path in ("scripts/octodns", "scripts/dns-migrate.sh"):
             self.assertNotIn(".venv", (ROOT / path).read_text())
-
-
-if __name__ == "__main__":
-    unittest.main()

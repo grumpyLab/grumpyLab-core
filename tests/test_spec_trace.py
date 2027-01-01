@@ -96,7 +96,3 @@ class SpecTraceTests(unittest.TestCase):
         text = ("# T\n**Normative:** Yes: **MUST**\n## One, `two` & [three](x.md)\nIt **MUST**.\n```\n# no\n**MUST**\n```\n"
                 "## Same\n**MUST NOT**\n### Below\nmay\n## Same\n**MUST**\n")
         self.assertEqual(sections_with_a_must(text), ["one-two--three", "same", "same-1"])
-
-
-if __name__ == "__main__":
-    unittest.main()

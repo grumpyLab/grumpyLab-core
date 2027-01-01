@@ -178,7 +178,3 @@ class TargetTests(unittest.TestCase):
         self.assertIn("test-changed", fast)
         self.assertIn("python3 tests/run.py --changed --skip-slow",
                       (ROOT / "Makefile").read_text())
-
-
-if __name__ == "__main__":
-    unittest.main()

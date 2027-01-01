@@ -271,7 +271,3 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(ci.allocate_address(["192.0.2.5/24", "192.0.2.6/24"], {"192.0.2.5"}), "192.0.2.6/24")
         self.assertEqual(ci.ipconfig_ip("ip=192.0.2.5/24,gw=192.0.2.1"), "192.0.2.5")
         self.assertIsNone(ci.ipconfig_ip("ip=dhcp"))
-
-
-if __name__ == "__main__":
-    unittest.main()

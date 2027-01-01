@@ -49,7 +49,3 @@ class FoundationTests(unittest.TestCase):
     def test_the_example_configuration_lists_known_services(self):
         data = yaml.safe_load((ROOT / "tests/config/metadata/config/private/foundation.yaml").read_text())
         self.assertEqual(fc.listed(data), ["dns", "dhcp", "identity"])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -89,7 +89,3 @@ class ProviderOptionTests(unittest.TestCase):
         rendered = yaml.safe_load(text)
         self.assertEqual(rendered["www"]["octodns"], {"cloudflare": {"proxied": True}})
         self.assertEqual(unread_options(rendered, ["octodns_cloudflare.CloudflareProvider"]), [])
-
-
-if __name__ == "__main__":
-    unittest.main()

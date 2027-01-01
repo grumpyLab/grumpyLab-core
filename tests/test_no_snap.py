@@ -112,7 +112,3 @@ class NoSnapTests(unittest.TestCase):
         self.assertEqual(allow["when"], "ansible_facts.distribution == 'Ubuntu' and 'snapd' not in common_baseline_remove")
         self.assertEqual(allow["ansible.builtin.file"]["state"], "absent")
         self.assertLess(names.index(allow["name"]), names.index("Install baseline packages"))
-
-
-if __name__ == "__main__":
-    unittest.main()

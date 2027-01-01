@@ -220,7 +220,3 @@ class ListTests(Copy):
                 self.assertEqual(code, 2, lines)
                 self.assertNotIn(MARK, " ".join(lines))
         self.assertEqual((self.tmp / "lab.md").read_text(), "untouched\n")
-
-
-if __name__ == "__main__":
-    unittest.main()

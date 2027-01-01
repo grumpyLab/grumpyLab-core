@@ -71,7 +71,3 @@ class PrimaryDownTests(unittest.TestCase):
                 self.assertFalse(self.passes(rc))
                 message = self.render(self.check["ansible.builtin.assert"]["fail_msg"], rc)
                 self.assertIn(f"failed (exit {rc})", message)
-
-
-if __name__ == "__main__":
-    unittest.main()

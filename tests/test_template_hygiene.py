@@ -173,7 +173,3 @@ class TemplateHygieneTests(unittest.TestCase):
                           "{{ " + that + " }}")
         self.assertTrue(ok(SUDOERS))
         self.assertFalse(ok(SUDOERS + "\n# User rules for debian\ndebian ALL=(ALL) NOPASSWD:ALL\n"))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -100,7 +100,3 @@ class GetStartedTests(unittest.TestCase):
         result = self.run_script("--private", "../elsewhere")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--private takes a repository name", result.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()

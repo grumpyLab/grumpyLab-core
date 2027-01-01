@@ -61,7 +61,3 @@ class ReverseZoneTests(unittest.TestCase):
         ptrs = sum(len(z["records"]) - 1 for z in zones.values())
         # The test zone's ten addresses in the four networks; 127.0.0.1 is outside.
         self.assertEqual(ptrs, 10)
-
-
-if __name__ == "__main__":
-    unittest.main()

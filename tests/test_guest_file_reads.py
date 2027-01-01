@@ -75,7 +75,3 @@ class GuestFileReadTests(unittest.TestCase):
         for variables, blocked in (({}, True), ({"sandbox_guest": False}, True), ({"sandbox_guest": True}, False)):
             with self.subTest(variables):
                 self.assertEqual(ansible_play.templar_render(variables, setting), blocked)
-
-
-if __name__ == "__main__":
-    unittest.main()

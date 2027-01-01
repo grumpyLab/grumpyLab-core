@@ -70,7 +70,3 @@ class PveReadTests(unittest.TestCase):
         source = (Path(pve_read.__file__)).read_text()
         for method in (".post(", ".put(", ".delete(", ".request(", ".call("):
             self.assertNotIn(method, source)
-
-
-if __name__ == "__main__":
-    unittest.main()

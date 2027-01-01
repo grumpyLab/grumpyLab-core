@@ -239,7 +239,3 @@ class CommandTests(unittest.TestCase):
         self.assertIn("'--no-remove'", apply)
         self.assertNotIn("'--allow-downgrades'", apply)
         self.assertTrue(plays[1]["hosts"].endswith("else 'proxmox' }}"))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -88,7 +88,3 @@ class DeadHelperTests(unittest.TestCase):
         self.assertEqual(read["ansible.builtin.command"]["chdir"], "{{ item.dir }}")
         self.assertEqual(read["loop"], self.request["loop"])
         self.assertEqual(read["when"], self.request["when"])
-
-
-if __name__ == "__main__":
-    unittest.main()

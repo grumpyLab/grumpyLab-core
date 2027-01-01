@@ -24,7 +24,3 @@ class YamlLintTests(unittest.TestCase):
         for name in ("./orchestration/ansible/playbooks/converge-base.yml", "./metadata/virtual-machines/images/cloud-images.yaml"):
             self.assertTrue((ROOT / name).is_file(), name)
             self.assertFalse(self.config.is_file_ignored(name), name)
-
-
-if __name__ == "__main__":
-    unittest.main()

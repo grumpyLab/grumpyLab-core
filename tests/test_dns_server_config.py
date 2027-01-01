@@ -324,7 +324,3 @@ class DnsServerConfigTests(unittest.TestCase):
         self.data["profiles"]["production"]["recursion"] = False
         errors, _ = self.validate()
         self.assertEqual(errors, [])
-
-
-if __name__ == "__main__":
-    unittest.main()

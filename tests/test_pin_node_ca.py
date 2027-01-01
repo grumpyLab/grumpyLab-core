@@ -161,7 +161,3 @@ class PinTests(unittest.TestCase):
         (self.node / "local/pveproxy-ssl.pem").write_text(leaf)  # the API has a certificate of its own
         self.assertIn("was not changed", self.play())
         self.assertEqual(self.pin.read_text(), "the old pin\n")
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -158,7 +158,3 @@ class HostTests(unittest.TestCase):
         self.api.uptime = 10
         with self.assertRaisesRegex(HostError, "within 60s.*bad token"):
             host.ensure_running(timeout=60)
-
-
-if __name__ == "__main__":
-    unittest.main()

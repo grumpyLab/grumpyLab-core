@@ -75,7 +75,3 @@ class RealConfigurationTests(unittest.TestCase):
         result = subprocess.run(["ssh", "-V"], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 127)
         self.assertIn("no fake for ssh", result.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()

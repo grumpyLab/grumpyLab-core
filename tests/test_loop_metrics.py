@@ -173,7 +173,3 @@ class PullRequestTests(unittest.TestCase):
         self.assertEqual(out["ci_runs_per_pr"]["median"], 1.5)
         self.assertFalse(any("pulls/3/" in path for path in self.paths), "outside the period")
         self.assertNotIn('"a"', json.dumps(out))
-
-
-if __name__ == "__main__":
-    unittest.main()

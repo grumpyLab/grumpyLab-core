@@ -173,7 +173,3 @@ class Role(unittest.TestCase):
         for line in ("OnFailure=service-failed@%N.service", "OnSuccess=service-recovered@%N.service", 'dest: "/etc/systemd/system/service-{{ item }}@.service"', "loop: [failed, recovered]",
                      "Environment=SERVICE_MESSAGES_PAUSE_HOURS={{ service_messages_pause_hours }}"):
             self.assertIn(line, text)
-
-
-if __name__ == "__main__":
-    unittest.main()

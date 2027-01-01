@@ -106,7 +106,3 @@ class ValidateOpnsenseTests(unittest.TestCase):
         plays = yaml.safe_load((PLAYBOOKS / "configure-opnsense.yml").read_text())
         self.assertEqual([p.get("ansible.builtin.import_playbook") for p in plays],
                          ["validate-opnsense.yml", "opnsense-aliases.yml"])
-
-
-if __name__ == "__main__":
-    unittest.main()
