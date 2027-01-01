@@ -107,21 +107,21 @@ class ListTests(unittest.TestCase):
 class HostTests(unittest.TestCase):
     def test_an_entry_applies_by_host_and_by_group(self):
         by_group = {**ONE, "name": "optwo", "hosts": ["proxmox"]}
-        pick = lambda host, groups: [o["name"] for o in operators_filter.operators_for_host([ONE, by_group], host, groups)]
+        pick = lambda host, groups: [o["name"] for o in operators_filter.operators_for_host([ONE, by_group], host, groups, "/home")]
         self.assertEqual(pick("infra01", ["managed_linux"]), ["opone"])
         self.assertEqual(pick("node01", ["managed_linux", "proxmox"]), ["optwo"])
         self.assertEqual(pick("sbx-test", []), [])
-        self.assertEqual(operators_filter.operators_for_host([], "infra01", []), [])
+        self.assertEqual(operators_filter.operators_for_host([], "infra01", [], "/home"), [])
         for nothing in (None, "", {}):  # `operators:` with nothing after it
             with self.assertRaisesRegex(ValueError, "must be a list"):
-                operators_filter.operators_for_host(nothing, "infra01", [])
-        [entry] = operators_filter.operators_for_host([ONE], "infra01", [])
-        self.assertEqual((entry["group_id"], entry["home"], entry["state"]), (2001, "/home/opone", "present"))
+                operators_filter.operators_for_host(nothing, "infra01", [], "/home")
+        [entry] = operators_filter.operators_for_host([ONE], "infra01", [], "/srv/people/")
+        self.assertEqual((entry["group_id"], entry["home"], entry["state"]), (2001, "/srv/people/opone", "present"))
 
     def test_the_base_passes_them_to_the_role(self):
         [play] = yaml.safe_load((ANSIBLE / "playbooks/converge-base.yml").read_text())
         role = next(r for r in play["roles"] if r["role"] == "local_users")
-        self.assertIn("operators_for_host(inventory_hostname, group_names)", role["local_users_operators"])
+        self.assertIn("operators_for_host(inventory_hostname, group_names, base_home)", role["local_users_operators"])
         self.assertIn("if base_operators_file is exists else none", role["local_users_operators"])  # no file: nobody said
         self.assertIsNone(yaml.safe_load((ANSIBLE / "roles/local_users/defaults/main.yml").read_text())["local_users_operators"])
 

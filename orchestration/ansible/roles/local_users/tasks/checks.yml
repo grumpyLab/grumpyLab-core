@@ -162,6 +162,33 @@
   loop_control:
     label: "{{ item.item.name }}"
 
+# The home of an operator who is there already moves when the base folder changes (main.yml).
+- name: Work out whose home moves
+  ansible.builtin.set_fact:
+    local_users_moves: "{{ _there | rejectattr('home', 'in', _homes) | list }}"
+  vars:
+    _there: "{{ local_users_accounts | selectattr('public_keys', 'defined') | rejectattr('name', 'in', local_users_new) | list }}"
+    _homes: "{{ local_users_passwd.stdout_lines | map('split', ':') | map(attribute=5) | list }}"
+
+- name: Look for a folder in the new place, and for programs of that account
+  ansible.builtin.command:
+    argv: [sh, -c, 'if [ -e "$1" ]; then echo "it is there already"; elif pgrep -u "$2" >/dev/null; then echo "a program of that account runs"; fi', sh, "{{ item.home }}", "{{ item.uid }}"]
+  loop: "{{ local_users_moves }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: local_users_in_the_way
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Refuse to move a home with something in the way
+  ansible.builtin.assert:
+    that: item.stdout | length == 0
+    fail_msg: "{{ item.item.name }}'s home on {{ inventory_hostname }} can't move to {{ item.item.home }}: {{ item.stdout }}. Nothing was changed."
+    quiet: true
+  loop: "{{ local_users_in_the_way.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
 # By default a supplementary group that the host lacks is left out (main.yml). Otherwise it
 # has to be there now, or be a primary group that this run makes.
 - name: Look up the supplementary groups that may not be missing
