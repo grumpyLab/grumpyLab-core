@@ -351,7 +351,8 @@ docs/specifications/technical-specification.md:
     checks: [tests/test_pve_backup_jobs.py, tests/test_pve_backup_check.py]
     unchecked: >-
       That building, moving or removing a VM includes its job, and that nobody changes a job by hand. Nothing
-      runs the comparison with the nodes on a schedule.
+      runs the comparison with the nodes on a schedule, and nothing notices a missing recovery plan or a quarter
+      without a test restore.
   host-names-in-operator-commands:
     files: []
     checks: []
