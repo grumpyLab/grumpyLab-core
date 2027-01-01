@@ -215,8 +215,11 @@ def real_checks(start: Path = ROOT / "tests") -> int:
     if result.skipped:
         print(f"real-configuration checks: {len(result.skipped)} skipped; every one must run here", file=sys.stderr)
         return 1
+    if not result.wasSuccessful():
+        print(f"real-configuration checks: {len(result.failures) + len(result.errors)} of {len(found)} failed on {CONFIG}", file=sys.stderr)
+        return 1
     print(f"real-configuration checks: {len(found)} passed on {CONFIG}")
-    return 0 if result.wasSuccessful() else 1
+    return 0
 
 
 if __name__ == "__main__":
