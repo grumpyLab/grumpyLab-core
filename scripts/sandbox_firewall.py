@@ -26,7 +26,8 @@ from typing import Callable, Protocol
 import yaml
 
 import cloud_images as ci
-from sandbox_vms import Guest, SandboxError, SandboxService, expiry_tag, parse_expiry
+from sandbox_vms import (FIREWALL_GUESTS, Guest, SandboxError, SandboxService, expiry_tag, parse_expiry,
+                         refuse_while_guests_are_there, test_bridge)
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE_FILE = ROOT / "metadata/virtual-machines/images/opnsense-image.yaml"
@@ -42,9 +43,7 @@ TEMPLATE_TAG = "firewall-template"
 # Image digit 4 of the sandbox's template VMIDs (9NIG). reserved_slots in cloud-images.yaml keeps it free of images.
 TEMPLATE_SLOT = 4
 TEMPLATE_NAME = "tmpl-opnsense"
-CLIENT = "fw-client"
-BUILD_GUEST = "fw-build"
-TEST_GUEST = "fw-test"
+CLIENT, BUILD_GUEST, TEST_GUEST = FIREWALL_GUESTS
 # The firewall guests of a run expire soon: `gc` removes one that a killed run left behind.
 RUN_HOURS = 3
 # A run ends this long before its client, the lock, expires: time for its cleanup, which
@@ -152,10 +151,7 @@ class Firewall:
 
     @property
     def test_bridge(self) -> str:
-        bridge = self.inner.get("test_bridge")
-        if not bridge or bridge == self.inner["nat"]["bridge"]:
-            raise SandboxError("agent-sandbox.yaml: inner.test_bridge must name a bridge other than the NAT bridge")
-        return bridge
+        return test_bridge(self.inner)
 
     @property
     def url(self) -> str:
@@ -204,6 +200,9 @@ class Firewall:
                    f"it has no tags: if no run is going, `qm destroy {vmid} --purge` on the sandbox host")
             raise SandboxError(f"a firewall run is going, or one was killed: sbx-{CLIENT} ({vmid}); {how}")
 
+    def _refuse_guests(self) -> None:
+        refuse_while_guests_are_there(self.service.api, self.node, self.service.vmids, self.test_bridge)
+
     def _step(self, run: Run, cap: float = 300) -> int:
         """Before each step that changes something: the run is still the one on the LAN.
 
@@ -227,6 +226,7 @@ class Firewall:
         """Hold the lock, clear what an earlier run of this checkout left, and yield the run."""
         self.service.reap_expired()  # an expired client is no lock
         self._refuse_client()
+        self._refuse_guests()
         claimed: list[int] = []
         client = None
         try:
@@ -236,6 +236,7 @@ class Firewall:
                 claimed.clear()  # a create that fails removes its own guest; the number may be another's
                 raise
             self._refuse_client(own=client.vmid)  # again, now that ours can be seen
+            self._refuse_guests()
             unclear = [kind for kind in ("build", "test") if not self._remove_recorded(kind, owner)]
             for kind in ("build", "test"):
                 self._refuse_leftover(kind)

@@ -302,6 +302,19 @@ class FirewallTests(unittest.TestCase):
                     firewall.build("wt")
                 self.assertEqual(api.vms, {})
 
+    def test_no_firewall_starts_beside_a_guest_on_its_network(self):
+        web = {"vmid": 6100, "name": "sbx-web", "status": "stopped", "tags": "sandbox;owner-other",
+               "net1": "virtio=02:00:00:00:00:01,bridge=vmbr11"}
+        firewall, api, driver = self.firewall(FakeApi([web]))
+        with self.assertRaisesRegex(SandboxError, r"sbx-web \(6100\) of other is on the isolated test network"):
+            firewall.build("wt")
+        self.assertEqual(driver.calls, [])
+        firewall, api, driver = self.firewall()  # the guest comes while the run's client is being created
+        driver.on_create = lambda: api.vms.update({6100: web})
+        with self.assertRaisesRegex(SandboxError, "is on the isolated test network"):
+            firewall.build("wt")
+        self.assertEqual(sorted(api.vms), [6100])
+
     OWN = "sbx-fw-build-aaaaaa"
 
     def unfinished(self, record=6000, name=OWN, **vm):
