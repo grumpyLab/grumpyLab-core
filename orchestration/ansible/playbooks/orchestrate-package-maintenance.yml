@@ -2,7 +2,10 @@
 # Updates the packages of a limit's hosts, one host after the other, and restarts each that asks for it. The same rules as for
 # orchestrate-reboots.yml: a limit, never two that serve together, and a stop at the first host that doesn't serve as before.
 # Not for Proxmox nodes, which get exactly the versions that passed the weekly patch test
-# (docs/specifications/orchestration-specification.md#reboots-and-patch-rounds). It has no make target yet (grumpyLab-core#106).
+# (docs/specifications/orchestration-specification.md#reboots-and-patch-rounds).
+#
+# NOT FOR A REAL HOST YET: the pause between two hosts that serve together is missing (grumpyLab-core#106). Until it is there, a
+# person updates one host after the other, and looks at each before the next. It has no make target either.
 #
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME orchestrate-package-maintenance.yml --group managed_linux'   (Tier 2)
 - name: Update the packages, one host at a time
