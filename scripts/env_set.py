@@ -82,7 +82,7 @@ import tempfile
 import time
 from typing import Callable
 
-from checkout_paths import require_core_commit, require_live, secrets_dir, tree
+from checkout_paths import operator_env_file, require_core_commit, require_live, secrets_dir, tree
 import login_key
 from operator_env import NAME, present, read_env, recipe_environment
 from secrets_manager_catalog import UNNAMED, project_ids
@@ -738,21 +738,18 @@ def cmd_read_token(ctx: Context) -> int:
     if ctx.runner("secrets-manager-env.py", args, child) != 0:
         ctx.out("The new token could not fetch every catalog key: .env unchanged")
         return 1
-    ctx.out(f"BWS_ACCESS_TOKEN: {ctx.env.set('BWS_ACCESS_TOKEN', token)}")
-    ctx.save()
+    status = ctx.env.set("BWS_ACCESS_TOKEN", token)
+    ctx.save()  # first: whoever reads the next line revokes the old token
+    ctx.out(f"BWS_ACCESS_TOKEN: {status}")
     ctx.out("Next: revoke the old token in Bitwarden. Every command uses the new one from now on, except in a shell "
             "where BWS_ACCESS_TOKEN is exported: unset it there.")
     return 0
 
 
-def default_env_file() -> Path:
-    return Path(os.environ.get("GRUMPYLAB_ENV_FILE") or ROOT / ".env")
-
-
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="env-set", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--env-file", type=Path, default=None, help="default: $GRUMPYLAB_ENV_FILE or the repo .env")
+    parser.add_argument("--env-file", type=Path, default=None, help="default: the file that make reads")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     parser.add_argument("--backup-dir", type=Path, default=None,
                         help="where the copies of .env go (default: the key folder's env-backups/)")
@@ -794,7 +791,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     sub.add_parser("read-token", help="store a new operations-read token in .env")
 
     args = parser.parse_args(argv)
-    args.env_file = args.env_file or default_env_file()
+    args.env_file = args.env_file or operator_env_file(ROOT)
     if args.command == "from-token" and args.delete_files and not args.push:
         parser.error("--delete-files needs --push: token files are deleted only after they are stored")
     # Asked for only here, so that --help works everywhere. Without a configuration this stops (KeyFolderError).

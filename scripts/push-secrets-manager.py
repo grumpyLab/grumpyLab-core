@@ -20,7 +20,7 @@ import re
 import sys
 from uuid import UUID
 
-from checkout_paths import require_core_commit, require_live, tree
+from checkout_paths import operator_env_file, require_core_commit, require_live, tree
 import login_key
 from operator_env import read_env
 from secrets_manager_catalog import (
@@ -143,7 +143,7 @@ def push(client, projects: dict[str, UUID], catalog: dict[str, str], values: dic
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
+    parser.add_argument("--env-file", type=Path, default=operator_env_file(ROOT), help="default: the file that make reads")
     parser.add_argument("--catalog", type=Path, default=tree() / "metadata/config/shared/secrets-manager-catalog.yaml")
     parser.add_argument("--force", action="store_true", help="overwrite differing existing values")
     parser.add_argument("--only", action="append", default=[], metavar="KEY")
