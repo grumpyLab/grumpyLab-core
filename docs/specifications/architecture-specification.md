@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-28  
+**Last updated:** 2027-01-01  
 **Status:** Accepted baseline  
 **Scope:** Architectural goals, intended outcomes, principles, and design biases  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -100,7 +100,7 @@ Every VM and every container is disposable: losing one costs a rebuild, never kn
 - Every VM and container **MUST** be rebuildable by automation from the repositories and the configuration, with no hand step between the start of the build and a host that serves, except as in the table below. This covers the platform's own VMs, the agent hosts, and the sandbox host and its guests.
 - A secret **MUST NOT** be placed on a host by hand, and a host **MUST NOT** be the only place of a secret that the next build needs. What a host needs is written by its converge or deployment, from the secrets manager or `.env` by the [secrets convention](./access-specification.md#secrets-manager-integration), or handed over from the host that made it.
 - **What a host makes itself** and nobody has to keep (an SSH host key, a TLS private key, the [DNS update key](./access-specification.md#the-dns-update-key)) is made again by the rebuild. A key that others trust for longer, as the DNSSEC signing keys, has a copy on another host, and the rebuild brings it back ([the signing keys](./technical-specification.md#dnssec-signing-keys)).
-- An approved rebuild **MUST NOT** need a hand step to trust again what the host made again: its SSH host keys in the pinned `known_hosts`, and any TLS pin. Either the rebuild's own automation updates that trust, or the trust rests on something that outlives the rebuild, such as a CA that signs host keys. Which of the two is open ([grumpyLab-core#253](https://github.com/grumpyLab/grumpyLab-core/issues/253)).
+- An approved rebuild **MUST NOT** need a hand step to trust again what the host made again: its SSH host keys in the pinned `known_hosts`, and any TLS pin. The new key is read over a trusted path and pinned through a pull request.
   - **Not yet:** pinning an SSH host key again still has a hand step. After the rebuild, `make host-key-repin REPIN_HOST=<fqdn>` reads the new key through the guest agent and opens a held pull request with it; the operator compares the fingerprint and merges. Sandbox guests and template build VMs are pinned by their tooling.
   - **Nor for an automation host's own keys:** hosts accept the new key for Ansible's login only after a pull request with its public half is merged, and an administrator of the configuration's repository adds its new deploy key on GitHub ([its rules](./access-specification.md#ansibles-login-and-rundeck)).
 
