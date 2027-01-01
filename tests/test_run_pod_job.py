@@ -118,7 +118,7 @@ class RunTests(unittest.TestCase):
         run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps({"pod_job_look_every": 1, **extra}), *options,
                               str(ANSIBLE / "playbooks" / playbook)], cwd=ANSIBLE, capture_output=True, text=True, check=False,
                              env={**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
-                                  "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+                                  "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_VARS_ENABLED": "grumpylab_settings", "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
         return run.returncode, " ".join((run.stdout + run.stderr).split())
 
     def started(self):

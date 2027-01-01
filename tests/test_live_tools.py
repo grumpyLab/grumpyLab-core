@@ -71,7 +71,6 @@ WITHOUT = {
     "secrets_check.py": "is make secrets-check, and make refuses the example",
     "seed-agent-root-key.sh": "is given its hosts and its key as arguments, not a configuration",
     "session-title": READS_FILES,
-    "settings_compare.py": "asks Ansible for variables as a syntax check does, and contacts no host",
     "settings_files.py": READS_FILES,
     "synology-ansible-login": ON_THE_HOST,
     "toolbox": "starts a command in the toolbox, which refuses for itself",

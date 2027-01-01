@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ANSIBLE / "plugins"))
 
 from checkout_paths import CONFIG_PATHS, MARKER  # noqa: E402
+import settings_files  # noqa: E402
 
 try:
     from ansible import context
@@ -123,6 +124,17 @@ class NoFixedPathTests(unittest.TestCase):
                     found.append(f"{path.relative_to(ROOT)}:{number}")
         self.assertEqual(found, [])
 
+    def test_no_playbook_or_role_loads_a_settings_file(self):
+        """The vars plugin gives them (ansible-specification.md#settings). The ones that are still looked up go with grumpyLab-core#36."""
+        left = {f"metadata/config/{name}.yaml" for name in ("shared/defaults/agent-access", "private/agent-access", "private/package-cache", "private/dns-server")}
+        named, loaded = set(), []
+        for path in yaml_files():
+            text = "\n".join(line for _, line in code_lines(path))
+            named |= {name for name in re.findall(r"grumpylab_path', *'([^']+)'", text) if any(regex.match(name) for regex in settings_files.patterns())}
+            loaded += [f"{path.relative_to(ROOT)}: {name}" for block in re.findall(r"vars_files:\n((?:\s+- .*\n?)+)|include_vars:(.*(?:\n\s+file:.*)?)", text)
+                       for name in re.findall(r"metadata/config/[^']+", "".join(block))]
+        self.assertEqual((loaded, named), ([], left))
+
     def test_ansible_cfg_names_no_configuration_path(self):
         text = (ANSIBLE / "ansible.cfg").read_text()
         self.assertIn("inventory = inventory.yml", text)
@@ -141,7 +153,8 @@ class LookupTests(unittest.TestCase):
         from ansible.plugins.loader import lookup_loader
         lookup_loader.add_directory(str(ANSIBLE / "plugins/lookup"))
         plugin = lookup_loader.get("grumpylab_path")
-        with mock.patch.object(context, "CLIARGS", ImmutableDict(syntax=offline)):
+        # This process has the tests' own settings, without the loader; that a run stops then is for test_settings_order.py.
+        with mock.patch.object(context, "CLIARGS", ImmutableDict(syntax=offline)), mock.patch.object(grumpylab_paths, "require_loader"):
             return plugin.run(list(terms), variables={}, **kwargs)
 
     @configuration.own_checkout
@@ -224,6 +237,7 @@ class AnsibleRunTests(unittest.TestCase):
     def run_ansible(self, argv, config=None):
         env = {key: value for key, value in os.environ.items() if key != "GRUMPYLAB_CONFIG_DIR"}
         env["ANSIBLE_CONFIG"] = str(ANSIBLE / "ansible.cfg")
+        env["ANSIBLE_VARS_ENABLED"] = "grumpylab_settings"
         if config is not None:
             env["GRUMPYLAB_CONFIG_DIR"] = str(config)
         return subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, check=False)

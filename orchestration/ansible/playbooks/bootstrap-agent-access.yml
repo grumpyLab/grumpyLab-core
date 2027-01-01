@@ -11,9 +11,6 @@
 - name: Bootstrap agent access on hypervisors
   hosts: proxmox
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
   vars:
     agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
     agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"

@@ -282,7 +282,6 @@ class RealPlayTests(unittest.TestCase):
 
     def play(self, nodes=("node01",), client=True, realm=True, password="a throwaway password"):
         play = yaml.safe_load(PLAYBOOK.read_text())[2]
-        del play["vars_files"]
         play.update(become=False, connection="local")
         self.assertEqual(play["tasks"][-1]["name"], "Set the realm and its admins")
         play["tasks"][-1] = {"name": "The role's turn", "ansible.builtin.debug": {"msg": "{{ proxmox_access_realm }}"}}

@@ -73,9 +73,6 @@
   become: true
   gather_facts: true
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   vars:
@@ -162,8 +159,6 @@
   hosts: "{{ 'dns_servers:&' ~ dns_server_limit if dns_server_limit | default('') else 'dns_servers' }}"
   become: true
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
   roles:
     # Role parameters override the example UFW rules in legacy-baseline.yaml.
     - role: ufw_firewall

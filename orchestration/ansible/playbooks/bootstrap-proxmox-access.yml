@@ -16,9 +16,6 @@
   hosts: proxmox
   gather_facts: false
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/hypervisors/proxmox-standalone-nodes.yaml') }}"
   vars:
     node_entry: "{{ hypervisors | selectattr('name', 'equalto', inventory_hostname) | first | default({}) }}"

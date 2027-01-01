@@ -110,15 +110,14 @@ class PlaybookTests(WithHost):
         root = self.config.parent
         play = {"hosts": "dns_servers", "gather_facts": False, "connection": "local",
                 "vars": {"playbook_out": str(root), **variables},
-                "vars_files": ["{{ lookup('grumpylab_path', 'metadata/config/private/%s') }}" % name for name in ("agent-sandbox.yaml", "dns-server.yaml")]
-                + ["{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}", str(PLAYBOOKS / "vars/dns-machines.yml")],
+                "vars_files": ["{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}", str(PLAYBOOKS / "vars/dns-machines.yml")],
                 "tasks": [*tasks, {"ansible.builtin.copy": {"dest": "{{ playbook_out }}/{{ inventory_hostname }}.json", "mode": "0600", "content":
                     "{{ {'role': dns_server_my_role, 'primaries': dns_server_primaries, 'secondaries': dns_server_secondaries, "
                     "'service': dns_server_service_addresses, 'key_from': dns_server_transfer_key_from} | to_json }}"}}]}
         (root / "play.yml").write_text(yaml.safe_dump([play]))
         (root / "hosts.yml").write_text(yaml.safe_dump({"dns_servers": {"hosts": {host: None for host in hosts}}}))
         run = subprocess.run(["ansible-playbook", "-i", str(root / "hosts.yml"), str(root / "play.yml"), *extra], cwd=ANSIBLE,
-                             capture_output=True, text=True, env={**configuration.scrubbed(os.environ), checkout_paths.CONFIG_VARIABLE: str(self.config),
+                             capture_output=True, text=True, env={**configuration.scrubbed(os.environ), "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), checkout_paths.CONFIG_VARIABLE: str(self.config), "ANSIBLE_VARS_ENABLED": "grumpylab_settings",
                                                                    "ANSIBLE_FILTER_PLUGINS": str(PLAYBOOKS / "filter_plugins")})
         if refused:
             self.assertNotEqual(run.returncode, 0, run.stdout)

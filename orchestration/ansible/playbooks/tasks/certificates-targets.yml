@@ -41,14 +41,6 @@
 
 # Ansible's login isn't on a node, by the rules, so the inventory's login can't get in there
 # (docs/specifications/access-specification.md#first-login-on-a-node). The nodes' own playbooks connect in this way too.
-- name: Load the agents' accounts for a Proxmox node among the targets
-  when: groups['cert_get_put_targets'] | default([]) | intersect(groups['proxmox'] | default([])) | length > 0
-  ansible.builtin.include_vars:
-    file: "{{ item }}"
-  loop:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
-
 - name: Reach the nodes as the agents' read-write account
   when: groups['cert_get_put_targets'] | default([]) | intersect(groups['proxmox'] | default([])) | length > 0
   ansible.builtin.include_tasks: proxmox-agent-rw-connection.yml

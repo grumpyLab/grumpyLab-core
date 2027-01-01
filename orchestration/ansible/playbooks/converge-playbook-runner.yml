@@ -16,19 +16,14 @@
   become: true
   gather_facts: false  # the base gathered them
   serial: 1            # one automation host keeps working while the other one changes
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
+  vars:
+    # A sandbox guest never gets the real repository.
+    playbook_runner_from: "{{ {} if sandbox_guest | default(false) | bool else (playbook_runner | default({}, true)).configuration | default({}, true) }}"
   pre_tasks:
-    - name: Load the runner's settings
-      when: not (sandbox_guest | default(false) | bool)
-      ansible.builtin.include_vars:
-        file: "{{ lookup('grumpylab_path', 'metadata/config/private/playbook-runner.yaml') }}"
-      tags: [always]
-
     - name: Stop without the configuration's repository
       when: not (sandbox_guest | default(false) | bool)
       ansible.builtin.assert:
-        that: (playbook_runner | default({})).configuration.repository | default('') | length > 0
+        that: playbook_runner_from.repository | default('') | length > 0
         fail_msg: "playbook-runner.yaml must name the configuration's repository (playbook_runner.configuration.repository)."
         quiet: true
       tags: [always]
@@ -41,9 +36,9 @@
     - role: podman_runtime
       podman_runtime_packages: [podman, podman-compose]  # the shared settings name more, for the container hosts
     - role: playbook_runner
-      playbook_runner_local: "{{ ((lookup('file', lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml'), errors='ignore') | default('{}', true) | from_yaml | default({}, true)).podman_pod_folders | default({}, true) | pod_folders).local }}"
-      playbook_runner_config_repository: "{{ (playbook_runner | default({})).configuration.repository | default('') }}"
-      playbook_runner_config_branch: "{{ (playbook_runner | default({})).configuration.branch | default('main') }}"
+      playbook_runner_local: "{{ (podman_pod_folders | default({}, true) | pod_folders).local }}"
+      playbook_runner_config_repository: "{{ playbook_runner_from.repository | default('') }}"
+      playbook_runner_config_branch: "{{ playbook_runner_from.branch | default('main') }}"
       playbook_runner_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
     - role: service_messages
       service_messages_units: [playbook-runner-image]

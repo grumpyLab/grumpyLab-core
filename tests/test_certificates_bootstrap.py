@@ -192,7 +192,8 @@ class PlayTests(unittest.TestCase):
         self.defaults.write_text("cert_get_put_runner: podman\n")
         (self.folder / "ansible.cfg").write_text(
             "[defaults]\n"
-            f"lookup_plugins = {ANSIBLE / 'plugins/lookup'}\n"
+            f"lookup_plugins = {ANSIBLE / 'plugins/lookup'}\nvars_plugins = {ANSIBLE / 'plugins/vars'}\n"
+            "precedence = all_inventory, all_plugins_inventory, all_plugins_play, groups_inventory, groups_plugins_inventory, groups_plugins_play\n"
             f"collections_path = {ANSIBLE / 'collections'}\n")
         local = {"ansible_connection": "local", "ansible_python_interpreter": sys.executable, "ansible_become": False}
         (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {
@@ -238,7 +239,7 @@ class PlayTests(unittest.TestCase):
             ["ansible-playbook", *([] if plain else ["-vvv"]), "-i", "inventory.yml", "-e", f"@{PLAYBOOKS / 'vars/certificates-bootstrap.yml'}",
              "-e", json.dumps(extra), *options, str(PLAYBOOKS / "certificates-bootstrap.yml")],
             cwd=self.folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-            env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.config),
+            env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.config), "ANSIBLE_VARS_ENABLED": "grumpylab_settings",
                  "ANSIBLE_NOCOLOR": "1", "CERT_GET_PUT_DNS_TOKEN": TOKEN,
                  **({"ANSIBLE_CALLBACK_RESULT_FORMAT": "yaml"} if plain else {})})
         if plain:

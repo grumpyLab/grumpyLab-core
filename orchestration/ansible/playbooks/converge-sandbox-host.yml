@@ -20,10 +20,6 @@
 - name: Load the sandbox configuration
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
   tasks:
     - name: Add the sandbox host
       ansible.builtin.import_tasks: tasks/sandbox-host-connection.yml
@@ -37,10 +33,6 @@
 - name: Converge the sandbox host
   hosts: agent_sandbox
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
   vars:
     agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
     agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"

@@ -6,8 +6,6 @@
   hosts: all
   become: true
   gather_facts: true
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
   vars:
     template_provision_home_base: "{{ agent_access_home_base }}"
   roles:

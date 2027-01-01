@@ -60,7 +60,7 @@ def certificate_job(folders: dict | None = None) -> str:
         {"ansible.builtin.set_fact": {"cert_get_put_secrets": {"credentials": "{{ cert_get_put_dns_credentials_file }}", "environment": ""}}},
         {"ansible.builtin.debug": {"msg": "QUADLET{{ lookup('ansible.builtin.template', job) | b64encode }}QUADLET"}}],
         "vars_files": [str(roles / name) for name in ("common/defaults/main.yml", "common/vars/main.yml", "get/defaults/main.yml", "get/vars/main.yml")],
-        "vars": {"certificates_podman": {"podman_pod_folders": folders or {}}, "job": str(roles / "get/templates/cert-get-put.container.j2"), "cert_get_put_image": "image", "cert_get_put_dns_plugin": "dns-cloudflare"}}]
+        "vars": {"podman_pod_folders": folders or {}, "job": str(roles / "get/templates/cert-get-put.container.j2"), "cert_get_put_image": "image", "cert_get_put_dns_plugin": "dns-cloudflare"}}]
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder, "play.yml")
         path.write_text(yaml.safe_dump(play))

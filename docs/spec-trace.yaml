@@ -547,7 +547,6 @@ docs/specifications/data-specification.md:
   inheritance-and-override-order:
     files:
       - scripts/settings_files.py
-      - scripts/settings_compare.py
       - orchestration/ansible/plugins/vars/grumpylab_settings.py
       - metadata/configuration-layout.tsv
       - scripts/vm_size_classes.py

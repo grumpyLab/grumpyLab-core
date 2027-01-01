@@ -12,9 +12,6 @@
 - name: Reach the Proxmox nodes as the agent's read-write account
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
   tasks:
     # Only for the real nodes: validate-sandbox-host.yml points this playbook at the sandbox host.
     - name: Connect through the jump host

@@ -10,8 +10,6 @@
   hosts: all
   become: true
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
   vars:
     rehearsal_account: "{{ agent_access_accounts | selectattr('role', 'equalto', 'rw') | first }}"
     rehearsal_user: "{{ rehearsal_account.user }}"

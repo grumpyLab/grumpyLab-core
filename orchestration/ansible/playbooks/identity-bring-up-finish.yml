@@ -18,8 +18,6 @@
   become: true
   gather_facts: true
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
   tasks:

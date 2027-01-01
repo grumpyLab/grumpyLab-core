@@ -8,9 +8,6 @@
   hosts: podman_hosts
   become: true
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   pre_tasks:
     - name: Refuse settings by their old names
       ansible.builtin.include_tasks: tasks/refuse-old-names.yml

@@ -1,4 +1,4 @@
-"""The more specific setting wins (docs/specifications/data-specification.md#inheritance-and-override-order), and what a switch would change."""
+"""The more specific setting wins (docs/specifications/data-specification.md#inheritance-and-override-order)."""
 
 import os
 from pathlib import Path
@@ -14,7 +14,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 ANSIBLE = ROOT / "orchestration/ansible"
 sys.path.insert(0, str(ROOT / "scripts"))
-import settings_compare  # noqa: E402
 import settings_files  # noqa: E402
 
 SHARED, SCOPE = "metadata/config/shared/defaults/podman.yaml", "metadata/config/private/podman/services.yaml"
@@ -38,8 +37,7 @@ class Tree(unittest.TestCase):
 
 class ProblemTests(Tree):
     def problems(self):
-        """As it will be once the plugin is enabled."""
-        return settings_files.problems(self.config, plugin=True)
+        return settings_files.problems(self.config)
 
     def test_a_scope_wins_over_the_shared_file_and_that_is_no_problem(self):
         self.write(SHARED, {"podman_size": 1})
@@ -93,14 +91,6 @@ class ProblemTests(Tree):
         (self.config / SCOPE).write_text("podman_size: 1\nother_one: 2\npodman_size: 3\n")
         self.assertEqual(self.problems(), [f"{SCOPE}: podman_size is there 2 times, and only the last one would count"])
 
-    def test_a_groups_or_hosts_own_file_is_refused_in_each_scope_while_nobody_reads_it(self):
-        self.write(SHARED, {"podman_size": 1})
-        paths = [f"metadata/config/{scope}/{kind}/x.yaml" for scope in ("private", "public", "hybrid") for kind in ("groups", "hosts")]
-        for path in paths:
-            self.write(path, {"podman_size": 2})
-        self.assertFalse(settings_files.enabled())
-        self.assertEqual([problem.split(": nobody reads")[0] for problem in settings_files.problems(self.config)], paths)
-
     @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
     def test_ansibles_own_list_of_its_words_is_used(self):
         self.assertLessEqual({"become_method", "check_mode", "delegate_to", "no_log"}, settings_files.reserved())
@@ -111,39 +101,38 @@ class ProblemTests(Tree):
         self.assertEqual(settings_files.problems(ROOT / "tests/config"), [])
 
 
-class MarkTests(unittest.TestCase):
-    def test_every_settings_file_that_a_playbook_loads_is_marked(self):
-        marked, loaded = settings_files.patterns(), set()
-        for path in (ANSIBLE / "playbooks").rglob("*.yml"):
-            text = path.read_text()
-            for block in re.findall(r"vars_files:\n((?:\s+(?:- |#).*\n)+)", text) + re.findall(r"include_vars:(.*(?:\n\s+file:.*)?)", text):
-                loaded |= {name for name in re.findall(r"grumpylab_path', '([^']+)'", block) if name.startswith("metadata/config/")}
-        self.assertGreater(len(loaded), 10)
-        self.assertEqual({name for name in loaded if not any(regex.match(name) for regex in marked)}, set())
-
-    def test_the_plugin_is_not_enabled_while_playbooks_load_the_same_files(self):
-        """vars_files win over a plugin, so with both a host's own value would still be lost, and nobody would see why."""
-        self.assertNotIn("grumpylab_settings", (ANSIBLE / "ansible.cfg").read_text())
-
-
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
 class OrderTests(Tree):
-    """Ansible itself, with the plugin enabled: three invented hosts, and nothing is contacted."""
+    """Ansible itself, with the real ansible.cfg: three invented hosts, and nothing is contacted."""
 
-    def ask(self, *names, enabled=True):
+    def ask(self, *names):
         """{host: {name: value}}"""
-        folder = self.config.parent
-        (folder / "ansible.cfg").write_text(
-            f"[defaults]\ninventory = {ANSIBLE}/inventory.yml\ninventory_plugins = {ANSIBLE}/plugins/inventory\nlookup_plugins = {ANSIBLE}/plugins/lookup\n"
-            f"vars_plugins = {ANSIBLE}/plugins/vars\nprecedence = {settings_files.PRECEDENCE}\ncallback_result_format = yaml\n"
-            + ("vars_plugins_enabled = grumpylab_settings\n" if enabled else "") + "[inventory]\nenable_plugins = grumpylab_config\n")
         shown = " ".join(f"{name}={{{{ {name} | default('none') }}}}" for name in names)
-        (folder / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "tasks": [
-            {"ansible.builtin.debug": {"msg": f"SAID {{{{ inventory_hostname }}}} {shown}"}}]}]))
+        code, said = self.play(f"SAID {{{{ inventory_hostname }}}} {shown}")
+        self.assertEqual(code, 0, said)
+        return {host: dict(pair.split("=") for pair in rest.split()) for host, rest in re.findall(r"SAID (\w+) (.*?)'?\n", said)}
+
+    def play(self, message, **environment):
+        folder = self.config.parent
+        (folder / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "tasks": [{"ansible.builtin.debug": {"msg": message}}]}]))
         done = subprocess.run(["ansible-playbook", "play.yml"], cwd=folder, capture_output=True, text=True, check=False,
-                              env={**os.environ, "ANSIBLE_CONFIG": str(folder / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.config), "ANSIBLE_NOCOLOR": "1"})
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        return {host: dict(pair.split("=") for pair in rest.split()) for host, rest in re.findall(r"SAID (\w+) (.*?)'?\n", done.stdout)}
+                              env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.config),
+                                   "ANSIBLE_VARS_ENABLED": "grumpylab_settings", "ANSIBLE_NOCOLOR": "1", **environment})
+        return done.returncode, done.stdout + done.stderr
+
+    def test_a_run_never_goes_on_without_the_loader(self):
+        """A variable that somebody has exported wins over ansible.cfg. Ansible would only leave the settings out."""
+        self.write(SHARED, {"a_shared": "shared"})
+        for name, value in (("ANSIBLE_VARS_ENABLED", "host_group_vars"), ("ANSIBLE_VARS_PLUGINS", str(self.config)),
+                            ("ANSIBLE_PRECEDENCE", "all_inventory,groups_inventory,all_plugins_inventory,all_plugins_play"),
+                            ("ANSIBLE_PRECEDENCE", "all_inventory,all_plugins_inventory,all_plugins_play,groups_inventory")):  # without a group's own file
+            with self.subTest(name=name, value=value):
+                code, said = self.play("SAID {{ a_shared | default('none') }}", **{name: value})
+                self.assertNotEqual(code, 0, said)
+                self.assertNotIn("SAID", said)
+                self.assertIn(f"Is {name} or ANSIBLE_CONFIG set?", " ".join(said.split()))
+        self.write(SCOPE, {"b_scope": "scope"})
+        self.assertIn("SAID scope", self.play("SAID {{ b_scope | default('none') }}", GRUMPYLAB_SETTINGS_SCOPE="public")[1])
 
     def test_each_step_wins_over_the_ones_before_it(self):
         names = ["a_shared", "b_scope", "c_outer", "d_inner", "e_host"]
@@ -166,44 +155,6 @@ class OrderTests(Tree):
         self.write(f"{HOSTS}/one.yaml", {"base": "host"})
         said = self.ask("built")
         self.assertEqual((said["one"]["built"], said["two"]["built"]), ("host-x", "shared-x"))
-
-    def test_it_does_nothing_where_it_is_not_enabled(self):
-        self.write(SHARED, {"a_shared": "shared"})
-        self.assertEqual(self.ask("a_shared", enabled=False)["one"], {"a_shared": "none"})
-
-
-class CompareTests(unittest.TestCase):
-    def test_only_a_variable_counts_as_used(self):
-        text = "a: '{{ used + other.attribute }}'\nb: \"{{ lookup('x', 'metadata/config/shared/defaults/podman.yaml') }}\"\nwhen: bare is defined\nkey: 1\n"
-        text += "fail_msg: Name it in told\nmsg: \"{{ 'told (told)' ~ [1] }}{% for made in used %}{{ made }}{% endfor %}\"\n"
-        role = {"ansible.builtin.include_role": {"name": "x"}, "vars": {"given": "{{ used }}"}, "when": "given"}
-        passed = set()
-        self.assertEqual(settings_compare.in_tasks([yaml.safe_load(text), role], passed) - {"lookup", "is", "defined", "in", "for", "endfor"}, {"used", "other", "bare", "given"})
-        self.assertEqual(passed, {"given"})  # what a role is given by name wins over every setting
-
-    def test_each_kind_of_change_is_named_with_its_hosts(self):
-        play = {"playbook": "p.yml", "number": 1, "play": "P", "source": str(ANSIBLE / "playbooks/none.yml"), "text": "when: seen\n", "roles": []}
-        before = [{**play, "hosts": {"one": {"same": "1", "other": "1", "gone": "1"}, "two": {"same": "1", "other": "1"}}}]
-        after = [{**play, "hosts": {"one": {"same": "1", "other": "2", "seen": "1", "unseen": "1"}, "two": {"same": "1", "other": "2"}}}]
-        self.assertEqual(settings_compare.compare(before, after), [
-            "APPEARS: p.yml, play 1 (P): seen, on one", "CHANGES: p.yml, play 1 (P): other, on one, two", "GOES: p.yml, play 1 (P): gone, on one"])
-        self.assertEqual(settings_compare.compare(before, before), [])
-
-    @unittest.skipUnless(shutil.which("ansible-playbook"), "needs Ansible (run in the toolbox)")
-    def test_an_invented_playbook_shows_what_it_uses_without_loading_it(self):
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        task = [{"ansible.builtin.debug": {"msg": "{{ podman_container_ports }} {{ zones | default([]) }}"}}]
-        loads = ["{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"]
-        (folder / "invented.yml").write_text(yaml.safe_dump([
-            {"name": "Loads one of two", "hosts": "podman_hosts", "vars_files": loads, "tasks": task},
-            {"name": "Has a value of its own", "hosts": "podman_hosts", "vars": {"podman_container_ports": []}, "vars_files": loads, "tasks": []},
-            {"name": "Uses nothing", "hosts": "podman_hosts", "tasks": []}]))
-        done = subprocess.run([sys.executable, str(ROOT / "scripts/settings_compare.py"), str(folder / "invented.yml")], capture_output=True, text=True,
-                              check=False, env={**os.environ, "GRUMPYLAB_CONFIG_DIR": str(ROOT / "tests/config")})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([line.split("invented.yml, ")[-1] for line in done.stdout.splitlines()], [
-            "play 1 (Loads one of two): zones, on app01", "play 2 (Has a value of its own): podman_container_ports, on app01",
-            "settings-compare: 1 playbooks; 1 APPEARS, 1 CHANGES"])
 
 
 if __name__ == "__main__":

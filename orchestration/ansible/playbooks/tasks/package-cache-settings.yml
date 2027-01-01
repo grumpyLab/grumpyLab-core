@@ -1,15 +1,5 @@
 ---
 # Shared by converge-package-cache.yml, validate-package-cache.yml and remove-package-cache.yml. Sets package_cache_own, its entry.
-- name: Read the package cache's settings
-  when: package_cache is not defined  # the sandbox may give its own
-  ansible.builtin.include_vars:
-    file: "{{ lookup('grumpylab_path', 'metadata/config/private/package-cache.yaml') }}"
-
-- name: Read its entry, and which ports the firewall lets through to containers
-  when: not (sandbox_guest | default(false) | bool)
-  ansible.builtin.include_vars:
-    file: "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
-
 - name: Read a sandbox guest's entry
   when: sandbox_guest | default(false) | bool
   ansible.builtin.include_vars:

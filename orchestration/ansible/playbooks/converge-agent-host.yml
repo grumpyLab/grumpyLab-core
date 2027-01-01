@@ -14,7 +14,6 @@
   become: true
   gather_facts: true
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/virtual-machines/size-classes.yaml') }}"
   vars:
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
@@ -36,8 +35,6 @@
   serial: 1
   become: true
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
   vars:
     agent_host_repo: "{{ lookup('grumpylab_path', folder='core') }}"
     agent_host_guard_src: "{{ agent_host_repo }}/scripts/agent-guard"

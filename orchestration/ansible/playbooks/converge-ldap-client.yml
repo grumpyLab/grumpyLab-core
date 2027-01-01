@@ -35,9 +35,6 @@
   hosts: "{{ 'ldap_clients:&' ~ ldap_client_limit if ldap_client_limit | default('') else 'ldap_clients' }}"
   become: true
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
   vars:
     identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
     ldap_client_homes: "{{ {} if sandbox_guest | default(false) | bool else (identity_client | default({}, true)).homes | default({}, true) }}"

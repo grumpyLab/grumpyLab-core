@@ -7,7 +7,7 @@
 # (docs/specifications/access-specification.md#elevated-access). A sandbox guest keeps the
 # connection that `make sandbox-converge` gave it.
 #
-# Needs the agent-access settings (vars_files) and AGENT_RW_SSH_PRIVATE_KEY_FILE.
+# Needs AGENT_RW_SSH_PRIVATE_KEY_FILE.
 - name: Require the read-write account's key
   ansible.builtin.assert:
     that: lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') | length > 0

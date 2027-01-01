@@ -585,7 +585,7 @@ class PlaybookTests(Case):
         extra = {"synology_share": share, "synology_places": self.places, "synology_exports_file": self.places["exports"]}
         run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps(extra), *options, str(ANSIBLE / "playbooks" / playbook)],
                              cwd=ANSIBLE, capture_output=True, text=True, check=False,
-                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(config), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
+                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(config), "ANSIBLE_VARS_ENABLED": "grumpylab_settings", "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
         return run.returncode, " ".join((run.stdout + run.stderr).split())
 
     def test_the_preview_the_run_and_the_second_run(self):

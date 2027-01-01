@@ -8,8 +8,6 @@
 - name: Require a host for the service
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   tasks:
     - name: Look for the host of its entry in the inventory
       when: podman_pod_services | default([], true) | selectattr('name', 'equalto', pod_service) | list | length == 1  # else the next play says so
@@ -20,8 +18,6 @@
   hosts: podman_hosts
   become: true
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   vars:
     pod_job_entries: "{{ podman_pod_services | default([], true) | selectattr('name', 'equalto', pod_service) | list }}"
     pod_job_unit: "{{ pod_job_entries[0].unit | default(pod_service) }}"
