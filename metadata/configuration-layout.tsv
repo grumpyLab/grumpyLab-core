@@ -33,6 +33,7 @@ metadata/config/private/dns-server.yaml	required	settings
 metadata/config/private/dns/*.yaml	optional
 metadata/config/private/ldap/directory.yaml	required	settings
 metadata/config/private/mail.yaml	optional	settings
+metadata/config/private/maintenance.yaml	optional	settings
 metadata/config/private/operators.yaml	optional	settings
 metadata/config/private/opnsense/ca/*	optional
 metadata/config/private/package-cache.yaml	optional	settings	package_cache
