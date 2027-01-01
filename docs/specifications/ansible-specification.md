@@ -15,7 +15,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 
 | Step | Until then |
 |---|---|
-| 1, one loader | It is there. Still read with a lookup, until [grumpyLab-core#36](https://github.com/grumpyLab/grumpyLab-core/issues/36) is done: the agents' access, the operators, the login keys, `sshd.yaml`, the package cache in the base, mail, and the watcher |
+| 1, one loader | It is there. Still read with a lookup, until [grumpyLab-core#36](https://github.com/grumpyLab/grumpyLab-core/issues/36) is done: the list of Ansible's login keys and `sshd.yaml`, both in the base |
 | 2, three folders | Every playbook is in `playbooks/`, and `layers.yml` lists each one but the validations (`validate-`), also those outside the layers with their reason |
 | 3, the main playbook | Today's platforms and services keep their playbook and their `make` target until they move. **A new one gets neither:** if it comes before the main playbook exists, it is the first one on it |
 | 4, each role's check | A service is checked by a playbook of its own, `validate-<service>.yml` |
@@ -52,7 +52,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 
 - **One loader (step 1).** A playbook or a role **MUST NOT** load a settings file itself, with `vars_files`, `include_vars` or a lookup. The vars plugin `grumpylab_settings` gives every play the settings in the [order of the data specification](./data-specification.md#inheritance-and-override-order): shared, scope, group, host, and the later one wins. A run that may contact a host **MUST** stop when this plugin or its order is turned off, also by an exported variable, which wins over `ansible.cfg`: Ansible itself would only leave the settings out.
 - **Where Ansible's usual folders are:** `metadata/config/<scope>/groups/` is what Ansible calls `group_vars`, and `metadata/config/<scope>/hosts/` is `host_vars`. They are in the configuration, which has a repository of its own, so Ansible doesn't find them by itself.
-- **Every path goes through the lookup,** `lookup('grumpylab_path', '...')`. A fixed path **MUST NOT** be used, because the configuration may be in another checkout.
+- **Every path goes through the lookup,** `lookup('grumpylab_path', '...')`. A fixed path **MUST NOT** be used, because the configuration may be in another checkout. A file with a secret lies in the configuration's key folder, `folder='keys'`.
 - **The description of a machine** (`hosts/`) is no setting. A playbook that needs one loads it, also after step 1.
 - **A difference between hosts MUST be a setting** or a condition, never a copied list of roles or a branch on a host's name.
 - **A role gets everything from its variables.** It **MUST NOT** look up a path in the configuration itself; it is given the path. The one exception is `cloud_init_base`, whose default reads Ansible's login. From step 1 on a role **MUST NOT** read a settings file by a given path either, as `agent_accounts` does today.

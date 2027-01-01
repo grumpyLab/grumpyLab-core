@@ -7,8 +7,7 @@ agent_access_role: ""
 # Must match the LDAP placeholder UID/GID.
 agent_access_uid: null
 agent_access_gid: null
-agent_access_home_base: /local/home
-agent_access_shell: /bin/bash
+# agent_access_home_base and agent_access_shell are settings (metadata/config/shared/defaults/agent-access.yaml), with no default here.
 # Supplementary groups that let a ro account read logs; those the host lacks are skipped.
 agent_access_groups: []
 # One public key, or two while it is being renewed. Any other key is removed.

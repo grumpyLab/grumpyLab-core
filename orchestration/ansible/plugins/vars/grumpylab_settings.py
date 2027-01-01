@@ -34,7 +34,7 @@ from ansible.plugins.vars import BaseVarsPlugin  # noqa: E402
 from ansible.utils.vars import combine_vars  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from grumpylab_paths import tree  # noqa: E402  (it puts scripts/ in the path too)
+from grumpylab_paths import offline, tree  # noqa: E402  (it puts scripts/ in the path too)
 import settings_files  # noqa: E402
 
 
@@ -49,12 +49,22 @@ class VarsModule(BaseVarsPlugin):
         if key not in self._files:
             config = Path(tree().config)
             if kind == "groups" and entity.name == "all":
+                self._require_needed(config, entity)
                 found = settings_files.files(config, "shared") + settings_files.files(config, scope)
             else:
                 own = settings_files.own_file(config, scope, kind, entity.name)
                 found = [own] if own else []
             self._files[key] = found
         return self._files[key]
+
+    @staticmethod
+    def _require_needed(config: Path, everybody: Group) -> None:
+        """Stop before the first task, also in a preview. A sandbox guest stands for no host of the configuration."""
+        def used(name: str) -> bool:
+            return any(name in {group.name for group in host.get_groups()} and not host.vars.get("sandbox_guest") for host in everybody.get_hosts())
+
+        if not offline() and (found := settings_files.missing(config, used)):
+            raise AnsibleParserError(f"{'; '.join(found)}. Nothing was changed.")
 
     def get_vars(self, loader, path, entities):
         """`path` is the folder of an inventory or a playbook; the settings are the same for each."""

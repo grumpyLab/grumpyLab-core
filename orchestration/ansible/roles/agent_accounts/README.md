@@ -6,7 +6,7 @@
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/specifications/access-specification.md`](../../../../docs/specifications/access-specification.md#access) for agent access tiers.
 
-Puts `agent-ro` and `agent-rw` on a host. A group can be left without one of them: the agent VMs get only `agent-ro` (`agent_access_withheld` in the private file). It applies [`agent_access`](../agent_access/README.md) to each account in the shared `metadata/config/shared/defaults/agent-access.yaml`, with the public keys and the jump host from the private `metadata/config/private/agent-access.yaml`. A playbook passes the paths of both files, `agent_accounts_shared_file` and `agent_accounts_private_file`, each from the lookup `grumpylab_path`; the role reads them.
+Puts `agent-ro` and `agent-rw` on a host. A group can be left without one of them: the agent VMs get only `agent-ro` (`agent_access_withheld` in the private file). It applies [`agent_access`](../agent_access/README.md) to each account in the shared `metadata/config/shared/defaults/agent-access.yaml`, with the public keys and the jump host from the private `metadata/config/private/agent-access.yaml`. Both are settings that every play has ([rule](../../../../docs/specifications/ansible-specification.md#settings)); without them the run stops.
 
 **The role is part of the [base](../../../../docs/specifications/technical-specification.md#base-configuration),** right after `cloud_init_base`, so that agents can look at a host whose converge failed later. [`tests/test_agent_accounts.py`](../../../../tests/test_agent_accounts.py) fails when a described host does not get it.
 

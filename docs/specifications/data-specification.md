@@ -147,7 +147,9 @@ address_plan:
 **One fixed address, one machine,** with or without a plan. Two machines **MUST NOT** have the same fixed address; `make config-check` refuses it and names both, with their files.
 
 - **A machine** is an entry in the inventory or a host file. In a host file its own addresses are those under `address`, `addresses`, `ansible_endpoint`, `storage_address` and `service_addresses`, at any depth, and the nearest `name` around them is the machine's. Addresses under other keys, such as an export's clients, aren't its own and aren't compared.
-- **Several names in a zone** may point to one machine.
+- **A name with a domain** is a machine of its own in each domain: `app01.lab.example.net` isn't `app01.other.example.net`. The name alone, `app01`, is either of them.
+- **An address under a further key in a list isn't seen,** such as `addresses: [{ip: 192.0.2.40}]`, because a gateway may stand beside it. Write `addresses: [192.0.2.40]` or `addresses: [{address: 192.0.2.40}]`.
+- **Several names in a zone** may point to one machine. But a machine's own name in a zone **SHOULD** point to one of its own addresses; `make config-check` warns when it points elsewhere, and names the record, its address and what the machine has.
 - **An address that two machines share on purpose,** or that one takes over from the other, stands in `shared_addresses` in `metadata/networks/segments.yaml`, with its reason: `shared_addresses: {192.0.2.13: infra02 takes it over from infra01}`. The shared gateway of a firewall pair needs no line: it belongs to the pair's own name.
 
 ### Observed gateway and host values
@@ -264,6 +266,7 @@ Configuration and metadata **MUST** inherit in this order:
 Host-specific values **MUST** win over broader defaults.
 
 - **Which files are settings** for every host is marked with `settings` in the [layout list](../../metadata/configuration-layout.tsv). Every file that a playbook takes settings from, below `metadata/config/`, **MUST** have the mark. The descriptions of machines under `hosts/` are no settings: a playbook that needs one loads it by its path.
+- **A file that a group needs.** A settings file that the hosts of an inventory group need **MUST** have that group in its line of the layout list. With a host in the group and without the file, every playbook **MUST** stop before its first task, a preview too, and `make config-check` refuses the configuration. An installation with no host in the group needs no such file, and a sandbox guest doesn't count.
 - **One place for each name.** Within one step a setting **MUST** be in one file only, and there only once, because nothing says which of two wins. A setting **MUST NOT** have a name that Ansible gives a meaning of its own, and one that a group or a host sets **MUST** also have its usual value in step 1 or 2. `make config-check` refuses all of these.
 - **How Ansible gets them:** through the vars plugin `grumpylab_settings`, for every play. A file that a playbook loads itself would win over all four steps, so [none does](./ansible-specification.md#settings).
 - **A file for a group or a host** changes real hosts at their next converge. Before that converge, the preview (`ANSIBLE_CHECK=1`) on one of those hosts with the file **MUST** differ from the one without it only in the wanted thing (unchecked). A host that isn't built yet has no such preview: there its first converge counts.

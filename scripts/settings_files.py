@@ -19,6 +19,7 @@ from collections import Counter
 from pathlib import Path
 import re
 import sys
+from typing import Callable
 
 import yaml
 
@@ -40,7 +41,14 @@ class SettingsError(Exception):
 
 def patterns(layout: Path = LAYOUT) -> list[re.Pattern]:
     lines = (line.split("\t") for line in layout.read_text().splitlines() if line.strip() and not line.startswith("#"))
-    return [pattern(words[0]) for words in lines if words[2:] == ["settings"]]
+    return [pattern(words[0]) for words in lines if words[2:3] == ["settings"]]
+
+
+def missing(config: Path, used: Callable[[str], bool], layout: Path = LAYOUT) -> list[str]:
+    """The settings files that aren't there although a group that needs them has a host."""
+    lines = (line.split("\t") for line in layout.read_text().splitlines() if line.strip() and not line.startswith("#"))
+    return [f"{words[0]} is missing, and the inventory has a host in {words[3]}. "
+            f"Put it back, or take the hosts out of {words[3]}" for words in lines if words[3:] and not (config / words[0]).is_file() and used(words[3])]
 
 
 def files(config: Path, level: str, marked: list[re.Pattern] | None = None) -> list[Path]:
@@ -82,19 +90,25 @@ def names(path: Path) -> list[str]:
     return [key.value for key, _ in node.value]
 
 
-def _inventory(config: Path, scope: str) -> tuple[set[str], set[str]]:
-    """The groups and the hosts of the scope's inventory; more than one file there counts together."""
-    groups, hosts = set(), set()
+def _inventory(config: Path, scope: str) -> tuple[set[str], set[str], set[str]]:
+    """The groups and the hosts of the scope's inventory, and the groups with a host; more than one file there counts together."""
+    groups, hosts, used, parents = set(), set(), set(), {}
 
-    def walk(children: dict) -> None:
+    def walk(children: dict, above: str | None = None) -> None:
         for group, content in (children or {}).items():
             groups.add(group)
-            hosts.update((content or {}).get("hosts") or {})
-            walk((content or {}).get("children"))
+            parents.setdefault(group, set()).add(above)
+            if own := (content or {}).get("hosts"):
+                hosts.update(own)
+                used.add(group)
+            walk((content or {}).get("children"), group)
 
     for path in sorted((config / "metadata/inventory" / scope).rglob("*.yml")):
         walk(yaml.safe_load(path.read_text()))
-    return groups, hosts
+    # A group may be named as a child in one place and have its hosts in another.
+    while more := {parent for group in used for parent in parents[group] if parent} - used:
+        used |= more
+    return groups, hosts, used
 
 
 def problems(config: Path, marked: list[re.Pattern] | None = None) -> list[str]:
@@ -121,7 +135,8 @@ def problems(config: Path, marked: list[re.Pattern] | None = None) -> list[str]:
                     found.append(f"{here}: {name} is set in {first} too, and nothing says which one wins; only a file of a scope wins over a shared one")
                 where.setdefault((level, name), here)
     for scope in SCOPES:
-        groups, hosts = _inventory(config, scope)
+        groups, hosts, used = _inventory(config, scope)
+        found += missing(config, used.__contains__) if scope == "private" else []
         for kind, known in (("groups", groups - {"all"}), ("hosts", hosts)):
             for path in sorted((config / BASE / scope / kind).glob("*")):
                 here = path.relative_to(config).as_posix()
