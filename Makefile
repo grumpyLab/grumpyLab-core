@@ -94,7 +94,7 @@ override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-
 	agent-host-status ansible-keys-prepare ansible-keys-check ansible-keys-clean ansible-ping-private \
 	ansible-validate-opnsense ansible-validate-proxmox automation-host-key-read \
 	certificates-check certificates-store certificates-token-check dns-migrate dns-serials dns-validate env-set \
-	podman-logs preflight pve-host-key pve-notes-check pve-read secrets-check template-list tf-init-private validate \
+	podman-logs preflight pve-backup-check pve-host-key pve-notes-check pve-read secrets-check template-list tf-init-private validate \
 	sandbox-baseline sandbox-converge sandbox-copy sandbox-create sandbox-destroy sandbox-down sandbox-exec sandbox-extend \
 	sandbox-firewall sandbox-gc sandbox-host-check sandbox-host-converge sandbox-host-init sandbox-host-key \
 	sandbox-host-patch-test sandbox-identity-bring-up sandbox-list sandbox-reset sandbox-ssh-config sandbox-up
@@ -314,7 +314,7 @@ certificates-get podman-converge site-converge: private export GRUMPYLAB_SECRETS
 # The Proxmox tools take each token from the environment or fetch it themselves
 # (proxmox_config.token_secret), so these targets get their identities' tokens
 # from .env when there (PREFIX*), and the read token to fetch the rest.
-pve-read pve-notes-check: private export GRUMPYLAB_SECRETS = AGENT_RO_TOKEN_SECRET_* BWS_ACCESS_TOKEN
+pve-read pve-backup-check pve-notes-check: private export GRUMPYLAB_SECRETS = AGENT_RO_TOKEN_SECRET_* BWS_ACCESS_TOKEN
 pve-host-key: private export GRUMPYLAB_SECRETS = HOST_KEY_READER_TOKEN_SECRET_* BWS_ACCESS_TOKEN
 # TEMPLATE_TARGET=sandbox (sandbox-host-rebuild) builds with the sandbox's own token.
 $(TEMPLATE_TOKEN_TARGETS): private export GRUMPYLAB_SECRETS = TEMPLATE_BUILDER_TOKEN_SECRET_* \
@@ -433,6 +433,7 @@ help:
 	@echo "  make ldap-group LDAP_GROUP_ARGS='plan|set NAME --gid N --member LOGIN [--member LOGIN]'   (one directory group with exactly these members; set is the operator's, in a terminal)"
 	@echo "  make pve-host-key HOST_KEY_ARGS='app01.lab.example.net [--write]'   (pin a VM's SSH host key via the guest agent)"
 	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild: pin the new key and open its held PR; an agent runs it on its host)"
+	@echo "  make pve-backup-check [PVE_BACKUP_NODES='node01 node02']   (Tier 1: the backup jobs and the age of each VM's newest backup)"
 	@echo "  make pve-notes-check [PVE_NOTES_NODES='node01 node02']   (Tier 1: where a secret stands in the notes of VMs; never the value)"
 	@echo "  make automation-host-key AUTOMATION_HOST=runner01 [AUTOMATION_KEY_ARGS=--dry-run]   (after an automation host's first converge or rebuild: propose its own key, show its deploy key)"
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
@@ -1133,6 +1134,11 @@ pve-read: venv
 .PHONY: pve-notes-check
 pve-notes-check: venv
 	@$(PYTHON) scripts/pve-notes-check $(PVE_NOTES_NODES)
+
+# Tier 1: the backup jobs against the configuration, and the age of every VM's newest backup. A finding fails it.
+.PHONY: pve-backup-check
+pve-backup-check: venv
+	@$(PYTHON) scripts/pve-backup-check $(PVE_BACKUP_NODES)
 
 # The first login on a freshly installed node, as root with its password: the agent
 # accounts, the access model and the pins, with no jump host. The operator's, in a terminal.

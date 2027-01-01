@@ -203,7 +203,7 @@ class MakefileTests(unittest.TestCase):
 
     def test_the_proxmox_targets_declare_their_tokens(self):
         declared = {target: words for targets, words in self.declarations for target in targets.split()}
-        for target, prefix in (("pve-read", "AGENT_RO_TOKEN_SECRET_*"), ("pve-host-key", "HOST_KEY_READER_TOKEN_SECRET_*"),
+        for target, prefix in (("pve-read", "AGENT_RO_TOKEN_SECRET_*"), ("pve-backup-check", "AGENT_RO_TOKEN_SECRET_*"), ("pve-host-key", "HOST_KEY_READER_TOKEN_SECRET_*"),
                                ("template-build", "TEMPLATE_BUILDER_TOKEN_SECRET_*"),
                                ("tf-plan-private", "TERRAFORM_TOKEN_SECRET_*"), ("sandbox-up", "SANDBOX_TOKEN_SECRET*"),
                                ("sandbox-up", "SANDBOX_OPERATOR_TOKEN_SECRET_*"),
