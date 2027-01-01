@@ -61,7 +61,7 @@ An operator is a person with their own local login on managed hosts. It doesn't 
 
 ### SSH settings
 
-The configuration's `metadata/config/private/sshd.yaml` says what sshd does on every managed host. The [base](./technical-specification.md#base-configuration) writes it into one file that sshd reads first, and changes nothing else of sshd's.
+The configuration's `metadata/config/private/sshd.yaml` says what sshd does on every managed host. `grumpylab-config.yaml` [names it](./data-specification.md#named-files). The [base](./technical-specification.md#base-configuration) writes it into one file that sshd reads first, and changes nothing else of sshd's.
 
 - **The order:** `all`, then the host's groups, then the host; the later one wins, and `null` leaves an option to the host. `make config-check` refuses an option that isn't one of the settings.
 - **SSH takes no password,** for `root` neither. The exception today is a Proxmox node, for `root`'s password.
