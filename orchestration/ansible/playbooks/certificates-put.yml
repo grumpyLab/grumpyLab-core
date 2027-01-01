@@ -88,4 +88,6 @@
         msg: >-
           The certificate job's old store:
           {{ 'noted, a certificate that was renewed in the new place is in use. make pod-remove-old SERVICE=cert-get-put may delete the old one' if why_not | length == 0
+             else why_not ~ ', so make pod-remove-old SERVICE=cert-get-put may delete the old one' if 'noted already' in why_not
+             else 'nothing to note, ' ~ why_not if 'old files are deleted' in why_not
              else 'not noted, because ' ~ why_not }}.

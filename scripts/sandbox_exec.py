@@ -3,9 +3,10 @@
 `sandbox exec` and `sandbox copy` run without a prompt, so they refuse
 anything that is not plainly a sandbox guest, with the same checks as
 `sandbox converge` (sandbox_converge.resolve_guest): an `sbx-*` name in the
-generated SSH config, at an address inside the nested NAT subnet.
+generated SSH config, at an address inside the nested NAT subnet, or on the
+isolated test network behind such a guest.
 
-Only the address is taken from the generated file. Every SSH setting is built
+Only the address is taken from the generated file, and the guest before it. Every SSH setting is built
 here from the repository configuration and given on the command line with no
 configuration file, so neither that file nor the caller can change the user,
 the key, the jump, the pinned host keys, or the forwarding settings. The
@@ -26,7 +27,7 @@ from typing import Callable
 
 from checkout_paths import tree
 from proxmox_config import Config, ssh_env
-from sandbox_converge import AGENT_SSH_CONFIG, ConvergeError, resolve_guest
+from sandbox_converge import AGENT_SSH_CONFIG, ConvergeError, resolve_way
 
 SCRATCH = ".sandbox"
 DEFAULT_TIMEOUT = 900
@@ -52,7 +53,19 @@ def jump_command(root: Path, jump: str) -> str:
     return f"ssh -F {shlex.quote(str(tree(root) / AGENT_SSH_CONFIG))} -W %h:%p {jump}"
 
 
-def ssh_argv(config: Config, guest: str, address: str, command: str, root: Path) -> list[str]:
+def ssh_argv(config: Config, guest: str, address: str, command: str, root: Path,
+             through: tuple[str, str] | None = None) -> list[str]:
+    """ssh to the guest; `through` is the name and address of the guest it is behind."""
+    proxy = None
+    if through:
+        # The same connection to that guest, which only passes this one on. Its own % signs are doubled,
+        # because the outer ssh replaces them first.
+        first = [part.replace("%", "%%") for part in _ssh_options(config, through[1], root)]
+        proxy = f"{shlex.join(first)} -W %h:%p -- {shlex.quote(through[0])}"
+    return _ssh_options(config, address, root, proxy) + ["--", guest, command]
+
+
+def _ssh_options(config: Config, address: str, root: Path, proxy: str | None = None) -> list[str]:
     inner = config.sandbox["inner"]
     host = config.sandbox_host_address()
     if not host:
@@ -64,7 +77,7 @@ def ssh_argv(config: Config, guest: str, address: str, command: str, root: Path)
         "IdentityFile": '"${GRUMPYLAB_SECRETS_DIR}/agent-rw.key"',
         "IdentitiesOnly": "yes",
         "IdentityAgent": "none",
-        "ProxyCommand": jump_command(root, f"{config.target('sandbox').ssh_user}@{host}"),
+        "ProxyCommand": proxy or jump_command(root, f"{config.target('sandbox').ssh_user}@{host}"),
         "UserKnownHostsFile": f'"{tree(root) / inner["known_hosts"]}"',
         "GlobalKnownHostsFile": "/dev/null",
         "StrictHostKeyChecking": "yes",
@@ -83,7 +96,7 @@ def ssh_argv(config: Config, guest: str, address: str, command: str, root: Path)
     argv = ["ssh", "-F", "/dev/null", "-T"]
     for name, value in options.items():
         argv += ["-o", f"{name}={value}"]
-    return argv + ["--", guest, command]
+    return argv
 
 
 def local_file(root: Path, name: str) -> Path:
@@ -119,7 +132,7 @@ def plan_exec(config: Config, guest: str, command: str = "", script: str | None 
     The guest's shell reads `command`, so pipes and quotes in it apply there.
     """
     root = root or config.root
-    address = resolve_guest(config, guest, root)
+    address, through = resolve_way(config, guest, root)
     command = command.strip()
     stdin = None
     if script is not None:
@@ -132,21 +145,22 @@ def plan_exec(config: Config, guest: str, command: str = "", script: str | None 
         raise ExecError("nothing to run: give a command after `--`, or --script FILE")
     if command.startswith("-"):
         raise ExecError(f"refusing {command!r}: a command cannot start with a dash")
-    return GuestCommand(guest, address, ssh_argv(config, guest, address, command, root), stdin=stdin)
+    return GuestCommand(guest, address, ssh_argv(config, guest, address, command, root, through), stdin=stdin)
 
 
 def plan_push(config: Config, guest: str, source: str, remote: str, *, root: Path | None = None) -> GuestCommand:
     """Copy one file of this checkout to a path on the guest."""
     root = root or config.root
-    address = resolve_guest(config, guest, root)
+    address, through = resolve_way(config, guest, root)
     path = local_file(root, source)
-    return GuestCommand(guest, address, ssh_argv(config, guest, address, f"cat > {_remote(remote)}", root), stdin=path)
+    return GuestCommand(guest, address, ssh_argv(config, guest, address, f"cat > {_remote(remote)}", root, through),
+                        stdin=path)
 
 
 def plan_pull(config: Config, guest: str, remote: str, *, root: Path | None = None) -> GuestCommand:
     """Copy one file from the guest to .sandbox/<guest>/ in this checkout."""
     root = root or config.root
-    address = resolve_guest(config, guest, root)
+    address, through = resolve_way(config, guest, root)
     quoted = _remote(remote)
     name = remote.rsplit("/", 1)[-1]
     if name in ("", ".", ".."):
@@ -154,7 +168,7 @@ def plan_pull(config: Config, guest: str, remote: str, *, root: Path | None = No
     folder = root / SCRATCH / guest
     if folder.resolve() != root.resolve() / SCRATCH / guest:
         raise ExecError(f"refusing to write through a link at {SCRATCH}/{guest}")
-    return GuestCommand(guest, address, ssh_argv(config, guest, address, f"cat < {quoted}", root),
+    return GuestCommand(guest, address, ssh_argv(config, guest, address, f"cat < {quoted}", root, through),
                         stdout=folder / name)
 
 

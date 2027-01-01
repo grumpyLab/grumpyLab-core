@@ -293,7 +293,7 @@ class NoteTests(unittest.TestCase):
 echo "$*" >> {folder}/calls
 case "$*" in
   "needed cert-get-put") exit 0 ;;
-  "proven cert-get-put --check") [ -e {folder}/renewed ] && exit 0; echo "pod-layout-move: not yet: a renewal" >&2; exit 1 ;;
+  "proven cert-get-put --check") [ -e {folder}/renewed ] && exit 0; echo "pod-layout-move: $(cat {folder}/why)" >&2; exit 1 ;;
   "proven cert-get-put") exit 0 ;;
 esac
 exit 9
@@ -306,6 +306,7 @@ exit 9
         (self.folder / "config/metadata/config/private/podman").mkdir(parents=True)
         (self.folder / "config/metadata/config/private/podman/services.yaml").write_text("podman_pod_folders: {}\n")
         (self.folder / "config/grumpylab-config.yaml").write_text("example: false\n")
+        (self.folder / "why").write_text("not yet: a renewal\n")
         for name, text in (("pod-layout-move", self.PROGRAM.replace("{folder}", str(self.folder))),
                            # Nobody becomes root here: what sudo would run, runs as it is.
                            ("sudo", '#!/bin/sh\nwhile [ "$1" != /bin/sh ]; do shift; done\nexec "$@"\n')):
@@ -354,7 +355,7 @@ exit 9
                              env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_VARS_ENABLED": "grumpylab_settings",
                                   "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
         shown = " ".join((run.stdout + run.stderr).split())
-        said = re.search(r"The certificate job's old store: (.*?)\.\W", shown)
+        said = re.search(r"The certificate job'+s old store: (.*?)\.\W", shown)
         return run.returncode, "proven cert-get-put" in (self.folder / "calls").read_text().splitlines(), said.group(1) if said else shown[-3000:]
 
     def test_only_a_run_that_left_every_certificate_in_use_notes_it(self):
@@ -380,6 +381,12 @@ exit 9
         self.assertEqual((code, noted), (0, True), said)
         self.assertIn("noted, a certificate that was renewed in the new place is in use", said)
         self.assertNotIn("not noted", said)
+
+        (self.folder / "renewed").unlink()
+        for why, wanted in (("that is noted already, on 2027-03-02", "that is noted already, on 2027-03-02, so make pod-remove-old SERVICE=cert-get-put may delete the old one"),
+                            ("its old files are deleted, or partly so", "nothing to note, its old files are deleted, or partly so")):
+            (self.folder / "why").write_text(why)
+            self.assertEqual(self.put(), (0, False, wanted))
 
     def test_a_target_that_cannot_be_reached_or_ends_with_an_error_notes_nothing(self):
         (self.folder / "renewed").touch()

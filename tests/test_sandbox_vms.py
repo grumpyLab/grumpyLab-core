@@ -319,6 +319,43 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("ProxyCommand ssh -F ${GRUMPYLAB_ROOT}/metadata/config/private/ssh/agent_ssh_config", text)
         self.assertNotIn(str(ROOT), text)
 
+    def test_a_guest_on_the_isolated_network_alone_is_reached_through_its_owners_other_guest(self):
+        import tempfile
+        with self.assertRaisesRegex(SandboxError, "create that one first, with --network both"):
+            self.service.create("far", public_key=KEY, owner="me", network="test")
+        near = self.service.create("near", public_key=KEY, owner="me", network="both")
+        with self.assertRaisesRegex(SandboxError, "create that one first"):  # another session's is no way in
+            self.service.create("far", public_key=KEY, owner="other", network="test")
+        far = self.service.create("far", public_key=KEY, owner="me", network="test")
+        config = self.api.vms[far.vmid]["config"]
+        self.assertEqual(config["net0"], f"virtio,bridge={self.inner['test_bridge']}")
+        self.assertEqual(config["ipconfig0"], "ip=198.18.0.2/16")
+        self.assertNotIn("net1", config)
+        self.api.interfaces = {vmid: [{"ip-addresses": [{"ip-address-type": "ipv4", "ip-address": address}]}]
+                               for vmid, address in ((near.vmid, self.inner["nat"]["dhcp_range"]["start"]), (far.vmid, "198.18.0.2"))}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.config.tree = Tree(ROOT, Path(tmp))
+            self.assertEqual(self.service.write_ssh_config("192.0.2.60", "agent-rw"), ["sbx-near", "sbx-far"])
+            text = Path(tmp, self.inner["ssh_config"]).read_text()
+        self.assertIn("ProxyJump sbx-near", text.partition("Host sbx-far")[2])
+
+    def test_no_guest_joins_the_isolated_network_beside_a_firewall(self):
+        self.service.create("web", public_key=KEY, network="both")
+        self.api.add_vm(6500, "sbx-fw-build-aaaaaa")  # its run was killed before it got its tags
+        with self.assertRaisesRegex(SandboxError, "a test firewall has the isolated test network"):
+            self.service.create("late", public_key=KEY, network="both")
+        self.service.create("plain", public_key=KEY)  # the NAT network has nothing to do with it
+        del self.api.vms[6500]
+        before = set(self.api.vms)
+        resize = self.api._resize
+        def a_run_starts_meanwhile(params, vmid):
+            self.api.add_vm(6500, "sbx-fw-client")
+            return resize(params, vmid)
+        self.api._resize = a_run_starts_meanwhile
+        with self.assertRaisesRegex(SandboxError, "a test firewall has"):
+            self.service.create("late", public_key=KEY, network="both")
+        self.assertEqual(set(self.api.vms) - {6500}, before)
+
     def test_expiry_tag_round_trip(self):
         tag = expiry_tag(NOW)
         self.assertEqual(tag, "expires-20261208t0300z")

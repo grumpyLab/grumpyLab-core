@@ -31,6 +31,7 @@ import yaml
 
 from checkout_paths import tree
 from proxmox_config import ROOT, Config, ssh_env
+from sandbox_vms import TEST_NETWORK
 
 GUEST_NAME = re.compile(r"^sbx-[a-z0-9][a-z0-9-]{0,62}$")
 PLAYBOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.ya?ml$")
@@ -59,8 +60,8 @@ class ConvergePlan:
     argv: list[str]
 
 
-def generated_hosts(path: Path) -> dict[str, str]:
-    """Map `Host` names to `HostName` addresses in a generated SSH config."""
+def generated_hosts(path: Path, option: str = "hostname") -> dict[str, str]:
+    """Map `Host` names to `HostName` addresses, or to another option, in a generated SSH config."""
     hosts: dict[str, str] = {}
     if not path.exists():
         return hosts
@@ -73,7 +74,7 @@ def generated_hosts(path: Path) -> dict[str, str]:
         key, value = key.lower(), value.strip()
         if key == "host":
             current = value.split()
-        elif key == "hostname":
+        elif key == option:
             for name in current:
                 hosts.setdefault(name, value)
     return hosts
@@ -117,10 +118,29 @@ def resolve_guest(config: Config, guest: str, root: Path) -> str:
                   and address != inner["nat"]["gateway"])  # the sandbox host itself
     except ValueError:
         inside = False
+    if not inside and _on_test_network(address):
+        raise ConvergeError(f"refusing {guest}: it is on the isolated test network alone, where no playbook finds its "
+                            "packages; create it with --network both")
     if not inside:
         raise ConvergeError(f"refusing {guest}: address {address} is outside the sandbox NAT subnet "
                             f"{inner['nat']['cidr']}")
     return address
+
+
+def _on_test_network(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address) in TEST_NETWORK
+    except ValueError:
+        return False
+
+
+def resolve_way(config: Config, guest: str, root: Path) -> tuple[str, tuple[str, str] | None]:
+    """The guest's address and, on the test network alone, the name and address of the guest before it."""
+    path = tree(root) / config.sandbox["inner"]["ssh_config"]
+    address, through = generated_hosts(path).get(guest, ""), generated_hosts(path, "proxyjump").get(guest)
+    if GUEST_NAME.fullmatch(guest) and through and _on_test_network(address):
+        return address, (through, resolve_guest(config, through, root))  # that one is in the NAT network
+    return resolve_guest(config, guest, root), None
 
 
 TEMPLATE = re.compile(r"\{[{%]")
