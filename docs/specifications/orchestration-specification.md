@@ -33,14 +33,14 @@ Orchestration says which change runs when, where, and in which order. It changes
 ## The order
 
 - What the lab depends on, layer by layer, and the steps of a build and of a recovery are in the [bootstrap order](./bootstrap-order-specification.md), and nowhere else.
-- **A build ends in this order:** the VM exists, the base, its platform, its service, its check. `make site-converge` does that for one host.
+- **A build ends in this order:** the VM exists, the base, its platform, its service, its check. `make site-converge` runs the base, platforms and services of one host; it makes no VM, and names the services that it leaves out because they need an input.
 - <a id="foundation-converge"></a>**The foundational services** go in the order that the configuration's `foundation.yaml` lists (`dns`, `dhcp`, `identity`), each by its own target and with that one's tier: `make foundation-converge`. The run **MUST** stop at the first service that fails, and refuse an unknown name before anything runs.
 
 ## A run over several hosts
 
 1. **A preview first** (`ANSIBLE_CHECK=1`), on the same hosts, for every run on real hosts that can show one.
 2. **A new change goes to one host first,** the one whose failure costs least, and its check passes before the next.
-3. **Two that serve together,** such as two DNS servers, **MUST NOT** change in the same step. The second follows only when the first serves again.
+3. **Two that serve together,** such as two DNS servers, **MUST NOT** change in the same step. The second follows only when the first serves again. One exception, until core#106: `make dns-server-converge` without a limit, and with it `make foundation-converge`, takes all DNS servers in one run, which the [runbook](../runbooks/converge-dns-server.md) needs when their keys change.
 4. **A run MUST stop at the first host that fails.** `make base-converge` goes one host at a time and does that. Not every target does yet: `make vm-converge` takes all its hosts at once, so on real hosts it goes with a limit to one.
 5. A run **MUST** be repeatable: started again after a stop, it changes nothing on a host that is done.
 
@@ -58,8 +58,8 @@ A limit names hosts or groups of the inventory. An orchestrating playbook **MUST
 
 The hosts in the inventory group `automation_hosts` run playbooks with one command, `run-playbook`, by the role [`playbook_runner`](../../orchestration/ansible/roles/playbook_runner/README.md) (`make playbook-runner-converge`). Who may use its key is in the [access specification](./access-specification.md#ansibles-login-and-rundeck).
 
-- **A job is a playbook, a schedule and a group of hosts,** and nothing more. It **MUST** preview unless the operator has decided that it may apply (`--apply`).
-- **The toolbox's Ansible:** the container **MUST** have the same Ansible, collections and Python packages as the toolbox, from one list with exact versions, and nothing more: no Terraform, no client of the secrets manager.
+- **A job is a playbook, a schedule and a group of hosts,** and nothing more. Without `--apply` a run only shows what would change.
+- **The toolbox's Ansible:** the container **MUST** have the same Ansible, collections and Python packages as the toolbox, from one list with exact versions, and nothing more: no Terraform, no client of the secrets manager. The certificates' collection is in it at the full commit in the configuration's `certificates-collection.yaml`; the image **MUST NOT** be built with a branch or a tag.
 - **The right core:** a run **MUST** use the core at the configuration's `core.ref`, and refuse another commit and an edited checkout.
 - **Read-only, and no secret:** the container sees the key and both checkouts read-only. Each secret that a job needs is a decision of its own. Host keys are pinned, and no option changes that.
 - **One run at a time** on each automation host. A converge of that host stops while a run is going on, and no run starts until it has ended well.
@@ -69,7 +69,7 @@ The hosts in the inventory group `automation_hosts` run playbooks with one comma
 
 ## Make targets
 
-`make` is the one entry for people and agents. A target **MUST** be named for a task, not for a host, a service or an option.
+`make` is the one entry for people and agents. A new target **MUST** be named for a task, not for a host, a service or an option.
 
 **A new target is allowed only when at least one of these is true.** Otherwise the task is an argument of a target that is there:
 

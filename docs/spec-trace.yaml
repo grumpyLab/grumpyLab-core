@@ -1015,8 +1015,6 @@ docs/specifications/infrastructure-as-code-specification.md:
   state-and-saved-plans:
     files: [.gitignore, scripts/agent-guard]
     checks: [tests/test_agent_guard.py]
-    unchecked: >-
-      That an installation has recorded where its state lies and how it comes back.
   drift:
     files: []
     checks: []
