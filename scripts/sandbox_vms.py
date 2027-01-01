@@ -37,6 +37,13 @@ TAKEN = re.compile(r"can't lock file|already exists", re.IGNORECASE)
 CLOUD_INIT_WAIT = ("sudo -n cloud-init status --wait >/dev/null 2>&1; rc=$?; "
                    "[ $rc -eq 0 ] || sudo -n cloud-init status --long; exit $rc")
 EXPIRY = "%Y%m%dt%H%Mz"
+# The guests of a test firewall's run, by the start of their names (sandbox_firewall.py).
+FIREWALL_GUESTS = ("fw-client", "fw-build", "fw-test")
+# Nothing serves DHCP on the isolated test network. A guest's address there follows from its
+# VMID, so no two have the same. The range is the one kept for tests (RFC 2544).
+TEST_NETWORK = ipaddress.ip_network("198.18.0.0/16")
+# `nat`, `test` for the isolated network alone, `both` for a second card on it.
+NETWORKS = ("nat", "test", "both")
 # For an image whose template and catalog entry name no size.
 DEFAULT_DISK_GIB = 16
 
@@ -84,6 +91,52 @@ class Guest:
     @property
     def owner(self) -> str | None:
         return ci.tag_value(self.tags, "owner")
+
+    @property
+    def network(self) -> str:
+        return ci.tag_value(self.tags, "net") or "nat"
+
+
+def test_bridge(inner: dict) -> str:
+    """The bridge of the isolated test network."""
+    bridge = inner.get("test_bridge")
+    if not bridge or bridge == inner["nat"]["bridge"]:
+        raise SandboxError("agent-sandbox.yaml: inner.test_bridge must name a bridge other than the NAT bridge")
+    return bridge
+
+
+def _node_vms(api, node: str) -> dict[int, dict]:
+    return {int(vm["vmid"]): vm for vm in api.get(f"/nodes/{node}/qemu") or []}
+
+
+def _of_a_firewall(name: str) -> bool:
+    return name.startswith(tuple(f"sbx-{kind}" for kind in FIREWALL_GUESTS))
+
+
+def refuse_while_a_firewall_runs(api, node: str, vmids: Block) -> None:
+    """A test firewall may still have its factory login, so nothing else joins its network."""
+    for vmid, vm in _node_vms(api, node).items():
+        if vmid in vmids and _of_a_firewall(vm.get("name") or ""):
+            raise SandboxError(f"a test firewall has the isolated test network: {vm['name']} ({vmid}); "
+                               "try again when its run is over")
+
+
+def refuse_while_guests_are_there(api, node: str, vmids: Block, bridge: str) -> None:
+    """The other direction: no firewall starts while a guest has a card on the network, running or not."""
+    for vmid, vm in _node_vms(api, node).items():
+        if vmid not in vmids or vm.get("template") or _of_a_firewall(vm.get("name") or ""):
+            continue
+        try:
+            config = api.get(f"/nodes/{node}/qemu/{vmid}/config") or {}
+        except ApiError:
+            if vmid in _node_vms(api, node):
+                raise
+            continue  # removed meanwhile
+        if any(re.fullmatch(r"net\d+", key) and f"bridge={bridge}" in str(value).split(",")
+               for key, value in config.items()):
+            whose = ci.tag_value(ci.parse_tags(vm.get("tags")), "owner") or "an unknown session"
+            raise SandboxError(f"{vm.get('name')} ({vmid}) of {whose} is on the isolated test network; "
+                               "a test firewall needs it alone")
 
 
 def guest_lines(guests: list[Guest]) -> list[str]:
@@ -172,12 +225,42 @@ class SandboxService:
                                "(agent-sandbox.yaml inner.guest.user); rebuild it")
         return {}
 
+    def test_address(self, vmid: int) -> str:
+        return str(TEST_NETWORK[vmid - self.vmids.start + 1])
+
+    def _cards(self, network: str, vmid: int) -> dict:
+        """The guest's network cards, with their addresses."""
+        nat = f"virtio,bridge={self.inner['nat']['bridge']}"
+        if network == "nat":
+            return {"net0": nat, "ipconfig0": "ip=dhcp"}
+        # No gateway: nothing on this network leads anywhere.
+        test, address = f"virtio,bridge={test_bridge(self.inner)}", f"ip={self.test_address(vmid)}/{TEST_NETWORK.prefixlen}"
+        if network == "test":
+            return {"net0": test, "ipconfig0": address}
+        return {"net0": nat, "ipconfig0": "ip=dhcp", "net1": test, "ipconfig1": address}
+
+    def _check_network(self, network: str, guests: list[Guest], owner: str | None) -> None:
+        if network not in NETWORKS:
+            raise SandboxError(f"network must be one of {', '.join(NETWORKS)}")
+        if network == "nat":
+            return
+        test_bridge(self.inner)
+        refuse_while_a_firewall_runs(self.api, self.node, self.vmids)
+        if network == "test" and not self._way_in(guests, owner):
+            raise SandboxError("a guest on the test network alone is reached through a guest of yours that is on both "
+                               "networks: create that one first, with --network both")
+
+    @staticmethod
+    def _way_in(guests: list[Guest], owner: str | None) -> Guest | None:
+        """The running guest of that owner through which its guests on the test network alone are reached."""
+        return next((g for g in guests if g.network == "both" and g.status == "running" and g.owner == owner), None)
+
     # Lifecycle ---------------------------------------------------------------
 
     def create(self, name: str, image_id: str | None = None, ttl_hours: int | None = None, cores: int | None = None,
                memory_mib: int | None = None, disk_gib: int | None = None, public_key: str = "",
                owner: str | None = None, extra: dict | None = None,
-               claim: Callable[[int], None] | None = None) -> Guest:
+               claim: Callable[[int], None] | None = None, network: str = "nat") -> Guest:
         """`extra` is more VM settings, such as a second network card; `claim` as in `_clone`."""
         guest_cfg = self.inner["guest"]
         image_id = image_id or guest_cfg["default_image"]
@@ -198,17 +281,19 @@ class SandboxService:
         if any(g.name == full_name for g in guests):
             raise SandboxError(f"a sandbox guest named {full_name} already exists")
         login = self._login(image_id, source_tags)
+        self._check_network(network, guests, owner)
         expires = self.now() + dt.timedelta(hours=ttl)
         tags = ["sandbox", ci.tag_safe(f"img-{image_id}"), expiry_tag(expires)]
         if owner:
             tags.append(f"owner-{owner}")
+        if network != "nat":
+            tags.append(f"net-{network}")
         vmid = self._clone(source, full_name, expires, claim)
         try:
             self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/config", {
                 "cores": cores,
                 "memory": memory_mib,
-                "net0": f"virtio,bridge={self.inner['nat']['bridge']}",
-                "ipconfig0": "ip=dhcp",
+                **self._cards(network, vmid),
                 **login,
                 "sshkeys": parse.quote(public_key.strip() + "\n", safe=""),
                 "tags": ci.tags_value(tags),
@@ -217,6 +302,9 @@ class SandboxService:
             })
             self.api.call("PUT", self.node, f"/nodes/{self.node}/qemu/{vmid}/resize",
                           {"disk": "scsi0", "size": f"{disk_gib}G"})
+            if network != "nat":
+                # Again, now that a firewall's run can see this guest's card: one of the two stops.
+                refuse_while_a_firewall_runs(self.api, self.node, self.vmids)
             self.api.call("POST", self.node, f"/nodes/{self.node}/qemu/{vmid}/status/start")
         except Exception:
             self.destroy(vmid, force=True)
@@ -362,7 +450,7 @@ class SandboxService:
         """
         deadline = self.clock() + timeout
         while True:
-            if self.guest_address(guest.vmid) and self.host_key(guest.vmid) and guest.name in write_config():
+            if self.address_of(guest) and self.host_key(guest.vmid) and guest.name in write_config():
                 if run("true", 60, True) == 0:
                     break
             if self.clock() >= deadline:
@@ -391,8 +479,15 @@ class SandboxService:
 
     # SSH ---------------------------------------------------------------------
 
-    def guest_address(self, vmid: int) -> str | None:
-        nat = ipaddress.ip_network(self.inner["nat"]["cidr"])
+    def address_of(self, guest: Guest) -> str | None:
+        """Where SSH reaches the guest: in the NAT network, or on the test network if it has no other."""
+        if guest.network != "test":
+            return self.guest_address(guest.vmid)
+        address = self.test_address(guest.vmid)
+        return self.guest_address(guest.vmid, f"{address}/32")
+
+    def guest_address(self, vmid: int, network: str | None = None) -> str | None:
+        nat = ipaddress.ip_network(network or self.inner["nat"]["cidr"])
         try:
             interfaces = self.api.get(f"/nodes/{self.node}/qemu/{vmid}/agent/network-get-interfaces") or {}
         except Exception:
@@ -412,7 +507,8 @@ class SandboxService:
 
         Guests are reached through the sandbox host (which itself is reached
         through the jump host by the main agent SSH config). Host keys are read out of
-        band through the guest agent, never trusted on first use.
+        band through the guest agent, never trusted on first use. A guest on the
+        test network alone is reached through its owner's guest on both networks.
         """
         lines_config = ["# Generated by `scripts/sandbox ssh-config`; do not edit.",
                         "# Use it through scripts/agent-ssh, which sets GRUMPYLAB_ROOT, GRUMPYLAB_SECRETS_DIR",
@@ -424,10 +520,18 @@ class SandboxService:
         # scripts/agent-ssh and ssh_env), so the file works on the host and inside the toolbox alike.
         known_hosts_ref = "${GRUMPYLAB_ROOT}/" + self.inner["known_hosts"]
         agent_config_ref = "${GRUMPYLAB_ROOT}/metadata/config/private/ssh/agent_ssh_config"
-        for guest in self.guests():
+        guests = self.guests()
+        for guest in guests:
             if guest.status != "running":
                 continue
-            address, key = self.guest_address(guest.vmid), self.host_key(guest.vmid)
+            way = f"ProxyCommand ssh -F {agent_config_ref} -W %h:%p {jump_user}@{sandbox_host}"
+            if guest.network == "test":
+                through = self._way_in(guests, guest.owner)
+                if not through:
+                    self.log(f"skipping {guest.name}: its owner has no running guest on both networks")
+                    continue
+                way = f"ProxyJump {through.name}"
+            address, key = self.address_of(guest), self.host_key(guest.vmid)
             if not address or not key:
                 self.log(f"skipping {guest.name}: address or host key not available yet")
                 continue
@@ -437,7 +541,7 @@ class SandboxService:
                 f"  User {self.inner['guest']['user']}",
                 "  IdentityFile ${GRUMPYLAB_SECRETS_DIR}/agent-rw.key",
                 f"  UserKnownHostsFile {known_hosts_ref}",
-                f"  ProxyCommand ssh -F {agent_config_ref} -W %h:%p {jump_user}@{sandbox_host}",
+                f"  {way}",
                 "",
             ]
             lines_known.append(f"{address} {key}")

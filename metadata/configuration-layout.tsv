@@ -1,6 +1,7 @@
 # The paths a configuration tree has (docs/specifications/data-specification.md#configuration-tree), for make config-check.
 # path<TAB>required|optional. A path may be a pattern: * within one folder, ** across folders.
 # A third word, settings, marks the files with settings for every host (docs/specifications/data-specification.md#inheritance-and-override-order).
+# A fourth word names an inventory group: with a host in it the file is needed, and without the file no playbook runs.
 # A file in the tree that matches no line is unknown, and a required path that is missing is refused.
 # Kept sorted by path. Names here are the core's, never an installation's.
 **/README.md	optional
@@ -31,17 +32,20 @@ metadata/config/private/claude/*.json	optional
 metadata/config/private/dns-server.yaml	required	settings
 metadata/config/private/dns/*.yaml	optional
 metadata/config/private/ldap/directory.yaml	required	settings
+metadata/config/private/mail.yaml	optional	settings
+metadata/config/private/operators.yaml	optional	settings
 metadata/config/private/opnsense/ca/*	optional
-metadata/config/private/package-cache.yaml	optional	settings
+metadata/config/private/package-cache.yaml	optional	settings	package_cache
 metadata/config/private/playbook-runner.yaml	optional	settings
 metadata/config/private/podman/*.yaml	optional
-metadata/config/private/podman/services.yaml	optional	settings
+metadata/config/private/podman/services.yaml	optional	settings	podman_hosts
 metadata/config/private/proxmox-access.yaml	required	settings
 metadata/config/private/proxmox-templates.yaml	required	settings
 metadata/config/private/proxmox/*.yaml	optional
 metadata/config/private/proxmox/ca/*	optional
 metadata/config/private/proxmox/patch-sets/*.yaml	optional
 metadata/config/private/ssh/**	optional
+metadata/config/private/watcher.yaml	optional	settings
 metadata/config/public/**	optional
 metadata/config/shared/*.yaml	optional
 metadata/config/shared/defaults/*.yaml	optional

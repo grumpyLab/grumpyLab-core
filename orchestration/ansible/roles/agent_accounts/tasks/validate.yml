@@ -1,10 +1,4 @@
 ---
-- name: Require the configuration's two files from the playbook
-  ansible.builtin.assert:
-    that: [agent_accounts_shared_file is match('^/'), agent_accounts_private_file is match('^/')]
-    fail_msg: Pass agent_accounts_shared_file and agent_accounts_private_file, the absolute paths of the configuration's two agent-access.yaml.
-    quiet: true
-
 # Read-only checks that the accounts are as the repository describes them.
 - name: Read each agent account
   ansible.builtin.shell:

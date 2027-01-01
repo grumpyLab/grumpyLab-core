@@ -3,6 +3,7 @@
 
 import contextlib
 import io
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -120,9 +121,28 @@ class HostTests(unittest.TestCase):
     def test_the_base_passes_them_to_the_role(self):
         [play] = yaml.safe_load((ANSIBLE / "playbooks/converge-base.yml").read_text())
         role = next(r for r in play["roles"] if r["role"] == "local_users")
-        self.assertIn("operators_for_host(inventory_hostname, group_names, base_home)", role["local_users_operators"])
-        self.assertIn("if base_operators_file is exists else none", role["local_users_operators"])  # no file: nobody said
+        self.assertEqual(role["local_users_operators"].strip(), "{{ operators | operators_for_host(inventory_hostname, group_names, agent_access_home_base)"
+                                                                " if operators is defined else none }}")
         self.assertIsNone(yaml.safe_load((ANSIBLE / "roles/local_users/defaults/main.yml").read_text())["local_users_operators"])
+
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible is in the toolbox")
+    def test_without_the_setting_nobody_said_which_is_not_none_of_them(self):
+        """An empty list takes every operator away. Ansible computes the base's own expression."""
+        [play] = yaml.safe_load((ANSIBLE / "playbooks/converge-base.yml").read_text())
+        passed = next(r for r in play["roles"] if r["role"] == "local_users")["local_users_operators"]
+        for settings, wanted in (({}, "nobody said"), ({"operators": []}, "none of them"), ({"operators": None}, None)):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as folder:
+                file = Path(folder) / "play.yml"
+                file.write_text(yaml.safe_dump([{
+                    "hosts": "localhost", "gather_facts": False, "vars": {**settings, "agent_access_home_base": "/home"}, "tasks": [
+                        {"ansible.builtin.debug": {"msg": "{{ 'nobody said' if passed is none else 'none of them' if passed == [] else passed }}"},
+                         "vars": {"passed": passed}}]}]))
+                run = subprocess.run(["ansible-playbook", "-i", "localhost,", str(file)], cwd=ANSIBLE, capture_output=True, text=True,
+                                     env={**os.environ, "ANSIBLE_FILTER_PLUGINS": str(ANSIBLE / "playbooks/filter_plugins")})
+                said = run.stdout + run.stderr
+                self.assertEqual(run.returncode == 0, wanted is not None, said)
+                self.assertIn(wanted or "must be a list", said)
 
 
 class RoleTests(unittest.TestCase):

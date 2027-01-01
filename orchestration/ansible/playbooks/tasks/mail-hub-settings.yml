@@ -4,11 +4,9 @@
   ansible.builtin.set_fact:
     mail_sandbox: "{{ sandbox_guest | default(false) | bool }}"
 
-# scripts/mail_config.py checks the file; make config-validate runs it.
+# `mail` is the configuration's mail.yaml. scripts/mail_config.py checks it; make config-validate runs it.
 - name: Read the settings
   when: not mail_sandbox
-  vars:
-    mail: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/mail.yaml')) | from_yaml).mail }}"
   ansible.builtin.set_fact:
     mail_hub_now:
       name: "{{ mail.hub.name }}"
@@ -31,7 +29,7 @@
       - mail_sandbox_senders | default('') is match('^[0-9.]+(,[0-9.]+)*$')
     fail_msg: Pass -e mail_sandbox_provider=<guest>:<its address> and -e mail_sandbox_senders=<address>[,<address>].
 
-# A guest never reads the real settings, so its mail can't leave the sandbox.
+# A guest never uses the real settings, so its mail can't leave the sandbox.
 - name: Take the sandbox's settings instead
   when: mail_sandbox
   ansible.builtin.set_fact:

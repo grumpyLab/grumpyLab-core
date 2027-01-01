@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-31
+**Last updated:** 2027-01-01
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/specifications/access-specification.md`](../../../../docs/specifications/access-specification.md#access) for agent access tiers.
 
@@ -26,6 +26,7 @@ The jump host itself (`bastion01` in the [example lab](../../../../docs/example-
 |---|---|---|
 | `agent_access_user` / `agent_access_role` | `""` | Account name and `ro` or `rw` |
 | `agent_access_uid` / `agent_access_gid` | `null` | Must match the LDAP placeholder; GID defaults to the UID |
+| `agent_access_home_base` / `agent_access_shell` | none | Settings (`metadata/config/shared/defaults/agent-access.yaml`): the homes' folder and the login shell. Without them the run stops |
 | `agent_access_public_keys` | `[]` | The account's one or two public keys; any other key is removed |
 | `agent_access_groups` | `[]` | `ro` only: `systemd-journal` and `adm`; one the host lacks is skipped |
 | `agent_access_key_sources` | `[]` | Addresses allowed to use the key |

@@ -140,8 +140,9 @@ class KeyTests(unittest.TestCase):
                 bodies.append(entry["key"].split()[1])
         self.assertEqual(len(bodies), len(set(bodies)), "each account has its own key")
 
-    def test_hosts_do_not_enforce_the_date(self):
-        self.assertEqual(yaml.safe_load((ROLES / "agent_access/defaults/main.yml").read_text())["agent_access_key_expiry"], "")
+    def test_hosts_do_not_enforce_the_date_and_the_home_is_a_setting(self):
+        defaults = yaml.safe_load((ROLES / "agent_access/defaults/main.yml").read_text())
+        self.assertEqual((defaults["agent_access_key_expiry"], {"agent_access_home_base", "agent_access_shell"} & set(defaults)), ("", set()))
         self.assertNotIn("agent_access_key_expiry", (ROLES / STEP / "tasks/main.yml").read_text())
 
     def test_warning_starts_14_days_before(self):

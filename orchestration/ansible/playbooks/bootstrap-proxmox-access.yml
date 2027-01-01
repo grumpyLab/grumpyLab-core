@@ -10,7 +10,7 @@
 # connects as agent-rw (time-boxed sudo) through the jump host with strict host-key
 # checking, like bootstrap-agent-access.yml. Run with --check first: reads run,
 # changes are only reported. New token secrets are written only to
-# secrets/runtime/proxmox-tokens/ on the controller (0600); store them in
+# the configuration's secrets/runtime/proxmox-tokens/ (0600); store them in
 # Secrets Manager under the `secret_env` names, then delete the files.
 - name: Bootstrap Proxmox API access
   hosts: proxmox
@@ -47,7 +47,7 @@
 
     - name: Ensure the controller token directory exists
       ansible.builtin.file:
-        path: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        path: "{{ lookup('grumpylab_path', folder='keys') }}/proxmox-tokens"
         state: directory
         mode: "0700"
       delegate_to: localhost
@@ -73,5 +73,5 @@
         proxmox_access_target_name: "{{ inventory_hostname }}"
         proxmox_access_target: "{{ pve_access_targets[inventory_hostname] }}"
         proxmox_access_roles: "{{ pve_custom_roles }}"
-        proxmox_access_token_dir: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        proxmox_access_token_dir: "{{ lookup('grumpylab_path', folder='keys') }}/proxmox-tokens"
         proxmox_access_repo_root: "{{ lookup('grumpylab_path', folder='core') }}"

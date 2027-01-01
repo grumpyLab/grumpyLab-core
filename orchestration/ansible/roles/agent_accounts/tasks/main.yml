@@ -1,10 +1,4 @@
 ---
-- name: Require the configuration's two files from the playbook
-  ansible.builtin.assert:
-    that: [agent_accounts_shared_file is match('^/'), agent_accounts_private_file is match('^/')]
-    fail_msg: Pass agent_accounts_shared_file and agent_accounts_private_file, the absolute paths of the configuration's two agent-access.yaml.
-    quiet: true
-
 # For every account before the first key is written: with one wrong entry sshd refuses the
 # key from everywhere, and the agents are locked out.
 - name: Require a list of networks that each account's key is accepted from
@@ -18,30 +12,37 @@
     quiet: true
   vars:
     _faults: >-
-      {{ (agent_accounts_private.agent_access_jump_host_sources | default({}, true))[item.user] | default([], true) | network_faults(prefix=true)
+      {{ (agent_access_jump_host_sources | default({}, true))[item.user] | default([], true) | network_faults(prefix=true)
          if agent_accounts_is_jump_host | bool else agent_accounts_key_sources | network_faults }}
   loop: "{{ agent_accounts_list }}"
   loop_control:
     label: "{{ item.user }}"
 
+# In a task of its own: the role agent_access has variables of the same names as the settings, and in the task that includes
+# it they already hide the settings, in the loop too.
+- name: Put each account together with its keys and the addresses these are accepted from
+  ansible.builtin.set_fact:
+    agent_accounts_with_keys: >-
+      {{ agent_accounts_list
+         | zip(agent_accounts_list | map(attribute='user') | map('extract', agent_accounts_public_keys) | list,
+               agent_accounts_list | map(attribute='user') | map('extract', agent_access_jump_host_sources) | list
+               if agent_accounts_is_jump_host | bool else [agent_accounts_key_sources] * (agent_accounts_list | length))
+         | list }}
+
 - name: Apply agent access for each account
   ansible.builtin.include_role:
     name: agent_access
-  loop: "{{ agent_accounts_list }}"
+  loop: "{{ agent_accounts_with_keys }}"
   loop_control:
     loop_var: agent_accounts_item
-    label: "{{ agent_accounts_item.user }}"
-  vars:
-    agent_access_user: "{{ agent_accounts_item.user }}"
-    agent_access_role: "{{ agent_accounts_item.role }}"
-    agent_access_uid: "{{ agent_accounts_item.uid }}"
-    agent_access_gid: "{{ agent_accounts_item.gid }}"
-    agent_access_groups: "{{ agent_accounts_item.groups | default([]) }}"
-    agent_access_home_base: "{{ agent_accounts_shared.agent_access_home_base }}"
-    agent_access_shell: "{{ agent_accounts_shared.agent_access_shell }}"
-    agent_access_public_keys: "{{ agent_accounts_public_keys[agent_accounts_item.user] | map(attribute='key') | list }}"
-    agent_access_key_sources: >-
-      {{ agent_accounts_private.agent_access_jump_host_sources[agent_accounts_item.user]
-         if agent_accounts_is_jump_host | bool else agent_accounts_key_sources }}
+    label: "{{ agent_accounts_item.0.user }}"
+  vars:  # its home's folder and its shell are settings
+    agent_access_user: "{{ agent_accounts_item.0.user }}"
+    agent_access_role: "{{ agent_accounts_item.0.role }}"
+    agent_access_uid: "{{ agent_accounts_item.0.uid }}"
+    agent_access_gid: "{{ agent_accounts_item.0.gid }}"
+    agent_access_groups: "{{ agent_accounts_item.0.groups | default([]) }}"
+    agent_access_public_keys: "{{ agent_accounts_item.1 | map(attribute='key') | list }}"
+    agent_access_key_sources: "{{ agent_accounts_item.2 }}"
     # agent-ro never has sudo, so anything left over is removed.
-    agent_access_sudo_hours: "{{ agent_accounts_sudo_hours if agent_accounts_item.role == 'rw' else 0 }}"
+    agent_access_sudo_hours: "{{ agent_accounts_sudo_hours if agent_accounts_item.0.role == 'rw' else 0 }}"

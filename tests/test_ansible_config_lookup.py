@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ANSIBLE / "plugins"))
 
 from checkout_paths import CONFIG_PATHS, MARKER  # noqa: E402
+import env_set  # noqa: E402
 import settings_files  # noqa: E402
 
 try:
@@ -45,6 +46,7 @@ FIXED = [
     # Allowed is one form only: the program, run on a host for what its containers mount (validate-podman-services.yml).
     (re.compile(r"(?<!')\brealpath\b|'realpath(?!', '--canonicalize-missing', '--'\])"), "realpath on a repository path"),
     (re.compile(r"\bplaybook_dir\b(?!\s*~\s*'/files/)"), "playbook_dir outside the playbook's own files/"),
+    (re.compile(r"grumpylab_path', *'secrets\b"), "the core's side for a secret: take folder='keys'"),
 ]
 # A configuration path that is read, not only named in a message.
 READS = re.compile(r"^\s*(-\s+|file:\s*|src:\s*)['\"]?(" + "|".join(re.escape(p) for p in CONFIG_PATHS) + r")/")
@@ -125,15 +127,14 @@ class NoFixedPathTests(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_no_playbook_or_role_loads_a_settings_file(self):
-        """The vars plugin gives them (ansible-specification.md#settings). The ones that are still looked up go with grumpyLab-core#36."""
-        left = {f"metadata/config/{name}.yaml" for name in ("shared/defaults/agent-access", "private/agent-access", "private/package-cache", "private/dns-server")}
+        """The vars plugin gives them (ansible-specification.md#settings). Two files that the layout list doesn't mark are still looked up (grumpyLab-core#36)."""
         named, loaded = set(), []
         for path in yaml_files():
             text = "\n".join(line for _, line in code_lines(path))
             named |= {name for name in re.findall(r"grumpylab_path', *'([^']+)'", text) if any(regex.match(name) for regex in settings_files.patterns())}
             loaded += [f"{path.relative_to(ROOT)}: {name}" for block in re.findall(r"vars_files:\n((?:\s+- .*\n?)+)|include_vars:(.*(?:\n\s+file:.*)?)", text)
                        for name in re.findall(r"metadata/config/[^']+", "".join(block))]
-        self.assertEqual((loaded, named), ([], left))
+        self.assertEqual((loaded, named), ([], set()))
 
     def test_ansible_cfg_names_no_configuration_path(self):
         text = (ANSIBLE / "ansible.cfg").read_text()
@@ -173,6 +174,17 @@ class LookupTests(unittest.TestCase):
                              [str(config / "hosts/agents/agent-vms.yaml"),
                               str(ROOT / "services/containers/podman/quadlets")])
             self.assertEqual(self.lookup(folder="config"), [str(config)])
+
+    def test_a_new_proxmox_tokens_file_has_one_folder(self):
+        config = mark(self.tmp / "config", example=False)
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_CONFIG_DIR": str(config)}):
+            from test_sandbox_rebuild import REBUILD
+            written = Path(self.lookup(folder="keys")[0]) / "proxmox-tokens"
+            self.assertEqual(env_set.parse_args(["from-token", "--identity", "agent", "sandbox"]).token_dir, written)
+            self.assertEqual({name for step in REBUILD.steps() for name in (step.only_if, step.not_if) if name}, {str(written / "sandbox-agent.json")})
+        self.assertTrue(written.is_relative_to(config))
+        for name in ("bootstrap-proxmox-access", "converge-sandbox-host"):
+            self.assertEqual((PLAYBOOKS / f"{name}.yml").read_text().count(": \"{{ lookup('grumpylab_path', folder='keys') }}/proxmox-tokens\""), 2, name)
 
     def test_wrong_relative_and_empty_values_stop(self):
         (self.tmp / "plain").mkdir()

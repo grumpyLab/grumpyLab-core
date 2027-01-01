@@ -29,12 +29,11 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from checkout_paths import main_checkout, tree  # noqa: E402
+from checkout_paths import main_checkout, secrets_dir, tree  # noqa: E402
 import typed_confirmation  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLBOX = "scripts/toolbox"
-NEW_TOKEN = "secrets/runtime/proxmox-tokens/sandbox-agent.json"
 GUEST = "rebuild-check"
 
 
@@ -46,7 +45,7 @@ class Step:
     operator: bool = False
     # Try again for this many seconds: the new VM is still booting.
     retry: int = 0
-    # Run only when this file exists in the checkout.
+    # Run only when this file exists.
     only_if: str = ""
     # Refuse to start while this file exists: it would be taken for this run's output.
     not_if: str = ""
@@ -54,6 +53,8 @@ class Step:
 
 def steps() -> list[Step]:
     make = [TOOLBOX, "make"]
+    # Where the converge writes the new token, and env-set takes it from.
+    new_token = str(secrets_dir() / "proxmox-tokens/sandbox-agent.json")
     # The commit that the operator named for this run reaches the step that changes the real node.
     named = [f"CORE_COMMIT={os.environ['CORE_COMMIT']}"] if os.environ.get("CORE_COMMIT") else []
     return [
@@ -68,11 +69,11 @@ def steps() -> list[Step]:
              [[*make, "sandbox-host-key", "SANDBOX_ARGS=--write --replace"]], retry=600),
         Step("converge", "Base, sandbox role and inner access model, as the first login; pins the new inner CA",
              [["rm", "-f", str(tree() / "metadata/config/private/proxmox/ca/sandbox.pem")],
-              [*make, "sandbox-host-converge", "AGENT_SUDO_HOURS=72"]], not_if=NEW_TOKEN),
+              [*make, "sandbox-host-converge", "AGENT_SUDO_HOURS=72"]], not_if=new_token),
         Step("token", "Store the new inner API token in .env and Secrets Manager",
              [[*make, "env-set", "ENV_SET_ARGS=from-token --identity agent sandbox"],
               [*make, "env-set", "ENV_SET_ARGS=push SANDBOX_TOKEN_SECRET --force"],
-              ["rm", NEW_TOKEN]], operator=True, only_if=NEW_TOKEN),
+              ["rm", new_token]], operator=True, only_if=new_token),
         # From here on the steps ask the new host's API, so they come after `token`.
         Step("boundary", "The new host cannot reach the private networks",
              [[*make, "sandbox-host-check", "SANDBOX_ARGS=--boundary"]]),

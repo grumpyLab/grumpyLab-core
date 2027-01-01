@@ -1,7 +1,6 @@
 ---
 # The image, by digest, with its version behind it (https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng).
-# Empty until the first published one is entered here; the role refuses to run without it.
-package_cache_image: ""
+package_cache_image: ghcr.io/grumpylab/apt-cacher-ng@sha256:36df19a81f425e4b1a494e2649bd532871801b331c43297438288f5c6882677f  # 3.7.5-1-20270101.25
 # What the pod layout says of it: its account's number, and its two folders. The playbook passes them.
 package_cache_uid: 0
 package_cache_config_folder: ""   # its settings and what it may fetch

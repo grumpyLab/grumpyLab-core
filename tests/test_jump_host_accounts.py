@@ -42,23 +42,24 @@ class JumpHostAccountsTests(unittest.TestCase):
             (folder / "config/private").mkdir(parents=True)
             (folder / "config/shared/defaults").mkdir(parents=True)
             (folder / "config/private/agent-access.yaml").write_text(
-                f"agent_access_key_sources: {key_sources}\nagent_access_public_keys: {{}}\n"
+                f"agent_access_key_sources: {key_sources}\nagent_access_public_keys: {{agent-ro: [{{key: ro1}}, {{key: ro2}}], agent-rw: [{{key: rw1}}]}}\n"
                 "agent_access_withheld: {}\n" + private)
             shutil.copy(ROOT / "tests/config/metadata/config/shared/defaults/agent-access.yaml",
                         folder / "config/shared/defaults/agent-access.yaml")
             play = [{
                 "hosts": "all", "gather_facts": False, "connection": "local",
                 "vars": {**yaml.safe_load((ROLES / "agent_accounts/defaults/main.yml").read_text()),
-                         "agent_accounts_shared_file": str(folder / "config/shared/defaults/agent-access.yaml"),
-                         "agent_accounts_private_file": str(folder / "config/private/agent-access.yaml"),
-                         "base_agent_access": base["vars"]["base_agent_access"],
                          "exempt": base["vars"]["sshd_penalty_exempt"]},
+                # In place of the vars plugin: also weaker than what the role passes on under the same names.
+                "vars_files": [str(folder / "config/shared/defaults/agent-access.yaml"), str(folder / "config/private/agent-access.yaml")],
                 "tasks": [
                     named(tasks, "Require a list of networks that each account's key is accepted from"),
+                    {"ansible.builtin.set_fact": {"exempt_now": "{{ exempt }}"}},  # the role sshd reads it, where no account's own list hides the setting
+                    named(tasks, "Put each account together with its keys and the addresses these are accepted from"),
                     {"ansible.builtin.copy": {
-                        "dest": f"{folder}/{{{{ inventory_hostname }}}}-{{{{ agent_accounts_item.user }}}}",
-                        "content": "{{ {'jump': agent_accounts_is_jump_host | bool, 'sources': sources, 'exempt': exempt} | to_json }}"},
-                     "vars": {"sources": apply["vars"]["agent_access_key_sources"]},
+                        "dest": f"{folder}/{{{{ inventory_hostname }}}}-{{{{ agent_accounts_item.0.user }}}}",
+                        "content": "{{ {'jump': agent_accounts_is_jump_host | bool, 'sources': agent_access_key_sources, 'keys': agent_access_public_keys, 'exempt': exempt_now} | to_json }}"},
+                     "vars": {name: apply["vars"][name] for name in ("agent_access_key_sources", "agent_access_public_keys")},
                      "loop": apply["loop"], "loop_control": {"loop_var": "agent_accounts_item"}}]}]
             (folder / "play.yml").write_text(yaml.safe_dump(play))
             (folder / "none.cfg").touch()
@@ -73,6 +74,7 @@ class JumpHostAccountsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(found["bastion02-agent-ro"]["sources"], ["198.51.100.0/24"])
         self.assertEqual(found["bastion02-agent-rw"]["sources"], ["198.51.100.0/24", "192.0.2.10/32"])
+        self.assertEqual([found[f"infra01-{user}"]["keys"] for user in ("agent-ro", "agent-rw")], [["ro1", "ro2"], ["rw1"]])
         self.assertEqual(found["bastion02-agent-ro"]["exempt"],
                          ["192.0.2.20", "192.0.2.21", "198.51.100.0/24", "192.0.2.10/32"])
         for user in ("agent-ro", "agent-rw"):

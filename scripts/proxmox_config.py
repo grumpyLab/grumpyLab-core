@@ -388,6 +388,13 @@ class Config:
         except ValueError as exc:
             raise ConfigError(f"cloud-images.yaml image {image.get('id')}: build_playbook {exc}") from None
 
+    def _core_file(self, value: object) -> bool:
+        """Whether a setting names a file that exists in the core: the access role copies snippets from there."""
+        try:
+            return inside(self.root, value).is_file()
+        except ValueError:
+            return False
+
     def hypervisor_names(self) -> list[str]:
         return [entry["name"] for entry in self.hypervisors.get("hypervisors") or []]
 
@@ -703,6 +710,8 @@ class Config:
             pools = {pool.get("id") for pool in data.get("pools") or []}
             if "ldap_realm" in data:
                 errors += [f"proxmox-access.yaml {target}/ldap_realm: {error}" for error in realm_errors(data["ldap_realm"], roles)]
+            errors += [f"proxmox-access.yaml {target}/snippets: src {src!r} is not a file of the core"
+                       for src in (snippet.get("src") for snippet in data.get("snippets") or []) if not self._core_file(src)]
             for name, identity in (data.get("identities") or {}).items():
                 where = f"proxmox-access.yaml {target}/{name}"
                 user = identity.get("user", "")

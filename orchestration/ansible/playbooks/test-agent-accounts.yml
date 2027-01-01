@@ -9,8 +9,6 @@
   become: true
   gather_facts: false
   vars:
-    agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
     rehearsal_grant: [bash, -c, "{{ lookup('ansible.builtin.file', lookup('grumpylab_path', 'scripts/agent-access-sudo-grant.sh')) }}", grant]
     rehearsal_grant_state:
       - bash

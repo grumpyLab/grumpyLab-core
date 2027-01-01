@@ -115,7 +115,8 @@ class Replicator:
                 return ReplicaItem(image_id, "blocked", f"{source.name} was built from {self.source.node} base "
                                    f"{wanted}, which is not current here", source)
         same = [t for t in self.target.templates(image_id) if t.sha == source.sha and t.lifecycle != "retired"]
-        copies = [t for t in same if self._same_disk(source, t)]
+        built = [t for t in same if self._same_build(source, t)]
+        copies = [t for t in built if self._same_disk(source, t)]
         copy = max(copies, key=lambda t: t.order) if copies else None
         if copy and not force:
             if copy.lifecycle == "current":
@@ -125,9 +126,19 @@ class Replicator:
                                    source, copy, base)
             return ReplicaItem(image_id, "blocked", f"copy {copy.name} ({copy.vmid}) is {copy.lifecycle}; prune it "
                                f"or use --force", source, copy, base)
-        resized = f"; the disk changes to {self.source.disk_gib(source.vmid):g} GiB" if same and not copies else ""
-        return ReplicaItem(image_id, "replicate", f"{source.name} ({source.vmid}) from {self.source.node}{resized}",
+        why = ""
+        if same and not built:
+            why = "; built again from the same image"
+        elif built and not copies:
+            why = f"; the disk changes to {self.source.disk_gib(source.vmid):g} GiB"
+        return ReplicaItem(image_id, "replicate", f"{source.name} ({source.vmid}) from {self.source.node}{why}",
                            source, base=base)
+
+    def _same_build(self, source: TemplateVm, copy: TemplateVm) -> bool:
+        """The digest doesn't cover the build, so a source built again from the same image is found here: by the number that the
+        copy was made from, and by the date, as a number is used again after a prune. A copy that names none counts as right."""
+        named = any(tag.startswith("from-") for tag in copy.tags)
+        return not named or (origin_tag(self.source.node, source.vmid) in copy.tags and copy.built == source.built)
 
     def _same_disk(self, source: TemplateVm, copy: TemplateVm) -> bool:
         """The digest doesn't cover the disk size, so a source built again with another size is found here.

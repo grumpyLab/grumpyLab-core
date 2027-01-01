@@ -25,12 +25,17 @@
   become: true
   gather_facts: false  # the base gathered them
   vars:
-    mail: "{{ (lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/mail.yaml')) | from_yaml).mail }}"
     mail_containers: "{{ (mail.containers | default({}, true))[inventory_hostname] | default({}) }}"
     mail_sandbox: "{{ sandbox_guest | default(false) | bool }}"
     mail_address: "{{ '10.88.0.1' if mail_sandbox else mail_containers.address | default('') }}"
     mail_network: "{{ ('10.88.0.0/16' if mail_sandbox_containers | default(true) | bool else '') if mail_sandbox else mail_containers.network | default('') }}"
   pre_tasks:
+    - name: Require the mail settings
+      when: not mail_sandbox
+      ansible.builtin.assert:
+        that: mail | default(none) is mapping
+        fail_msg: metadata/config/private/mail.yaml is missing, or has no `mail`. Nothing of the relay was changed.
+
     # A guest never gets the real hub's name, so its mail can't leave the sandbox.
     - name: Require the sandbox's own hub on a guest
       when: mail_sandbox

@@ -19,7 +19,7 @@ How templates are built, tested, copied and named, and which command is in which
    ```
 
    It creates the `templates` pool, the `template-builder` token and its rights, and pins the node's API CA. Commit that CA file in a pull request. It also turns on the node's datacenter firewall, with [host policies that let everything through](../specifications/access-specification.md#proxmox-api-identities).
-3. Store each new token secret from `secrets/runtime/proxmox-tokens/` in Secrets Manager under its `secret_env` name, put it in `.env`, and delete the file.
+3. Store each new token secret from the configuration's `secrets/runtime/proxmox-tokens/` in Secrets Manager under its `secret_env` name, put it in `.env`, and delete the file.
 4. On a node that builds, set the target's `build_network.addresses` in `proxmox-templates.yaml` to free static addresses.
 
 ## Phase 1: Build, test, and promote templates
@@ -34,6 +34,7 @@ An agent can do steps 1, 2 and 4.
 
 2. Read the summary: it names what was promoted and what failed. A failed image doesn't stop the others. An image is "blocked" while another run is at work on it: wait until that has ended. The summary says so, and what to do if that run was broken off.
    When the catalog's [disk size](../specifications/technical-specification.md#cloud-template-lifecycle) changed, all images of that size are built again, `debian-13` before `pve-9`; name both if you name images. Then [copy them to the other nodes](#replicate-templates-to-the-other-nodes) again; `make template-list` shows the sizes.
+   When only the build itself changed, such as the role `template_provision`, a refresh doesn't notice it for an image from a vendor: build it again with `make template-refresh TEMPLATE_IMAGE=debian-13 TEMPLATE_ARGS=--force`. The copies notice it by themselves.
 3. If you kept templates back with `TEMPLATE_ARGS=--no-promote`, look at them and promote them (Tier 3):
 
    ```bash
