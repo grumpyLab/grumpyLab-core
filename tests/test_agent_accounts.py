@@ -98,6 +98,11 @@ class CoverageTests(unittest.TestCase):
                          "these hosts are neither in managed_linux nor excepted")
         self.assertEqual(covered_hosts() & set(exceptions), set(), "excepted, but covered")
 
+    @configuration.real_configuration
+    def test_every_described_host_of_an_installation_too(self):
+        """The same question in make config-check, which runs only marked tests; the mark alone would skip the example."""
+        self.test_every_described_host_is_covered_or_excepted_with_a_reason()
+
     def test_infrastructure_vms_have_the_address_of_their_own_file(self):
         hosts = load("metadata/inventory/private/hosts.yml")["all"]["children"]["managed_linux"]["hosts"]
         infra = {vm["name"]: {"ansible_host": vm["address"]} for vm in load("hosts/infra/infra-vms.yaml")["infra_vms"]}
