@@ -37,7 +37,7 @@
   pre_tasks:
     - name: Ensure the controller token directory exists
       ansible.builtin.file:
-        path: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        path: "{{ lookup('grumpylab_path', folder='keys') }}/proxmox-tokens"
         state: directory
         mode: "0700"
       delegate_to: localhost
@@ -67,7 +67,7 @@
         proxmox_access_target: "{{ pve_access_targets.sandbox }}"
         proxmox_access_roles: "{{ pve_custom_roles }}"
         proxmox_access_inner_node: "{{ outer.name }}"
-        proxmox_access_token_dir: "{{ lookup('grumpylab_path', 'secrets/runtime/proxmox-tokens') }}"
+        proxmox_access_token_dir: "{{ lookup('grumpylab_path', folder='keys') }}/proxmox-tokens"
         # A rebuilt host keeps SANDBOX_TOKEN_SECRET when the controller has it.
         proxmox_access_stored_secrets: true
         proxmox_access_repo_root: "{{ lookup('grumpylab_path', folder='core') }}"

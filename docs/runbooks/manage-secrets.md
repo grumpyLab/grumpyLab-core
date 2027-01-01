@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-26  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making the Ansible key
 
@@ -76,7 +76,7 @@ scripts/toolbox make env-set ENV_SET_ARGS='--dry-run fill --all'
 
 | Case | Command (`ENV_SET_ARGS`) |
 |---|---|
-| Store new Proxmox token secrets from `secrets/runtime/proxmox-tokens/<node>-<identity>.json` (the key is the file's `secret_env`), push them, then delete the files | `from-token --identity agent-ro node01 node02 node03 --push --delete-files` |
+| Store new Proxmox token secrets from the configuration's `secrets/runtime/proxmox-tokens/<node>-<identity>.json` (the key is the file's `secret_env`), push them, then delete the files. It fails when none of the files is there | `from-token --identity agent-ro node01 node02 node03 --push --delete-files` |
 | Rename keys (a map file holds `OLD: NEW` YAML or `OLD=NEW` lines; `--keep-old` copies instead) | `rename OLD=NEW ...` or `rename --map map.yaml` |
 | Fill missing or empty keys from Secrets Manager, from [either project](../specifications/technical-specification.md#two-projects) (never overwrites; read-only token is enough) | `fill KEY ...` or `fill --all` |
 | Remove keys the repository no longer uses (refuses a key that `.env.example` or the catalog still lists; does not change Secrets Manager) | `remove KEY ...` |

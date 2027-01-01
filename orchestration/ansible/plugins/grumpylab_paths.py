@@ -57,6 +57,15 @@ def tree() -> checkout_paths.Tree:
     return checkout_paths.Tree(CORE, config)
 
 
+def keys() -> str:
+    """The configuration's key folder (checkout_paths.secrets_dir), its main checkout's."""
+    tree()  # the same refusals as for a path
+    try:
+        return str(checkout_paths.secrets_dir(CORE))
+    except checkout_paths.ConfigError as exc:
+        raise AnsibleError(str(exc.code)) from None
+
+
 def path(relative: str) -> str:
     """A repository path in the tree it belongs to (checkout_paths.Tree); a link that leads out of the configuration is refused."""
     try:

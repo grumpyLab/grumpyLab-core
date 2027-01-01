@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ANSIBLE / "plugins"))
 
 from checkout_paths import CONFIG_PATHS, MARKER  # noqa: E402
+import env_set  # noqa: E402
 import settings_files  # noqa: E402
 
 try:
@@ -45,6 +46,7 @@ FIXED = [
     # Allowed is one form only: the program, run on a host for what its containers mount (validate-podman-services.yml).
     (re.compile(r"(?<!')\brealpath\b|'realpath(?!', '--canonicalize-missing', '--'\])"), "realpath on a repository path"),
     (re.compile(r"\bplaybook_dir\b(?!\s*~\s*'/files/)"), "playbook_dir outside the playbook's own files/"),
+    (re.compile(r"grumpylab_path', *'secrets\b"), "the core's side for a secret: take folder='keys'"),
 ]
 # A configuration path that is read, not only named in a message.
 READS = re.compile(r"^\s*(-\s+|file:\s*|src:\s*)['\"]?(" + "|".join(re.escape(p) for p in CONFIG_PATHS) + r")/")
@@ -172,6 +174,17 @@ class LookupTests(unittest.TestCase):
                              [str(config / "hosts/agents/agent-vms.yaml"),
                               str(ROOT / "services/containers/podman/quadlets")])
             self.assertEqual(self.lookup(folder="config"), [str(config)])
+
+    def test_a_new_proxmox_tokens_file_has_one_folder(self):
+        config = mark(self.tmp / "config", example=False)
+        with mock.patch.dict(os.environ, {"GRUMPYLAB_CONFIG_DIR": str(config)}):
+            from test_sandbox_rebuild import REBUILD
+            written = Path(self.lookup(folder="keys")[0]) / "proxmox-tokens"
+            self.assertEqual(env_set.parse_args(["from-token", "--identity", "agent", "sandbox"]).token_dir, written)
+            self.assertEqual({name for step in REBUILD.steps() for name in (step.only_if, step.not_if) if name}, {str(written / "sandbox-agent.json")})
+        self.assertTrue(written.is_relative_to(config))
+        for name in ("bootstrap-proxmox-access", "converge-sandbox-host"):
+            self.assertEqual((PLAYBOOKS / f"{name}.yml").read_text().count(": \"{{ lookup('grumpylab_path', folder='keys') }}/proxmox-tokens\""), 2, name)
 
     def test_wrong_relative_and_empty_values_stop(self):
         (self.tmp / "plain").mkdir()

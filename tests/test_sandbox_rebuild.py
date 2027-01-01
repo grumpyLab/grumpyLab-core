@@ -127,7 +127,7 @@ class RebuildTests(unittest.TestCase):
         # The converge wrote no token file: without a terminal it goes on to the end.
         code, text = self.run_main("--from", "firewall", new_token=False)
         self.assertEqual(code, 0, text)
-        self.assertIn("skipped: no secrets/runtime/proxmox-tokens/sandbox-agent.json", text)
+        self.assertRegex(text, r"skipped: no /.+/secrets/runtime/proxmox-tokens/sandbox-agent\.json")
         self.assertFalse([c for c in self.ran if "env-set" in c])
         self.assertTrue([c for c in self.ran if "--boundary" in c])
 
