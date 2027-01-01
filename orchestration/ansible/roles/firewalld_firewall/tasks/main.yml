@@ -71,8 +71,8 @@
 
 # A stopped firewalld doesn't know these yet: NetworkManager hands them over once it runs.
 - name: Read the zones that the network's settings name
-  ansible.builtin.command: >-
-    grep -rhsiE ^zone= /etc/NetworkManager/system-connections /run/NetworkManager/system-connections /etc/sysconfig/network-scripts
+  ansible.builtin.command:
+    argv: [grep, -rhsiE, '^ *zone *=', /etc/NetworkManager/system-connections, /run/NetworkManager/system-connections, /etc/sysconfig/network-scripts]
   register: firewalld_firewall_network_zones
   changed_when: false
   failed_when: false  # no such line, or no such folder
@@ -94,7 +94,8 @@
     fail_msg: >-
       This role sets the zone {{ firewalld_firewall_zone }} only, and another zone could close SSH on {{ inventory_hostname }}.
       {{ _listed | default('', true) | trim }} {{ "The network's settings name " ~ _named | join(', ') ~ '.' if _named else '' }}
-      Nothing of the firewall was changed. Put them into {{ firewalld_firewall_zone }}.
+      Nothing of the firewall was changed. What somebody put there by hand belongs in {{ firewalld_firewall_zone }}.
+      What another program put there, such as a container network, stays where it is: this role can't look after such a host yet.
     quiet: true
 
 # Before the firewall starts, so that it never starts without ssh.

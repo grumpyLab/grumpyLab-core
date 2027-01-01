@@ -85,6 +85,7 @@ class RunningFirewallTests(unittest.TestCase):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         names = [task["name"] for task in tasks]
         self.zone = tasks[names.index("Read the default zone"):names.index("Stop if an interface or a source is in another zone") + 1]
+        next(task for task in self.zone if "network's settings" in task["name"])["ansible.builtin.command"]["argv"][3:] = [str(self.tmp / "network")]
         self.tasks = self.zone + tasks[names.index("Read the sets before the rules name them"):names.index("Open each port to its sources")]
 
     def play(self, sources=("192.0.2.0/24", "198.51.100.7", "192.0.2.0/24"), zone="public", runs=True, tasks=None):
@@ -136,14 +137,15 @@ class RunningFirewallTests(unittest.TestCase):
         self.assertEqual(self.play(runs=False, tasks=self.zone)[0], 0)
 
     def test_an_interface_or_a_source_in_another_zone_stops_it(self):
-        for name, runs, listed, said in (("zones", True, ("eth1", ""), "interfaces: eth1"), ("zones-kept", True, ("", "192.0.2.9"), "sources: 192.0.2.9"),
-                                         ("zones-stopped", False, ("eth0", ""), "interfaces: eth0")):
+        for name, runs, text, said in (("network", True, "[connection]\nzone = drop\n", "settings name drop."),
+                                       ("zones", True, self.ZONES.format("eth1", ""), "drop has the interfaces: eth1."),
+                                       ("zones-kept", True, self.ZONES.format("", "192.0.2.9"), "drop has the sources: 192.0.2.9."),
+                                       ("zones-stopped", False, self.ZONES.format("eth0", ""), "drop has the interfaces: eth0.")):
             with self.subTest(name=name):
-                (self.tmp / name).write_text(self.ZONES.format(*listed))
+                (self.tmp / name).write_text(text)
                 code, shown, _ = self.play(runs=runs, tasks=self.zone)
                 self.assertNotEqual(code, 0)
-                self.assertIn(f"drop has the {said}.", shown)
-                (self.tmp / name).write_text(self.ZONES.format("", ""))
+                self.assertIn(said, shown)
 
 
 class DnsPlaybookTests(unittest.TestCase):
