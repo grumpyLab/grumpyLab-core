@@ -751,12 +751,12 @@ def make_service(service, uid, name, check, held=False, first=False, again=False
     `again`: this host had it, and everything in it can be made again. Then an empty folder is what a `drop` that was cut off has left.
     `first`: this host ran the service when there was no share. Then nothing of it may be there yet, but the note of a run that was cut off."""
     folder = f"{PLACES['pods']}/{service}"
-    if first and os.path.lexists(folder) and (os.listdir(folder) != ["holder"] or Path(folder, "holder").read_text().strip() != name):
-        raise LookupError(OTHERS.format(service=service))
     if os.path.lexists(folder):
         done = make_folder(folder, uid, uid, 0o711, check)
         mode = "" if not done else ". The converge sets the folder's mode right first" if check else ". The folder's mode was wrong, and is right now"
         try:
+            if first and (os.listdir(folder) != ["holder"] or name_in(f"{folder}/holder") != name):
+                raise LookupError(OTHERS.format(service=service) + mode)
             with open(f"{folder}/holder") as file:
                 if file.read().strip():
                     return done
@@ -771,7 +771,7 @@ def make_service(service, uid, name, check, held=False, first=False, again=False
         except PermissionError:
             if not (check and done):
                 raise
-            return f"{done}, and nobody can see before that whether its note is there"
+            return f"{done}, and nobody can see before that {'what is in it' if first else 'whether its note is there'}"
         raise LookupError(why.format(service=service) + mode)
     if held:  # no first time: an empty or a wrong share looks the same
         raise LookupError(GONE.format(service=service, **PLACES))
