@@ -7,8 +7,6 @@
   hosts: all
   become: true
   gather_facts: true
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
   vars:
     sandbox_host_idle: "{{ outer.idle }}"
     sandbox_host_vmid_range: "{{ inner.vmid_range }}"

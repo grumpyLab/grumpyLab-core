@@ -10,7 +10,7 @@ The files are those that metadata/configuration-layout.tsv marks with `settings`
   3. metadata/config/<scope>/groups/<group>.yaml
   4. metadata/config/<scope>/hosts/<host>.yaml
 
-The vars plugin grumpylab_settings gives them to Ansible, scripts/settings_compare.py shows what that changes, and both ask here.
+The vars plugin grumpylab_settings gives them to Ansible, and asks here.
 """
 
 from __future__ import annotations
@@ -22,15 +22,11 @@ import sys
 
 import yaml
 
-from checkout_paths import CORE, config_dir, yaml_problem
+from checkout_paths import config_dir, yaml_problem
 from config_check import LAYOUT, pattern
 
-PLUGIN = "grumpylab_settings"
 BASE = "metadata/config"
 SCOPES = ("private", "public", "hybrid")
-# Ansible's own order puts what the inventory says about a group under the settings of the group `all`, which are the shared ones
-# here. With this order a group wins over them, wherever its value stands (ansible.cfg `precedence`).
-PRECEDENCE = "all_inventory, all_plugins_inventory, all_plugins_play, groups_inventory, groups_plugins_inventory, groups_plugins_play"
 # Words that Ansible sets itself or gives a play or a task: as a setting they are lost, or change how a play runs. Where Ansible is
 # installed, as in the toolbox, its own list of the second kind counts too (reserved).
 RESERVED = frozenset(("environment", "vars", "hosts", "tasks", "roles", "name", "tags", "when", "become", "become_user", "connection", "port",
@@ -70,11 +66,6 @@ def reserved() -> frozenset[str]:
     return RESERVED | get_reserved_names()
 
 
-def enabled() -> bool:
-    """Whether Ansible runs the plugin. Until then nobody reads a group's or a host's own file."""
-    return PLUGIN in (CORE / "orchestration/ansible/ansible.cfg").read_text()
-
-
 def names(path: Path) -> list[str]:
     """The names that a file sets, each as often as it stands there."""
     try:
@@ -106,9 +97,9 @@ def _inventory(config: Path, scope: str) -> tuple[set[str], set[str]]:
     return groups, hosts
 
 
-def problems(config: Path, marked: list[re.Pattern] | None = None, plugin: bool | None = None) -> list[str]:
+def problems(config: Path, marked: list[re.Pattern] | None = None) -> list[str]:
     marked, found, where = patterns() if marked is None else marked, [], {}
-    plugin, own_words = enabled() if plugin is None else plugin, reserved()
+    own_words = reserved()
 
     def read(path: Path) -> list[str]:
         here = path.relative_to(config).as_posix()
@@ -134,9 +125,6 @@ def problems(config: Path, marked: list[re.Pattern] | None = None, plugin: bool 
         for kind, known in (("groups", groups - {"all"}), ("hosts", hosts)):
             for path in sorted((config / BASE / scope / kind).glob("*")):
                 here = path.relative_to(config).as_posix()
-                if not plugin:
-                    found.append(f"{here}: nobody reads a {kind[:-1]}'s own settings yet (docs/specifications/data-specification.md#inheritance-and-override-order)")
-                    continue
                 if path.suffix != ".yaml" or path.stem not in known:
                     found.append(f"{here}: the inventory of {scope} has no such {kind[:-1]}, so no host would get it; the file is called NAME.yaml")
                     continue

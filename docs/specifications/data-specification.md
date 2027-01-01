@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, maintainers, contributors  
-**Last updated:** 2026-12-27  
+**Last updated:** 2027-01-01  
 **Status:** Accepted modeling baseline  
 **Scope:** Metadata, inheritance, environment classification, what may be published, and platform data models  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -265,7 +265,8 @@ Host-specific values **MUST** win over broader defaults.
 
 - **Which files are settings** for every host is marked with `settings` in the [layout list](../../metadata/configuration-layout.tsv). Every file that a playbook takes settings from, below `metadata/config/`, **MUST** have the mark. The descriptions of machines under `hosts/` are no settings: a playbook that needs one loads it by its path.
 - **One place for each name.** Within one step a setting **MUST** be in one file only, and there only once, because nothing says which of two wins. A setting **MUST NOT** have a name that Ansible gives a meaning of its own, and one that a group or a host sets **MUST** also have its usual value in step 1 or 2. `make config-check` refuses all of these.
-- **How Ansible gets them:** through the vars plugin `grumpylab_settings`. **It isn't enabled yet** ([grumpyLab-core#36](https://github.com/grumpyLab/grumpyLab-core/issues/36)): the playbooks load the files of steps 1 and 2 themselves, and those values win over every other one. So steps 3 and 4 don't work today, and `make config-check` refuses their files in every scope. `make settings-compare` shows which plays would get other values with the plugin.
+- **How Ansible gets them:** through the vars plugin `grumpylab_settings`, for every play. A file that a playbook loads itself would win over all four steps, so [none does](./ansible-specification.md#settings).
+- **A file for a group or a host** changes real hosts at their next converge. Before that converge, a preview (`ANSIBLE_CHECK=1`) **MUST** show on one of those hosts that only the wanted thing changes (unchecked).
 
 ---
 

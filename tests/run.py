@@ -199,6 +199,9 @@ def main() -> int:
     # Outside the toolbox make refuses every target that reaches the lab (HOST_TARGETS); the tests run such targets with
     # stand-ins. tests/test_toolbox_only.py takes it out again for the refusal itself.
     os.environ["GRUMPYLAB_TOOLBOX"] = "1"
+    # A test that runs a role by itself gives it every value, so it gets no configuration's settings. The loader would also
+    # refuse the test data, an example. A test with a configuration of its own turns the loader on again (grumpylab_settings).
+    os.environ["ANSIBLE_VARS_ENABLED"] = "host_group_vars"
     start = time.perf_counter()
     sys.path.insert(0, str(TESTS))
     # A new interpreter for each module: a worker that took a second one would hand on what the first one left in memory.

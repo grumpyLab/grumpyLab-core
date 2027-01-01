@@ -17,8 +17,6 @@
   serial: "{{ base_serial | default('100%') }}"
   become: true
   gather_facts: true
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
   vars:
     agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
     agent_accounts_private_file: "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"

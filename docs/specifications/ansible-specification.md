@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who change how a host is configured  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Accepted by the maintainer on 2026-12-31, with the plan  
 **Scope:** How Ansible's roles, playbooks and settings are built, named and checked, and when a new one is allowed  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -15,7 +15,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 
 | Step | Until then |
 |---|---|
-| 1, one loader | A playbook loads the settings files that it needs with `vars_files`, and in the base with a lookup |
+| 1, one loader | It is there. Still read with a lookup, until [grumpyLab-core#36](https://github.com/grumpyLab/grumpyLab-core/issues/36) is done: the agents' access, the operators, the login keys, `sshd.yaml`, the package cache in the base, mail, and the watcher |
 | 2, three folders | Every playbook is in `playbooks/`, and `layers.yml` lists each one but the validations (`validate-`), also those outside the layers with their reason |
 | 3, the main playbook | Today's platforms and services keep their playbook and their `make` target until they move. **A new one gets neither:** if it comes before the main playbook exists, it is the first one on it |
 | 4, each role's check | A service is checked by a playbook of its own, `validate-<service>.yml` |
@@ -50,7 +50,7 @@ The aim is one way to configure a host: a new service adds a role and a line of 
 
 ## Settings
 
-- **One loader (step 1).** A playbook or a role **MUST NOT** load a settings file itself, with `vars_files`, `include_vars` or a lookup. The vars plugin `grumpylab_settings` gives every play the settings in the [order of the data specification](./data-specification.md#inheritance-and-override-order): shared, scope, group, host, and the later one wins.
+- **One loader (step 1).** A playbook or a role **MUST NOT** load a settings file itself, with `vars_files`, `include_vars` or a lookup. The vars plugin `grumpylab_settings` gives every play the settings in the [order of the data specification](./data-specification.md#inheritance-and-override-order): shared, scope, group, host, and the later one wins. A run that may contact a host **MUST** stop when this plugin or its order is turned off, also by an exported variable, which wins over `ansible.cfg`: Ansible itself would only leave the settings out.
 - **Where Ansible's usual folders are:** `metadata/config/<scope>/groups/` is what Ansible calls `group_vars`, and `metadata/config/<scope>/hosts/` is `host_vars`. They are in the configuration, which has a repository of its own, so Ansible doesn't find them by itself.
 - **Every path goes through the lookup,** `lookup('grumpylab_path', '...')`. A fixed path **MUST NOT** be used, because the configuration may be in another checkout.
 - **The description of a machine** (`hosts/`) is no setting. A playbook that needs one loads it, also after step 1.
@@ -139,10 +139,11 @@ An exception **MUST** stand in `layers.yml` with its reason and what ends it.
 | `site.yml`: one host, the layers' order, every playbook in one of the two lists, says first what it does | `tests/test_ansible_site.py` |
 | No fixed path; every file through the lookup | `tests/test_ansible_config_lookup.py` |
 | One place for each setting | `make config-check` |
-| The order in which settings win | `tests/test_settings_order.py` tries the plugin, which no run uses before step 1 |
+| The order in which settings win | `tests/test_settings_order.py` asks Ansible, with the real `ansible.cfg` |
 | Pinned keys, a connection of one's own | `tests/test_makefile_host_keys.py` |
 | Syntax and style of every playbook and role | `make ansible-syntax`, `make ansible-lint` |
-| No settings file loaded by a playbook or role | To come with step 1, in `test_ansible_config_lookup.py` |
+| No run without the loader | `tests/test_settings_order.py`: the inventory plugin and the lookup `grumpylab_path` stop it |
+| No settings file loaded by a playbook or role | `tests/test_ansible_config_lookup.py`, for the files that the layout list marks; it names the lookups that are left |
 | Playbooks only in the three folders, and in the first only the named ones | To come with step 2, in `test_ansible_layers.py` |
 | Every role of a layer has `tasks/check.yml`; a variable begins with its role's name | To come with step 4, in `test_ansible_layers.py` |
 

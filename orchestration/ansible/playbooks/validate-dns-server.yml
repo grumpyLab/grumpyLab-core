@@ -30,7 +30,6 @@
       {{ (dns_machines | selectattr('roles', 'contains', 'dns-primary') | list)
          + (dns_machines | selectattr('roles', 'contains', 'dns-secondary') | list) }}
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   tasks:
@@ -75,8 +74,6 @@
   become: true
   gather_facts: true
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   vars:
@@ -432,8 +429,6 @@
   become: true
   gather_facts: false
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/dns-machines.yml') }}"
   tasks:

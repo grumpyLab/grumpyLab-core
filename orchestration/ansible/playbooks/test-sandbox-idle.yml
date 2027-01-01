@@ -9,8 +9,6 @@
   hosts: all
   become: true
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
   vars:
     rehearsal_phase: install
     idle: /usr/local/sbin/grumpylab-sandbox-idle

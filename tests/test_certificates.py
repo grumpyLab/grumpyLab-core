@@ -122,7 +122,8 @@ class SettingsPlayTests(unittest.TestCase):
         # Not an example: the lookup refuses one for a run that may reach a host.
         (self.config / "grumpylab-config.yaml").write_text("example: false\n")
         (self.folder / "ansible.cfg").write_text(
-            f"[defaults]\nfilter_plugins = {PLAYBOOKS / 'filter_plugins'}\nlibrary = {ANSIBLE / 'plugins/modules'}\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\n")
+            f"[defaults]\nfilter_plugins = {PLAYBOOKS / 'filter_plugins'}\nlibrary = {ANSIBLE / 'plugins/modules'}\nlookup_plugins = {ANSIBLE / 'plugins/lookup'}\nvars_plugins = {ANSIBLE / 'plugins/vars'}\n"
+            "precedence = all_inventory, all_plugins_inventory, all_plugins_play, groups_inventory, groups_plugins_inventory, groups_plugins_play\n")
         (self.folder / "inventory.yml").write_text(yaml.safe_dump({"all": {"children": {
             "cert_get": {"hosts": {"getter": {}}},
             "webs": {"hosts": {"web-1": {}, "web-2": {}}},
@@ -160,7 +161,7 @@ class SettingsPlayTests(unittest.TestCase):
         run = subprocess.run(["ansible-playbook", "-i", "inventory.yml", *options, "play.yml"], cwd=self.folder,
                              capture_output=True, text=True,
                              env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"),
-                                  "GRUMPYLAB_CONFIG_DIR": str(self.config), "ANSIBLE_NOCOLOR": "1",
+                                  "GRUMPYLAB_CONFIG_DIR": str(self.config), "ANSIBLE_VARS_ENABLED": "grumpylab_settings", "ANSIBLE_NOCOLOR": "1",
                                   "ANSIBLE_STDOUT_CALLBACK": "default", "ANSIBLE_CALLBACK_RESULT_FORMAT": "json"})
         shown = run.stdout + run.stderr
         found = re.search(r"RESULT (\{.*?\})\"", shown)
@@ -350,7 +351,7 @@ exit 9
                  "certificates_move_program": str(self.folder / "pod-layout-move"), **extra}
         run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps(extra), *options,
                               str(PLAYBOOKS / "certificates-put.yml")], cwd=ANSIBLE, capture_output=True, text=True, check=False,
-                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"),
+                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_VARS_ENABLED": "grumpylab_settings",
                                   "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
         shown = " ".join((run.stdout + run.stderr).split())
         said = re.search(r"The certificate job's old store: (.*?)\.\W", shown)
@@ -475,7 +476,7 @@ exec sh -c "${@: -1}"
                  "certificates_move_program": str(self.folder / "pod-layout-move"), **extra}
         run = subprocess.run(["ansible-playbook", "-i", str(self.folder / "inventory.yml"), "-e", json.dumps(extra), *options, str(self.folder / "get.yml")],
                              cwd=ANSIBLE, capture_output=True, text=True, check=False,
-                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"),
+                             env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"), "GRUMPYLAB_CONFIG_DIR": str(self.folder / "config"), "ANSIBLE_VARS_ENABLED": "grumpylab_settings",
                                   "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"})
         said = " ".join((run.stdout + run.stderr).split()).replace("''", "'")  # YAML doubles an apostrophe
         found = re.search(r"THE REQUEST FOR ([a-z+]*)\.", said)

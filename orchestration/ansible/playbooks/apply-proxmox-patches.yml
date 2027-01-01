@@ -10,10 +10,6 @@
 - name: Add the sandbox host
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-sandbox.yaml') }}"
   tasks:
     - name: Add the sandbox host
       when: proxmox_patch_sandbox | default(false) | bool

@@ -12,7 +12,6 @@
   become: true
   gather_facts: true
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-hosts.yaml') }}"
     - "{{ lookup('grumpylab_path', 'metadata/virtual-machines/size-classes.yaml') }}"
   vars:
     agent_accounts_shared_file: "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"

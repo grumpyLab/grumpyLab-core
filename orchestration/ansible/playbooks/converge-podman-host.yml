@@ -11,8 +11,6 @@
   become: true
   gather_facts: false  # the base gathered them
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/pod-moves.yml') }}"
   vars:
     # A sandbox guest gets the entries that name it, and those of the core's own services whose group it is in. Never the real shares.

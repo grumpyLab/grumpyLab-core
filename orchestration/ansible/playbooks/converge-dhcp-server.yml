@@ -28,8 +28,6 @@
   hosts: "{{ 'dhcp_servers:&' ~ dhcp_server_limit if dhcp_server_limit | default('') else 'dhcp_servers' }}"
   become: true
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
   roles:
     - role: udhcpd_server
       tags: [dhcp]

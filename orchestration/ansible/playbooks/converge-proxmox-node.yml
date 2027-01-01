@@ -20,9 +20,6 @@
 - name: Reach the Proxmox nodes as the agent's read-write account
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
   tasks:
     - name: Connect through the jump host
       ansible.builtin.import_tasks: tasks/proxmox-agent-rw-connection.yml

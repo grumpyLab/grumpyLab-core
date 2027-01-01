@@ -46,8 +46,6 @@
   hosts: dns_key_primary
   become: true
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/dns-server.yaml') }}"
   vars:
     _key: "{{ profiles['sandbox' if sandbox_guest | default(false) | bool else 'production'].update_key }}"
   tasks:

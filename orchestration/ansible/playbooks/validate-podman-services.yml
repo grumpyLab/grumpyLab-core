@@ -3,9 +3,6 @@
   hosts: podman_hosts
   become: true
   gather_facts: true
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/podman.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   vars:
     # The containers' folders can lie on network storage, and a program waits there for as long as it is silent.
     within_30_seconds: [timeout, --kill-after=5, "30"]

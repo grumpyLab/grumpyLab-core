@@ -165,6 +165,7 @@ def live_copy(owner, fakes: dict[str, str] | None = None) -> Path:
         "GRUMPYLAB_ENV_FILE": os.devnull,
         "GRUMPYLAB_AGENT_SECRETS": "/dev/null/grumpylab-agent-secrets",
         "GRUMPYLAB_TOOLBOX": "1",  # outside the toolbox make refuses a live target
+        "ANSIBLE_VARS_ENABLED": "grumpylab_settings",  # the plays get this configuration's settings (tests/run.py)
         "PATH": f"{guard}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
     })
     enter(mock.patch.dict(os.environ, environ, clear=True))

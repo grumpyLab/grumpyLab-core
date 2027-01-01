@@ -3,8 +3,8 @@
 The group `all` gets the shared settings and the scope's over them, each group its own file, each host its own file
 (docs/specifications/data-specification.md#inheritance-and-override-order). Which files these are, scripts/settings_files.py says.
 
-It runs only where it is enabled. The playbooks still load the same files with vars_files, which win over everything that a
-plugin says, so ansible.cfg enables it once those are gone (grumpyLab-core#36).
+ansible.cfg enables it, with the order in which a group wins over the shared settings. A file that a playbook loads itself would
+win over everything here, so none does (docs/specifications/ansible-specification.md#settings).
 """
 
 from __future__ import annotations

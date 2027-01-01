@@ -10,8 +10,6 @@
   hosts: proxmox:kubernetes_control_plane:kubernetes_workers:podman_hosts
   become: true
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
   roles:
     - role: udhcpd_server
       when: udhcpd_server_manage | bool

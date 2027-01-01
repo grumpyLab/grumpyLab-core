@@ -1,6 +1,5 @@
 ---
 # Adds the sandbox host to the inventory group agent_sandbox, with its connection.
-# Needs agent-access.yaml (shared and private) and agent-sandbox.yaml as vars_files.
 - name: Add the sandbox host with its connection
   vars:
     agent_access_rw_key_file: "{{ lookup('ansible.builtin.env', 'AGENT_RW_SSH_PRIVATE_KEY_FILE') }}"

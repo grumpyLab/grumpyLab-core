@@ -22,13 +22,9 @@
   become: true
   gather_facts: false
   vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
   vars:
-    identity_bring_up_certificates: >-
-      {{ ((lookup('ansible.builtin.file', lookup('grumpylab_path', 'metadata/config/private/certificates.yaml'), errors='ignore')
-           | default('{}', true) | from_yaml).cert_get_put_certificates | default([], true))
-         | directory_certificates(groups['identity_servers']) }}
+    identity_bring_up_certificates: "{{ cert_get_put_certificates | default([], true) | directory_certificates(groups['identity_servers']) }}"
     # The names of the variables, as directory.yaml gives them; the administrator's is the same everywhere.
     identity_bring_up_passwords: "{{ [identity_server.reader_password_env, identity_bring_up_bind_env, 'LDAP_ADMIN_PASSWORD'] }}"
     identity_bring_up_do:

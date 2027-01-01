@@ -27,9 +27,6 @@
   hosts: podman_hosts
   become: true
   gather_facts: false  # the base gathered them
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/legacy-baseline.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml') }}"
   vars:
     has_watcher: "{{ inventory_hostname in groups['lab_watcher'] | default([]) }}"
   pre_tasks:

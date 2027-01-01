@@ -51,8 +51,11 @@
         ufw_firewall_leave_state: true  # on or off, as it is
         ufw_firewall_application_rules: [{name: OpenSSH, rule: allow}]
         ufw_firewall_rules: []
-        ufw_firewall_container_networks: "{{ podman_container_networks | default([], true) }}"
-        ufw_firewall_container_ports: "{{ podman_container_ports | default([], true) | rejectattr('port', 'equalto', package_cache.port | default(3142)) | list }}"
+        # A sandbox guest has none of the real ones.
+        ufw_firewall_container_networks: "{{ [] if sandbox_guest | default(false) | bool else podman_container_networks | default([], true) }}"
+        ufw_firewall_container_ports: >-
+          {{ [] if sandbox_guest | default(false) | bool
+             else podman_container_ports | default([], true) | rejectattr('port', 'equalto', package_cache.port | default(3142)) | list }}
 
     - name: Delete its folders
       when: package_cache_folders_too | bool

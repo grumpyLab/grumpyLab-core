@@ -10,9 +10,6 @@
 - name: Reach the Proxmox nodes as the agent's read-write account
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/shared/defaults/agent-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/agent-access.yaml') }}"
   tasks:
     - name: Connect through the jump host
       ansible.builtin.import_tasks: tasks/proxmox-agent-rw-connection.yml
@@ -26,9 +23,6 @@
   any_errors_fatal: true
   become: true
   gather_facts: false
-  vars_files:
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/proxmox-access.yaml') }}"
-    - "{{ lookup('grumpylab_path', 'metadata/config/private/ldap/directory.yaml') }}"
   vars:
     # Where converge-identity-server.yml keeps a sandbox server's throwaway CA and passwords.
     identity_server_sandbox_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/grumpylab-sandbox-ldap"
