@@ -49,6 +49,8 @@ An agent can do steps 1, 2 and 4.
 
 **If a new template turns out bad,** go back to the one before: `make template-rollback TEMPLATE_IMAGE=debian-13`. On a node with copies, name the node too (`TEMPLATE_TARGET=node02`): without it, the command acts on the first target. Running VMs are never touched by a refresh, a promotion or a rollback.
 
+**If a command says that a promotion or a rollback was broken off,** the run ended between its two steps: it was killed, or Proxmox refused the second one. After a rollback like that the image has no `current` template until the command is run again. The message names the command that ends it; copy it from there.
+
 ### Replicate templates to the other nodes
 
 After `node01` has its `current` templates, copy them to each other node:

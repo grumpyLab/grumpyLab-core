@@ -308,10 +308,29 @@ class TemplateService:
         return [t for t in self.templates(image_id) if t.lifecycle == lifecycle]
 
     def current(self, image_id: str) -> TemplateVm | None:
-        current = self.find(image_id, "current")
+        """The one current template. A promotion or a rollback that was killed halfway stops here, and the message says how to end it.
+
+        The two can be told apart: a promotion makes the new one `current` first, a rollback the old one `failed` first.
+        """
+        templates = self.templates(image_id)
+        current = sorted((t for t in templates if t.lifecycle == "current"), key=lambda t: t.order)
+        where = f"TEMPLATE_TARGET={self.target.name} TEMPLATE_IMAGE={image_id}"
         if len(current) > 1:
-            raise RuntimeError(f"{image_id}: more than one template is tagged current: {[t.vmid for t in current]}")
+            newest = current[-1]
+            raise RuntimeError(
+                f"{image_id}: more than one template is tagged current: {', '.join(f'{t.name} ({t.vmid})' for t in current)}. "
+                f"A promotion was broken off; make template-promote {where} TEMPLATE_ARGS='--vmid {newest.vmid}' ends it: "
+                f"{newest.vmid}, the newest, stays current. To keep another one, give its number")
+        if not current and self._half_rolled_back(templates):
+            raise RuntimeError(f"{image_id}: no template is current, because a rollback was broken off; make template-rollback {where} ends it")
         return current[0] if current else None
+
+    @staticmethod
+    def _half_rolled_back(templates: list[TemplateVm]) -> bool:
+        """None is current, and the newest one that ever was is newer than a retired one and `failed`: only a rollback does that."""
+        states = {t.lifecycle for t in templates}
+        return "current" not in states and {"failed", "retired"} <= states and (
+            max(t.order for t in templates if t.lifecycle == "failed") > max(t.order for t in templates if t.lifecycle == "retired"))
 
     def used_vmids(self) -> set[int]:
         return {int(vm["vmid"]) for vm in self._vms()}
@@ -938,7 +957,21 @@ class TemplateService:
                 self._move_current(promotion.image_id, promotion.template, promotion.previous)
         return plan
 
+    def _keep_one(self, image_id: str, current: list[TemplateVm], vmid: int) -> TemplateVm:
+        """End a promotion that was killed halfway: one stays current, an older one becomes retired, a newer one failed."""
+        [kept] = [t for t in current if t.vmid == vmid]
+        others = [(t, "retired" if t.order < kept.order else "failed") for t in current if t is not kept]
+        with held():
+            for template, state in others:
+                self._set_lifecycle(template, state)
+        self.log(f"{image_id}: current is only {kept.name} ({kept.vmid}) now; "
+                 + ", ".join(f"{t.name} ({t.vmid}) is {state}" for t, state in others))
+        return kept
+
     def promote(self, image_id: str, vmid: int | None = None) -> TemplateVm:
+        current = self.find(image_id, "current")
+        if len(current) > 1 and vmid in {t.vmid for t in current}:
+            return self._keep_one(image_id, current, vmid)
         tested = self.find(image_id, "tested")
         if vmid is not None:
             tested = [t for t in tested if t.vmid == vmid]
@@ -965,15 +998,18 @@ class TemplateService:
 
     def rollback(self, image_id: str) -> TemplateVm:
         """Make the newest retired template current again; the current one becomes failed."""
-        current = self.current(image_id)
-        retired = self.find(image_id, "retired")
+        templates = self.templates(image_id)
+        current = None if self._half_rolled_back(templates) else self.current(image_id)
+        retired = [t for t in templates if t.lifecycle == "retired"]
         if not retired:
             raise RuntimeError(f"{image_id}: no retired template to roll back to")
         chosen = max(retired, key=lambda t: t.order)
         with held():
-            self._set_lifecycle(chosen, "current")
+            # The bad one first. A run that is killed in between then leaves no current template, which isn't what a
+            # killed promotion leaves, and this command ends it. No VM is made from the bad one meanwhile.
             if current:
                 self._set_lifecycle(current, "failed")
+            self._set_lifecycle(chosen, "current")
         self.log(f"{image_id}: rolled back to {chosen.name} ({chosen.vmid})"
                  + (f"; {current.name} ({current.vmid}) is now failed" if current else ""))
         return chosen

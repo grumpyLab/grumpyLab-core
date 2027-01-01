@@ -324,6 +324,15 @@ class TemplateServiceTests(unittest.TestCase):
         self.assertFalse(any(p.blocked for p in self.service.promote_all(dry_run=True)))
 
     def test_rollback_restores_the_previous_template(self):
+        first, second = self.two_generations()
+        self.service.promote("debian-13", vmid=second)
+        self.service.rollback("debian-13")
+        self.assertEqual(self.service.current("debian-13").vmid, first)
+        self.assertIn("failed", self.api.tags(second))
+        self.assertEqual([t.vmid for t in self.service.prune("debian-13")], [second])
+
+    def two_generations(self):
+        """An older template that is current, and a newer one that is tested."""
         first = self.build()
         self.service.test("debian-13")
         self.service.promote("debian-13")
@@ -331,12 +340,49 @@ class TemplateServiceTests(unittest.TestCase):
         [item] = self.service.plan(["debian-13"], force=True)
         second = self.service.build(item)
         self.service.test("debian-13", vmid=second.vmid)
-        self.service.promote("debian-13", vmid=second.vmid)
+        return first.vmid, second.vmid
+
+    def killed_after_one_request(self, call):
+        """Runs it until the first template has its new tag; the second request never goes out, and nothing after it runs."""
+        steps = iter([self.service._set_lifecycle, mock.Mock(side_effect=KeyboardInterrupt)])
+        with mock.patch.object(self.service, "_set_lifecycle", lambda *args: next(steps)(*args)), self.assertRaises(KeyboardInterrupt):
+            call()
+
+    def lifecycles(self, *vmids):
+        return [ci.lifecycle_of(self.api.tags(vmid)) for vmid in vmids]
+
+    def test_a_promotion_killed_halfway_is_ended_by_the_command_in_the_message(self):
+        first, second = self.two_generations()
+        self.killed_after_one_request(lambda: self.service.promote("debian-13", vmid=second))
+        self.assertEqual(self.lifecycles(first, second), ["current", "current"])
+        for command in (self.service.promote_all, lambda: self.service.prune("debian-13"), lambda: self.service.rollback("debian-13")):
+            with self.assertRaisesRegex(RuntimeError, "A promotion was broken off") as stopped:
+                command()
+        self.assertEqual(self.lifecycles(first, second), ["current", "current"])
+        self.assertIn(f"make template-promote TEMPLATE_TARGET={self.target.name} TEMPLATE_IMAGE=debian-13 "
+                      f"TEMPLATE_ARGS='--vmid {second}'", str(stopped.exception))
+        self.service.promote("debian-13", vmid=second)
+        self.assertEqual(self.lifecycles(first, second), ["retired", "current"])
+        self.service.rollback("debian-13")  # the way back is there as after any promotion
+        self.assertEqual(self.lifecycles(first, second), ["current", "failed"])
+
+    def test_two_current_ones_keep_the_older_one_when_a_person_names_it(self):
+        first, second = self.two_generations()
+        self.killed_after_one_request(lambda: self.service.promote("debian-13", vmid=second))
+        self.service.promote("debian-13", vmid=first)
+        # Not retired: a later rollback would take the newest retired one, and so the one that was turned down.
+        self.assertEqual(self.lifecycles(first, second), ["current", "failed"])
+
+    def test_a_rollback_killed_halfway_is_ended_by_the_command_in_the_message(self):
+        first, second = self.two_generations()
+        self.service.promote("debian-13", vmid=second)
+        self.killed_after_one_request(lambda: self.service.rollback("debian-13"))
+        self.assertEqual(self.lifecycles(first, second), ["retired", "failed"])
+        with self.assertRaisesRegex(RuntimeError, "a rollback was broken off; make template-rollback "
+                                                  f"TEMPLATE_TARGET={self.target.name} TEMPLATE_IMAGE=debian-13 ends it"):
+            self.service.promote_all()
         self.service.rollback("debian-13")
-        self.assertEqual(self.service.current("debian-13").vmid, first.vmid)
-        self.assertIn("failed", self.api.tags(second.vmid))
-        removed = self.service.prune("debian-13")
-        self.assertEqual([t.vmid for t in removed], [second.vmid])
+        self.assertEqual(self.lifecycles(first, second), ["current", "failed"])
 
     def test_prune_removes_failed_superseded_and_stale(self):
         old = self.build()
@@ -620,7 +666,3 @@ class ProvisionerTests(unittest.TestCase):
                                          [], 255, "", "channel 0: open failed: connect failed: No route to host"))
         with self.assertRaisesRegex(RuntimeError, "No route to host"):
             failing.wait_ssh(Path("/cfg"), {})
-
-
-if __name__ == "__main__":
-    unittest.main()
