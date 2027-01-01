@@ -15,12 +15,10 @@ short_description: The settings of the grumpyLab configuration tree
 description: Gives each group and host its settings from the folder that GRUMPYLAB_CONFIG_DIR names.
 options:
   scope:
-    description: The scope of the inventory's hosts.
+    description: The scope of the inventory's hosts. No variable sets it, so that an exported one can't take a run's settings away.
     choices: [private, public, hybrid]
     default: private
     type: str
-    env:
-      - name: GRUMPYLAB_SETTINGS_SCOPE
     ini:
       - section: grumpylab_settings
         key: scope

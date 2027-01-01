@@ -266,7 +266,7 @@ Host-specific values **MUST** win over broader defaults.
 - **Which files are settings** for every host is marked with `settings` in the [layout list](../../metadata/configuration-layout.tsv). Every file that a playbook takes settings from, below `metadata/config/`, **MUST** have the mark. The descriptions of machines under `hosts/` are no settings: a playbook that needs one loads it by its path.
 - **One place for each name.** Within one step a setting **MUST** be in one file only, and there only once, because nothing says which of two wins. A setting **MUST NOT** have a name that Ansible gives a meaning of its own, and one that a group or a host sets **MUST** also have its usual value in step 1 or 2. `make config-check` refuses all of these.
 - **How Ansible gets them:** through the vars plugin `grumpylab_settings`, for every play. A file that a playbook loads itself would win over all four steps, so [none does](./ansible-specification.md#settings).
-- **A file for a group or a host** changes real hosts at their next converge. Before that converge, a preview (`ANSIBLE_CHECK=1`) **MUST** show on one of those hosts that only the wanted thing changes (unchecked).
+- **A file for a group or a host** changes real hosts at their next converge. Before that converge, the preview (`ANSIBLE_CHECK=1`) on one of those hosts with the file **MUST** differ from the one without it only in the wanted thing (unchecked). A host that isn't built yet has no such preview: there its first converge counts.
 
 ---
 

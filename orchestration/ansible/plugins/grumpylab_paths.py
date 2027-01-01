@@ -7,6 +7,7 @@ grumpylab_settings vars plugin, so that every play finds its configuration one w
 
 from __future__ import annotations
 
+import configparser
 from pathlib import Path
 import sys
 
@@ -32,11 +33,13 @@ def require_loader() -> None:
     def said(name):
         return constants.config.get_config_value(name)
 
-    order = list(said("VARIABLE_PRECEDENCE"))
+    ours = configparser.ConfigParser(interpolation=None)
+    ours.read(CORE / "orchestration/ansible/ansible.cfg")
+    order = [word.strip() for word in ours["defaults"]["precedence"].split(",")]
     for name, right in (
             ("ANSIBLE_VARS_ENABLED", "grumpylab_settings" in said("VARIABLE_PLUGINS_ENABLED")),
             ("ANSIBLE_VARS_PLUGINS", str(CORE / "orchestration/ansible/plugins/vars") in map(str, said("DEFAULT_VARS_PLUGIN_PATH"))),
-            ("ANSIBLE_PRECEDENCE", {"all_plugins_play", "groups_inventory"} <= {*order} and order.index("all_plugins_play") < order.index("groups_inventory"))):
+            ("ANSIBLE_PRECEDENCE", list(said("VARIABLE_PRECEDENCE")) == order)):
         if not right:
             raise AnsibleError(f"The settings of the configuration would be missing or in the wrong order: this run's Ansible doesn't use "
                                f"what orchestration/ansible/ansible.cfg of this checkout says. Is {name} or ANSIBLE_CONFIG set? Unset it. Nothing was changed.")

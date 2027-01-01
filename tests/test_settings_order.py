@@ -124,12 +124,15 @@ class OrderTests(Tree):
         """A variable that somebody has exported wins over ansible.cfg. Ansible would only leave the settings out."""
         self.write(SHARED, {"a_shared": "shared"})
         for name, value in (("ANSIBLE_VARS_ENABLED", "host_group_vars"), ("ANSIBLE_VARS_PLUGINS", str(self.config)),
-                            ("ANSIBLE_PRECEDENCE", "all_inventory,groups_inventory,all_plugins_inventory,all_plugins_play")):
-            with self.subTest(name=name):
+                            ("ANSIBLE_PRECEDENCE", "all_inventory,groups_inventory,all_plugins_inventory,all_plugins_play"),
+                            ("ANSIBLE_PRECEDENCE", "all_inventory,all_plugins_inventory,all_plugins_play,groups_inventory")):  # without a group's own file
+            with self.subTest(name=name, value=value):
                 code, said = self.play("SAID {{ a_shared | default('none') }}", **{name: value})
                 self.assertNotEqual(code, 0, said)
                 self.assertNotIn("SAID", said)
                 self.assertIn(f"Is {name} or ANSIBLE_CONFIG set?", " ".join(said.split()))
+        self.write(SCOPE, {"b_scope": "scope"})
+        self.assertIn("SAID scope", self.play("SAID {{ b_scope | default('none') }}", GRUMPYLAB_SETTINGS_SCOPE="public")[1])
 
     def test_each_step_wins_over_the_ones_before_it(self):
         names = ["a_shared", "b_scope", "c_outer", "d_inner", "e_host"]
