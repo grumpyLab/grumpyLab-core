@@ -23,7 +23,7 @@ from typing import Callable
 
 import yaml
 
-from checkout_paths import config_dir, yaml_problem
+from checkout_paths import MARKER, config_dir, named_file, yaml_problem
 from config_check import LAYOUT, pattern
 
 BASE = "metadata/config"
@@ -45,10 +45,38 @@ def patterns(layout: Path = LAYOUT) -> list[re.Pattern]:
 
 
 def missing(config: Path, used: Callable[[str], bool], layout: Path = LAYOUT) -> list[str]:
-    """The settings files that aren't there although a group that needs them has a host."""
+    """The files that aren't there although a group that needs them has a host, or the configuration names them."""
     lines = (line.split("\t") for line in layout.read_text().splitlines() if line.strip() and not line.startswith("#"))
-    return [f"{words[0]} is missing, and the inventory has a host in {words[3]}. "
-            f"Put it back, or take the hosts out of {words[3]}" for words in lines if words[3:] and not (config / words[0]).is_file() and used(words[3])]
+    found = [f"{words[0]} is missing, and the inventory has a host in {words[3]}. "
+             f"Put it back, or take the hosts out of {words[3]}" for words in lines if words[3:] and not (config / words[0]).is_file() and used(words[3])]
+    try:
+        return found + [f"{name} is missing, and {MARKER} names it. Put it back, or take its name out there"
+                        for name in named(config) if not named_file(config, name).is_file()]
+    except (SettingsError, ValueError) as error:
+        return [*found, f"{MARKER}: files: {error}"]
+
+
+def named(config: Path) -> list[str]:
+    """The files that the configuration says it has: `files` in its grumpylab-config.yaml."""
+    try:
+        content = yaml.safe_load((config / MARKER).read_text()) if (config / MARKER).is_file() else {}
+    except (yaml.YAMLError, ValueError) as error:
+        raise SettingsError(f"the file is {yaml_problem(error)}") from None
+    listed = content.get("files", []) if isinstance(content, dict) else None
+    if not isinstance(listed, list):
+        raise SettingsError("write a list of paths")
+    return listed
+
+
+def unnamed(config: Path, layout: Path = LAYOUT) -> list[str]:
+    """The files that are there and have to be named, and aren't: nobody would notice when one of them goes."""
+    lines = (line.split("\t") for line in layout.read_text().splitlines() if line.strip() and not line.startswith("#"))
+    try:
+        listed = named(config)
+    except SettingsError:
+        return []  # missing() says it
+    return [f"{words[0]} is there, and {MARKER} doesn't name it. Add it to `files` there, so that no playbook runs when it is gone"
+            for words in lines if words[1] == "named" and (config / words[0]).is_file() and words[0] not in listed]
 
 
 def files(config: Path, level: str, marked: list[re.Pattern] | None = None) -> list[Path]:
@@ -136,7 +164,7 @@ def problems(config: Path, marked: list[re.Pattern] | None = None) -> list[str]:
                 where.setdefault((level, name), here)
     for scope in SCOPES:
         groups, hosts, used = _inventory(config, scope)
-        found += missing(config, used.__contains__) if scope == "private" else []
+        found += missing(config, used.__contains__) + unnamed(config) if scope == "private" else []
         for kind, known in (("groups", groups - {"all"}), ("hosts", hosts)):
             for path in sorted((config / BASE / scope / kind).glob("*")):
                 here = path.relative_to(config).as_posix()
