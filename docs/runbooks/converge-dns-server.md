@@ -49,7 +49,7 @@ Before the cut-over: the RFC2136 provider package is installed, the reverse zone
 
 1. In the configuration's `services/dns/config.yaml`, uncomment the `internal_rfc2136` provider, with `key_name` and `key_algorithm` as in `dns-server.yaml` and `key_secret: env/INTERNAL_DNS_KEY_SECRET`, which `scripts/octodns` fills from the primary. Then change the private zone's target (`lab.example.net.` in the example lab) from `private_yaml` to `internal_rfc2136`.
 2. `make dns-plan`: the server was seeded from the same YAML, so the plan should show **no changes**. Any change is drift between the seed and the source: resolve it before applying.
-3. `make dns-apply`, then `make dns-serials WAIT=30`: every DNS server has the change within 30 seconds, the outside secondaries too. Then `make validate SERVICE=dns`.
+3. If a plan had changes that are right, `make dns-apply DNS_CHECKSUM=<the plan's checksum>`. Then `make dns-serials WAIT=30`: every DNS server has the change within 30 seconds, the outside secondaries too. Then `make validate SERVICE=dns`.
 4. Point the derived service names (`ns<N>` and `ldap<NN>`; `scripts/dns_server_config.py --names`) at the new VMs in the zone, and move clients and NS delegation to them.
 
 ## 5. Change records

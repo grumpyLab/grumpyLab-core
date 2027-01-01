@@ -20,9 +20,9 @@ Usage: ./scripts/octodns <validate|plan|apply|force> [config-file] [extra args..
 
 Actions:
   validate  Run octodns-validate
-  plan      Run octodns-sync (dry run)
-  apply     Run octodns-sync --doit
-  force     Run octodns-sync --doit --force
+  plan      Run octodns-sync (dry run); prints the plan's checksum
+  apply     Run octodns-sync --doit; needs --checksum SUM, as the plan printed it
+  force     Run octodns-sync --doit --force; needs --checksum SUM too
 
 Aliases:
   sync -> plan
@@ -57,6 +57,34 @@ for word in "$action" "$@"; do
       break ;;
   esac
 done
+# An apply does exactly what the plan showed (docs/specifications/technical-specification.md#dns).
+# octoDNS compares the sum only when the configuration turns it on, and with a sum it
+# applies also without --doit: so a plan takes no option that could make it an apply.
+compares_checksum() {
+  python3 -c 'import sys, yaml
+manager = (yaml.safe_load(open(sys.argv[1])) or {}).get("manager") or {}
+sys.exit(manager.get("enable_checksum") is not True)' "$config_file"
+}
+case "$action" in
+  plan|sync)
+    for argument in "$@"; do
+      if [[ "$argument" == --[cdf]* ]]; then
+        echo "A plan doesn't take $argument. To apply: make dns-apply DNS_CHECKSUM=<the plan's checksum>" >&2
+        exit 2
+      fi
+    done
+    ;;
+  apply|doit|force)
+    if [[ "${1:-}" != --checksum || ! "${2:-}" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "Nothing applied: give the checksum that make dns-plan printed, as DNS_CHECKSUM=<64 characters> (the script: --checksum <64 characters>, before other options)." >&2
+      exit 2
+    fi
+    if ! compares_checksum; then
+      echo "Nothing applied: $config_file needs enable_checksum: true under manager:, or octoDNS doesn't compare the checksum." >&2
+      exit 2
+    fi
+    ;;
+esac
 # The config file's zone directories are relative to the configuration tree.
 cd "$config_dir"
 
@@ -101,4 +129,20 @@ if ! command -v "$tool" >/dev/null 2>&1; then
   exit 1
 fi
 # bash 3.2 (macOS) calls an empty array unset, hence the +.
-exec ${with_key[@]+"${with_key[@]}"} "$tool" "${args[@]}" "$@"
+command=(${with_key[@]+"${with_key[@]}"} "$tool" "${args[@]}" "$@")
+[[ "$action" == plan || "$action" == sync ]] || exec "${command[@]}"
+
+# A plan ends with the command that applies it. octoDNS logs the checksum to stderr, which
+# passes through here line by line; a plan that octoDNS stops ends the script with its status.
+exec 3>&1
+checksum="$("${command[@]}" 2>&1 1>&3 | while IFS= read -r line; do
+  printf '%s\n' "$line" >&2
+  if [[ "$line" =~ \ Checksum\ checksum=([0-9a-f]{64})$ ]]; then echo "${BASH_REMATCH[1]}"; fi
+done)"
+if [[ -n "$checksum" ]]; then
+  other_config=""
+  [[ "$config_file" -ef "$config_dir/services/dns/config.yaml" ]] || other_config=" DNS_CONFIG=$(printf '%q' "$config_file")"
+  echo "To apply exactly this plan: make dns-apply DNS_CHECKSUM=$checksum$other_config" >&2
+elif ! compares_checksum; then
+  echo "This plan has no checksum, so it can't be applied: $config_file needs enable_checksum: true under manager:." >&2
+fi

@@ -91,7 +91,7 @@ class OctodnsEnvironmentTests(unittest.TestCase):
                                   "local-token", extra=tool)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
-    def run_with_config(self, config, stored=(), action="plan", env_file=""):
+    def run_with_config(self, config, stored=(), action="plan", env_file="", options=(), tool=""):
         """The wrapper on a config file of its own, with a fetched set that holds `stored`; prints what octoDNS got."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -102,13 +102,13 @@ class OctodnsEnvironmentTests(unittest.TestCase):
             for name in stored:
                 (secrets / name).write_text(f"stored-{name}")
             for name in ("octodns-sync", "octodns-validate"):
-                (root / name).write_text('#!/bin/bash\necho "key=${INTERNAL_DNS_KEY_SECRET-unset} token=${CLOUDFLARE_TOKEN-unset}"\n')
+                (root / name).write_text('#!/bin/bash\necho "key=${INTERNAL_DNS_KEY_SECRET-unset} token=${CLOUDFLARE_TOKEN-unset}"\n' + tool)
                 (root / name).chmod(0o700)
             environment = {"PATH": f"{root}:{os.environ.get('PATH', '/usr/bin:/bin')}", "TMPDIR": str(root),
                            "GRUMPYLAB_CONFIG_DIR": os.environ["GRUMPYLAB_CONFIG_DIR"], "GRUMPYLAB_TOOLBOX": "1",
                            "GRUMPYLAB_ENV_FILE": str(root / ".env"), "ANSIBLE_PRIVATE_KEY_FILE": str(root / "none"),
                            "GRUMPYLAB_AGENT_SECRETS": str(secrets)}
-            return subprocess.run(["/bin/bash", str(WRAPPER), action, str(root / "config.yaml")], cwd=root,
+            return subprocess.run(["/bin/bash", str(WRAPPER), action, str(root / "config.yaml"), *options], cwd=root,
                                   env=environment, capture_output=True, text=True, check=False)
 
     USES_KEY = "providers:\n  live:\n    key_secret: env/INTERNAL_DNS_KEY_SECRET\n"
@@ -133,6 +133,26 @@ class OctodnsEnvironmentTests(unittest.TestCase):
                        "providers:\n  x:\n    y: env/INTERNAL_DNS_KEY_SECRET_OLD\n"):
             result = self.run_with_config(config, ("CLOUDFLARE_TOKEN",))
             self.assertEqual((result.returncode, result.stdout), (0, "key=unset token=stored-CLOUDFLARE_TOKEN\n"), result.stderr)
+
+    def test_an_apply_needs_a_checksum_that_is_compared_and_a_plan_takes_none(self):
+        checksum = ("--checksum", "a" * 64)
+        for compared, action, options, passes in (
+                ("true", "apply", checksum, True), ("true", "force", checksum, True), ("true", "apply", (), False),
+                ("true", "force", ("--checksum", ""), False), ("false", "apply", checksum, False), ("true", "plan", checksum, False)):
+            with self.subTest(compared=compared, action=action, options=options):
+                result = self.run_with_config(f"manager: {{enable_checksum: {compared}}}\n", ("CLOUDFLARE_TOKEN",), action, options=options)
+                self.assertEqual((result.returncode, bool(result.stdout)), (0, True) if passes else (2, False), result.stderr)
+
+    def test_a_plan_ends_with_the_command_that_applies_it_or_says_why_not(self):
+        log = f"echo '2027-01-01T00:00:00  [1] INFO    Checksum checksum={'a' * 64}' >&2"
+        for compared, tool, status, last in (
+                ("true", log, 0, rf"make dns-apply DNS_CHECKSUM={'a' * 64} DNS_CONFIG=\S+/config\.yaml$"),
+                ("false", "echo plan >&2", 0, "needs enable_checksum: true"), ("true", "echo none >&2", 0, "^none$"),
+                ("true", f"{log}; exit 3", 3, f"checksum={'a' * 64}$")):
+            with self.subTest(tool=tool, compared=compared):
+                result = self.run_with_config(f"manager: {{enable_checksum: {compared}}}\n", ("CLOUDFLARE_TOKEN",), tool=tool)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertRegex(result.stderr.splitlines()[-1], last)
 
     def test_a_missing_config_file_is_named(self):
         result = subprocess.run(["/bin/bash", str(WRAPPER), "plan", "/nonexistent/config.yaml"],

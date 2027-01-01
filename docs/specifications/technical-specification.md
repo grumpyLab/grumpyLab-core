@@ -93,12 +93,13 @@ DNS is a **repo-owned**, Git-reviewed workflow: each zone is an octoDNS YAML fil
   | Target | What it does |
   |---|---|
   | `config-validate`, `dns-validate` | Check the configuration and the zone files; `dns-validate` runs both |
-  | `dns-plan` | Shows what would change at the providers |
-  | `dns-apply` | Applies it (Tier 3) |
-  | `dns-force` | Applies it also when octoDNS stops because the plan changes or deletes unusually many records (Tier 3). The plan **MUST** be read first |
+  | `dns-plan` | Shows what would change at the providers, and the command that applies it |
+  | `dns-apply DNS_CHECKSUM=<sum>` | Applies the plan with that checksum (Tier 3) |
+  | `dns-force DNS_CHECKSUM=<sum>` | Applies it also when octoDNS stops because the plan changes or deletes unusually many records (Tier 3). The plan **MUST** be read first |
   | `dns-migrate` | Writes the public zone's records, as the provider serves them, into the zone files. Changes nothing at the provider |
 
 - **Order:** a change **MUST** be merged first, then planned and applied from `main`. The plan **MUST** show that change and nothing else. It **MUST** be applied only from an approved operator environment. An undo goes the same way, never by editing the provider by hand.
+- **An apply does exactly what the plan showed.** The configuration **MUST** have `enable_checksum: true` under `manager:` in `services/dns/config.yaml`, and an apply **MUST** be given the checksum that the plan printed. octoDNS makes the plan again and refuses it when its checksum is another one. `scripts/octodns` applies nothing without both. The checksum covers the changes only, not the zone's name or the server they go to.
 
 The operator's steps are in the runbook [Change a DNS zone](../runbooks/change-a-dns-zone.md).
 
