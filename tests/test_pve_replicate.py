@@ -369,6 +369,24 @@ class ReplicateTests(unittest.TestCase):
         [second] = self.replicator.replicate(["debian-13"])
         self.assertEqual((second.result, second.vmid), ("up to date", first.vmid))
 
+    def test_a_source_built_again_from_the_same_image_is_copied_once(self):
+        """By the number that the copy was made from, and by the date, as a number is used again after a prune."""
+        self.boot()
+        self.add_template(self.source_api, 9101, "current")
+        [first] = self.replicator.replicate(["debian-13"])
+        self.assertEqual(self.replicator.plan(["debian-13"])[0].action, "skip")
+        for vmid, day in ((9102, "20261209"), (9102, "20261210")):
+            with self.subTest(vmid=vmid, day=day):
+                self.source_api.vms.clear()
+                self.add_template(self.source_api, vmid, "current")
+                config = self.source_api.vms[vmid]["config"]
+                config["tags"] = config["tags"].replace("built-20261209", f"built-{day}")
+                [item] = self.replicator.plan(["debian-13"])
+                self.assertEqual((item.action, item.reason.rpartition("; ")[2]), ("replicate", "built again from the same image"))
+                [outcome] = self.replicator.replicate(["debian-13"])
+                self.assertEqual((outcome.result, self.replicator.plan(["debian-13"])[0].action), ("promoted", "skip"), outcome.detail)
+        self.assertIn("retired", self.api.tags(first.vmid))
+
     def test_an_unfinished_or_failed_copy_with_another_disk_is_not_used(self):
         self.add_template(self.source_api, 9101, "current", scsi0="local:vm-disk,size=16G")
         for lifecycle in ("candidate", "tested", "failed"):

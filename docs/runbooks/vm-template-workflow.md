@@ -34,6 +34,7 @@ An agent can do steps 1, 2 and 4.
 
 2. Read the summary: it names what was promoted and what failed. A failed image doesn't stop the others. An image is "blocked" while another run is at work on it: wait until that has ended. The summary says so, and what to do if that run was broken off.
    When the catalog's [disk size](../specifications/technical-specification.md#cloud-template-lifecycle) changed, all images of that size are built again, `debian-13` before `pve-9`; name both if you name images. Then [copy them to the other nodes](#replicate-templates-to-the-other-nodes) again; `make template-list` shows the sizes.
+   When only the build itself changed, such as the role `template_provision`, a refresh doesn't notice it for an image from a vendor: build it again with `make template-refresh TEMPLATE_IMAGE=debian-13 TEMPLATE_ARGS=--force`. The copies notice it by themselves.
 3. If you kept templates back with `TEMPLATE_ARGS=--no-promote`, look at them and promote them (Tier 3):
 
    ```bash
