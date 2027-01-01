@@ -14,7 +14,7 @@ def variable(name: str) -> list[str]:
 
 class IdentityCheckTargetTests(unittest.TestCase):
     def test_check_and_check_fast_run_it(self):
-        self.assertIn("identity-check", variable("CHECK_PARTS"))
+        self.assertIn("identity-check", variable("CHECK_OTHERS"))
         self.assertIn("identity-check", variable("CHECK_FAST_PARTS"))
 
     def test_it_checks_the_branch_against_origin_main_with_git_alone(self):
