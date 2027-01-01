@@ -305,6 +305,7 @@ What a machine does decides how strictly it is protected:
 | Sandbox | Throwaway machines | The agents |
 
 - **Handing over** is a decision of its own, in a decision record: it names the class or the kind of host, and the identity that automation uses there. Before it, automation **MUST NOT** change such a host.
+- **Automation** here means automation that logs in from another machine. A machine that installs its own system's updates is not meant.
 - Agent hosts and automation hosts are in no class yet.
 - The classes change no right and no [tier](#access-tiers). A change that the operator approved as an exact command counts as the operator's, also when an agent runs it.
 
