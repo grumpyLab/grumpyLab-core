@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** Making a new directory, converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
@@ -101,7 +101,7 @@ The folder with the first entries, `/run/grumpylab-ldap-bring-up` on `infra01`, 
 
 ### A bring-up with the wrong entries
 
-With `FROM`, the command says that the unfinished directory was loaded without an export, or from another one. That happens when `FROM` was forgotten and the run was stopped. The directory hasn't been used, and the export isn't in it. Go by steps 2 to 5 of "It belongs to `openldap`" [above](#a-bring-up-that-was-killed), and start the command with `FROM`.
+With `FROM`, the command says that the unfinished directory was loaded without an export, or from another one. That happens when `FROM` was forgotten and the run was stopped. The directory hasn't been used, and the export isn't in it. Go by steps 2 to 5 of "It belongs to `openldap`" [above](#a-bring-up-that-was-killed), and start the command with `FROM`. If it says so again after that, `infra02` was probably not stopped (step 2), and `infra01` copied the old entries back from it: do steps 2 to 5 again.
 
 ### Going back to a backup
 

@@ -583,6 +583,17 @@ class PlaybookTests(unittest.TestCase):
         self.assertRegex(plan.read_text(), r"^export\nThe export has 5 entries, 1 of them in ou=People\. Its last change is from 2026-01-01 00:00 UTC, \d+ days ago\ninfra01-ldap\ninfra02-ldap\n$")
         self.assertIn("get the passwords that are stored now", said)
         self.assertNotIn("ann", said.replace("annot", ""))
+        # An unfinished server: a stand-in for `timeout`, which starts the look, gives its answer.
+        look = folder / "bin/timeout"
+        look.parent.mkdir()
+        for loaded, step in (("", None), (export.hashlib.sha256(file.read_bytes()).hexdigest(), "finish-export")):
+            answer = {"entries": 6, "people": 0, "csn": ["1"], "note": {"time": "t", "csn": ["1"], "entries": 6, "people": 0, "export": loaded}, "why": ""}
+            look.write_text(f"#!/bin/sh\necho '{json.dumps(answer)}'\n")
+            look.chmod(0o755)
+            code, said = run("-e", f"identity_bring_up_from={file}", environment={**passwords, "PATH": f"{look.parent}:{os.environ['PATH']}"})
+            self.assertEqual((code == 0, plan.exists()), (step is not None, step is not None), said)
+            self.assertIn("the one that FROM names" if step else "without an export, so nobody is in it, and FROM names one", said)
+            self.assertEqual(step and plan.read_text().splitlines()[0], step)
         code, said = run("-e", f"identity_bring_up_from={folder}/none", second="ssh")  # before anything else
         self.assertEqual((code != 0, "nobody can look at it" in said, plan.exists()), (True, True, False), said)
         file.write_text(file.read_text()[:-5])
