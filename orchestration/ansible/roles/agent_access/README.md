@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-31
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/specifications/access-specification.md`](../../../../docs/specifications/access-specification.md#access) for agent access tiers.
 
@@ -15,7 +15,7 @@ Create a grumpyLab agent account (`agent-ro` or `agent-rw`) on hypervisors and V
 - refuses to run if the UID or GID belongs to another account or group
 - creates the account's group and user with home `/local/home/<user>` (0750); `ro` accounts may join the groups for reading logs, where the host has them
 - on a host with SELinux (Rocky), labels `/local/home` like `/home`: without that, sshd cannot read the key
-- installs the one or two public keys exclusively, with `from=` set to the jump host, optional `expiry-time=`, and agent/X11 forwarding disabled, in a root-owned file, `/etc/ssh/authorized_keys.d/<user>`: the account can't add a key of its own or drop those options. A `Match User` block in `/etc/ssh/sshd_config.d/` makes sshd read only that file for the account; the role stops first if the host's `sshd_config` doesn't include that folder, and removes the account's old `~/.ssh/authorized_keys`
+- installs the one or two public keys exclusively, with `from=` set to the jump host, optional `expiry-time=`, and agent/X11 forwarding disabled, in a root-owned file, `/etc/ssh/authorized_keys.d/<user>`: the account can't add a key of its own or drop those options. The role [`sshd`](../sshd/README.md), which comes later in the base, has sshd read only that file for the account
 - for `rw` accounts with `agent_access_sudo_hours > 0`, installs sudo if needed and grants passwordless sudo that a persistent systemd timer removes after that many hours, even across reboots; `0` removes any grant, and by default a running one is left alone; `ro` accounts never receive one
 
 The jump host itself (`bastion01` in the [example lab](../../../../docs/example-lab.yaml)) uses [`scripts/bootstrap-agent-jump-host.sh`](../../../../scripts/bootstrap-agent-jump-host.sh), because its LDAP client setup needs the placeholder-aware account creation done there.

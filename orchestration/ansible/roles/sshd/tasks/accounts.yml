@@ -1,0 +1,56 @@
+---
+# Only the accounts, for a host that the base hasn't reached yet. The role itself logs in anew, and a new node's first login
+# can't: it is one connection, with a password typed once. Nothing here touches another login. The base's file replaces this one.
+- name: Learn which system this is
+  when: ansible_facts.os_family is not defined
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', distribution]
+
+- name: Ask sshd where it reads the accounts' keys
+  ansible.builtin.command: &ask
+    argv: ["{{ sshd_program }}", -T, -C, "user={{ item }},host=check.invalid,addr=192.0.2.1"]
+  loop: "{{ sshd_accounts }}"
+  register: sshd_reads
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Have it read them only from root's folder
+  when: sshd_reads.results | map(attribute='stdout_lines') | reject('contains', sshd_accounts_line) | list | length > 0
+  block:
+    - name: Write that down
+      ansible.builtin.copy:
+        dest: "{{ sshd_folder }}/sshd_config.d/10-grumpylab-agents.conf"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (sshd), until the base converges this host.
+          Match User {{ sshd_accounts | join(',') }}
+              AuthorizedKeysFile {{ sshd_folder }}/authorized_keys.d/%u
+
+    - name: Test the whole SSH server configuration
+      ansible.builtin.command:
+        argv: ["{{ sshd_program }}", -t]
+      changed_when: false
+
+    - name: Require that sshd does it
+      when: not ansible_check_mode
+      ansible.builtin.command: *ask
+      loop: "{{ sshd_accounts }}"
+      register: sshd_reads_now
+      changed_when: false
+      failed_when: sshd_reads_now.rc != 0 or sshd_accounts_line not in sshd_reads_now.stdout_lines
+
+    - name: Reload the SSH server
+      ansible.builtin.systemd_service:
+        name: "{{ sshd_unit }}"
+        state: reloaded
+  rescue:
+    - name: Take it away again
+      ansible.builtin.file:
+        path: "{{ sshd_folder }}/sshd_config.d/10-grumpylab-agents.conf"
+        state: absent
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: "sshd on {{ inventory_hostname }} doesn't read the keys of {{ sshd_accounts | join(' and ') }} from root's folder, or wasn't reloaded. Its settings are as they were."

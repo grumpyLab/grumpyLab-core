@@ -55,8 +55,16 @@
     - name: Create the agent accounts, with sudo for agent-rw
       ansible.builtin.include_role:
         name: agent_accounts
+        public: true  # its list of accounts, for the next task
       vars:
         agent_accounts_sudo_hours: "{{ agent_sudo_hours | default(8) }}"
+
+    - name: Have sshd read their keys
+      ansible.builtin.include_role:
+        name: sshd
+        tasks_from: accounts
+      vars:
+        sshd_accounts: "{{ agent_accounts_list | map(attribute='user') | list }}"
   post_tasks:
     - name: Remove the temporary root bootstrap key
       when: ansible_user == 'root'

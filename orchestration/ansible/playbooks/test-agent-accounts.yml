@@ -27,6 +27,14 @@
     - name: Create the accounts as a converge does
       ansible.builtin.include_role:
         name: agent_accounts
+        public: true  # its list of accounts, for the next task
+
+    - name: Have sshd read their keys, as on a new node
+      ansible.builtin.include_role:
+        name: sshd
+        tasks_from: accounts
+      vars:
+        sshd_accounts: "{{ agent_accounts_list | map(attribute='user') | list }}"
 
     - name: Check them
       ansible.builtin.include_role:
