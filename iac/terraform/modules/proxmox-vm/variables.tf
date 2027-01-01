@@ -78,13 +78,11 @@ variable "cloud_init_login_from_template" {
 variable "cores" {
   description = "Number of vCPU cores"
   type        = number
-  default     = 2
 }
 
 variable "memory_mb" {
   description = "Dedicated (maximum) memory in MiB"
   type        = number
-  default     = 2048
 }
 
 variable "memory_min_mb" {
@@ -102,7 +100,6 @@ variable "memory_min_mb" {
 variable "disk_size" {
   description = "Disk size in GiB"
   type        = number
-  default     = 32
 }
 
 variable "datastore_id" {
