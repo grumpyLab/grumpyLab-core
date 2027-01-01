@@ -146,7 +146,7 @@ The platform is built and recovered in dependency layers. A layer **MUST** depen
 | L8 Runtime delivery | Podman, Kubernetes, and Argo CD; certificates |
 | L9 Day-2 operations | Rundeck and supporting automation: patching, backups, and drills |
 
-The [base of every Linux host](./technical-specification.md#base-configuration) is applied as part of building that host, at whatever layer it belongs to: a DNS server in L5 gets it when it is built, and does not wait for L6. The converge layers of Ansible (base, platform, service, site) order the work on one host and are separate from L0-L9 ([technical specification](./technical-specification.md#converge-layers)).
+The [base of every Linux host](./technical-specification.md#base-configuration) is applied as part of building that host, at whatever layer it belongs to: a DNS server in L5 gets it when it is built, and does not wait for L6. The converge layers of Ansible (base, platform, service) order the work on one host and are separate from L0-L9 ([Ansible specification](./ansible-specification.md#converge-layers)).
 
 In steady state, L3 enforces network policy for every other layer. During bootstrap or disaster recovery, however, L0 through L2 **MUST** come first so the firewall VMs have somewhere to run. Public DNS and Secrets Manager are SaaS dependencies outside the chain, and the agent sandbox (ADR-008) **MUST NOT** be on the recovery path.
 

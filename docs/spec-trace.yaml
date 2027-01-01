@@ -140,6 +140,61 @@ docs/specifications/architecture-specification.md:
     unchecked: >-
       Two separate domains, the number of instances, the live state during a migration, and that observability
       and recovery are part of the design.
+docs/specifications/ansible-specification.md:
+  layout:
+    files: [orchestration/ansible/layers.yml]
+    checks: [tests/test_ansible_layers.py]
+    unchecked: >-
+      The three folders, which the plan's second step brings, and that layers.yml stays readable.
+  settings:
+    files:
+      - orchestration/ansible/plugins/vars/grumpylab_settings.py
+      - orchestration/ansible/plugins/lookup/grumpylab_path.py
+      - scripts/settings_files.py
+    checks: [tests/test_settings_order.py, tests/test_ansible_config_lookup.py, make config-check]
+    unchecked: >-
+      That no playbook or role loads a settings file itself, which holds only after the plan's first step; that a
+      role doesn't look up a path; that lists of roles other than the base's aren't copied.
+  a-run:
+    files: [orchestration/ansible/playbooks/site.yml]
+    checks: [tests/test_ansible_layers.py, tests/test_ansible_site.py]
+    unchecked: >-
+      That what can refuse a host comes first, that each preview works on a new host, and that a second converge
+      reports no changes.
+  layers:
+    files: [orchestration/ansible/layers.yml, orchestration/ansible/playbooks/site.yml]
+    checks: [tests/test_ansible_layers.py, tests/test_ansible_site.py]
+  ssh-host-keys:
+    files:
+      - orchestration/ansible/ansible.cfg
+      - Makefile
+      - orchestration/ansible/playbooks/vars/own-connections.yml
+      - orchestration/ansible/plugins/lookup/grumpylab_run_folder.py
+    checks: [tests/test_makefile_host_keys.py]
+    unchecked: >-
+      That nobody sets ANSIBLE_HOST_KEY_CHECKING=False for a run without make, or follows ssh-keygen -R before
+      the new key is confirmed.
+  a-role:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it until the plan's fourth step: then a test asks for tasks/check.yml. That a role puts back what was
+      there and names its restarts, only a review sees.
+  when-something-new-is-allowed:
+    files: [orchestration/ansible/layers.yml]
+    checks: [tests/test_ansible_layers.py]
+    unchecked: >-
+      That something new was needed. The test sees only that an exception has a reason and is used, not what ends it.
+  names:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it. The plan's fourth step brings a test that a variable begins with its role's name.
+  when-to-change-this-document:
+    files: []
+    checks: []
+    unchecked: >-
+      That a new rule about Ansible names its check, or says that it has none. Reviewers look for it.
 docs/specifications/technical-specification.md:
   the-core-and-a-configuration:
     files: [scripts/checkout_paths.py, Makefile, scripts/toolbox, scripts/config_check.py]
@@ -197,31 +252,11 @@ docs/specifications/technical-specification.md:
     unchecked: >-
       That a command that isn't trusted is never run through secrets-manager-env.py; a new target's missing
       declaration shows only when it runs.
-  converge-layers:
-    files:
-      - orchestration/ansible/layers.yml
-      - orchestration/ansible/playbooks/site.yml
-      - orchestration/ansible/plugins/lookup/grumpylab_path.py
-    checks: [tests/test_ansible_layers.py, tests/test_ansible_site.py, tests/test_ansible_config_lookup.py]
-    unchecked: >-
-      That a role doesn't look up its repository paths itself, and that role lists other than the base's are not
-      copied.
-  ssh-host-keys-in-ansible-runs:
-    files:
-      - orchestration/ansible/ansible.cfg
-      - Makefile
-      - orchestration/ansible/playbooks/vars/own-connections.yml
-      - orchestration/ansible/plugins/lookup/grumpylab_run_folder.py
-    checks: [tests/test_makefile_host_keys.py]
-    unchecked: >-
-      That nobody sets ANSIBLE_HOST_KEY_CHECKING=False for a run without make, or follows ssh-keygen -R before
-      the new key is confirmed.
   base-configuration:
     files: [orchestration/ansible/playbooks/converge-base.yml, orchestration/ansible/layers.yml]
     checks: [tests/test_agent_accounts.py, tests/test_ansible_layers.py, tests/test_installation_values.py, tests/test_no_snap.py]
     unchecked: >-
-      That the base was really applied to each host, and that every MUST about Ansible names its check or says
-      that it is unchecked.
+      That the base was really applied to each host.
   our-own-files-on-a-host:
     files: []
     checks: [tests/test_own_paths.py]

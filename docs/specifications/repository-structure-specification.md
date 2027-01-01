@@ -128,7 +128,7 @@ Start
 
 - **Terraform** provisions Proxmox-facing infrastructure and related building blocks.
 - **Ansible roles** handle configuration management.
-- **Ansible playbooks** may act as orchestration when they coordinate role application across multiple host groups. Each role and converge playbook belongs to one [converge layer](./technical-specification.md#converge-layers), listed in `orchestration/ansible/layers.yml`.
+- **Ansible playbooks** may act as orchestration when they coordinate role application across multiple host groups. Each role and converge playbook belongs to one [converge layer](./ansible-specification.md#converge-layers), listed in `orchestration/ansible/layers.yml`.
 - **Argo CD** orchestrates continuous GitOps deployment into Kubernetes.
 - **Rundeck** orchestrates day-2 operations such as patching, reboots, backups, and maintenance.
 - **OctoDNS** manages declarative DNS data; it is configuration/data management rather than orchestration.
