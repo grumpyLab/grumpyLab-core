@@ -330,7 +330,7 @@ docs/specifications/technical-specification.md:
       - orchestration/ansible/roles/ldap_client
       - orchestration/ansible/playbooks/tasks/ldap-client-settings.yml
       - orchestration/ansible/playbooks/validate-ldap-client.yml
-    checks: [make validate SERVICE=ldap-client, make validate SERVICE=agent-host]
+    checks: [tests/test_ldap_client_numbers.py, make validate SERVICE=ldap-client, make validate SERVICE=agent-host]
     unchecked: >-
       That each person is listed directly in a group that login_groups names; the other rules are checked only
       on a host, not by make check.
