@@ -1,4 +1,4 @@
-# check-fast: slow (833 s)
+# check-fast: slow (640 s)
 """make certificates-bootstrap: certificates from the toolbox (grumpyLab-core#262).
 
 The refusals, the due read and the token's handling, in local plays against
@@ -210,6 +210,15 @@ class PlayTests(unittest.TestCase):
     def install(self, name, days_left):
         (self.installed / f"{name}.pem").write_text(certificate(f"{name}.lab.example.net", days_left))
 
+    def list_also(self, hosts, *names):
+        """More certificates in the list, each with these targets."""
+        settings = self.config / "metadata/config/private/certificates.yaml"
+        listed = yaml.safe_load(settings.read_text())
+        listed["cert_get_put_certificates"] += [
+            {"name": name, "names": [f"{name}.lab.example.net"], "renew_before_days": 45, "targets": [{
+                "hosts": hosts, "files": [{"content": "fullchain", "path": str(self.installed / f"{name}.pem")}]}]} for name in names]
+        settings.write_text(yaml.safe_dump(listed))
+
     def run_play(self, *options, acme="production", only=None, find_collection=False, plain=False, settings=()):
         extra = {
             "certificates_acme": acme,
@@ -353,6 +362,7 @@ for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey",
         self.assertNotEqual(code, 0, shown[-3000:])
         self.assertIn(text, shown)
         self.assertNotIn("Due:", shown)
+        return shown
 
     def test_an_agent_host_is_refused_by_its_fetched_set(self):
         self.agent_set.mkdir()
@@ -361,14 +371,6 @@ for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey",
     def test_an_agent_host_is_refused_by_the_sets_status_file(self):
         (self.agent_root / "secrets-status.json").write_text("{}\n")
         self.refused("This toolbox runs on an agent host")
-
-    def test_the_operators_toolbox_with_the_empty_stand_in_passes(self):
-        for name in ("dir-a-ldap", "dir-b-ldap", "web"):
-            self.install(name, 60)
-        code, shown = self.run_play("--check")
-        self.assertEqual(code, 0, shown[-3000:])
-        self.assertNotIn("This toolbox runs on an agent host", shown)
-        self.assertIn("Nothing is due.", shown)
 
     def test_a_store_on_a_mount_is_refused(self):
         self.mounts.write_text(mountinfo(str(self.folder), str(self.store)))
@@ -424,21 +426,30 @@ for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey",
     def test_production_requests_only_what_the_targets_serve_as_due(self):
         self.install("dir-a-ldap", 60)
         self.install("dir-b-ldap", 20)
-        # web has nothing installed: missing is due too.
+        # web has nothing installed: missing is due too. So is a service's temporary certificate. It has 30 days,
+        # inside the list's window of 45: the collection reports a problem and no reasons.
+        self.list_also(["dir-a"], "temporary")
+        self.placeholder("temporary", None)
         code, shown = self.run_play("--check")
         self.assertEqual(code, 0, shown[-3000:])
-        self.assertIn("Due: dir-b-ldap, web", shown)
+        self.assertIn("Due: dir-b-ldap, temporary, web", shown)
+        self.assertNotIn("Nothing is due.", shown)
         self.assertIn("dir-a-ldap on dir-a: not due", shown)
         # The collection counts whole days left, so a certificate made with 20 has 19.
         self.assertRegex(shown, r"dir-b-ldap on dir-b: (19|20) days are left")
+        self.assertIn("temporary on dir-a: the names changed", shown)
+        self.assertNotIn("Not requested, because", shown)
         self.assertIn("would be requested from the production environment", shown)
 
-    def test_a_preview_only_reports_a_killed_runs_credentials(self):
+    def test_the_operators_toolbox_passes_and_a_preview_only_reports_a_killed_runs_credentials(self):
         (self.store / "credentials.x1y2").mkdir(parents=True)
         for name in ("dir-a-ldap", "dir-b-ldap", "web"):
             self.install(name, 60)
         code, shown = self.run_play("--check")
         self.assertEqual(code, 0, shown[-3000:])
+        # The operator's toolbox has the empty stand-in of an agent host's folder.
+        self.assertNotIn("This toolbox runs on an agent host", shown)
+        self.assertIn("Nothing is due.", shown)
         self.assertRegex(shown, r"changed: \[localhost\] => \(item=\S*/credentials\.x1y2\)")
         self.assertTrue((self.store / "credentials.x1y2").is_dir())
 
@@ -456,26 +467,13 @@ for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey",
             words[words.index("-subj") + 1] = subject
         subprocess.run([*words, *options], check=True, capture_output=True)
 
-    def test_a_services_temporary_certificate_is_due(self):
-        # 30 days, inside the list's window of 45: the collection reports a problem and no reasons.
-        self.placeholder("dir-a-ldap", None)
-        self.install("dir-b-ldap", 60)
-        self.install("web", 60)
-        code, shown = self.run_play("--check")
-        self.assertEqual(code, 0, shown[-3000:])
-        self.assertIn("dir-a-ldap on dir-a: the names changed", shown)
-        self.assertIn("Due: dir-a-ldap", shown)
-        self.assertNotIn("Nothing is due.", shown)
-        self.assertIn("would be requested from the production environment", shown)
-
     def test_the_lists_own_certificate_shorter_than_its_window_stops_the_run(self):
         # The right names and key type, for 30 days: requesting it again would never settle.
         self.placeholder("dir-a-ldap", "/CN=dir-a-ldap.lab.example.net",
                          "-addext", "subjectAltName=DNS:dir-a-ldap.lab.example.net")
         self.install("dir-b-ldap", 20)
         self.install("web", 60)
-        self.refused("Nothing was requested. See the PROBLEM lines above for")
-        code, shown = self.run_play("--check")
+        shown = self.refused("Nothing was requested. See the PROBLEM lines above for")
         self.assertRegex(shown, r"dir-a-ldap on dir-a: PROBLEM: .*the renewal window \(45 days\)")
         self.assertNotIn("would be requested", shown)
 
@@ -484,46 +482,32 @@ for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey",
         (self.installed / "dir-a-ldap.pem").mkdir()
         self.install("dir-b-ldap", 20)
         self.install("web", 60)
-        self.refused("dir-a-ldap on dir-a: PROBLEM: the installed certificate could not be read: cannot read")
-        self.refused("Nothing was requested.")
+        shown = self.refused("dir-a-ldap on dir-a: PROBLEM: the installed certificate could not be read: cannot read")
+        self.assertIn("Nothing was requested.", shown)
 
     def test_with_a_target_away_a_renewal_goes_on_and_a_first_certificate_waits(self):
-        """One certificate for two hosts, of which dir-b can't be reached (core#559)."""
-        settings = self.config / "metadata/config/private/certificates.yaml"
-        listed = yaml.safe_load(settings.read_text())
-        pair = {"name": "pair", "names": ["pair.lab.example.net"], "renew_before_days": 45, "targets": [{
-            "hosts": ["directory"], "files": [{"content": "fullchain", "path": str(self.installed / "pair.pem")}]}]}
-        listed["cert_get_put_certificates"].append(pair)
-        settings.write_text(yaml.safe_dump(listed))
+        """Certificates for two hosts, of which dir-b can't be reached (core#559)."""
+        self.list_also(["directory"], "pair-due", "pair-expired", "pair-none", "pair-temporary")
         inventory = yaml.safe_load((self.folder / "inventory.yml").read_text())
         inventory["all"]["children"]["directory"]["hosts"]["dir-b"] = {"ansible_connection": "ssh", "ansible_host": "127.0.0.1", "ansible_port": 1}
         (self.folder / "inventory.yml").write_text(yaml.safe_dump(inventory))
         self.install("dir-a-ldap", 60)
         self.install("web", 20)  # its only target answers
-        left_out = "Not requested, because a target can't be reached and no other one has the certificate yet: pair."
+        self.install("pair-due", 20)
+        self.install("pair-expired", -3)  # the list's own all the same
+        self.placeholder("pair-temporary", None)
 
-        def preview(**options):
-            code, shown = self.run_play("--check", **options)
-            return code, shown.replace("\\u0027", "'").replace("''", "'")
+        _, shown = self.run_play("--check")
+        shown = shown.replace("\\u0027", "'").replace("''", "'")
+        self.assertIn("WARNING: No login with root rights on dir-b", shown)
+        due = re.search(r"Due: ([a-z, -]+)", shown)
+        left_out = re.search(r"Not requested, because a target can't be reached and no other one has the certificate yet: ([a-z, -]+)\.", shown)
+        self.assertTrue(due and left_out, shown[-3000:])
+        for name, goes_on in (("web", True), ("pair-due", True), ("pair-expired", True), ("pair-temporary", False), ("pair-none", False)):
+            with self.subTest(name=name):
+                self.assertEqual((name in due[1].split(", "), name in left_out[1].split(", ")), (goes_on, not goes_on))
 
-        for days in (20, -3):  # due, and expired: the list's own all the same
-            with self.subTest(days=days):
-                self.install("pair", days)
-                _, shown = preview()
-                self.assertIn("WARNING: No login with root rights on dir-b", shown)
-                self.assertIn("Due: pair, web", shown)
-                self.assertNotIn("Not requested", shown.split("Name what is due and left out")[1])
-        for what in ("a temporary certificate", "none"):
-            with self.subTest(what=what):
-                (self.installed / "pair.pem").unlink()
-                if what != "none":
-                    self.placeholder("pair", None)
-                _, shown = preview()
-                self.assertIn(left_out, shown)
-                self.assertRegex(shown, r"Due: web\W")
-                self.assertNotIn("Due: pair", shown)
-                self.placeholder("pair", None)
-        code, shown = preview(only="pair")  # by name it stops
+        code, shown = self.run_play("--check", only="pair-temporary")  # by name it stops
         self.assertNotEqual(code, 0)
         self.assertIn("Nothing was requested.", shown)
         self.assertNotIn("Due:", shown)
