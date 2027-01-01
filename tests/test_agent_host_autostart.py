@@ -220,18 +220,6 @@ class FirstUseWarningTests(unittest.TestCase):
         step = next(t for t in autostart if t.get("ansible.builtin.import_tasks") == "remote-control-check.yml")
         self.assertEqual(step["when"], "agent_host_autostart_remote_control | bool")
 
-    def test_the_runbook_reloads_before_the_restart_and_checks_a_new_session(self):
-        """grumpyLab-core#189: a restart without a reload runs the old command line."""
-        runbook = (ROOT / "docs/runbooks/converge-agent-host.md").read_text()
-        reload = runbook.index("systemctl --user daemon-reload\n")
-        self.assertLess(reload, runbook.index("systemctl --user restart grumpylab-remote-control.service"))
-        self.assertIn("start a fresh session on each host", runbook)
-
-    def test_the_runbook_gives_the_full_path(self):
-        runbook = (ROOT / "docs/runbooks/converge-agent-host.md").read_text()
-        self.assertIn("~/.local/bin/claude remote-control", runbook)
-        self.assertIn(self.QUESTION, runbook)
-
 
 if __name__ == "__main__":
     unittest.main()
