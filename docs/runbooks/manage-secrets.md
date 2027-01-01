@@ -50,17 +50,19 @@ For an installation whose stored token belongs to `grumpylab-bootstrap`, which c
    ```
 
    Expect: `Found once, with a value:` and the names. If a key is missing, settle that first: step 4 would refuse the new token for it.
+
+   **Then find out which token `.env` holds:** look at the names under `grumpylab-bootstrap`, tab **Access tokens**, and write its name down. If a copy of the same token is your way back from offline, or your write token, make a new one for that copy first. Until that is done, leave out step 6.
 2. In Bitwarden's web app, under Secrets Manager: **New**, **Machine account**, the name `grumpylab-workstation-read`, **Save**. Open it, and in the tab **Projects** add `grumpyLab-main` and `grumpyLab-agents`, each with **Can read**.
 3. In its tab **Access tokens**: **Create access token**, a name with today's date, and a date at **Expires** (it stands at "Never"). The value is shown only once. Leave the window open until step 4 is done.
-4. Open a new terminal, and store the token. It is asked for at a hidden prompt, and stored only if it can fetch every key:
+4. Open a new terminal, and store the token. Paste it only when the hidden prompt is on the screen: earlier, it lands in the shell and its history. It is stored only if it can fetch every key:
 
    ```bash
    scripts/toolbox make env-set ENV_SET_ARGS=read-token
    ```
 
-   Expect: `BWS_ACCESS_TOKEN:` with a status, and the reminder to revoke the old token.
+   **Go on only if** it says `BWS_ACCESS_TOKEN: replaced`. After any other answer revoke nothing: the old token is still in use.
 5. Look at the **Projects** tab of `grumpylab-workstation-read` once more: both say **Can read**. That is the proof that the stored token can't write. Don't try it with a push: a token that can write after all would change a real secret.
-6. Open `grumpylab-bootstrap`, tab **Access tokens**, and revoke every token there, each with its menu and **Revoke access token**. A program that had logged in before may go on for up to an hour.
+6. Open `grumpylab-bootstrap`, tab **Access tokens**, and revoke the one token that `.env` held, with its menu and **Revoke access token**. No other one: a token there may be somebody's way back. A program that had logged in before may go on for up to an hour.
 7. Run step 1 again. Expect the same answer. In a shell where the old token is exported: `unset BWS_ACCESS_TOKEN`.
 8. Delete the `.env` backup that step 4 made (it prints the name): it holds the old token, which is worthless now, and the rest of `.env`.
 
