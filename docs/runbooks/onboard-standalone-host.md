@@ -61,7 +61,7 @@ make vm-converge LIMIT=app01                   # second run: expect changed=0
 ```bash
 make config-validate
 make dns-plan        # review: only the new name
-make dns-apply
+make dns-apply DNS_CHECKSUM=<the plan's checksum>
 ```
 
 Check that `app01.lab.example.net` resolves to `192.0.2.40` from a client.

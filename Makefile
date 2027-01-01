@@ -458,9 +458,9 @@ help:
 	@echo "  make dns-install"
 	@echo "  make config-validate"
 	@echo "  make dns-validate"
-	@echo "  make dns-plan"
-	@echo "  make dns-apply"
-	@echo "  make dns-force"
+	@echo "  make dns-plan   (prints the plan and its checksum)"
+	@echo "  make dns-apply DNS_CHECKSUM=<sum>   (Tier 3: applies exactly the plan with that checksum)"
+	@echo "  make dns-force DNS_CHECKSUM=<sum>   (Tier 3: the same, also for unusually many changes)"
 	@echo "  make dns-migrate"
 
 show-tree:
@@ -1423,11 +1423,13 @@ dns-validate: config-validate
 dns-plan: dns-validate
 	./scripts/octodns plan $(DNS_CONFIG)
 
+# DNS_CHECKSUM: what dns-plan printed; another plan than that one is refused.
+dns-apply dns-force: export DNS_CHECKSUM := $(value DNS_CHECKSUM)
 dns-apply: dns-validate
-	./scripts/octodns apply $(DNS_CONFIG)
+	./scripts/octodns apply $(DNS_CONFIG) --checksum "$$DNS_CHECKSUM"
 
 dns-force: dns-validate
-	./scripts/octodns force $(DNS_CONFIG)
+	./scripts/octodns force $(DNS_CONFIG) --checksum "$$DNS_CHECKSUM"
 
 dns-migrate: dns-install
 	./scripts/dns-migrate.sh $(DNS_CONFIG) $(CONFIG_DIR)/services/dns/zones

@@ -2,6 +2,7 @@
 ---
 manager:
   max_workers: 2
+  enable_checksum: true
 providers:
   zones:
     class: octodns.provider.yaml.YamlProvider
