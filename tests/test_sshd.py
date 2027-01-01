@@ -28,11 +28,11 @@ DATA = {"sshd": {"all": OFF, "groups": {"proxmox": {"PasswordAuthentication": No
 
 # Answers as sshd does: the first value counts, its own ones come last; $LAB/first holds lines that come before all files.
 SSHD = r'''#!/bin/sh
-echo "$*" >> "$LAB/asked"
+echo "$*" $(ls "$LAB/ssh/sshd_config.d") >> "$LAB/asked"
 [ "$1" != -t ] || [ ! -e "$LAB/refuses" ] || { echo "Bad configuration option" >&2; exit 255; }
 [ "$1" = -T ] || exit 0
 user=${3#user=}
-{ cat "$LAB/first" "$LAB/ssh/sshd_config.d/00-grumpylab.conf" "$LAB/ssh/sshd_config.d/10-grumpylab-agents.conf" 2>/dev/null; echo Match; cat "$LAB/own"; } | awk -v "user=${user%%,*}" '
+{ cat "$LAB/first" "$LAB/ssh/sshd_config.d/00-grumpylab.conf" "$LAB/ssh/sshd_config.d/10-grumpylab-agents.conf" "$LAB/ssh/sshd_config.d/10-grumpylab-agent-host.conf" 2>/dev/null; echo Match; cat "$LAB/own"; } | awk -v "user=${user%%,*}" '
   /^(#|$)/ {next} $1 == "Match" {other = $3 != "" && ($3 ~ /^[*]/ ? index($3 ",", ",!" user ",") : !index("," $3 ",", "," user ",")); next} other {next}
   tolower($1) == "allowusers" {for (i = 2; i <= NF; i++) print "allowusers " $i; next}
   {name = tolower($1); if (!seen[name]++) {$1 = name; print}}'
@@ -60,6 +60,12 @@ class FileTests(unittest.TestCase):
                 return " ".join(config_check.check(root, [("**", False, config_check.pattern("**"))]))
 
             self.assertEqual(errors(), "")
+            (root / check.HOSTS).parent.mkdir(parents=True)
+            (root / check.HOSTS).write_text("host_defaults: {ansible_user: deploy}")
+            for users, text in (("[]", "must list"), ("[agent]", "lacks Ansible's login (deploy)"), ("[agent, deploy]", "")):
+                (root / check.AGENT_HOSTS).write_text(f"{{agent_host_user: agent, agent_host_ssh_users: {users}}}")
+                self.assertIn(text, errors())
+            self.assertEqual(errors(), "")
             private = "-----BEGIN OPENSSH {0}----- c2VjcmV0".format("PRIVATE" + " KEY")  # as the scans never see it
             for change, text in (({"sshd": {"all": {"PermitRootLogin": "maybe"}}}, "PermitRootLogin"), ({"sshd": {"all": {"Banner": "x"}}}, "Banner"),
                                  ({"sshd": {"hosts": {"app09": {}}}}, "app09 is not in"), ({"root_keys": None}, "expected"),
@@ -86,7 +92,7 @@ class RoleTests(unittest.TestCase):
     def own(self, text):
         (self.lab / "own").write_text(text)
 
-    def run_role(self, settings=OFF, keys=(ONE,), *extra, accounts=("agent-ro",), tasks="main", directory=False, allow=()):
+    def run_role(self, settings=OFF, keys=(ONE,), *extra, accounts=("agent-ro",), tasks="main", directory=False, allow=None):
         copy = self.lab / "roles/sshd"
         subprocess.run(["cp", "-r", str(ANSIBLE / "roles/sshd"), str(copy.parent) if copy.parent.is_dir() else str(copy.parent.mkdir() or copy.parent)], check=True)
         for name in ("change.yml", "accounts.yml"):
@@ -95,7 +101,7 @@ class RoleTests(unittest.TestCase):
             (copy / "tasks" / name).write_text(text.replace("ansible.builtin.systemd_service:\n      name: '{{ sshd_unit }}'\n      state: reloaded",
                                                             "ansible.builtin.command: systemctl reload {{ sshd_unit }}"))
             self.assertIn("command: systemctl reload", (copy / "tasks" / name).read_text())
-        values = {"sshd_settings": settings, "sshd_root_keys": list(keys), "sshd_allow_users": list(allow), "sshd_penalty_exempt": ["192.0.2.47"], "sshd_folder": str(self.lab / "ssh"),
+        values = {"sshd_settings": settings, "sshd_root_keys": list(keys), "sshd_allow_users": allow, "sshd_penalty_exempt": ["192.0.2.47"], "sshd_folder": str(self.lab / "ssh"),
                   "sshd_program": str(self.lab / "sshd"), "sshd_kept": str(self.lab / "kept/before"), "sshd_accounts": list(accounts),
                   "sshd_people_records": [str(self.lab / "people"), str(self.lab / "people-old")], "sshd_people_from_directory": directory,
                   "ansible_facts": {"os_family": "Debian"}, "ansible_user": "deploy", "ansible_python_interpreter": sys.executable}
@@ -172,18 +178,23 @@ class RoleTests(unittest.TestCase):
     def test_an_agent_host(self):
         strict = yaml.safe_load((ANSIBLE / "playbooks/converge-base.yml").read_text())[0]["vars"]["base_agent_host_sshd"]
         old = self.lab / "ssh/sshd_config.d/10-grumpylab-agent-host.conf"
-        old.touch()
-        # Without this run's own login among them everybody who converges the host would be shut out.
-        code, said = self.run_role(strict, (), accounts=("agent", "agent-ro"), allow=("agent", "agent-ro"))
-        self.assertNotEqual(code, 0)
-        self.assertIn("wants: a login by key (for deploy from 192.0.2.1)", said)
-        self.assertTrue(old.exists() and not self.settings.exists())
+        old.write_text("AllowUsers agent deploy agent-ro gone\n")
+        for allow, missing in (((), "deploy, agent, agent-ro"), (("agent", "agent-ro"), "deploy"), (("agent", "deploy"), "agent-ro")):
+            code, said = self.run_role(strict, (), accounts=("agent", "agent-ro"), allow=allow)
+            self.assertNotEqual(code, 0)
+            self.assertIn(f"(agent_host_ssh_users) lack {missing}. sshd's files are as they were.", said)
+            self.assertFalse(self.settings.exists() or (self.lab / "systemd").exists())
+        (self.lab / "first").write_text("PasswordAuthentication yes\n")  # refused after the files were written
+        self.assertNotEqual(self.run_role(strict, (), accounts=("agent", "agent-ro"), allow=("agent", "deploy", "agent-ro"))[0], 0)
+        self.assertEqual((old.read_text(), self.settings.exists()), ("AllowUsers agent deploy agent-ro gone\n", False))
+        (self.lab / "first").unlink()
         code, said = self.run_role(strict, (), accounts=("agent", "agent-ro"), allow=("agent", "deploy", "agent-ro"))
         self.assertEqual(code, 0, said)
         for line in ("PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin no", "AllowAgentForwarding no", "X11Forwarding no",
                      "AllowUsers agent deploy agent-ro", "Match User agent,agent-ro"):
             self.assertIn(line, self.settings.read_text().splitlines())
         self.assertFalse(old.exists())
+        self.assertNotRegex((self.lab / "asked").read_text(), "(?m)^-t .*agent-host")  # the old file never answers for the new one
 
     def test_a_preview_writes_nothing(self):
         code, said = self.run_role(OFF, (ONE,), "--check", "--diff")

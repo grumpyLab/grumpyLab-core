@@ -14,7 +14,7 @@
   ansible.builtin.shell: "rm -f reloaded {{ item.name }}; [ ! -e {{ item.path }} ] || cp -p {{ item.path }} {{ item.name }}"
   args:
     chdir: "{{ sshd_kept }}"
-  loop: "{{ sshd_files }}"
+  loop: "{{ sshd_kept_files }}"
   changed_when: true
 
 - name: Write the way back
@@ -40,6 +40,12 @@
         group: root
         mode: "0644"
       loop: "{{ sshd_files }}"
+
+    # sshd adds up AllowUsers from all its files, so the old file would answer for the new one.
+    - name: Take the old list of accounts away
+      ansible.builtin.file:
+        path: "{{ sshd_old_list }}"
+        state: absent
 
     - name: Test the whole SSH server configuration
       ansible.builtin.command:
@@ -81,7 +87,7 @@
         _wanted: >-
           {{ sshd_settings | dict2items | map(attribute='key') | map('lower')
              | zip(sshd_settings.values() | map('string') | map('lower') | map('replace', 'false', 'no') | map('replace', 'true', 'yes'))
-             | map('join', ' ') | list + sshd_allow_users | map('regex_replace', '^', 'allowusers ') | list }}
+             | map('join', ' ') | list + sshd_allow_users | default([], true) | map('regex_replace', '^', 'allowusers ') | list }}
   rescue:
     - name: Put the old files back
       ansible.builtin.include_tasks: back.yml

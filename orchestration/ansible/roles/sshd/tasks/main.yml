@@ -12,6 +12,15 @@
   loop_control:
     label: "{{ item.name }}"
 
+- name: Refuse a list of accounts that leaves out one that has to get in
+  when: sshd_allow_users is not none
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "The accounts that may log in on {{ inventory_hostname }} (agent_host_ssh_users) lack {{ _missing | join(', ') }}. sshd's files are as they were."
+    quiet: true
+  vars:
+    _missing: "{{ ([sshd_login] + sshd_accounts) | unique | difference(sshd_allow_users) }}"
+
 - name: Require that sshd reads its drop-in folder
   ansible.builtin.command:
     argv: [grep, -Eq, '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf', "{{ sshd_folder }}/sshd_config"]

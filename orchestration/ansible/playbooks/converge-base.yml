@@ -112,7 +112,7 @@
     - role: sshd  # after the roles that make accounts, and with their tags, because sshd has to read those accounts' keys
       tags: [baseline, sshd, agent_accounts, local_users]
       sshd_accounts: "{{ agent_accounts_list | map(attribute='user') | list + ([agent_host_user] if base_agent_host | bool else []) }}"
-      sshd_allow_users: "{{ agent_host_ssh_users if base_agent_host | bool else [] }}"
+      sshd_allow_users: "{{ agent_host_ssh_users | default([], true) if base_agent_host | bool else none }}"
       sshd_people: "{{ local_users_operators_present | default(none) }}"  # so that a preview names the new ones too
       sshd_people_from_directory: "{{ 'ldap_clients' in group_names }}"
       sshd_settings: "{{ base_sshd.settings }}"
