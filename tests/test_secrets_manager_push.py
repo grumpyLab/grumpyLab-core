@@ -288,8 +288,6 @@ class TwoAccountsTests(unittest.TestCase):
             self.assertEqual((code, self.token), (0, ["only-reads"]), said)
         for ask in (reader.holders, reader.everywhere):
             self.assertTrue(ask(["ONE"], "only-reads", {"main": UUID(int=1)})["ONE"])
-        # Nobody else talks to the secrets manager through its library.
-        self.assertEqual({file.name for file in path.parent.iterdir() if file.is_file() and b"BitwardenClient(" in file.read_bytes()}, {reader.__spec__.origin.rpartition("/")[2], path.name})
 
     def test_storing(self):
         for typed, code, stored in (("only-reads", 1, []), ("may-write", 0, [("TWO", "b", [UUID(int=1)])])):

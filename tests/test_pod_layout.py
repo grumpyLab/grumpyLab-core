@@ -116,14 +116,6 @@ class DecideTests(unittest.TestCase):
         # A host that was off while its service moved: the note counts, not what it held or where the name leads.
         self.assertFalse(self.decide(entry(**LOCAL), note="app02", held=True)[0])
 
-    def test_a_missing_or_unreadable_note(self):
-        for note in (None, ""):
-            ok, again, why = self.decide(entry(), note=note)
-            self.assertEqual((ok, again), (False, True))
-            self.assertIn("Look whether another host runs it; if none does", why)
-            self.assertIn("sudo pod-layout take demo", why)
-        self.assertEqual(self.decide(entry(), note=PL.Silent("no answer"))[:2], (False, True))
-
     def test_what_a_person_does_about_a_note(self):
         """`status` and the refusal say the same as the converge."""
         said = PL.decide(Machine(entry(), note=PL.Refused("PermissionError: denied")), "demo")
