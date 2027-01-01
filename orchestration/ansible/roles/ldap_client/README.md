@@ -2,11 +2,13 @@
 
 **Kind:** README  
 **Audience:** Operators, agents and contributors working in this folder  
-**Last updated:** 2026-12-20
+**Last updated:** 2027-01-01
 
 Personal directory logins on an ordinary host: sssd over LDAPS, local accounts first, and sudo for one directory group. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#ldap-clients); the playbooks are `converge-ldap-client.yml` and `validate-ldap-client.yml`.
 
 It refuses a directory server or an agent host, by inventory group (`ldap_client_refused_groups`) and by what is on the host (slapd, or the agent host's status settings).
+
+At the end it asks the directory alone for the number of each local account and group from `ldap_client_min_id` up, and stops when another name has it. sssd already runs then, so the host has its logins; the run says which number to change.
 
 | Variable | Default | Meaning |
 |---|---|---|
