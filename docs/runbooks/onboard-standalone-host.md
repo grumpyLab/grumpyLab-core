@@ -4,7 +4,7 @@
 **Audience:** Operator  
 **Last updated:** 2027-01-01  
 **Status:** Active runbook (each step is the tested workflow it links; this page puts them in order)  
-**Scope:** A new permanent VM on one of the standalone Proxmox VE nodes, from its first line of data to a converged, named and backed-up host
+**Scope:** A new permanent VM on one of the standalone Proxmox VE nodes, from its first line of data to a converged, named, and backed-up host
 
 Names here are examples: the new VM is `app01.lab.example.net` at `192.0.2.40`, on the node `node01`. The steps follow the [VM template workflow](vm-template-workflow.md), which holds the commands' detail. Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
@@ -33,7 +33,7 @@ A VM whose name is not confirmed is never planned.
 
 ## 3. Make sure a template exists (Tier 2)
 
-The VM clones the one `current` template of its image on its node. If there is none, build, test and promote it first: [Phase 1](vm-template-workflow.md#phase-1-build-test-and-promote-templates), and replicate it to the node if it is not the build node.
+The VM clones the one `current` template of its image on its node. If there is none, build, test, and promote it first: [Phase 1](vm-template-workflow.md#phase-1-build-test-and-promote-templates), and replicate it to the node if it is not the build node.
 
 ## 4. Provision (Tier 3)
 

@@ -6,7 +6,7 @@
 **Status:** Draft  
 **Scope:** <What a person does with it, in one sentence>
 
-> Template for a runbook: steps for people. Copy it to `docs/runbooks/<do-the-thing>.md`, replace the `<…>` placeholders, and remove this note. Rules, reasons and how the parts work belong in a specification, which this runbook links to; an agent needs nothing that is only here ([grumpyLab-core#128](https://github.com/grumpyLab/grumpyLab-core/issues/128)).
+> Template for a runbook: steps for people. Copy it to `docs/runbooks/<do-the-thing>.md`, replace the `<…>` placeholders, and remove this note. Rules, reasons, and how the parts work belong in a specification, which this runbook links to; an agent needs nothing that is only here ([grumpyLab-core#128](https://github.com/grumpyLab/grumpyLab-core/issues/128)).
 
 Why and how it works: <a link to the specification section>.
 

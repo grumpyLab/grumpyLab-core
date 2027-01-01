@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Installing a tested set of Proxmox VE updates on the real nodes, and what to do when the weekly test or an install fails
 
-The updates are tested on the sandbox host first, usually by an agent. What the test proves, which set a node may get and how the install works: [technical specification, the weekly patch test](../specifications/technical-specification.md#patch-test). Names here are those of the [example lab](../example-lab.yaml).
+The updates are tested on the sandbox host first, usually by an agent. What the test proves, which set a node may get, and how the install works: [technical specification, the weekly patch test](../specifications/technical-specification.md#patch-test). Names here are those of the [example lab](../example-lab.yaml).
 
 ## Before you start
 

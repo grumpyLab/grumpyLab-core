@@ -41,6 +41,7 @@ CATALOG = "metadata/config/shared/secrets-manager-catalog.yaml"
 BASE = "converge-base.yml"
 NOT_LINUX = ("opnsense", "synology")
 AGENT_POOL = "agent-hosts"
+AGENT_POOL_RIGHTS = ("/pool", f"/pool/{AGENT_POOL}")  # rights on /pool reach every pool
 
 
 def write(folder: Path, relative: str, data) -> None:
@@ -312,7 +313,7 @@ class Rules:
         # An agent that could write to its own host's pool could change the host it runs on.
         targets = self.load("metadata/config/private/proxmox-access.yaml")["pve_access_targets"]
         holders = {name for target in targets.values() for name, identity in (target.get("identities") or {}).items()
-                   for acl in identity.get("acls") or [] if acl["path"].rstrip("/") == f"/pool/{AGENT_POOL}"}
+                   for acl in identity.get("acls") or [] if acl["path"].rstrip("/") in AGENT_POOL_RIGHTS}
         self.assertLessEqual(holders, {"terraform"})
 
     def test_agent_vms_have_one_address_everywhere(self):
@@ -326,8 +327,8 @@ class Rules:
                            if vm["name"] in ((group or {}).get("hosts") or {})}
                 self.assertIn("agent_hosts", entries)
                 self.assertEqual({a for a in entries.values() if a}, {vm["address"]}, entries)
-                if vm["name"] in zone:
-                    self.assertEqual(zone[vm["name"]]["value"], vm["address"])
+                self.assertLessEqual({value for record in dns_server_config._entries(zone.get(vm["name"])) if record["type"] in
+                                      ("A", "CNAME") for value in record.get("values") or [record["value"]]}, {vm["address"]})
 
 
 class TestDataRules(Rules, unittest.TestCase):
@@ -359,11 +360,10 @@ class AgentVmRulesTests(unittest.TestCase):
         self.refuses(rule, self.INFRA, lambda data: data["infra_vms"][0].update(pool=AGENT_POOL))
 
     def test_rights_on_the_pool(self):
-        def give(data):
-            target = next(t for t in data["pve_access_targets"].values() if "template-builder" in t["identities"])
-            target["identities"]["template-builder"]["acls"].append({"path": f"/pool/{AGENT_POOL}", "role": "PVEVMUser"})
-
-        self.refuses("test_only_terraform_has_rights_on_the_agent_vms_pool", self.ACCESS, give)
+        for path in AGENT_POOL_RIGHTS:
+            self.refuses("test_only_terraform_has_rights_on_the_agent_vms_pool", self.ACCESS, lambda data, path=path: [
+                target["identities"]["template-builder"]["acls"].append({"path": path, "role": "PVEVMUser"})
+                for target in data["pve_access_targets"].values() if "template-builder" in target["identities"]])
 
     def test_addresses(self):
         rule = "test_agent_vms_have_one_address_everywhere"
@@ -372,7 +372,7 @@ class AgentVmRulesTests(unittest.TestCase):
             self.refuses(rule, expected_values.INVENTORY, lambda data, group=group:
                          data["all"]["children"][group]["hosts"]["workbench01"].update(ansible_host="192.0.2.99"))
         self.refuses(rule, "services/dns/zones/lab.example.net.yaml",
-                     lambda data: data.update(workbench01={"type": "A", "value": "192.0.2.99"}))
+                     lambda data: data.update(workbench01=[{"type": "TXT", "value": "x"}, {"type": "A", "value": "192.0.2.99"}]))
 
 
 class InstallationRules(unittest.TestCase):

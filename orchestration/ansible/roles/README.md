@@ -1,7 +1,7 @@
 # Ansible Roles
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-25
 
 > See [`README.md`](../../../README.md) for the documentation hub and [`../README.md`](../README.md) for the higher-level Ansible guidance.
@@ -29,7 +29,7 @@
 - `mail_relay/` — each host's own mail program, which hands everything to the mail hub
 - `mail_hub/` — the one way out for the lab's mail: exim in a container, to an outside provider over verified TLS
 - `package_cache/` — the package cache itself, a container that fetches each package from the internet once
-- `playbook_runner/` — what runs Ansible on the automation hosts: an image, two checkouts and the command `run-playbook`
+- `playbook_runner/` — what runs Ansible on the automation hosts: an image, two checkouts, and the command `run-playbook`
 - `synology/`
 - `podman_runtime/`
 - `podman_bitwarden_secrets/`
@@ -42,4 +42,4 @@
 - `openldap_server/` — one OpenLDAP server of a replicating pair (the `ldap` role of the infrastructure VMs)
 - `ldap_client/` — personal directory logins on ordinary hosts (sssd over LDAPS); never on a directory server or an agent host
 
-A role is reusable and about one host. It gets its values from variables, not from branches for single hosts. Sequence, maintenance windows and work across hosts belong in a playbook ([rules](../../../docs/specifications/ansible-specification.md#converge-layers)).
+A role is reusable and about one host. It gets its values from variables, not from branches for single hosts. Sequence, maintenance windows, and work across hosts belong in a playbook ([rules](../../../docs/specifications/ansible-specification.md#converge-layers)).

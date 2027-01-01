@@ -1,7 +1,7 @@
 # `qemu_guest_agent` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-24
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
@@ -23,7 +23,7 @@ Active supporting role for guests running under KVM/QEMU virtualization.
   | Family | Where | What stays |
   |---|---|---|
   | Debian | `/etc/qemu/qemu-ga.conf` | `guest-exec`, the [way into a VM without SSH](../../../../docs/runbooks/vm-without-ssh.md) |
-  | RedHat | `/etc/qemu-ga/grumpylab-rpcs.env`, which replaces the distribution's list | Ping, addresses, freeze and shutdown. `guest-exec` was blocked there before |
+  | RedHat | `/etc/qemu-ga/grumpylab-rpcs.env`, which replaces the distribution's list | Ping, addresses, freeze, and shutdown. `guest-exec` was blocked there before |
 
 ## Notes
 

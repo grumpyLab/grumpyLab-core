@@ -2,9 +2,9 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-28  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
-**Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
+**Scope:** Certificates that the [`cert_get_put`](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put) collection requests, renews, and installs: finding what failed, checking the DNS provider's token, renewing or rolling back, and restarting services by hand
 
 Names here are examples: the certificate `dir-a-ldap` for `dir-a.lab.example.net`, on the two directory servers `dir-a` and `dir-b.lab.example.net`. Why the project uses this collection is in the [technical specification](../specifications/technical-specification.md#certificates); tiers are in the [access specification](../specifications/access-specification.md#access-tiers). The collection's own [runbook](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md) holds the renewing and rolling back. This page adds what is particular to grumpyLab.
 
@@ -57,6 +57,8 @@ scripts/toolbox make certificates-get CERTIFICATES_ONLY=dir-a-ldap
 ```
 
 The second command changes live DNS records (the challenge) and counts against the CA's rate limits, so it is Tier 3, and it is not repeated without a change: a run that ends in `still due after certbot ran` uses up the limit again.
+
+**A missed time is caught up by itself.** When a run starts, wakes or restarts the timer and a scheduled time was missed, systemd catches it up, and the run doesn't wait for that renewal. It begins at once when the get host has been up for more than an hour (the timer's random delay), otherwise at some moment in the first hour after the boot. `systemctl status cert-get-put.service` on the get host shows how it ended.
 
 To see that the timer's own job works again, start it once. It asks for everything that is due, so it is Tier 3 too:
 

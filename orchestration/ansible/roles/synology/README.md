@@ -1,7 +1,7 @@
 # `synology` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-29
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
@@ -17,8 +17,8 @@ For a Synology NAS (`nas01` in the [example lab](../../../../docs/example-lab.ya
 - reads `/etc/exports` with `raw`, the one step with root's rights
 - compares it with `synology_nfs_exports` and `synology_shares`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
 - fails on a line that it can't read, instead of passing over it, and names its number and path
-- compares what each client may do, where the list says it (below), and names the share, the client and the difference in words
-- shows paths, clients, line numbers and those differences, never the options of an entry as they stand
+- compares what each client may do, where the list says it (below), and names the share, the client, and the difference in words
+- shows paths, clients, line numbers, and those differences, never the options of an entry as they stand
 - confirms required client hosts and trusted CIDRs are still authorized somewhere
 
 An entry says what its clients may do in the words of `synology_shares`, once for the whole share. A client that differs says only what differs:
@@ -59,7 +59,7 @@ synology_shares:
   ```
 
   **Before a host is taken out,** its services are stopped and its shares unmounted: it loses what it still has mounted. Take it out of `podman_hosts` and out of `hosts/podman/hosts.yaml`, then run `make storage-shares`. While only one of the two lists has it, `make config-check` and the run refuse, so that a slip in one list closes the shares to nobody. Whether DSM restarts its NFS server when it saves rules is described nowhere; the run says what happened.
-- **The preview** names each share, each rule and each size, and how much room the volume has.
+- **The preview** names each share, each rule, and each size, and how much room the volume has.
 - **It makes only what is missing.** A share that is there is compared, and a difference ends the run with its name. It deletes no share and no file.
 - **One thing wrong, and nothing is made:** a quota on a volume that can't have one, too little room, a folder of that name, or a difference in a described share.
 - **It stops when DSM's own rules and the table in use differ,** for any share. DSM writes that table anew from its rules with each change, and more than the new share would change.

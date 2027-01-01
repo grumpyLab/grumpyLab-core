@@ -1,7 +1,7 @@
 # Tests
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2027-01-01
 
 `make test` runs every test here with [`run.py`](run.py), and `make check` runs them with the other gates. One module: `scripts/toolbox python3 tests/run.py test_NAME.py`. Always start it with the runner: many modules started directly (`python3 tests/test_NAME.py`) run no test and still end without an error.

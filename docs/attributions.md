@@ -18,7 +18,7 @@ Entries are sorted by last name, or by handle or organization where there is non
 
 ## Inspiration
 
-Work and people that gave ideas, a starting point or motivation. No code from the gist below is in this repository today.
+Work and people that gave ideas, a starting point, or motivation. No code from the gist below is in this repository today.
 
 | Who | What | Source or profile |
 |---|---|---|
@@ -43,6 +43,6 @@ The repository installs or runs these by name and version. None of their code is
 - **Python packages:** Ansible, ansible-lint, the Bitwarden SDK, dnspython, Jinja2, jmespath, natsort, netaddr, octoDNS and its Cloudflare provider, podman-compose, pre-commit, PyYAML, yamllint.
 - **Lab watcher:** the container image of [Gatus](https://github.com/TwiN/gatus), unchanged; the project states the Apache License 2.0. nginx in front of it comes from the host's distribution.
 - **Terraform provider:** `bpg/proxmox`.
-- **CI:** the GitHub Actions `actions/checkout`, `actions/setup-python`, `actions/upload-artifact`, `github/codeql-action/upload-sarif` and `hashicorp/setup-terraform`.
-- **On hosts:** BIND 9, Claude Code on the agent hosts, OpenLDAP, Podman and Proxmox VE.
+- **CI:** the GitHub Actions `actions/checkout`, `actions/setup-python`, `actions/upload-artifact`, `github/codeql-action/upload-sarif`, and `hashicorp/setup-terraform`.
+- **On hosts:** BIND 9, Claude Code on the agent hosts, OpenLDAP, Podman, and Proxmox VE.
 - **Mail:** the mail hub runs the container image of [devture/exim-relay](https://github.com/devture/exim-relay) unchanged. The project states the Apache License 2.0 and calls itself a fork of industrieco/docker-exim-relay, which can't be found on GitHub any more. Exim itself, inside the image, has its own license, the GNU General Public License. On every host that sends mail, exim4 or postfix from its distribution hands it to the hub.
