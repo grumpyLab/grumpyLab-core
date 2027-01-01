@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Converging and validating the VMs that Claude Code sessions run on (in the [example lab](../example-lab.yaml), `workbench01` and `workbench02`), signing them in, and using them
 
-How the hosts work, what the converge refuses and what the validation checks: [technical specification, agent hosts](../specifications/technical-specification.md#agent-hosts). Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
+How the hosts work, what the converge refuses, and what the validation checks: [technical specification, agent hosts](../specifications/technical-specification.md#agent-hosts). Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 
@@ -63,7 +63,7 @@ scripts/agent-login-check workbench01.lab.example.net
 make agent-host-status LIMIT=workbench01
 ```
 
-It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook, the pending-prompt hook and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes and worktrees, tmux and the uptime. Under "waiting on" it shows each permission prompt a session waits on: the tool, the program and its subcommand (such as `make certificates-put`, never the arguments), how long it has waited, and the session and its folder. This is read when the prompt opens, not every two minutes. The host's own timer writes it every `agent_host_status_every` (two minutes by default), so it is at most that old; a status older than three of its runs means the timer stopped. What the host wrote is printed without control characters, so it can't steer your terminal. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.
+It shows Claude Code's version, the Remote Control and toolbox services (state, restarts, folder), whether Remote Control waits for its first-use question ([section 6](#6-ways-to-work)), the checksums of the managed settings, the guard, the session title hook, the pending-prompt hook, and the folder's `CLAUDE.md` and settings, each checkout's branch, commit, changes, and worktrees, tmux, and the uptime. Under "waiting on" it shows each permission prompt a session waits on: the tool, the program and its subcommand (such as `make certificates-put`, never the arguments), how long it has waited, and the session and its folder. This is read when the prompt opens, not every two minutes. The host's own timer writes it every `agent_host_status_every` (two minutes by default), so it is at most that old; a status older than three of its runs means the timer stopped. What the host wrote is printed without control characters, so it can't steer your terminal. `--json` is for scripts: `scripts/agent-host-status workbench01 --json`.
 
 ## 4. First use
 

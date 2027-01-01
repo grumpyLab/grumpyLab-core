@@ -1,7 +1,7 @@
 # `playbook_runner` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-30
 
 What runs Ansible on an automation host: the command `run-playbook`, the image it uses, and the checkouts of the core and of the configuration. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#ansible-on-the-automation-hosts); the playbook is `converge-playbook-runner.yml` (`make playbook-runner-converge`).
@@ -39,22 +39,22 @@ sudo run-playbook converge-base --limit app01 --apply    # changes app01
   1. `make playbook-runner-converge` makes them. It then stops, because the host may not read the configuration's repository.
   2. `make automation-host-key AUTOMATION_HOST=runner01` opens a pull request on hold with the key for Ansible's login, in the place of the host's older one. It also prints the deploy key, and where an administrator of the repository adds it.
   3. After both, `make playbook-runner-converge` again, and `make base-converge`, from which on the hosts accept the key.
-- **From before the pod layout** the key was in `/etc/playbook-runner` and the checkouts in `/var/lib/playbook-runner`. While they are there, a converge makes no key, changes nothing of the runner and stops, and runs go on as before. Then, each Tier 3 and the moves first with `ANSIBLE_CHECK=1`:
-  1. `make pod-move-in SERVICE=playbook-runner` moves them, one automation host after the other. It refuses while a playbook, the weekly rebuild or a converge runs. From then on no run starts.
+- **From before the pod layout** the key was in `/etc/playbook-runner` and the checkouts in `/var/lib/playbook-runner`. While they are there, a converge makes no key, changes nothing of the runner, and stops, and runs go on as before. Then, each Tier 3 and the moves first with `ANSIBLE_CHECK=1`:
+  1. `make pod-move-in SERVICE=playbook-runner` moves them, one automation host after the other. It refuses while a playbook, the weekly rebuild, or a converge runs. From then on no run starts.
   2. `make playbook-runner-converge` brings the command that knows the new place, and lets runs start again. The key is the same, so no host has to learn a new one. Try a preview with `run-playbook`.
   3. `make pod-remove-old SERVICE=playbook-runner` deletes the old files, once the image has been rebuilt well since the move: each week, or by hand (below).
 
-  **The way back,** until step 3: `make pod-move-back SERVICE=playbook-runner` brings the key, today's checkouts and the old command back, and runs start at once.
-- **A preview** (`ANSIBLE_CHECK=1`) of a host that was never converged passes. It says `NOT PREVIEWED` for the two keys, the checkouts and the image, because it can't show them. Between step 1 and the deploy key a preview stops where the converge does: the host can't read the repository.
+  **The way back,** until step 3: `make pod-move-back SERVICE=playbook-runner` brings the key, today's checkouts, and the old command back, and runs start at once.
+- **A preview** (`ANSIBLE_CHECK=1`) of a host that was never converged passes. It says `NOT PREVIEWED` for the two keys, the checkouts, and the image, because it can't show them. Between step 1 and the deploy key a preview stops where the converge does: the host can't read the repository.
 - **To get a new key,** move the old one away on the host and take the same steps. A key that can't be used is refused, never replaced.
-- **Output.** At a terminal the command shows everything. Without one, as from a timer, a scheduler or a pipe, it prints only its first and its last line, because a preview can show what a file on a host holds and such output goes to a log that others may read. The whole output is in root's log either way; `--show` prints it all the same.
+- **Output.** At a terminal the command shows everything. Without one, as from a timer, a scheduler, or a pipe, it prints only its first and its last line, because a preview can show what a file on a host holds and such output goes to a log that others may read. The whole output is in root's log either way; `--show` prints it all the same.
 - **Which playbooks a schedule may start** is settled by whoever makes the schedule, and named there one by one. The command itself runs every playbook of the core by its name, with `--apply` too.
 - **The checkouts move only with a converge.** After a change of the configuration, or of its `core.ref`, converge the automation hosts again.
-- **The image** is built on the host from the core's [`Containerfile`](../../../../services/containers/playbook-runner/Containerfile), so the host needs Docker Hub, Debian's and PyPI's servers at that moment. Its tag comes from the recipe, the list of versions and the configuration's list of collections: if one of them changes, the next converge builds a new image, and the old one is removed.
-- **Each week it is built again** (`playbook-runner-image.timer`, Sundays between 05:00 and 07:00) with the newest base image and Debian packages. Ansible, its Python packages and the collection keep their exact versions. By hand: `sudo systemctl start playbook-runner-image.service`.
+- **The image** is built on the host from the core's [`Containerfile`](../../../../services/containers/playbook-runner/Containerfile), so the host needs Docker Hub, Debian's and PyPI's servers at that moment. Its tag comes from the recipe, the list of versions, and the configuration's list of collections: if one of them changes, the next converge builds a new image, and the old one is removed.
+- **Each week it is built again** (`playbook-runner-image.timer`, Sundays between 05:00 and 07:00) with the newest base image and Debian packages. Ansible, its Python packages, and the collection keep their exact versions. By hand: `sudo systemctl start playbook-runner-image.service`.
   - The new image takes the old one's place only when it is complete and nothing runs; for that it waits up to two hours. It also waits to start while something runs.
   - A build that fails leaves the old image in use. The service then shows as failed (`systemctl --failed`), root gets one mail about it and one when it works again ([`service_messages`](../service_messages/README.md)), and after 14 days every run says so at its start.
-- **The certificates' collection** comes from the configuration's `certificates-collection.yaml`, at the full commit there. The file has one form only: `collections:`, and for each entry the three lines `name` (an https address), `type: git` and `version` (the full commit). Every other line is refused, and so is a branch or a tag. Without that file the image has Ansible's own collections only.
+- **The certificates' collection** comes from the configuration's `certificates-collection.yaml`, at the full commit there. The file has one form only: `collections:`, and for each entry the three lines `name` (an https address), `type: git`, and `version` (the full commit). Every other line is refused, and so is a branch or a tag. Without that file the image has Ansible's own collections only.
 - **After a power cut** the next run works without a repair. Podman 5 removes the container that was cut off when the host starts; if one is left over all the same, the next run removes it. A container that still runs, because only its command was killed, is never removed: runs and converges are refused until it has ended.
 - **During a converge** no run starts (`run-playbook --hold`, and `--release` at its end). If a converge breaks off, runs stay refused until one has ended well, because the checkouts may be half changed.
 - **What it can't run:** a playbook that needs a secret, asks at the terminal, or writes into a checkout.

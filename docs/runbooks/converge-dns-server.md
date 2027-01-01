@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** Provisioning, converging, and validating the private authoritative DNS on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` primary on `node02`, `infra02` secondary on `node03`); cutting over to RFC2136, rotating its key, signing the zone transfers, and rolling back
 
-How the servers work, what the converge refuses and what the validation checks: [technical specification, private DNS servers](../specifications/technical-specification.md#private-dns-servers). Changing records has its own runbook, [Change a DNS zone](./change-a-dns-zone.md); tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
+How the servers work, what the converge refuses, and what the validation checks: [technical specification, private DNS servers](../specifications/technical-specification.md#private-dns-servers). Changing records has its own runbook, [Change a DNS zone](./change-a-dns-zone.md); tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 
@@ -139,7 +139,7 @@ This takes a good day for zones that were signed longer than a few hours, and tw
    ```
 
    It answers `KSK <id>: Marked DS as withdrawn since …`, and named's log gives the time of the `next key event`, 25 hours later.
-4. **Wait 25 hours.** named takes the keys and signatures out by itself: a day for old DS records, and an hour for safety. Then `rndc dnssec -status` says `published: no`, `Key has been removed from the zone` and `ds: hidden`, and every zone must be unsigned, on the primary and on each secondary. Both commands must print nothing:
+4. **Wait 25 hours.** named takes the keys and signatures out by itself: a day for old DS records, and an hour for safety. Then `rndc dnssec -status` says `published: no`, `Key has been removed from the zone`, and `ds: hidden`, and every zone must be unsigned, on the primary and on each secondary. Both commands must print nothing:
 
    ```bash
    dig @<server> +short <zone> DNSKEY

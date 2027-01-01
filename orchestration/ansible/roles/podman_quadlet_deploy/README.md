@@ -1,7 +1,7 @@
 # podman_quadlet_deploy
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-15
 
 Deploys and manages Podman quadlet units on Podman VM hosts.

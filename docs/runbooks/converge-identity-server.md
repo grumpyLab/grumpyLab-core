@@ -4,9 +4,9 @@
 **Audience:** Operator  
 **Last updated:** 2027-01-01  
 **Status:** Active runbook  
-**Scope:** Making a new directory, converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
+**Scope:** Making a new directory, converging, validating, restoring, and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
-How the servers work, what the converge refuses, what the validation checks and why a restore takes both servers: [technical specification, LDAP servers](../specifications/technical-specification.md#ldap-servers). Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
+How the servers work, what the converge refuses, what the validation checks, and why a restore takes both servers: [technical specification, LDAP servers](../specifications/technical-specification.md#ldap-servers). Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Before the first converge
 
@@ -19,7 +19,7 @@ How the servers work, what the converge refuses, what the validation checks and 
 
 For servers that have none: after the VMs are built and DNS is converged on them. In a terminal, from the operator's toolbox; it refuses to run on an agent host.
 
-1. The passwords of the three service accounts are stored: `LDAP_ADMIN_PASSWORD`, `LDAP_READER_PASSWORD` and `LDAP_BIND_PASSWORD` ([steps](./manage-secrets.md)).
+1. The passwords of the three service accounts are stored: `LDAP_ADMIN_PASSWORD`, `LDAP_READER_PASSWORD`, and `LDAP_BIND_PASSWORD` ([steps](./manage-secrets.md)).
 2. The configuration's certificate list has an entry for each server ([section 5](#5-certificates), step 2), and the DNS provider's token is stored. If it has never been used, prove it first with a [staging run](issue-bootstrap-certificates.md).
 3. Look at the plan, then start it:
 
@@ -28,11 +28,11 @@ For servers that have none: after the VMs are built and DNS is converged on them
    scripts/toolbox make identity-bring-up
    ```
 
-After the plan it asks for the word `directory`, before it changes anything, and for `production` before each request to Let's Encrypt. Then it does everything by itself: the converge of every server, their certificates, the base with the three service accounts, the first backups and the validation. People and groups come afterwards.
+After the plan it asks for the word `directory`, before it changes anything, and for `production` before each request to Let's Encrypt. Then it does everything by itself: the converge of every server, their certificates, the base with the three service accounts, the first backups, and the validation. People and groups come afterwards.
 
 **It stopped?** Put right what it names, and start the same command again. It goes on where it was.
 
-**It refuses?** Then a server already holds a directory, didn't answer or can't be read. Nothing was changed. The message has the reason, for a directory that can't be read in slapd's own words, and names the section to go on with: [One server lost](#one-server-lost) or [A bring-up that was killed](#a-bring-up-that-was-killed).
+**It refuses?** Then a server already holds a directory, didn't answer, or can't be read. Nothing was changed. The message has the reason, for a directory that can't be read in slapd's own words, and names the section to go on with: [One server lost](#one-server-lost) or [A bring-up that was killed](#a-bring-up-that-was-killed).
 
 ### Servers with a directory, or step by step
 
@@ -150,7 +150,7 @@ Run as root (Tier 3). Undo both servers, or the one left keeps trying to reach t
 3. Delete what the purge leaves:
    - `/etc/ldap` and `/var/backups/slapd-*`, which **hold the replication password**
    - `/var/lib/ldap`
-   - `grumpylab-ldap-backup.service`, `grumpylab-ldap-backup.timer` and `slapd.service.d` in `/etc/systemd/system`, then `systemctl daemon-reload`
+   - `grumpylab-ldap-backup.service`, `grumpylab-ldap-backup.timer`, and `slapd.service.d` in `/etc/systemd/system`, then `systemctl daemon-reload`
    - `/usr/local/sbin/grumpylab-ldap-*`
    - the block `grumpyLab LDAP servers` in `/etc/hosts` and `/etc/cloud/templates/hosts.debian.tmpl`
    - the account: `deluser --system openldap`

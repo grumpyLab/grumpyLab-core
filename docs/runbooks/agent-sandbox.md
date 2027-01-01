@@ -6,7 +6,7 @@
 **Status:** Active runbook  
 **Scope:** The operator's steps for the agent sandbox host: bring it up, rebuild it, and rotate its tokens; and how to reset it
 
-What the sandbox is, its rules and <a id="daily-use-tier-2"></a>how agents use it every day: [technical specification, Agent sandbox](../specifications/technical-specification.md#agent-sandbox). The decision is ADR-008 in the [architecture specification](../specifications/architecture-specification.md#architectural-decision-summary). Every value comes from the configuration's `metadata/config/private/agent-sandbox.yaml`. Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
+What the sandbox is, its rules, and <a id="daily-use-tier-2"></a>how agents use it every day: [technical specification, Agent sandbox](../specifications/technical-specification.md#agent-sandbox). The decision is ADR-008 in the [architecture specification](../specifications/architecture-specification.md#architectural-decision-summary). Every value comes from the configuration's `metadata/config/private/agent-sandbox.yaml`. Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## Bring-up (Tier 3, once)
 

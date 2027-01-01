@@ -4,7 +4,7 @@
 **Audience:** Anyone who finds the repository; new agent sessions; the operator, later  
 **Last updated:** 2026-12-13  
 **Status:** Finished record  
-**Scope:** How grumpyLab got here, from April to December 2026: turning points, mistakes and what they taught
+**Scope:** How grumpyLab got here, from April to December 2026: turning points, mistakes, and what they taught
 
 This chapter is a record, not a changelog. It ends on 2026-12-13 and stays as it is; [Journey So Far](../journey.md) lists it with any chapter that follows. The repositories that carry grumpyLab from now on start with a fresh history, so this chapter stands in for the history they lack.
 
@@ -16,7 +16,7 @@ The first commit, about a hundred files, described that lab rather than changing
 
 ## 2. Foundations in April, then a long pause
 
-Most of April went into structure and documents. The repository was reorganised around three scopes, private, public and hybrid, which say who can reach a service. A bootstrap toolbox, a container with the tools every later step needs, was added along with its quick start. The secrets design leaned toward Bitwarden, and on 2026-04-24 the first leak protection came in: `gitleaks`, before a commit and in CI.
+Most of April went into structure and documents. The repository was reorganised around three scopes, private, public, and hybrid, which say who can reach a service. A bootstrap toolbox, a container with the tools every later step needs, was added along with its quick start. The secrets design leaned toward Bitwarden, and on 2026-04-24 the first leak protection came in: `gitleaks`, before a commit and in CI.
 
 The architecture specification arrived on 2026-04-06, two days after the first code, though it should have come first. That became a rule: from December, every change has to comply with the specifications, and a request that would break one is stopped and raised rather than worked around.
 
@@ -26,7 +26,7 @@ Then almost nothing happened. After 2026-04-25 the history holds one commit unti
 
 ## 3. From SaltStack to Ansible
 
-The April migration note mapped the SaltStack states to Ansible: baseline packages, users, firewall, mounts and updates became roles, and the shell scripts that rebooted hosts in order became orchestration playbooks. The note kept one rule above the rest: no host is renamed on the way.
+The April migration note mapped the SaltStack states to Ansible: baseline packages, users, firewall, mounts, and updates became roles, and the shell scripts that rebooted hosts in order became orchestration playbooks. The note kept one rule above the rest: no host is renamed on the way.
 
 The starter roles from April met real hosts only in December, and the first meeting found a clash. An emergency account carried over from the old SaltStack defaults had user ID 1000, which cloud images give to their own first user, so the baseline failed on every new cloud VM. The fix was a rule rather than a patch: accounts the framework manages get IDs from a block of their own, from 65536 upward. Existing hosts and the directory were renumbered the same day.
 
@@ -36,19 +36,19 @@ On 2026-12-12 the Ansible side got its present shape: one base for every Linux h
 
 Work restarted on 2026-12-07, and from then on one operator decided while several AI agents did most of the writing and testing. In the seven days to 2026-12-13 the history gained 360 commits and 94 merged pull requests, 83 of them in the three days from 10 to 12 December.
 
-The first day rebuilt the toolbox and added `make check`, which runs the unit tests, Terraform validation, Ansible syntax and lint, YAML lint and the secret scan, the same in CI as on a laptop. It also added the first permission rules for agents and the access tiers: what an agent may read, change or run, from the repository alone up to live production.
+The first day rebuilt the toolbox and added `make check`, which runs the unit tests, Terraform validation, Ansible syntax and lint, YAML lint, and the secret scan, the same in CI as on a laptop. It also added the first permission rules for agents and the access tiers: what an agent may read, change, or run, from the repository alone up to live production.
 
 **The loop.** On 2026-12-09 the way of working became a specification: people decide and approve at the two ends, and in the middle an agent builds and tests as often as it needs to without asking anyone. Unknown facts and open choices are marked in the files and collected in backlogs, so the operator answers them in batches. Anything that stops the loop, such as an unclassified command or a tool that prompts, counts as a defect of the framework and is fixed first. The rules are in a specification of their own.
 
 **The guard.** Permission rules that match the text of a command were not enough, so on 2026-12-10 a hook started checking every command an agent runs before it runs. Its first version missed cases. Fixes for its command parsing followed the same day and the next, and so did a fix for a deny rule that refused harmless commit messages because they named a script and a word side by side. Each fix came with tests. By 2026-12-12 the guard decided by what a command does, not by how it is spelled. Applying Terraform to production never became an agent's job: it waits for the operator to confirm at a real terminal. That confirmation did not work on real terminals at first and was fixed the next day.
 
-**The sandbox.** Agents needed somewhere to break things. From 2026-12-08 they got a nested Proxmox VE host inside the lab, which they may use freely: create guests, converge them, run commands and destroy them. Building it meant building VM templates first. Debian 13, Rocky 9 and Ubuntu 24.04 templates came quickly. The nested Proxmox template took several rounds: the boot loader, the network configuration and name resolution each failed in turn, and each failure added a diagnostic or a test so that the next one arrived with its cause. By 2026-12-12 the sandbox had a lifetime, an idle shutdown, one command to rebuild it, and a weekly test of Proxmox updates.
+**The sandbox.** Agents needed somewhere to break things. From 2026-12-08 they got a nested Proxmox VE host inside the lab, which they may use freely: create guests, converge them, run commands, and destroy them. Building it meant building VM templates first. Debian 13, Rocky 9, and Ubuntu 24.04 templates came quickly. The nested Proxmox template took several rounds: the boot loader, the network configuration, and name resolution each failed in turn, and each failure added a diagnostic or a test so that the next one arrived with its cause. By 2026-12-12 the sandbox had a lifetime, an idle shutdown, one command to rebuild it, and a weekly test of Proxmox updates.
 
 By 2026-12-12 the agents themselves ran on two VMs of their own, built and converged by the repository.
 
 ## 5. The first services
 
-**Templates.** The lab before April used no templates. A tested tool builds, tests, promotes and prunes templates and copies them between nodes. In December it replaced template scripts from April 2026. Those started from a script found online, whose source was not written down at the time, and were not the scripts that changed the old gold images. Downloaded images are verified before use, signatures included where the vendor signs, and a test proves that a tampered checksum stops the build.
+**Templates.** The lab before April used no templates. A tested tool builds, tests, promotes, and prunes templates and copies them between nodes. In December it replaced template scripts from April 2026. Those started from a script found online, whose source was not written down at the time, and were not the scripts that changed the old gold images. Downloaded images are verified before use, signatures included where the vendor signs, and a test proves that a tampered checksum stops the build.
 
 **Terraform.** VMs on the production pool are created from a private root with a narrow Proxmox role, a protection flag on by default, and an explicit list of the VMs allowed to exist.
 
@@ -67,7 +67,7 @@ Publishing is checked, not assumed. On 2026-12-13 every file got a side, and a s
 ## 7. What didn't work
 
 - **Writing before deciding.** Code came before the specification in April, and small tasks given without a design were done and undone. Since December the specifications come first and decide every change.
-- **Months without a live run.** The April structure records no live run before December. What changed that was a way to test against real systems without risk: the sandbox, templates and check mode.
+- **Months without a live run.** The April structure records no live run before December. What changed that was a way to test against real systems without risk: the sandbox, templates, and check mode.
 - **Defaults carried over unexamined.** The account from the old SaltStack defaults broke every new cloud VM. A package's recommended dependencies put a mail server on a new host that nobody had asked for. The first fix removed it, and was taken back out the same day because the lab's mail design wasn't settled yet.
 - **Access that locks itself out.** Agents get administrator rights on a host only for a limited time. When grants that expire together include the one the renewal tool needs, nothing can renew them, and a person has to step in by hand. Renewal is now a committed command, and a report shows what expires when.
 - **Records that weren't true.** A backlog item was ticked as done although its rule had never been applied. A copy of live data kept in the repository, such as a DNS zone, drifts from the system it copies unless the two are compared until the repository becomes the source. Commits now have to say what was not verified live.
