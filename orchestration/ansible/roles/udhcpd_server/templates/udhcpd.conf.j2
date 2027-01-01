@@ -1,6 +1,10 @@
 # Managed by Ansible
+{% set first = udhcpd_server_effective_config.range_start.split('.') | map('int') | list %}
+{% set last = udhcpd_server_effective_config.range_end.split('.') | map('int') | list %}
 start		{{ udhcpd_server_effective_config.range_start }}
 end		{{ udhcpd_server_effective_config.range_end }}
+# As many as the range has addresses: udhcpd's own 235 would be too big for a smaller one, and it logs that.
+max_leases	{{ ((last[0] - first[0]) * 256 + last[1] - first[1]) * 65536 + (last[2] - first[2]) * 256 + last[3] - first[3] + 1 }}
 interface	{{ udhcpd_server_effective_config.interface }}
 
 {% for dns_server in udhcpd_server_effective_config.dns_servers | default([]) %}
