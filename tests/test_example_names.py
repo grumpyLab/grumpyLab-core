@@ -12,6 +12,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import config_check  # noqa: E402
 import example_names as names  # noqa: E402
 
 EXAMPLE = """\
@@ -167,7 +168,7 @@ class ConfigurationTreeTests(unittest.TestCase):
         files = {
             "grumpylab-config.yaml": "example: false\n",
             "metadata/networks/net.yaml": "dns: {search_domain: home.example.org}\n",
-            "metadata/config/private/names.yaml": textwrap.dedent(f"""\
+            "metadata/config/private/example-names.yaml": textwrap.dedent(f"""\
                 format: 1
                 example_lab: docs/example-lab.yaml
                 page: docs/names.md
@@ -195,28 +196,27 @@ class ConfigurationTreeTests(unittest.TestCase):
 
     def test_grumpylab_config_dir_names_the_tree_of_the_list_and_its_page(self):
         environ = {"GRUMPYLAB_CONFIG_DIR": str(self.config)}
-        code, lines = self.run_main("write", "metadata/config/private/names.yaml", environ=environ)
+        code, lines = self.run_main("write", "metadata/config/private/example-names.yaml", environ=environ)
         self.assertEqual((code, lines), (0, ["Wrote docs/names.md."]))
         page = (self.config / "docs/names.md").read_text()
         self.assertFalse((ROOT / "docs/names.md").exists())
-        self.assertIn("from `metadata/config/private/names.yaml`", page)
+        self.assertIn("from `metadata/config/private/example-names.yaml`", page)
         self.assertIn(self.row + f"[example-lab.yaml]({names.CORE_DOCS}/docs/example-lab.yaml) |", page)
-        self.assertEqual(self.run_main("check", "metadata/config/private/names.yaml", environ=environ)[0], 0)
+        self.assertEqual(self.run_main("check", "metadata/config/private/example-names.yaml", environ=environ)[0], 0)
 
     def test_config_dir_option_and_a_changed_value_fails_the_check(self):
-        args = ("metadata/config/private/names.yaml", "--config-dir", str(self.config))
-        self.assertEqual(self.run_main("write", *args)[0], 0)
+        args = ("metadata/config/private/example-names.yaml", "--config-dir", str(self.config))
+        self.assertEqual((self.run_main("write", *args)[0], config_check.names_page(self.config)), (0, []))
         net = self.config / "metadata/networks/net.yaml"
         net.write_text(net.read_text().replace("home.example.org", "away.example.org"))
-        code, lines = self.run_main("check", *args)
-        self.assertEqual(code, 1)
-        self.assertIn("doesn't match", lines[0])
+        self.assertEqual(self.run_main("check", *args)[0], 1)
+        self.assertIn("doesn't match", config_check.names_page(self.config)[0])  # make config-check
 
     def test_a_rule_is_a_document_of_the_core(self):
         self.assertTrue((ROOT / "docs/example-lab.yaml").is_file())
-        listing = self.config / "metadata/config/private/names.yaml"
+        listing = self.config / "metadata/config/private/example-names.yaml"
         listing.write_text(listing.read_text().replace("rule: docs/example-lab.yaml", "rule: docs/nowhere.md"))
-        code, lines = self.run_main("check", "metadata/config/private/names.yaml", "--config-dir", str(self.config))
+        code, lines = self.run_main("check", "metadata/config/private/example-names.yaml", "--config-dir", str(self.config))
         self.assertEqual(code, 2)
         self.assertIn("rule docs/nowhere.md does not exist", lines[0])
 

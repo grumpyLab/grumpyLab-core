@@ -8,7 +8,8 @@ Refuses a link that doesn't lead to another of the configuration's files, before
 anything is read through it, a YAML file that isn't valid, a required path that is
 missing, a file that matches no line of the list (unknown), firewall rules in the settings that all hosts
 share, a file that holds a password's hash, days of a certificate's renewal
-that don't fit together (certificate_days.py), and a node's pinned CA file with another
+that don't fit together (certificate_days.py), a page of example names that no longer
+matches its list (example_names.py), and a node's pinned CA file with another
 certificate in it than it may hold (node_pins.py). Only the configuration's side is looked at (scripts/checkout_paths.py
 CONFIG_PATHS); the files are Git's (tracked, and untracked but not ignored), or
 every file when the tree is not a Git checkout. The YAML is read here first, so that
@@ -25,12 +26,15 @@ import sys
 import yaml
 
 import certificate_days
+import example_names
 import node_pins
 import package_cache_config
 from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
 OLD_NAMES = CORE / "orchestration/ansible/playbooks/files/old-variable-names.yml"
+# Optional: a configuration without the list has no page either.
+EXAMPLE_NAMES = "metadata/config/private/example-names.yaml"
 # As in /etc/shadow (docs/specifications/access-specification.md#logins-on-hosts), and OpenLDAP's schemes.
 PASSWORD_HASH = re.compile(rb"\$(?:y|gy|7|6|5|2[aby]|1)\$[^\s\"']{20}|\{(?:S?SHA(?:256|384|512)?|S?MD5|CRYPT|ARGON2)\}[A-Za-z0-9+/$=]{16}")
 
@@ -111,6 +115,14 @@ def old_variable_names(folder: Path) -> list[str]:
             for key in sorted({key for key in keys(list(yaml.safe_load_all(path.read_text()))) if key in old})]
 
 
+def names_page(folder: Path) -> list[str]:
+    """What is wrong between the list of example names and the page that is written from it (make example-names)."""
+    errors: list[str] = []
+    if (folder / EXAMPLE_NAMES).is_file():
+        example_names.main(["check", EXAMPLE_NAMES, "--config-dir", str(folder)], out=lambda _: None, err=errors.append)
+    return errors
+
+
 def check(folder: Path, layout: list | None = None) -> list[str]:
     if errors := unreadable(folder):
         return errors
@@ -125,7 +137,7 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
                # A program that Terraform fetched holds such text too; Git ignores that folder.
                if "/.terraform/" not in f"/{file}" and (folder / file).is_file() and PASSWORD_HASH.search((folder / file).read_bytes())]
     return (errors + old_variable_names(folder) + shared_firewall_rules(folder) + package_cache_config.validate(folder)
-            + certificate_days.validate(folder) + node_pins.validate(folder))
+            + certificate_days.validate(folder) + names_page(folder) + node_pins.validate(folder))
 
 
 def main(argv: list[str]) -> int:
