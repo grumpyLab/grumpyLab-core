@@ -68,7 +68,7 @@
           {{ pod_job_place.stdout | trim if pod_job_place.rc == 3
              else '' if pod_job_place.rc == 0 or 'never had files in another place' in pod_job_place.stderr | default('')
              else 'nobody can say whether its files have moved (' ~ (pod_job_place.stderr | default('', true) or pod_job_place.msg | default('')) | trim
-                  ~ '). The host\'s own converge brings the program that knows: make podman-converge' }}
+                  ~ '). The converge of this host brings the program that knows: make podman-converge' }}
         _job: "{{ pod_job_before.results[0].stdout_lines }}"
         _timer: "{{ pod_job_before.results[1].stdout_lines }}"
       ansible.builtin.set_fact:
