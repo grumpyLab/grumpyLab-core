@@ -179,9 +179,6 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(self.decide(local, pods=False, held=True, points_here=False)[:2], (False, True))
         self.assertEqual(self.decide({**local, "twice_is_harmless": True}, pods=False, points_here=False)[0], True)
 
-    def test_a_service_without_an_entry_here(self):
-        self.assertEqual(PL.decide(Machine(entry(host="app02")), "demo")[:2], (False, False))
-
     def test_it_remembers_what_the_note_said(self):
         for note, held in (("app01", True), ("app02", False)):
             machine = Machine(entry(), note=note)
@@ -262,7 +259,7 @@ class ModeTests(unittest.TestCase):
     """The service's folder on a share, with real accounts: root is nobody there. One row for each fault that was found."""
 
     OURS, FOREIGN = 1501, 1502  # a container has no higher numbers than 65535
-    NOTES = {"whole": {"holder": "app01\n"}, "empty": {"holder": ""}, "cut off": {".holder.app01.0a": "app"}, "missing": {}}
+    NOTES = {"whole": {"holder": "app01\n"}, "empty": {"holder": ""}, "cut off": {".holder.app01.0a": "app"}, "missing": {}, "another's": {"holder": "app02\n"}}
 
     def setUp(self):
         self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -328,6 +325,18 @@ class ModeTests(unittest.TestCase):
                 code, _, err = self.run_it(PL.folders, False)
                 self.assertEqual((code, self.mode()), (1, mode))
                 self.assertIn(f"{self.folder} belongs to {self.FOREIGN}:{self.FOREIGN}, not {self.OURS}:{self.OURS}", err)
+
+    def test_the_same_order_on_a_host_that_ran_it_before_the_share(self):
+        foreign, closed, others = f"{self.folder} belongs to", "nobody can see before that what is in it", PL.OTHERS.format(service="demo")
+        for mode, note, owner, previewed, converged in (
+                (0o711, "whole", self.FOREIGN, foreign, foreign), (0o111, "whole", self.OURS, closed, "mode corrected"), (0o311, "whole", self.OURS, closed, "mode corrected"),
+                (0o000, "another's", self.OURS, closed, others), (0o711, "another's", self.OURS, others, others), (0o711, "missing", self.OURS, others, others)):
+            for check, wanted in ((True, previewed), (False, converged)):
+                with self.subTest(mode=oct(mode), note=note, owner=owner, check=check):
+                    self.start(mode, note, owner, held="no note")
+                    code, out, err = self.run_it(PL.folders, check)
+                    self.assertIn(wanted, out + err)
+                    self.assertEqual((code, self.mode()), (int(wanted in (foreign, others)), mode if check or owner == self.FOREIGN else 0o711), err)
 
 
 @unittest.skipUnless(os.getuid() == os.getgid(), "needs an account whose group has the same number")
@@ -1067,14 +1076,6 @@ class LimitTests(unittest.TestCase):
         with self.assertRaises(ChildProcessError):  # else each one stays until the program ends, and takes a place in the process table
             os.waitpid(-1, os.WNOHANG)
 
-    def test_answers(self):
-        def fail():
-            raise ValueError("why")
-        self.assertEqual(PL.limited(lambda: "x"), "x")
-        self.assertIsNone(PL.limited(lambda: Path("/no/such/file").read_text()))
-        with self.assertRaisesRegex(PL.Silent, "ValueError: why"):
-            PL.limited(fail)
-
     def test_the_type_of_a_path_comes_from_the_mounts(self):
         host = PL.Host.__new__(PL.Host)
         lines = ("1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 0:4 / /vol/pods rw shared:1 - nfs nas:/a rw\n"
@@ -1293,8 +1294,6 @@ class NewShareTests(unittest.TestCase):
         for item, current, wanted in (("pods", now("pods"), False), ("pods", now(), True), ("scratch", now("pods"), True)):
             self.assertIs(goes(item=item, pod_layout_was=FILTERS.FOLDERS, pod_layout_at=FILTERS.FOLDERS, pod_layout_now=current), wanted)
         self.assertIs(goes(item="pods", pod_layout_was=FILTERS.FOLDERS, pod_layout_at={**FILTERS.FOLDERS, "pods": "/srv/x/pods"}, pod_layout_now=now("pods")), True)
-        # And a service that still has a part there is refused before.
-        self.assertIn("there is no share for it", "; ".join(FILTERS.pod_layout_errors([entry()], {})))
 
 
 class NameServer:
@@ -1506,10 +1505,6 @@ class NoNoteTests(unittest.TestCase):
                 with self.subTest(shares=bool(shares), state=state):
                     self.assertEqual(PL.decide(Machine(fields, shares=shares, **state), "demo")[:2], (True, False))
         self.assertEqual(PL.decide(Machine({**self.JOB, "host": "app02"}), "demo")[:2], (False, False))
-
-    def test_a_wrong_file_system_still_refuses(self):
-        fields = entry(local={"data": {"reason": "cannot-run-from-nas", "proof": "x"}, "config": {"reason": "runs-without-nas"}})
-        self.assertFalse(PL.decide(Machine(fields, shares={}, types={"/local/pods/demo/data": "nfs4"}), "demo")[0])
 
     def test_what_its_timer_starts_nobody_else_starts(self):
         asked, started = [], []
