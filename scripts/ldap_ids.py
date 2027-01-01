@@ -5,8 +5,8 @@ legacy-baseline.yaml, which is empty today) mirror an LDAP placeholder entry, an
 match it (docs/specifications/access-specification.md#account-uid-and-gid-allocation).
 
 The LDAP clients run on the agent jump host (agent-access.yaml), reached with
-scripts/agent-ssh as agent-ro: the toolbox has no LDAP client, and agents reach
-private services only through the jump host. Bind passwords go to ldapsearch and
+scripts/agent-ssh as agent-ro, because agents reach private services only through the
+jump host. That stays so, although the toolbox has the LDAP clients too. Bind passwords go to ldapsearch and
 ldapmodify on stdin (`-y /dev/stdin`), never in a command line, and are never
 printed. StartTLS is required (`-ZZ`) unless the URI is ldaps://. The server's
 certificate must be valid for the name in LDAP_URI and come from one of the jump host's
