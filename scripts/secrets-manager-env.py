@@ -11,7 +11,7 @@ import sys
 import tempfile
 from uuid import UUID
 
-from checkout_paths import tree
+from checkout_paths import operator_env_file, tree
 from operator_env import read_env
 from secrets_manager_catalog import (
     PROJECT_SETTINGS,
@@ -193,7 +193,7 @@ def write_env(path: Path, values: dict[str, str], keys: list[str]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
+    parser.add_argument("--env-file", type=Path, default=operator_env_file(ROOT), help="default: the file that make reads")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     parser.add_argument("--write-env", type=Path)
     parser.add_argument("--only", action="append", default=[], metavar="KEY")

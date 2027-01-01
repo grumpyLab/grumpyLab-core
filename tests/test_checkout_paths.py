@@ -2,6 +2,9 @@
 """The lookup rules for the Makefile, agent-ssh, operator_env and proxmox_config:
 where the configuration is (GRUMPYLAB_CONFIG_DIR), and where the keys are."""
 
+import contextlib
+import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
@@ -700,7 +703,22 @@ class EnvFileTests(unittest.TestCase):
                 return values
             self.assertEqual(make_values({})["OPERATOR_ENV_FILE"], str(config / ".env"))
             self.assertEqual(make_values({"GRUMPYLAB_ENV_FILE": "/elsewhere/env"})["GRUMPYLAB_ENV_FILE"], "/elsewhere/env")
-
+            # The two tools that the runbooks also start without make.
+            for name in ("secrets-manager-env", "push-secrets-manager"):
+                tool = importlib.util.module_from_spec(spec := importlib.util.spec_from_file_location("tool", ROOT / f"scripts/{name}.py"))
+                spec.loader.exec_module(tool)
+                for extra, wanted in (({}, config / ".env"), ({"GRUMPYLAB_ENV_FILE": "/elsewhere/env"}, Path("/elsewhere/env"))):
+                    with mock.patch.dict(os.environ, {**env, **extra}, clear=True), mock.patch.object(sys, "argv", ["tool", "--check"][:1 + (name[0] == "s")]), \
+                            mock.patch.object(tool, "require_live", create=True), mock.patch.object(tool, "require_core_commit", create=True), \
+                            mock.patch.object(tool, "catalog_projects"), contextlib.redirect_stderr(io.StringIO()), \
+                            mock.patch.object(tool, "read_env", side_effect=ValueError("read")) as read:
+                        self.assertEqual(tool.main(), 1)
+                    read.assert_called_once_with(wanted)
+            worktree = config / ".claude/worktrees/w"  # one checkout that holds both
+            worktree.mkdir(parents=True)
+            self.assertEqual(checkout_paths.operator_env_file(worktree, {}), config / ".env")
+            (worktree / ".env").touch()
+            self.assertEqual(checkout_paths.operator_env_file(worktree, {}), worktree / ".env")
 
 
 class BesideKeyPathTests(unittest.TestCase):

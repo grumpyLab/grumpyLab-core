@@ -196,7 +196,7 @@ The two IDs must differ. The token must be able to read every project that is se
 
 - **The first source that has a value wins:** the environment, `.env`, on an agent host the fetched set, then Secrets Manager. An empty value or a known placeholder doesn't count as one.
 - **`.env` is data.** Make and `scripts/octodns` read its assignments as literal values, one line each: nothing in it is run, and a dollar sign isn't expanded. Values with spaces or special characters are quoted as for a shell.
-- **Another file:** `GRUMPYLAB_ENV_FILE` names it.
+- **Which file:** the one in the configuration's main checkout when `GRUMPYLAB_CONFIG_DIR` names a configuration beside the core, otherwise the checkout's own. `GRUMPYLAB_ENV_FILE` names another. The secrets manager tools find the same file when they are started without Make.
 - **In a worktree** under `.claude/worktrees/`, which has no `.env` of its own, Make recipes read the main checkout's; a worktree's own still wins. The agent key paths (`AGENT_RO_SSH_PRIVATE_KEY_FILE`, `AGENT_RW_SSH_PRIVATE_KEY_FILE`) and the default `GRUMPYLAB_KEY_DIR` (the Ansible key) always use the main checkout's `secrets/runtime`, even when the worktree has a folder of that name, and `make ansible-keys-prepare` writes missing key files there. The code is [`scripts/checkout_paths.py`](../../scripts/checkout_paths.py). `scripts/octodns` called directly, outside Make, reads `./.env` only.
 
 #### Runtime retrieval

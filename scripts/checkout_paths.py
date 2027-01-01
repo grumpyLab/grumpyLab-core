@@ -512,6 +512,15 @@ def env_file(root: Path, environ: Mapping[str, str] | None = None) -> Path | Non
     return (main_checkout(config) or config) / ".env"
 
 
+def operator_env_file(root: Path, environ: Mapping[str, str] | None = None) -> Path:
+    """The operator's env file, as the Makefile finds it (OPERATOR_ENV_FILE): for a tool started without make."""
+    environ = os.environ if environ is None else environ
+    if environ.get("GRUMPYLAB_ENV_FILE"):
+        return Path(environ["GRUMPYLAB_ENV_FILE"])
+    own, main = root / ".env", main_checkout(root)
+    return env_file(root, environ) or (own if own.exists() or main is None else main / ".env")
+
+
 def agent_keys_dir(root: Path, environ: Mapping[str, str] | None = None) -> Path:
     """The folder of the agent SSH keys: the configuration's key folder, or an agent host's fetched set.
 
