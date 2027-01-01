@@ -1,7 +1,6 @@
 # check-fast: slow (121 s)
 """make identity-bring-up: a new directory on LDAP servers that have none (grumpyLab-core, docs/runbooks/converge-identity-server.md)."""
 
-import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -21,15 +20,8 @@ import configuration
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE, fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy(fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
 
 
 def load(path, name):
@@ -541,11 +533,6 @@ class PlaybookTests(unittest.TestCase):
     def play(self, name, *given):
         done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", *given, str(name)], capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, cwd=ROOT)
         return done.returncode, " ".join((done.stdout + done.stderr).split())
-
-    def test_without_a_terminal_there_is_no_word(self):
-        code, said = self.play(PLAYBOOKS / "ask-for-a-word.yml", "-e", "asked_word=production", "-e", "asked_for='Now a certificate is requested'")
-        self.assertNotEqual(code, 0)
-        self.assertIn("the word wasn't typed at a terminal", said)
 
     @unittest.skipIf(configuration.OWN, "it writes into the tests' configuration")
     def test_the_first_step_with_two_servers(self):

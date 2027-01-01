@@ -225,10 +225,6 @@ class RealmTests(unittest.TestCase):
         self.assertEqual(self.admins(), set())
 
 
-class DirectoryTests(unittest.TestCase):
-    """The program that asks the directory. It runs in the sandbox trial; here only what must never change."""
-
-
 # Stand-ins for the two Perl modules that Proxmox has and the toolbox doesn't. What the directory answers is in $ANSWER.
 FAKE_LDAP = """package Net::LDAP; use strict; use warnings;
 sub new { my ($class, $url, %how) = @_; return undef if $ENV{ANSWER} eq 'down' || $url !~ m{^ldaps://} || $how{verify} ne 'require'; return bless {}, $class }

@@ -1,6 +1,5 @@
 import importlib.machinery
 import importlib.util
-import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -46,15 +45,8 @@ Host hv01
 import configuration  # noqa: E402  (the configuration the tests are given)
 
 # The targets here reach live systems: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE, fakes={"ssh": configuration.ssh_print_only()})
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy(fakes={"ssh": configuration.ssh_print_only()})
 
 
 class Result:

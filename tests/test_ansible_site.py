@@ -1,7 +1,6 @@
 # check-fast: slow (407 s)
 """site.yml: one host at a time, every layer in order, and nothing that a playbook's own target wouldn't do (core#37)."""
 
-import contextlib
 import os
 from pathlib import Path
 import re
@@ -23,15 +22,8 @@ LAYER = {name: layer for layer in CONFIG["layers"] for name in CONFIG["layers"][
 INVENTORY = ROOT / "tests/config/metadata/inventory/private/hosts.yml"
 
 # ansible-playbook runs for real, on this machine and without tasks that change anything (see test_ansible_layers.py).
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE, fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy(fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
 
 
 def imports():

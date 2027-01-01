@@ -24,15 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 import configuration  # noqa: E402  (the configuration the tests are given)
 # The tests' own invented configuration (tests/config), never this installation's.
 CONFIG = ROOT / "tests/config"
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 def load_cli():

@@ -1,5 +1,4 @@
 import base64
-import contextlib
 import os
 from pathlib import Path
 import subprocess
@@ -13,15 +12,8 @@ WRAPPER = Path(__file__).resolve().parents[1] / "scripts/octodns"
 import configuration  # noqa: E402  (the configuration the tests are given)
 
 # The targets here reach live systems: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 class OctodnsEnvironmentTests(unittest.TestCase):

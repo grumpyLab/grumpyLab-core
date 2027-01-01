@@ -21,15 +21,8 @@ from test_work_ticket import CORE, OWNER, PRIVATE, SETTINGS, GitHub  # noqa: E40
 import configuration  # noqa: E402  (the configuration the tests are given)
 
 # work-file is a live goal: make runs it only on a live copy, here with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 PRIORITIES = ("1 Security and guardrails", "2 Efficiency and unblocking", "3 Dated deliverables", "4 Low")

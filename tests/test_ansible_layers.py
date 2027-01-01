@@ -2,7 +2,6 @@
 """The converge layers (orchestration/ansible/layers.yml): each role in one layer,
 no service without the base, and a limit binds every play, imported ones too."""
 
-import contextlib
 import os
 from pathlib import Path
 import re
@@ -27,15 +26,8 @@ import configuration  # noqa: E402  (the configuration the tests are given)
 
 # ansible-playbook runs for real, locally and without tasks: the lookups refuse an example
 # outside a syntax check, so it gets a live copy; ssh stays guarded.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE, fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy(fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
 
 
 def entries(name):

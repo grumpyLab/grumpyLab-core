@@ -1,5 +1,4 @@
 from pathlib import Path
-import contextlib
 import os
 import shutil
 import sys
@@ -22,15 +21,8 @@ CONFIG = ROOT / "tests/config"
 import configuration  # noqa: E402  (the configuration the tests are given)
 
 # Some targets here reach live systems: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 class RepoConfigTests(unittest.TestCase):

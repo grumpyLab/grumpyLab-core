@@ -1,7 +1,6 @@
 """The toolbox fits an agent VM, and preflight checks the Podman machine on macOS only."""
 
 from pathlib import Path
-import contextlib
 import os
 import re
 import shutil
@@ -41,15 +40,8 @@ NO_PROVIDER = "Podman compose provider is unavailable"
 import configuration  # noqa: E402  (the configuration the tests are given)
 
 # Some targets here reach live systems: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 class BootstrapPreflightTests(unittest.TestCase):

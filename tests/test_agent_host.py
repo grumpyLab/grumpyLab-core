@@ -1,7 +1,6 @@
 """The agent hosts: the role's templates, what a real host requires, and the
 sandbox stand-in for Claude Code's managed settings."""
 
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -26,15 +25,8 @@ PROMPT_EVENTS = {"PermissionRequest", "PostToolUse", "PostToolUseFailure", "Post
 
 
 # Some targets here reach live systems: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 def render(template: str, **values) -> str:
