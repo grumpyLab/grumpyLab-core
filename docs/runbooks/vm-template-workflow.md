@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-28  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** From a cloud image to a running VM: the templates, the VM through Terraform, its converge, its DNS record and its backup job
 
@@ -141,7 +141,7 @@ Every permanent VM needs this when it is built, moved or removed ([rule](../spec
 
    If it stops halfway, no VM has lost its job: VMs are added first and taken out last. Settle the error and run it again.
 
-5. Check it: `scripts/toolbox python3 scripts/pve-backup-check node02`. A new VM has no backup until the job's next run, so it is reported until then.
+5. Check it: `scripts/toolbox python3 scripts/pve-backup-check node02`. It lists the newest backup of every VM with its time. A new VM has no backup until the job's next run, so it is reported until then, also when it took over the number of a VM that was destroyed.
 
 - **Moved VM:** list it in a job of the new node and take it off the old node's, then set both nodes. A stopped copy left on the old node goes under `not_permanent`, with its reason. Otherwise the old job backs up the stopped copy, and retention deletes good backups in its favour.
 - **Removed or replaced VM:** removing a VM can drop it from its job, depending on how it is removed. After a replacement, check that it is still listed. Take a removed VM out of `backup-jobs.yaml` too: the target refuses a job that names a VM which the node doesn't have.
