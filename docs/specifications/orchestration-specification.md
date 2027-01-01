@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who start or schedule changes  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Proposed  
 **Scope:** When, where and in which order changes run over several systems: the order, runs over several hosts, reboots, patch rounds, the scheduler, and make targets as the operator's entry  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -81,7 +81,7 @@ What that means for a new service, also today: [when something new is allowed](.
 
 **Arguments have one name everywhere:** `ANSIBLE_CHECK=1` for a preview, `LIMIT` for hosts, and `SERVICE` for one service. A new target **MUST NOT** bring another name for one of these.
 
-- A new target **MUST** be in `make help` with its arguments and its tier. For all of them that holds with core#644.
+- A new target **MUST** be in `make help` with its arguments and its tier. An older one that isn't there is listed with the reason in `tests/test_toolbox_only.py`.
 - A new target **MUST** call a playbook or a script, and hold no logic of its own beyond checking its arguments.
 - It counts as one that changes something and needs the toolbox until it is listed otherwise in the `Makefile`.
 - **When a new target makes an old one unnecessary,** the old one goes in the same change.
@@ -94,7 +94,7 @@ What that means for a new service, also today: [when something new is allowed](.
 | The automation hosts' command | `tests/test_playbook_runner.py` |
 | Real nodes get only tested versions | `tests/test_proxmox_patch_apply.py` |
 | A target reaches the lab only from the toolbox, and at the tested core | `tests/test_toolbox_only.py`, `tests/test_core_commit.py` |
-| Every target is in `make help` | Not built: [core#644](https://github.com/grumpyLab/grumpyLab-core/issues/644). Review: look for the target there |
+| Every target is in `make help`, or listed with the reason | `tests/test_toolbox_only.py`. Review: its arguments and its tier |
 | A new target is needed; its name and its arguments | Review: the pull request names which of the three points holds |
 | No task that configures a host in an orchestrating playbook; no host list of its own | Review of the playbook |
 | Rings, one host first, never both of a pair | Review of the run's plan, until core#106 is built |
