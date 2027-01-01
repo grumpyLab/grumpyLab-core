@@ -1,7 +1,7 @@
 # `service_addresses` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-23
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
@@ -27,4 +27,4 @@ In the sandbox: `-e dns_server_service_address_list=<free NAT address>` on a DNS
 
 Each address it adds is announced with a gratuitous ARP (`arping -U`), so neighbours that cached the old server's MAC address update their entry at once. A client that ignores it keeps sending to the old MAC until its ARP entry expires, usually within minutes.
 
-Rehearsed on a pair of sandbox guests: both converge, transfer and validate, and an address moves from a third guest once that one has given it up. Not tested: a restart of the VM.
+Rehearsed on a pair of sandbox guests: both converge, transfer, and validate, and an address moves from a third guest once that one has given it up. Not tested: a restart of the VM.

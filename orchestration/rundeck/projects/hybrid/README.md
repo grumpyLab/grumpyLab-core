@@ -1,7 +1,7 @@
 # Hybrid Rundeck project scaffold
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-26
 
 > See [`README.md`](../../../../README.md) for the documentation hub and [`docs/specifications/technical-specification.md`](../../../../docs/specifications/technical-specification.md#observability-and-operations) for the operations model.

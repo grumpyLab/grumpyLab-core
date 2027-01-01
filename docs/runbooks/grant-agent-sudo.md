@@ -4,7 +4,7 @@
 **Audience:** Operator  
 **Last updated:** 2026-12-24  
 **Status:** Active runbook  
-**Scope:** Granting, renewing, revoking and listing `agent-rw`'s sudo on hosts that already have the account
+**Scope:** Granting, renewing, revoking, and listing `agent-rw`'s sudo on hosts that already have the account
 
 The rules, and what a grant reaches: [access specification, elevated access](../specifications/access-specification.md#elevated-access). A grant is Tier 3, ends by itself after at most 72 hours, and names its hosts and hours: there is no "all" and no default. The [sandbox host](../specifications/access-specification.md#standing-sudo) is not covered. A VM in a group whose `agent_access_withheld` entry names `agent-rw` is refused; the agent VMs are in one.
 
@@ -13,7 +13,7 @@ The rules, and what a grant reaches: [access specification, elevated access](../
 - **Work in a terminal:** ssh and sudo ask for passwords there.
 - **In the toolbox** (`scripts/toolbox make …`), it reaches the Proxmox nodes as `root` and asks for that node's password each time, and the VMs through Ansible. A jump host that is a VM of the inventory counts as a VM.
 - **On your own machine** (the same `make` without the toolbox), it uses your own SSH login, for example a key that `root` on the nodes accepts. This is the only way for a jump host that isn't a VM of the inventory, and for `AGENT_SUDO_VIA`. It hands the VMs over to Ansible in the toolbox by itself.
-- **Each host has a pinned host key** and is in the inventory (`proxmox`, `cloud_vms` or `managed_linux`) or a jump host in the configuration's `metadata/config/private/agent-access.yaml`. Any other host is refused.
+- **Each host has a pinned host key** and is in the inventory (`proxmox`, `cloud_vms`, or `managed_linux`) or a jump host in the configuration's `metadata/config/private/agent-access.yaml`. Any other host is refused.
 
 ## Grant or renew
 

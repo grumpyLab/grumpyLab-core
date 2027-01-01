@@ -6,7 +6,7 @@
 **Status:** Active runbook (the playbook is tested on a nested Proxmox VE guest in the agent sandbox)  
 **Scope:** The first login on a freshly installed standalone Proxmox VE hypervisor, and converging and validating its base with [`converge-proxmox-node.yml`](../../orchestration/ansible/playbooks/converge-proxmox-node.yml). Patching the node is a separate runbook: [Test Proxmox VE updates](test-proxmox-patches.md).
 
-What the playbook does, how it connects and what the validation checks: [technical specification, Proxmox VE nodes](../specifications/technical-specification.md#proxmox-ve-nodes). Names here are examples: `node01` stands for a node in the `proxmox` group of the private inventory. Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
+What the playbook does, how it connects, and what the validation checks: [technical specification, Proxmox VE nodes](../specifications/technical-specification.md#proxmox-ve-nodes). Names here are examples: `node01` stands for a node in the `proxmox` group of the private inventory. Tiers are in the [access specification](../specifications/access-specification.md#access-tiers).
 
 ## 1. Have it rehearsed in the sandbox (Tier 2)
 
@@ -36,7 +36,7 @@ For a node that was just installed, or installed again. The rule, and what this 
 
 ## 3. Before the first converge of a node
 
-1. **The node is in the inventory and the metadata:** it is in the `proxmox` group of the private inventory, and has an entry in `proxmox-standalone-nodes.yaml` with its address, bridges, storage and version.
+1. **The node is in the inventory and the metadata:** it is in the `proxmox` group of the private inventory, and has an entry in `proxmox-standalone-nodes.yaml` with its address, bridges, storage, and version.
 2. **Its SSH host key is pinned.** The first login did it. For a node that has its accounts but no pinned key, compare the key at the node's console; `make pve-host-key` reads only VMs, through their guest agent. At the console, as root:
 
    ```bash
@@ -116,7 +116,7 @@ The members of one directory group can log in to the node's web interface as adm
 
 **Another role** in the settings replaces the old one with the next run. **For another `name` or `group`, take the old one back first:** the run makes the new one and leaves the old one as it is, with its members' logins and rights.
 
-**To take it back,** remove `ldap_realm` from the node's settings, and the realm, its users and the group on the node's web interface (Datacenter, Permissions). Nothing removes them by itself.
+**To take it back,** remove `ldap_realm` from the node's settings, and the realm, its users, and the group on the node's web interface (Datacenter, Permissions). Nothing removes them by itself.
 
 ## 7. Afterwards
 
@@ -126,5 +126,5 @@ The members of one directory group can log in to the node's web interface as adm
   ```bash
   rm -f /etc/pve/local/pveproxy-ssl.pem /etc/pve/local/pveproxy-ssl.key && systemctl reload-or-restart pveproxy
   ```
-  The next `make certificates-put` for this node installs the right one again. Never touch `pve-ssl.pem`, `pve-ssl.key` or `pve-root-ca.pem`.
+  The next `make certificates-put` for this node installs the right one again. Never touch `pve-ssl.pem`, `pve-ssl.key`, or `pve-root-ca.pem`.
 - **If a run fails half-way,** run it again. A failure in the validation changes nothing on the node. Correct the metadata or the node, then validate again.

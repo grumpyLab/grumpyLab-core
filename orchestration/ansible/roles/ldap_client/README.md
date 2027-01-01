@@ -1,7 +1,7 @@
 # `ldap_client` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2027-01-01
 
 Personal directory logins on an ordinary host: sssd over LDAPS, local accounts first, and sudo for one directory group. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#ldap-clients); the playbooks are `converge-ldap-client.yml` and `validate-ldap-client.yml`.
@@ -24,4 +24,4 @@ At the end it asks the directory alone for the number of each local account and 
 | `ldap_client_nss_databases` | `passwd`, `group`, `shadow` | The databases that read `files` first and `sss` last |
 | `ldap_client_refused_groups` | `identity_servers`, `agent_hosts` | Inventory groups the role refuses |
 
-The playbooks fill the first six from the configuration's `directory.yaml` (`ldap`, `identity_server.bind_dn` and `identity_client`) and the environment, or, on a sandbox guest, from the sandbox server's throwaway CA and passwords.
+The playbooks fill the first six from the configuration's `directory.yaml` (`ldap`, `identity_server.bind_dn`, and `identity_client`) and the environment, or, on a sandbox guest, from the sandbox server's throwaway CA and passwords.

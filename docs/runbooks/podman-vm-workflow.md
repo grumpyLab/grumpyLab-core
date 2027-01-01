@@ -4,7 +4,7 @@
 **Audience:** Operator  
 **Last updated:** 2026-12-29  
 **Status:** Scaffold: not yet run from start to end on a real host  
-**Scope:** Deploying, checking and rolling back a container service on a Podman host
+**Scope:** Deploying, checking, and rolling back a container service on a Podman host
 
 How services are described, and how their secrets reach the host: [technical specification, Podman workflow](../specifications/technical-specification.md#podman-workflow). `<host>` is the host's name in the inventory group `podman_hosts`, and `whoami` stands for a service. Each converge and deploy is Tier 3.
 

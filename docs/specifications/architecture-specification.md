@@ -40,6 +40,7 @@ Documentation authors **SHOULD** follow these rules:
 4. use relative links and maintain cross-references to the canonical document for a topic
 5. retire or redirect stale documents instead of leaving competing guidance in place
 6. keep terminology consistent for `public`, `private`, `hybrid`, bootstrap order, and runtime placement
+7. put a comma before the last `and` or `or` in a list of three or more: "a, b, and c"
 
 ### Practical expectation
 

@@ -1,7 +1,7 @@
 # `sandbox_host` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-23
 
 > See [the technical specification](../../../../docs/specifications/technical-specification.md#agent-sandbox) for the nested sandbox design.

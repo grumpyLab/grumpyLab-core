@@ -1,10 +1,10 @@
 # `package_cache` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2027-01-01
 
-The cache that fetches each package from the internet once: [apt-cacher-ng in a container](https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng), as a quadlet with the name `package-cache`. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#package-cache); the playbooks are `converge-package-cache.yml`, `validate-package-cache.yml` and `remove-package-cache.yml`. The hosts' side is the role [`package_cache_client`](../package_cache_client/README.md).
+The cache that fetches each package from the internet once: [apt-cacher-ng in a container](https://github.com/grumpyLab/grumpyLab-container-apt-cacher-ng), as a quadlet with the name `package-cache`. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#package-cache); the playbooks are `converge-package-cache.yml`, `validate-package-cache.yml`, and `remove-package-cache.yml`. The hosts' side is the role [`package_cache_client`](../package_cache_client/README.md).
 
 | Variable | Default | Meaning |
 |---|---|---|
