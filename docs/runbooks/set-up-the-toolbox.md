@@ -4,7 +4,7 @@
 **Audience:** Operator, and people who set up a grumpyLab working folder  
 **Last updated:** 2026-12-28  
 **Status:** Active runbook  
-**Scope:** Preparing a macOS, Linux or Windows machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
+**Scope:** Preparing a macOS, Linux, or Windows machine, creating the bootstrap toolbox, recreating it after a change, and what to do when a step fails
 
 What the toolbox is for: [technical specification](../specifications/technical-specification.md#operator-toolbox-prerequisites). Where everything in it lives, how `scripts/toolbox` works, and its repair: [toolbox structure](../specifications/toolbox-structure-specification.md). Run every command from the core's checkout. `<configuration>` is the absolute path of the configuration's main checkout.
 
@@ -61,7 +61,7 @@ podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'   # 
 make bootstrap-preflight
 ```
 
-`make bootstrap-preflight` checks Podman, the compose provider and the env template; on Linux it looks for no machine. On an agent host the role has done steps 1 to 4, and the toolbox reads the host's fetched secrets set ([`no-agent-secrets/`](../../services/containers/bootstrap/podman-compose/no-agent-secrets/README.md) when there is none).
+`make bootstrap-preflight` checks Podman, the compose provider, and the env template; on Linux it looks for no machine. On an agent host the role has done steps 1 to 4, and the toolbox reads the host's fetched secrets set ([`no-agent-secrets/`](../../services/containers/bootstrap/podman-compose/no-agent-secrets/README.md) when there is none).
 
 ## Prepare a Windows machine
 
@@ -102,7 +102,7 @@ It fetches `main` of both from GitHub and brings the checkouts forward. A checko
 
 ## Recreate it
 
-After the `Containerfile`, `requirements.txt` or `compose.yaml` changed, or for another configuration. The running container keeps its old image and settings until then, and `scripts/toolbox` warns. Recreate it when nothing uses it: whatever runs in it is cut off. The first line keeps the old image for the way back:
+After the `Containerfile`, `requirements.txt`, or `compose.yaml` changed, or for another configuration. The running container keeps its old image and settings until then, and `scripts/toolbox` warns. Recreate it when nothing uses it: whatever runs in it is cut off. The first line keeps the old image for the way back:
 
 ```bash
 podman tag grumpylab-bootstrap-toolbox:latest grumpylab-bootstrap-toolbox:before

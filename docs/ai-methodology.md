@@ -12,12 +12,12 @@
 
 Two things allow agents to work alone:
 
-- **Specs drive the work.** The [specifications](../AGENTS.md#the-specifications) say what is built and which rules hold. For each piece of work, the goal, the limits and the done criteria are written down before an agent starts to build, and whatever is still open is marked as open. A request that would break a specification is stopped and raised, not worked around, and approval checks the result against what was written.
-- **Guardrails protect the lab.** Every action that the work needs has an [access tier](./specifications/access-specification.md#access-tiers). A [hook](./specifications/access-specification.md#agent-access-requirements) checks an agent's commands before they run, and lets them pass, asks or refuses. On the lab's systems, agents use accounts of their own with limited rights. Only the operator applies Terraform to production and [merges](./specifications/access-specification.md#who-approves-what). Agents may propose a change to a guardrail, never make one.
+- **Specs drive the work.** The [specifications](../AGENTS.md#the-specifications) say what is built and which rules hold. For each piece of work, the goal, the limits, and the done criteria are written down before an agent starts to build, and whatever is still open is marked as open. A request that would break a specification is stopped and raised, not worked around, and approval checks the result against what was written.
+- **Guardrails protect the lab.** Every action that the work needs has an [access tier](./specifications/access-specification.md#access-tiers). A [hook](./specifications/access-specification.md#agent-access-requirements) checks an agent's commands before they run, and lets them pass, asks, or refuses. On the lab's systems, agents use accounts of their own with limited rights. Only the operator applies Terraform to production and [merges](./specifications/access-specification.md#who-approves-what). Agents may propose a change to a guardrail, never make one.
 
 <a id="the-four-access-tiers"></a>**The four access tiers**, in short (the rules are in the [access specification](./specifications/access-specification.md#access-tiers)):
 
-- **Tier 0, local:** the repository, the toolbox and CI. Agents work freely.
+- **Tier 0, local:** the repository, the toolbox, and CI. Agents work freely.
 - **Tier 1, observe:** live systems, read only. Agents read as their own read-only account without asking; other read-only access needs the operator's grant.
 - **Tier 2, bounded change:** only what belongs to the agents: the sandbox and the template pool. Agents change it without asking.
 - **Tier 3, platform change:** anything shared or in production. The operator approves each exact command.
@@ -72,20 +72,20 @@ So the work runs in two loops, one inside the other:
 ```
 
 - **The outer loop is for people.** They design, set the architecture and the limits, and approve what comes out. Each turn costs a person's time, so it should turn only for what needs a person.
-- **The inner loop is for agents.** They plan, build, test and correct themselves at [Tier 0-2](#the-four-access-tiers), without asking anyone. It turns as often as it needs to.
+- **The inner loop is for agents.** They plan, build, test, and correct themselves at [Tier 0-2](#the-four-access-tiers), without asking anyone. It turns as often as it needs to.
 
 **The agent acts first, the person second.** The habit from working by hand is the reverse: a person works out each step, tunes the details, carries the output to the next step, and uses the agent as a faster keyboard. That puts the person inside the inner loop. Everything then moves at the speed of one person, who gets stuck in one detail while the rest waits. Here the agent works out the steps and brings back a result or a question with a recommendation, and the person is free to look across all the work.
 
-**One session coordinates.** With several sessions at once, one of them coordinates: it plans, hands work to the other sessions, reviews what they deliver and reports to the operator, so the operator deals with one session instead of many. It runs with a "Coordinator" output style for the coding tool, one file, `coordinator.md`, published with install notes and a one-line install command at <https://gist.github.com/jdkelleher/d6a9a163959183107c860799f822a134>. The file is generic: the project's own rules stay in [`AGENTS.md`](../AGENTS.md) and the [AI-PDLC specification](./specifications/ai-pdlc-specification.md), whose [Sessions](./specifications/ai-pdlc-specification.md#sessions) section says which kind of session gets which work.
+**One session coordinates.** With several sessions at once, one of them coordinates: it plans, hands work to the other sessions, reviews what they deliver, and reports to the operator, so the operator deals with one session instead of many. It runs with a "Coordinator" output style for the coding tool, one file, `coordinator.md`, published with install notes and a one-line install command at <https://gist.github.com/jdkelleher/d6a9a163959183107c860799f822a134>. The file is generic: the project's own rules stay in [`AGENTS.md`](../AGENTS.md) and the [AI-PDLC specification](./specifications/ai-pdlc-specification.md), whose [Sessions](./specifications/ai-pdlc-specification.md#sessions) section says which kind of session gets which work.
 
 **A failed try is cheaper than a question.** An agent that fails twice and succeeds the third time has cost a little machine time. An agent that stops to ask has cost a person's attention, and waits until they have some. So the agent tries, reads the failure, and tries again.
 
 That holds only while failing is harmless:
 
-- **Inside the limits.** Failures happen in the repository, offline tests and the sandbox. A live change is never a try: it goes to the outer loop for approval.
-- **When each try teaches something.** The same failure twice for the same reason is no longer a try. It means that the design, the spec or the framework is missing something, and that is work for the outer loop.
-- **With the evidence kept.** The person no longer watches each step, so the agent records what ran, what failed and what was not tested. Approval depends on it.
-- **With nothing left to remember.** Work that is put off goes into a ticket at once, not into a chat, a pull request's text or a session's notes ([new work](./specifications/ai-pdlc-specification.md#new-work)). The operator then doesn't have to remember it or ask about it, and no session's end loses it.
+- **Inside the limits.** Failures happen in the repository, offline tests, and the sandbox. A live change is never a try: it goes to the outer loop for approval.
+- **When each try teaches something.** The same failure twice for the same reason is no longer a try. It means that the design, the spec, or the framework is missing something, and that is work for the outer loop.
+- **With the evidence kept.** The person no longer watches each step, so the agent records what ran, what failed, and what was not tested. Approval depends on it.
+- **With nothing left to remember.** Work that is put off goes into a ticket at once, not into a chat, a pull request's text, or a session's notes ([new work](./specifications/ai-pdlc-specification.md#new-work)). The operator then doesn't have to remember it or ask about it, and no session's end loses it.
 
 ## What a stop costs
 
@@ -157,7 +157,7 @@ Over time the backlog should hold fewer surprises and more genuine decisions. Th
 [`scripts/loop-metrics.py`](../scripts/loop-metrics.py) counts both loops for a period and prints totals and medians only:
 
 - **`prs`**, from GitHub: minutes from a pull request's first commit to its opening, from opening to merging, and commits and CI runs per pull request.
-- **`sessions`**, from Claude Code's session records on the machine that holds them. It counts per stretch between two operator messages: how long it ran, its tool calls, and its build and test rounds. It also counts every stop by cause, with how long it waited: a permission prompt a person answered, a refusal by a hook or rule, a question the agent ended on, and a report the operator answered. It reads the records' type, time and status fields and tool names, and never prints a text, a command or a path.
+- **`sessions`**, from Claude Code's session records on the machine that holds them. It counts per stretch between two operator messages: how long it ran, its tool calls, and its build and test rounds. It also counts every stop by cause, with how long it waited: a permission prompt a person answered, a refusal by a hook or rule, a question the agent ended on, and a report the operator answered. It reads the records' type, time, and status fields and tool names, and never prints a text, a command, or a path.
 
 What they can't show: whether a stop was needed, whether a quick merge was a careful one, or what a stretch delivered. A wait counts the operator's time away, not the work the stop cost. Which of these numbers are worth keeping is decided against a real week of work.
 

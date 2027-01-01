@@ -32,8 +32,6 @@ NOT_IN_HELP = {
     "ansible-keys-prepare": KEYS, "venv": KEYS, "validate-names": "make validate without a name starts it", "help": "the help itself",
     "automation-host-key-read": STEP,
     "identity-bring-up-look": STEP, "identity-bring-up-load": STEP, "identity-bring-up-finish": STEP,
-    **dict.fromkeys(("ansible-keys-check", "ansible-keys-clean", "config-check", "github-check", "sandbox-host-init", "sandbox-identity-bring-up"),
-                    "a person starts it, so its line belongs in the help and isn't there yet (core#644)"),
 }
 
 

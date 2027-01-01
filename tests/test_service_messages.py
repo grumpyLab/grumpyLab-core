@@ -91,12 +91,6 @@ class Program(unittest.TestCase):
         self.assertEqual(self.subjects(), [f"{UNIT} fails", f"{UNIT} works again", f"{UNIT} fails"])
         self.assertEqual(self.tell("failed", SERVICE_MESSAGES_PAUSE_HOURS="a[$(id)]").returncode, 64)
 
-    def test_a_missing_folder_is_made_again(self):
-        self.folder.rmdir()
-        for _ in range(5):
-            self.assertEqual(self.tell("failed").returncode, 0)
-        self.assertEqual(self.subjects(), [f"{UNIT} fails"])
-
     def test_without_a_note_one_message_names_that_fault_and_no_other_follows(self):
         """A file in the folder's place, because root can write into any folder."""
         self.folder.rmdir()

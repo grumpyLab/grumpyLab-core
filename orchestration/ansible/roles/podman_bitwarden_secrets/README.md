@@ -1,12 +1,12 @@
 # podman_bitwarden_secrets
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-29
 
 The controller looks up a service's secrets in Secrets Manager and writes each one into that service's `secrets/` in the [pod layout](../pod_layout/README.md), on the host that has the service. `bws` and the machine account's token are needed on the controller only; the token never reaches a host. Ansible shows no value.
 
-Set `podman_bitwarden_secrets_enabled: true`, and give the controller's environment `BWS_PROJECT_ID` and a `BWS_ACCESS_TOKEN` that may read. A variable of the environment with the name in `key` wins over the lookup. A key that is missing, empty or there twice stops the run.
+Set `podman_bitwarden_secrets_enabled: true`, and give the controller's environment `BWS_PROJECT_ID` and a `BWS_ACCESS_TOKEN` that may read. A variable of the environment with the name in `key` wins over the lookup. A key that is missing, empty, or there twice stops the run.
 
 ```yaml
 podman_bitwarden_secrets_entries:

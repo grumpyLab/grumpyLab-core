@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-24  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** Copies of the Git repositories for a rebuild without GitHub or the internet
 
@@ -22,6 +22,8 @@ What has to exist outside GitHub, and what the bundles hold, is in the [bootstra
    scripts/toolbox make recovery-bundles
    scripts/toolbox make recovery-bundles-check
    ```
+
+   The output and `MANIFEST` show each bundle's commit and its date. `WARNING` means that GitHub has a newer `main`: repeat step 1, and make the bundles again. The private configuration can't be compared without a login, so look at its date.
 
    They go into `<core>/recovery-bundles/`, which Git ignores. **Don't name a folder elsewhere:** the toolbox sees only the two checkouts, so the script refuses it.
 3. Copy the folder to your offline media. **It holds the private configuration:** keep it like the configuration, and publish it nowhere.

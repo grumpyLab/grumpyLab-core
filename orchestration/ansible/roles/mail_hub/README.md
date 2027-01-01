@@ -1,7 +1,7 @@
 # `mail_hub` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-29
 
 The lab's one way out for mail: exim in a container takes mail from the lab's hosts and hands it to an outside provider. The rules are in the [technical specification](../../../../docs/specifications/technical-specification.md#mail); the playbooks are `converge-mail-hub.yml` and `validate-mail-hub.yml`. The hosts' side is the role [`mail_relay`](../mail_relay/README.md).
@@ -20,7 +20,7 @@ The lab's one way out for mail: exim in a container takes mail from the lab's ho
 
 ## The image
 
-exim comes from a small project, [`exim-relay`](https://github.com/devture/exim-relay), pinned by digest: only Alpine, exim and a small init, and it runs without root. All settings are ours.
+exim comes from a small project, [`exim-relay`](https://github.com/devture/exim-relay), pinned by digest: only Alpine, exim, and a small init, and it runs without root. All settings are ours.
 
 **If that project ends,** an image of our own with a distribution's exim takes its place. Besides `mail_hub_image`, only `mail_hub_settings_path` and `mail_hub_command` depend on it.
 

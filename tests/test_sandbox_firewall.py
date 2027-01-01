@@ -480,33 +480,17 @@ class FirewallTests(unittest.TestCase):
         self.assertEqual(api.vms[6000]["name"], "sbx-fw-build-bbbbbb")
         self.assertNotIn(9040, api.vms)
 
-    def test_the_wan_stays_unplugged_when_the_number_has_another_name(self):
-        firewall, api, _ = self.firewall()
-        real = api.get
-
-        def get(path, params=None):
-            if path.endswith("/config"):
-                return {"name": "sbx-fw-build-bbbbbb", "digest": "d"}
-            return real(path, params)
-
-        api.get = get
-        with self.assertRaisesRegex(SandboxError, "WAN stays unplugged"):
-            firewall.build("wt")
-        self.assertFalse([data for _, _, data in api.calls if "digest" in data])
-
-    def test_the_wan_stays_unplugged_without_a_digest(self):
-        firewall, api, _ = self.firewall()
-        real = api.get
-
-        def get(path, params=None):
-            answer = real(path, params)
-            if path.endswith("/config"):
-                del answer["digest"]
-            return answer
-
-        api.get = get
-        with self.assertRaisesRegex(SandboxError, "WAN stays unplugged"):
-            firewall.build("wt")
+    def test_the_wan_stays_unplugged_with_another_name_or_no_digest(self):
+        for change in ({"name": "sbx-fw-build-bbbbbb"}, {"digest": None}):
+            with self.subTest(change):
+                firewall, api, _ = self.firewall()
+                real = api.get
+                api.get = lambda path, params=None, real=real, change=change: (
+                    {key: value for key, value in {**real(path, params), **change}.items() if value}  # no digest: not even its key
+                    if path.endswith("/config") else real(path, params))
+                with self.assertRaisesRegex(SandboxError, "WAN stays unplugged"):
+                    firewall.build("wt")
+                self.assertFalse([data for _, _, data in api.calls if "digest" in data])
 
     def test_a_copy_without_tags_of_its_own_yet_is_removed(self):
         firewall, api, _ = self.firewall(FakeApi(fail="/9040/config"))
@@ -514,37 +498,22 @@ class FirewallTests(unittest.TestCase):
             firewall.build("wt")
         self.assertEqual(api.vms, {})
 
-    def test_a_copys_number_with_another_name_is_left(self):
-        firewall, api, _ = self.firewall(FakeApi(fail="/9040/template"))
-        real = api.call
-
-        def call(method, node, path, data=None, timeout=None):
-            if path.endswith("/9040/template"):
-                api.vms[9040] = {**api.vms[9040], "name": "someone-elses"}  # the same tags
-            real(method, node, path, data, timeout)
-
-        api.call = call
-        with self.assertRaises(SandboxError):
-            firewall.build("wt")
-        self.assertEqual(sorted(api.vms), [9040])
-
     def test_a_half_made_copy_is_removed_only_while_it_is_this_runs(self):
-        newer = {"vmid": 9040, "name": fw.TEMPLATE_NAME, "template": 1,
-                 "tags": f"{fw.TEMPLATE_TAG};ver-x;built-209912312359"}
-        for case, replaced in (("another build's template", True), ("its own copy", False)):
+        for case, change in (("its own copy", {}), ("another name", {"name": "someone-elses"}),
+                             ("another build's template", {"template": 1, "tags": f"{fw.TEMPLATE_TAG};ver-x;built-209912312359"})):
             with self.subTest(case):
                 firewall, api, _ = self.firewall(FakeApi(fail="/9040/template"))
                 real = api.call
 
-                def call(method, node, path, data=None, timeout=None, real=real, api=api, replaced=replaced):
-                    if replaced and path.endswith("/9040/template"):
-                        api.vms[9040] = dict(newer)
+                def call(method, node, path, data=None, timeout=None, real=real, api=api, change=change):
+                    if path.endswith("/9040/template"):
+                        api.vms[9040] = {**api.vms[9040], **change}  # a new record: an older look doesn't change with it
                     real(method, node, path, data, timeout)
 
                 api.call = call
                 with self.assertRaises(SandboxError):
                     firewall.build("wt")
-                self.assertEqual(sorted(api.vms), [9040] if replaced else [])
+                self.assertEqual(sorted(api.vms), [9040] if change else [])
 
     def test_a_download_that_runs_out_of_time_is_a_plain_error(self):
         config = SimpleNamespace(root=ROOT, sandbox_host_address=lambda: "192.0.2.1")

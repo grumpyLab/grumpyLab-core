@@ -8,7 +8,7 @@
 
 | Repository | What it is | Who clones it |
 |---|---|---|
-| [`grumpyLab-core`](https://github.com/grumpyLab/grumpyLab-core) | The framework: Makefile, scripts, Ansible roles and playbooks, Terraform modules, the toolbox, the tests and the specifications | Everyone |
+| [`grumpyLab-core`](https://github.com/grumpyLab/grumpyLab-core) | The framework: Makefile, scripts, Ansible roles and playbooks, Terraform modules, the toolbox, the tests, and the specifications | Everyone |
 | [`grumpyLab-config-public`](https://github.com/grumpyLab/grumpyLab-config-public) | An example configuration with invented names and addresses, to try the core with and to start your own from | Everyone |
 | Your own configuration | One installation's facts: inventory, hosts, settings, Terraform roots. It stays private | Its members |
 
@@ -63,7 +63,7 @@ Put the `export` line in the startup file that non-interactive shells read too, 
 
 1. Copy the example: a new private repository from `grumpyLab-config-public`, next to the core.
 2. In `grumpylab-config.yaml`, set `example: false`. Until then, every target that reaches a live system refuses the tree.
-3. Replace every name, address and key with your own. The example's keys open nothing.
+3. Replace every name, address, and key with your own. The example's keys open nothing.
 4. Point `GRUMPYLAB_CONFIG_DIR` at it, and set `core.ref` to the core commit you test it with.
 
 ## First checks

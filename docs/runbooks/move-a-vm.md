@@ -56,7 +56,7 @@ Use the archive's name from step 2, and the storage that the VM's disks go to:
 qmrestore /mnt/pve/nfs-nas01-vms/dump/<archive> 1053 --storage local-lvm
 ```
 
-If the VM was in a pool, add `--pool <name>`. The copy keeps its network cards' addresses, its IP address and its SSH host key, so nothing has to be pinned again. **That is also why the two must never run at the same time.**
+If the VM was in a pool, add `--pool <name>`. The copy keeps its network cards' addresses, its IP address, and its SSH host key, so nothing has to be pinned again. **That is also why the two must never run at the same time.**
 
 ## 4. Start the new one
 

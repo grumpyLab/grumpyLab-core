@@ -1,7 +1,7 @@
 # `openldap_server` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-31
 
 > See [`docs/runbooks/converge-identity-server.md`](../../../../docs/runbooks/converge-identity-server.md) for the operator flow.

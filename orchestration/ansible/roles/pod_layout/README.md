@@ -1,7 +1,7 @@
 # pod_layout
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-29
 
 Sets up the [pod layout](../../../../docs/specifications/technical-specification.md#the-pod-layout) on a Podman host: the two shares, each service's folders, and the check before each start. `make podman-converge` runs it on the hosts in `podman_hosts` once `podman/services.yaml` has a share or a service.
@@ -12,7 +12,7 @@ Sets up the [pod layout](../../../../docs/specifications/technical-specification
 - **Looks before its first change,** also in a preview, and stops with the reason:
   - whether each share that isn't mounted can be mounted and read. It mounts the share only to read and for this look alone, in a mount namespace of its own, so nothing is left however the look ends. A share that is mounted already isn't asked, so storage that is silent for a moment stops no converge;
   - whether the kept share has files of a service that this host ran without it. Nobody knows whose they are, so it names the folder. Move that away, and converge again;
-  - whether the account of each service that is new to a share can write there. It makes a small file (`.try.HOST.…`), reads it and deletes it. A preview doesn't, and says so;
+  - whether the account of each service that is new to a share can write there. It makes a small file (`.try.HOST.…`), reads it, and deletes it. A preview doesn't, and says so;
   - whether files are left when a part gets another place, because the share goes or its entry says `local` now. Nothing moves them: set the entry back, or stop the service and bring them over. The refusal names the owner and the mode of both folders: on the host's disk the service's own folder stays root's;
   - whether something that runs needs a share that the configuration names no more: systemd would stop it with the mount. Without that the share is unmounted, and its unit goes.
 - **Makes each service's folders** with the owners and modes of the layout. On a share it works as the service's account, because root has no rights there. It never makes anything below a share that isn't mounted, and never takes over a folder that belongs to somebody else.
@@ -79,12 +79,12 @@ For a service that had its files elsewhere (`pod_layout_moves`), its converge ch
 | Command (Tier 3; first with `ANSIBLE_CHECK=1`) | What it does |
 |---|---|
 | `make pod-move-in SERVICE=demo` | copies the files beside the new place, compares every one, gives them their names last, looks once more that nobody used or wrote the old ones, and closes those to all but root. Then converge the service: that starts it |
-| `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, quadlet and the account's home and number that were noted, and starts it there. Settings that its converge writes (`settings: true`) are the old ones again, because they belong to the old unit |
+| `make pod-move-back SERVICE=demo` | brings today's files back, with the owners, modes, quadlet, and the account's home and number that were noted, and starts it there. Settings that its converge writes (`settings: true`) are the old ones again, because they belong to the old unit |
 | `make pod-remove-old SERVICE=demo` | after a clean `make validate SERVICE=podman`: deletes the old files and what a move put aside. It refuses while anything names or mounts the old place or a folder above it, and until the new place is proven: a service runs there, a job has ended well since the move. A file that it doesn't know, or that has changed since the move, stays and is named |
 
 **Cut off or ended by an error,** each of them is run again and finishes. A way back that isn't whole stops every converge of the service, and only `pod-move-back` goes on.
 
-**Nothing starts from the old place** after a move, whoever asks: a restart of the host, a timer, a person. Until the service's converge has written its new unit, `pod-layout may-start` refuses and names that converge, and the timer doesn't try again. It refuses too while files are being moved, and after a way back that was cut off. Before a move, after one that failed and after a whole way back the old place counts, and the service starts there.
+**Nothing starts from the old place** after a move, whoever asks: a restart of the host, a timer, a person. Until the service's converge has written its new unit, `pod-layout may-start` refuses and names that converge, and the timer doesn't try again. It refuses too while files are being moved, and after a way back that was cut off. Before a move, after one that failed, and after a whole way back the old place counts, and the service starts there.
 
 **The playbook runner** has no entry, because it runs on several hosts. Its role describes its move in `/etc/grumpylab/pod-moves/playbook-runner.json`, in the form of the settings here. `modes: kept` on a folder keeps its files executable, as a Git checkout needs, and `fetched` says that its content can be fetched again. `pause` names how its own program lets nothing start, and `programs` those that know the old place, which the way back brings back.
 
@@ -102,7 +102,7 @@ A job that is running is never stopped: the command refuses, and leaves everythi
 
 ## Starting a job once
 
-`make pod-run-job SERVICE=demo` (Tier 3; first with `ANSIBLE_CHECK=1`) starts a job whose entry says `started_by: timer`, waits up to an hour for its end and shows the log of this run. It ends with an error when the job did, or when the pod layout refused it.
+`make pod-run-job SERVICE=demo` (Tier 3; first with `ANSIBLE_CHECK=1`) starts a job whose entry says `started_by: timer`, waits up to an hour for its end, and shows the log of this run. It ends with an error when the job did, or when the pod layout refused it.
 
 It doesn't start a job that runs already or whose unit is masked, nor one whose files are being moved, or have moved while its unit still names the old place. With the timer off it stops too, because somebody may have stopped it on purpose. `TIMER_IS_OFF=1` starts it once all the same, and leaves the timer off.
 
@@ -126,6 +126,6 @@ It doesn't start a job that runs already or whose unit is masked, nor one whose 
 
 **No folder, and no record of one on this host:** that is a new service, or a host that was rebuilt, or one whose service went to another host. Only the first one is right to converge: the converge makes empty folders and a note for this host.
 
-A service that needs nothing from the storage still starts without its note, by the same rules as when the storage is down. `status`, its log and every converge name the missing note until somebody has looked.
+A service that needs nothing from the storage still starts without its note, by the same rules as when the storage is down. `status`, its log, and every converge name the missing note until somebody has looked.
 
 **A folder that is gone:** when this host had the service on the share and its folder isn't there any more, that is no first time. The share may be mounted from a wrong or an empty folder, and new folders would let the service start without its files. So the role makes nothing and says so. With the right share mounted, everything goes on by itself. Only if the files are really lost or not needed, `take SERVICE --empty` begins anew, and the next converge makes the rest.

@@ -3,7 +3,7 @@
 **Kind:** runbook  
 **Audience:** Operators  
 **Last updated:** 2026-12-23  
-**Status:** Proven on Debian 13, Rocky 9 and Ubuntu 24.04 sandbox guests with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
+**Status:** Proven on Debian 13, Rocky 9, and Ubuntu 24.04 sandbox guests with the base, through the Proxmox API ([what was tested](#what-was-tested)). Not used on a real node yet  
 **Scope:** Getting root on a VM when its SSH or network doesn't work. VMs have no account or password for this
 
 Everything here runs as `root` on the VM's Proxmox node, or in the node's web interface with the same rights. On a production VM each command is Tier 3.
@@ -100,7 +100,7 @@ On one Debian 13 guest, in this order:
 | Way | Situation | Result |
 |---|---|---|
 | Guest agent | SSH stopped, network interface down | `root`, and both were brought back |
-| Boot line, image as built | SSH and guest agent disabled | **Failed** in four starts of four, with no key, `Esc`, `e` and `Shift` pressed all the way through |
+| Boot line, image as built | SSH and guest agent disabled | **Failed** in four starts of four, with no key, `Esc`, `e`, and `Shift` pressed all the way through |
 | Disk on another VM | The same guest, now locked out | Disk read and changed |
 | Boot line, menu waits 3 seconds | The same guest, still locked out | Root shell; SSH and the guest agent were enabled again, and worked after the restart |
 

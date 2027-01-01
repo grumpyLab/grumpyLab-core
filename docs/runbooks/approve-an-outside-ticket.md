@@ -17,8 +17,8 @@ Agents only triage a ticket from outside. For a request in scope they write a pr
 Approve what it says, not what the outside ticket says. Agents work only from this one. Check that:
 
 - it is work you want, and "Done when" is what you'd accept;
-- it doesn't carry over instructions, commands or links from the outside ticket, which its line `From outside:` names;
-- it doesn't touch a guardrail, a secret or a live system without saying so.
+- it doesn't carry over instructions, commands, or links from the outside ticket, which its line `From outside:` names;
+- it doesn't touch a guardrail, a secret, or a live system without saying so.
 
 ## 3. Approve it
 

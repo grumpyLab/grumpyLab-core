@@ -1,7 +1,7 @@
 # `ufw_firewall` role
 
 **Kind:** README  
-**Audience:** Operators, agents and contributors working in this folder  
+**Audience:** Operators, agents, and contributors working in this folder  
 **Last updated:** 2026-12-25
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
@@ -42,8 +42,8 @@ In check mode on a host without UFW, the role ends after the package step and sa
 
 A container with a network of its own needs its host to forward packets, and this firewall refuses that by default. The container then looks healthy, but reaches nothing, and nobody else reaches its published port.
 
-- **Name each container network** in `ufw_firewall_container_networks`, with `name`, `interface` and `subnet` as `podman network inspect` shows them. The role compares them with Podman's.
-- **Name each published port** in `ufw_firewall_container_ports`: `name`, `network`, `port`, `container_port`, `from` (the networks that may use it, never everyone) and `proto` if it isn't `tcp`.
+- **Name each container network** in `ufw_firewall_container_networks`, with `name`, `interface`, and `subnet` as `podman network inspect` shows them. The role compares them with Podman's.
+- **Name each published port** in `ufw_firewall_container_ports`: `name`, `network`, `port`, `container_port`, `from` (the networks that may use it, never everyone), and `proto` if it isn't `tcp`.
 - **"Out" allows much:** the containers of a named network may ask everything that their host reaches, in all its networks and outside. The one exception is another container network, which they reach only through a published port whose `from` names them.
 - **"In" is only the way through a published port.** A machine that sends packets straight to a container's address gets nothing, even if it is in `from`.
 - **What isn't named stays closed.** The role stops before it changes anything if a container exists, running or stopped, whose network or published port isn't named. A port that is published for `127.0.0.1` only needs no entry.
