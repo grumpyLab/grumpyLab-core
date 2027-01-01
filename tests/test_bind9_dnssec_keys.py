@@ -1,4 +1,4 @@
-# check-fast: slow (1125 s)
+# check-fast: slow (600 s)
 """The primary's DNSSEC signing keys have a copy on the secondary, and a rebuilt primary gets them back before it signs."""
 
 import base64
@@ -197,6 +197,10 @@ class SwitchTests(unittest.TestCase):
 class HandingOnTests(unittest.TestCase):
     """The role's own tasks in real plays: two invented hosts, both on a local connection, and a stand-in for named."""
 
+    @classmethod
+    def setUpClass(cls):
+        cls.signed = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "signed"
+
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.own, self.copy = self.tmp / "one", self.tmp / "two/copy"
@@ -241,6 +245,19 @@ class HandingOnTests(unittest.TestCase):
         self.said = " ".join(done.stdout.split())
         return done
 
+    def first_run(self):
+        """A primary that signs and its copy, as a first run leaves them: one real run, then the same files for each case."""
+        if self.signed.exists():
+            self.lose_the_primary()
+            shutil.copytree(self.signed / "one", self.own, dirs_exist_ok=True)
+            shutil.copytree(self.signed / "copy", self.copy)
+            return
+        done = self.run_play(named=(ONE,))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.files(self.copy), ONE.files)
+        shutil.copytree(self.own, self.signed / "one")
+        shutil.copytree(self.copy, self.signed / "copy")
+
     def files(self, folder):
         return {path.name: path.read_text() for path in folder.iterdir()} if folder.exists() else {}
 
@@ -262,7 +279,7 @@ class HandingOnTests(unittest.TestCase):
 
     def test_what_a_killed_run_left_beside_a_kept_key_goes_and_is_named(self):
         """In spite of no_log, and without the key: run_play looks for that in all that is said."""
-        self.run_play(named=(ONE,))
+        self.first_run()
         kept = self.files(self.copy)
         left = self.copy / f".{ONE.name}.private.part"
         left.write_text(ONE.files[f"{ONE.name}.private"])
@@ -272,7 +289,7 @@ class HandingOnTests(unittest.TestCase):
         self.assertIn(f"{left}: left by a run that was killed", " ".join((done.stdout + done.stderr).split()))
 
     def test_a_rebuilt_primary_signs_with_the_keys_that_it_had(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         before = self.files(self.own)
         self.lose_the_primary()
         done = self.run_play(named=OTHER[:1])
@@ -284,14 +301,14 @@ class HandingOnTests(unittest.TestCase):
         self.assertEqual((stat.S_IMODE(private.stat().st_mode), grp.getgrgid(private.stat().st_gid).gr_name), (0o600, "root"))
 
     def test_a_restore_that_was_cut_off_begins_again(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         before = self.files(self.own)
         (self.own / f"{ONE.name}.private").unlink()
         self.assertEqual(self.run_play(named=OTHER[:1]).returncode, 0)
         self.assertEqual(self.files(self.own), before)
 
     def test_a_rebuilt_primary_stops_while_the_secondary_is_down(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         kept = self.files(self.copy)
         self.lose_the_primary()
         done = self.run_play(named=OTHER[:1], two=DOWN)
@@ -305,7 +322,7 @@ class HandingOnTests(unittest.TestCase):
         self.assertIn(f"NEW SIGNING KEYS on one for {ZONES[0]}.", self.said)
 
     def test_a_primary_without_keys_stops_also_under_insecure_while_the_secondary_is_down(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         self.lose_the_primary()
         done = self.run_play(two=DOWN, bind9_server_dnssec_policy="insecure")
         self.assertNotEqual(done.returncode, 0)
@@ -315,7 +332,7 @@ class HandingOnTests(unittest.TestCase):
 
     def test_a_broken_key_never_replaces_the_good_copy(self):
         """Each way in which a file can be no good is in LookTests."""
-        self.run_play(named=(ONE,))
+        self.first_run()
         kept = self.files(self.copy)
         name = f"{ONE.name}.private"
         for text, new_keys in (("", False), (Key(ZONES[0], 1, half="twin").files[name], True)):
@@ -331,7 +348,7 @@ class HandingOnTests(unittest.TestCase):
         self.assertEqual(self.files(self.own), kept)
 
     def test_a_copy_that_is_no_good_stops_a_rebuilt_primary_and_is_healed_by_a_good_one(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         good = self.files(self.own)
         (self.copy / f"{ONE.name}.private").write_text("")
         self.assertNotEqual(self.run_play(only_check=True).returncode, 0)
@@ -344,7 +361,7 @@ class HandingOnTests(unittest.TestCase):
         self.assertEqual(self.files(self.own), {})
 
     def test_after_new_keys_every_run_names_the_old_ones_until_they_are_moved_out(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         self.lose_the_primary()
         self.run_play(named=OTHER[:1], two=DOWN, bind9_server_dnssec_new_keys=True)
         self.assertNotEqual(self.run_play().returncode, 0, "the switch counts for one run")
@@ -361,7 +378,7 @@ class HandingOnTests(unittest.TestCase):
     def test_the_validation_wants_a_key_for_each_zone_and_the_same_in_the_copy(self):
         self.assertNotEqual(self.run_play(only_check=True).returncode, 0)
         self.assertIn(f"ZONE WITHOUT A SIGNING KEY on one, in {self.own}: {ZONES[0]}.", self.said)
-        self.run_play(named=(ONE,))
+        self.first_run()
         self.assertEqual(self.run_play(only_check=True).returncode, 0, self.said)
         self.assertIn("changed=0", self.said)
         self.assertNotEqual(self.run_play(only_check=True, two=DOWN).returncode, 0)
@@ -376,13 +393,13 @@ class HandingOnTests(unittest.TestCase):
         self.assertIn(f"{self.own}: {ZONES[0]}. No DS record", self.said)
 
     def test_a_secondary_that_is_down_does_not_stop_a_primary_with_its_keys(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         done = self.run_play(two=DOWN)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("SIGNING KEYS NOT COPIED", self.said)
 
     def test_a_copy_that_is_older_than_the_primarys_keys_is_brought_up_to_them(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         LATER.write(self.own)  # named has made a second key for a zone since then
         with (self.own / f"{ONE.name}.state").open("a") as state:
             state.write("DNSKEYState: omnipresent\n")
@@ -392,7 +409,7 @@ class HandingOnTests(unittest.TestCase):
         self.assertEqual(len(self.files(self.own)), 6)
 
     def test_other_keys_than_the_kept_ones_are_refused_and_nothing_is_overwritten(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         kept = self.files(self.copy)
         self.lose_the_primary()
         self.run_play(named=OTHER[:1], bind9_server_dnssec_copy_on="")  # a primary that signed before it had a look
@@ -404,7 +421,7 @@ class HandingOnTests(unittest.TestCase):
         self.assertEqual((self.files(self.own), self.files(self.copy)), (own, kept))
 
     def test_check_mode_says_what_would_come_back_and_changes_nothing(self):
-        self.run_play(named=(ONE,))
+        self.first_run()
         self.lose_the_primary()
         done = self.run_play(check=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
