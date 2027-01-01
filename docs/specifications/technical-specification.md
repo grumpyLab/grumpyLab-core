@@ -1160,6 +1160,12 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 
 ### Validation gates
 
+<a id="tests"></a>**A test finds a real fault.** It runs the program, or renders the file that a program reads, and fails when that does the wrong thing. There **MUST NOT** be a test for a wording, for a copy of what a file says, or a table of rare cases that nobody has met. A fault that was met once gets its test, in its shortest form. Whether a new test finds a fault of its own is looked at in the review.
+
+**The ceiling:** `tests/*.py` together **MUST NOT** have more lines than the number in [`tests/ceiling.txt`](../../tests/ceiling.txt) (`tests/test_ceiling.py`). A change that raises it gives the reason in its pull request, and the merge is the yes. A change that takes tests out leaves the number alone, so that changes don't get in each other's way. Once 500 lines or more are free, `make check` says so, and the number is lowered in a change of its own.
+
+**The goal** is at most 1.1 lines of test for each line of code: `tests/*.py` against everything in `scripts/` and the Python files in `orchestration/`. The YAML of roles and playbooks isn't counted. It is a goal, and no check fails above it.
+
 <a id="validation-gates"></a>Two Make targets check the core. Which one is used when is in the [AI-PDLC specification](./ai-pdlc-specification.md#checks).
 
 **`make check`** is the gate, before every push and in CI. It runs every part:
@@ -1169,7 +1175,7 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 
 | Part | What it checks | Time alone |
 |---|---|---|
-| `test` | every module in `tests/`, one for each CPU at a time, and the longest first (`tests/run.py`) | 250 s |
+| `test` | every module in `tests/`, one for each CPU at a time, two more on a machine with more than four, and the longest first (`tests/run.py`) | 250 s |
 | `ansible-lint` | playbooks and roles | 58 s |
 | `ansible-syntax` | every playbook in one Ansible start | 7 s |
 | `publication-check` | that no file of a configuration is in the core; an installation's values only when run [with its configuration](./data-specification.md#publication-check) | 7 s with one |

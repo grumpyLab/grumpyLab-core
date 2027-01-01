@@ -1,0 +1,4 @@
+49700
+
+The number above is how many lines tests/*.py may have together (tests/test_ceiling.py).
+The rule: docs/specifications/technical-specification.md, "Validation gates".

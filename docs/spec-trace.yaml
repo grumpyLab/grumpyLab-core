@@ -545,8 +545,10 @@ docs/specifications/technical-specification.md:
     unchecked: >-
       That agents run Terraform, Ansible, OctoDNS and secret tooling from the toolbox image.
   validation-gates:
-    files: [Makefile, tests/run.py, .github/workflows/validate.yml]
-    checks: [tests/test_run_tests.py, tests/test_ci_workflows.py]
+    files: [Makefile, tests/run.py, tests/ceiling.txt, .github/workflows/validate.yml]
+    checks: [tests/test_run_tests.py, tests/test_ci_workflows.py, tests/test_ceiling.py]
+    unchecked: >-
+      That a test finds a real fault, and one that no other test finds: the review looks at it.
 docs/specifications/data-specification.md:
   publication:
     files: [scripts/publication_check.py, scripts/checkout_paths.py, .gitleaks.toml]
