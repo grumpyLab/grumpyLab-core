@@ -20,6 +20,9 @@ local_users_accounts: >-
 # leaves the list is found and removed.
 local_users_operators_record: /var/lib/grumpylab/operators
 
+# Which homes this run moves, as name:old:new, from before the move until it has ended.
+local_users_moves_record: /var/lib/grumpylab/operators-homes.moving
+
 # sshd's settings for the operators, and the program that checks them. Only the tests set others.
 local_users_sshd_file: /etc/ssh/sshd_config.d/11-grumpylab-operators.conf
 local_users_sshd_program: /usr/sbin/sshd

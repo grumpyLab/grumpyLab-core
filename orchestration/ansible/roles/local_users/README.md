@@ -16,7 +16,7 @@ Part of the [base](../../../../docs/specifications/technical-specification.md#ba
 
 ## What it does
 
-- moves an operator's home once when the [base folder](../../../../docs/specifications/access-specification.md#homes) has changed, with its files. It stops before the first change when the new folder is there already, or a program of that account runs
+- moves an operator's home once when the [base folder](../../../../docs/specifications/access-specification.md#homes) has changed, with its files. It stops before the first change when the new folder is there already, when a program of that account runs or nobody can say so, and when an earlier move broke off: `/var/lib/grumpylab/operators-homes.moving` names the homes of a move that hasn't ended. The message names both folders and what to do
 - checks first that every account can be made, and stops before the first change when one can't: a name, UID or GID that is somebody else's, on the host or in its directory; a group of that name with another GID; an sshd that doesn't read its drop-in folder
 - on a host that takes accounts from a directory, also stops when an account is new and the directory gives no answer: `getent` says the same for "no such person" and "no answer". It asks sssd; another kind of directory can't be asked, so a new account stops there too. Accounts that are there already are converged without the directory
 - ensures each declared primary group exists
