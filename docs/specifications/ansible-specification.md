@@ -91,7 +91,7 @@ They are not the platform layers L0-L9 of the [architecture specification](./arc
 
   | ssh says | It means | Next |
   |---|---|---|
-  | "No … host key is known for …" | The host isn't pinned, or the pinned file is missing; `make` names the file then | A VM: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`. A node or an appliance: compare the fingerprint at its console, then add the line in a pull request |
+  | "No … host key is known for …" | The host isn't pinned, or the pinned file is missing; `make` names the file then | A VM: `make pve-host-key HOST_KEY_ARGS='<fqdn> --write'`, then `make pins-pr` and its merge. A node or an appliance: compare the fingerprint at its console, then add the line in a pull request |
   | "REMOTE HOST IDENTIFICATION HAS CHANGED" | It was rebuilt, or something else answers | A rebuilt VM: `make host-key-repin REPIN_HOST=<fqdn>`. A node: its console. If nobody rebuilt it, stop and find out why |
 
   ssh's advice `ssh-keygen -R` **MUST NOT** be followed before the new key is confirmed: it removes the pin that has just warned.

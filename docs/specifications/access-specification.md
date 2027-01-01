@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -418,7 +418,9 @@ How to grant, renew and revoke it is in the runbook [Grant agents sudo for a lim
   - for other Proxmox VMs, `scripts/pve-host-key` (`make pve-host-key`) is the check: it reads the key through the QEMU guest agent over the TLS-pinned API, refuses to overwrite a different pinned key without `--replace`, and pins only the IP addresses the guest itself reports;
   - any other host (hypervisors, appliances, hosts without a guest agent) is verified from its console by comparing fingerprints;
   - a key that has not been verified by one of these paths **MUST NOT** be pinned or used by any path that feeds automation
-  - a new host key **MUST NOT** be used before the pull request that pins it is merged, also not for the first converge after a rebuild; only the hosts that their tooling pins (above) need no pull request
+  - a new host key **MUST NOT** be used before the pull request that pins it is merged, also not for the first converge of a new or rebuilt VM. Hosts that their tooling pins (above) need no pull request. Two commands are the exception: each pins the key that it has checked itself, goes on at once, and the pin **MUST** reach the configuration through a pull request afterwards:
+    - `make node-first-login`, after the operator compared the key at the node's console ([first login](#first-login-on-a-node));
+    - `make sandbox-host-rebuild`, which reads the key through the outer node's API ([the rebuild](./technical-specification.md#the-sandbox-hosts-rebuild))
 - agents **MUST NOT** read the root `.env`, runtime key material, Terraform state, `terraform.tfvars`, or saved Terraform plan files (`*.tfplan`), which can contain secret inputs and prior state; credentials are injected at runtime
 - client-side guardrails such as [`.claude/settings.json`](../../.claude/settings.json) and [`.github/hooks/agent-guard.json`](../../.github/hooks/agent-guard.json) deny or prompt for Tier 3 commands but are **not** a security boundary; credential scope is the boundary
 - [`scripts/agent-guard`](../../scripts/agent-guard) decides by what a command runs, not by the words in it:
