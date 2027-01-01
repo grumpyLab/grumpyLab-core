@@ -6,8 +6,8 @@
 # The first time: a way back is armed before anything changes, then the firewall is set up while it is off, with the rules
 # of the services that run here. Directly before it comes on, the way back's time starts anew. The way back turns it off
 # again after ufw_firewall_way_back_minutes, unless the validation passes, which logs in anew. While the firewall is on already,
-# this only keeps its rules; a way back that still waits gets its whole time again. When an address leaves an agent host's list,
-# its rule goes last, with a way back for that step alone (tasks/firewall-close-ssh.yml).
+# this only keeps its rules; a way back that still waits gets its whole time again. When SSH closes for somebody, that
+# rule goes last, with a way back for that step alone (tasks/firewall-close-ssh.yml).
 - name: Take one container host or agent host only
   hosts: localhost
   gather_facts: false
@@ -17,6 +17,48 @@
       ansible.builtin.assert:
         that: podman_firewall_host in groups['podman_hosts'] | default([]) + groups['agent_hosts'] | default([])
         fail_msg: "{{ podman_firewall_host }} is not a host of the inventory groups podman_hosts and agent_hosts."
+        quiet: true
+
+# Before the base, so that a wrong list changes nothing.
+- name: Look who may log in
+  hosts: podman_hosts:agent_hosts
+  gather_facts: false
+  vars: &ssh
+    is_agent_host: "{{ inventory_hostname in groups['agent_hosts'] | default([]) }}"
+    # Every network, as long as a container host has no list.
+    ssh_open: "{{ not is_agent_host and podman_firewall_ssh_from is not defined }}"
+    ssh_from: "{{ (agent_host_firewall_ssh_from if is_agent_host else podman_firewall_ssh_from) | default([], true) }}"
+    ssh_list: "{{ 'agent_host_firewall_ssh_from in agent-hosts.yaml' if is_agent_host else 'podman_firewall_ssh_from in podman/services.yaml' }}"
+  tasks:
+    - name: Take one host at a time
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: "This is for one host at a time, not for {{ ansible_play_hosts_all | join(', ') }}."
+        quiet: true
+
+    - name: Refuse a host whose list is missing or empty
+      ansible.builtin.assert:
+        that: ssh_open or ssh_from | length > 0
+        fail_msg: >-
+          Nobody is listed who may log in on {{ inventory_hostname }} ({{ ssh_list }}), so its firewall stays as it is.
+          List the jump hosts, and every address that Ansible logs in from.
+        quiet: true
+
+    - name: Read where this login comes from
+      when: not ssh_open
+      become: false
+      ansible.builtin.command: printenv SSH_CONNECTION  # not through sudo, which drops it
+      register: ssh_login
+      changed_when: false
+      check_mode: false  # read-only
+
+    - name: Refuse a list without that address
+      when: not ssh_open
+      ansible.builtin.assert:
+        that: ssh_from | select('ansible.utils.supernet_of', ssh_login.stdout.split() | first) | length > 0
+        fail_msg: >-
+          Ansible logs in on {{ inventory_hostname }} from {{ ssh_login.stdout.split() | first }}, which isn't in {{ ssh_list }}:
+          it would shut itself out. Nothing was changed.
         quiet: true
 
 - name: Converge the base
@@ -29,35 +71,21 @@
   become: true
   gather_facts: false  # the base gathered them
   vars:
+    <<: *ssh
     has_watcher: "{{ inventory_hostname in groups['lab_watcher'] | default([]) }}"
-    is_agent_host: "{{ inventory_hostname in groups['agent_hosts'] | default([]) }}"
-    ssh_from: "{{ agent_host_firewall_ssh_from | default([], true) if is_agent_host else [] }}"
+    ssh_comment: "ssh ({{ 'agent-hosts.yaml' if is_agent_host else 'podman/services.yaml' }})"
     ssh_rules: >-
-      {{ [{'port': 22, 'proto': 'tcp', 'comment': 'ssh (agent-hosts.yaml)'}]
+      {{ [{'port': 22, 'proto': 'tcp', 'comment': ssh_comment}]
          | product(ssh_from | map('community.general.dict_kv', 'from_ip')) | map('combine') | list }}
     # Who may log in now and no longer after this run.
-    ssh_closing: "{{ rules_now.content | default('') | b64decode | ufw_stale_rules(ssh_rules, 'ssh (agent-hosts.yaml)') }}"
+    rules_text: "{{ rules_now.content | default('') | b64decode }}"
+    ssh_everyone: "{{ not ssh_open and rules_text is search(' OpenSSH - in') }}"  # the rule from before there was a list
+    ssh_closing: >-
+      {{ [] if ssh_open else ([{'from_ip': 'every network that is not listed'}] if ssh_everyone else []) + (rules_text | ufw_stale_rules(ssh_rules, ssh_comment)) }}
     # An agent host's toolbox runs rootless, so the host forwards for no container; the role refuses one that root runs.
     container_networks: "{{ podman_container_networks | default([], true) if inventory_hostname in groups['podman_hosts'] | default([]) else [] }}"
     container_ports: "{{ podman_container_ports | default([], true) if inventory_hostname in groups['podman_hosts'] | default([]) else [] }}"
   pre_tasks:
-    - name: Take one host at a time, and an agent host only when it is decided who may log in there
-      block:
-        - name: Take one host at a time
-          ansible.builtin.assert:
-            that: ansible_play_hosts_all | length == 1
-            fail_msg: "This is for one host at a time, not for {{ ansible_play_hosts_all | join(', ') }}."
-            quiet: true
-
-        - name: Refuse an agent host without its list
-          when: is_agent_host
-          ansible.builtin.assert:
-            that: ssh_from | length > 0
-            fail_msg: >-
-              agent-hosts.yaml doesn't say who may log in on {{ inventory_hostname }} (agent_host_firewall_ssh_from), so its firewall stays as it is.
-              List the jump hosts, and every address that Ansible logs in from.
-            quiet: true
-
     - name: Read whether the firewall is on, and whether a way back is waiting
       ansible.builtin.include_role:
         name: ufw_firewall
@@ -82,10 +110,10 @@
   roles:
     - role: ufw_firewall
       ufw_firewall_leave_state: true  # it comes on below, once every service has its rule
-      # Role parameters, so no file can add a rule, or take SSH away. An agent host lets in only who is on its list.
-      ufw_firewall_application_rules: "{{ [] if is_agent_host else [{'name': 'OpenSSH', 'rule': 'allow'}] }}"
+      # Role parameters, so no file can add a rule, or take SSH away. With a list, only who is on it gets in.
+      ufw_firewall_application_rules: "{{ [{'name': 'OpenSSH', 'rule': 'allow'}] if ssh_open else [] }}"
       ufw_firewall_rules: "{{ ssh_rules }}"
-      ufw_firewall_prune_comment: "{{ '' if ssh_closes_last else 'ssh (agent-hosts.yaml)' }}"  # '' deletes none
+      ufw_firewall_prune_comment: "{{ '' if ssh_closes_last else ssh_comment }}"  # '' deletes none
       ufw_firewall_container_networks: "{{ container_networks }}"
       ufw_firewall_container_ports: "{{ container_ports }}"
   tasks:
@@ -109,6 +137,10 @@
     - name: Give each service its rule, and turn the firewall on
       when: podman_firewall_program.stat.exists
       block:
+        - name: Delete the rule that let every network log in
+          when: ssh_everyone and not ssh_closes_last  # otherwise it goes last
+          community.general.ufw: {rule: allow, name: OpenSSH, delete: true}
+
         - name: Add the watcher's rule
           when: has_watcher
           ansible.builtin.include_tasks: tasks/watcher-firewall.yml

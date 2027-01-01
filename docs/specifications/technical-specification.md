@@ -873,10 +873,12 @@ A service is a quadlet in `services/containers/podman/quadlets/`, an entry in `m
 
 **Turning a container host's firewall on** is `make podman-firewall-converge LIMIT=<host>`, one host at a time (Tier 3).
 
-- **An agent host** gets its firewall the same way. SSH is open there only for the addresses and networks in `agent_host_firewall_ssh_from` (`agent-hosts.yaml`), which **MUST** hold the jump hosts and where Ansible logs in from; besides it only ping gets in. Without that list the run **MUST** refuse the host. Its toolbox runs rootless, so its containers need no rule.
+- **An agent host** gets its firewall the same way. SSH is open there only for the addresses and networks in `agent_host_firewall_ssh_from` (`agent-hosts.yaml`); besides it only ping gets in. Without that list the run **MUST** refuse the host. Its toolbox runs rootless, so its containers need no rule.
+- **A container host** lets every network reach SSH, until `podman_firewall_ssh_from` (`podman/services.yaml`) lists the addresses and networks that may.
+- **Either list MUST hold** the jump hosts and where Ansible logs in from. The run **MUST** stop before any change when the address that it logs in from isn't in the list, or when the list is empty. It can't know the other addresses that are needed.
 - It **MUST** refuse, before the firewall comes on, a service that other machines reach and that no rule names. The watcher's rule comes with it; another service's playbook runs first.
 - **A way back that starts by itself:** before the first change, a timer on the host is armed that turns the firewall off again after 15 minutes. It lies on the disk, so it also works when the run breaks off or the host restarts. Only a check that passed takes it away, and that check **MUST** have logged in after the firewall came on.
-- **When an address leaves an agent host's list** while the firewall is on, its rule goes as the last step. The way back waits only for that step, which logs in anew. A run that stops at any other point **MUST** leave the firewall on.
+- **When SSH closes for somebody** while the firewall is on, because an address left the list or a container host got its first one, the old rule goes as the last step. The way back waits only for that step, which logs in anew. A run that stops at any other point **MUST** leave the firewall on.
 - **The check** (`make validate SERVICE=podman-firewall`) also asks whether containers get out, whether the watcher still reaches what it reached before, and whether its page answers where it should and not elsewhere.
 
 **The firewall and the containers.** On a host with [`ufw_firewall`](../../orchestration/ansible/roles/ufw_firewall/README.md#hosts-with-containers), a container with a network of its own is cut off unless the configuration names it, in `podman/services.yaml`:
