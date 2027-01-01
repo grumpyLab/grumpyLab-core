@@ -29,7 +29,7 @@ Versions are pinned in the [`Containerfile`](Containerfile) and [`requirements.t
 - `kustomize` 5.8.3 (checksum verified), the version Argo CD v3.6.2 builds with, so a manifest that builds here builds there
 - `gitleaks` 8.30.1 (checksum verified)
 - `gh` 2.108.0 (checksum verified), the agent hosts' version. The image holds no GitHub token
-- `ldapsearch`, `ldapmodify` and the other LDAP clients (Debian's `ldap-utils`), for the directory
+- `ldapsearch`, `ldapmodify` and the other LDAP clients (Debian's `ldap-utils`), for looking at the directory by hand; `make ldap-ids-plan` and `ldap-ids-apply` use the jump host's
 - `dig`, `host` and `nslookup` (Debian's `bind9-dnsutils`), for reading DNS: `scripts/toolbox dig +short <name> @<server>`
 - `bws` (Bitwarden Secrets Manager CLI, pinned to 1.0.0, checksum verified) and the Bitwarden Python SDK
 - Python-based repo/script dependencies, including OctoDNS

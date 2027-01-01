@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-23  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** The operator's steps for the agent sandbox host: bring it up, rebuild it, and rotate its tokens; and how to reset it
 
@@ -13,7 +13,7 @@ What the sandbox is, its rules and <a id="daily-use-tier-2"></a>how agents use i
 1. Complete [`vm-template-workflow.md`](vm-template-workflow.md) for the outer target, through a promoted `pve-9` template.
 2. Set `outer.network.address`, `outer.name`/`fqdn`, and `outer.vmid` in `agent-sandbox.yaml`, and add the DNS record.
 3. `make sandbox-host-init`, then `make sandbox-host-plan`. Read the plan, then `make sandbox-host-apply`.
-4. `make sandbox-host-key`. Verify the key, then add the printed line to the configuration's `metadata/config/private/ssh/known_hosts`.
+4. `make sandbox-host-key`. Verify the key, then add the printed line to the configuration's `metadata/config/private/ssh/known_hosts` in a pull request, and merge it before step 5.
 5. `make sandbox-host-converge` (first run, as `outer.bootstrap_user`). It also pins the inner CA as `metadata/config/private/proxmox/ca/sandbox.pem` and creates the `agent@pve` token:
    - if `SANDBOX_TOKEN_SECRET` is set, the token gets that secret, and the converge checks that the host's API accepts it;
    - otherwise the new secret is in `secrets/runtime/proxmox-tokens/`. Store it as `SANDBOX_TOKEN_SECRET`.
