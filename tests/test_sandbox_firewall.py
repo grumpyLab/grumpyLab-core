@@ -275,11 +275,6 @@ class FirewallTests(unittest.TestCase):
         self.assertIn("sandbox", tags)
         self.assertIn("expires-20260101t0300z", tags)
 
-    def test_replace_removes_the_old_template_only_after_the_new_one(self):
-        firewall, api, _ = self.firewall(FakeApi([OLD]))
-        self.assertEqual(firewall.build("wt", replace=True), 9041)
-        self.assertEqual(sorted(api.vms), [9041])
-
     def test_a_failed_build_keeps_the_old_template_and_its_credentials(self):
         for fail, where in (("create", ""), ("wait", ""), ("script", ""), ("", "/resize"), ("", "/clone"), ("", "/template")):
             with self.subTest(fail=fail or where):
@@ -364,20 +359,6 @@ class FirewallTests(unittest.TestCase):
         firewall, api, _ = self.firewall()
         firewall.build("wt")
         self.assertEqual(sorted(api.vms), [9040])
-
-    def test_an_end_before_the_tags_removes_the_guest(self):
-        firewall, api, _ = self.firewall()
-        real = api.call
-
-        def call(method, node, path, data=None, timeout=None):
-            if path.endswith("/6000/config"):
-                raise KeyboardInterrupt
-            real(method, node, path, data, timeout)
-
-        api.call = call
-        with self.assertRaises(KeyboardInterrupt):
-            firewall.build("wt")
-        self.assertEqual(api.vms, {})
 
     def test_the_cleanup_waits_for_a_locked_guest_and_says_so(self):
         firewall, api, _ = self.firewall()

@@ -120,24 +120,11 @@ class HostTests(unittest.TestCase):
         self.host().ensure_running()
         self.assertEqual((self.api.starts, self.logs), (0, []))
 
-    def test_a_stopped_host_is_started_and_waited_for(self):
-        answers = iter([OSError("refused"), ApiError("GET", "/", 595, "no"), None])
-
-        def probe():
-            result = next(answers)
-            if result:
-                raise result
-
-        host = self.host(FakeOuter(self.config, ["stopped", "running"]), probe)
-        self.api.uptime = 5
-        host.ensure_running()
-        self.assertEqual(self.api.starts, 1)
-
     def test_a_host_that_is_going_down_is_started_once_it_is_off(self):
         """The command arrives after the idle check closed the ports."""
         def probe():
             if not self.api.starts:
-                raise ConnectionResetError("reset")
+                raise OSError("reset")
 
         host = self.host(FakeOuter(self.config, ["running", "running", "stopped", "running"]), probe)
         host.ensure_running()

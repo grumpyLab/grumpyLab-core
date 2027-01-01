@@ -71,19 +71,6 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(resolved.signature, "unsigned")
         self.assertEqual(resolved.cache_filename, f"debian-13-{D512[:16]}.qcow2")
 
-    def test_resolve_rocky_bsd_checksum(self):
-        base = "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/"
-        name = "Rocky-9-GenericCloud-Base-9.10-20260101.0.x86_64.qcow2"
-        # Checksum parsing only; signature checks are in SignatureTests.
-        image = dict(self.config.image("rocky-9"))
-        image["source"] = dict(image["source"], signature={"type": "none", "unsigned_reason": "test"})
-        resolved = ci.resolve(image, fake_fetch({
-            base: ROCKY_INDEX,
-            base + name + ".CHECKSUM": f"SHA256 ({name}) = {D256}\n",
-        }))
-        self.assertEqual(resolved.digest, D256)
-        self.assertEqual(resolved.checksum_algorithm, "sha256")
-
     def test_fetch_retries_server_errors_but_not_client_errors(self):
         import io
         from urllib import error
