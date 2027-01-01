@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Scan the commits of this repository for secrets with gitleaks (make secret-scan).
 
-It reads what every commit of every branch here changes, merges included, and every file as text. First with this
-checkout's own rules (.gitleaks.toml, .gitleaksignore), then with those of origin/main, if they differ. A comment in a
-line never accepts a finding. It passes only if each scan read at least one commit, met no error and found nothing.
-Values are never shown (--redact=100).
+It reads what every commit of every branch here changes, merges included, as text, but not the files that gitleaks' own
+rules leave out, such as images and lock files. First with this checkout's own rules (.gitleaks.toml, .gitleaksignore),
+then with those of origin/main, if they differ. A comment in a line never accepts a finding. It passes only if each scan
+read at least one commit, met no error and found nothing. Values are never shown (--redact=100).
 """
 
 from __future__ import annotations

@@ -129,8 +129,8 @@ docs/specifications/architecture-specification.md:
       The boundaries between networks, separate human and machine identities, and that public logins do not
       depend on private identity.
   source-control-secret-exposure-controls:
-    files: [.gitleaks.toml, .pre-commit-config.yaml, .github/workflows/secret-scan.yml, Makefile]
-    checks: [tests/test_gitleaks_config.py, tests/test_ci_workflows.py, make secret-scan]
+    files: [.gitleaks.toml, .pre-commit-config.yaml, .github/workflows/secret-scan.yml, scripts/secret_scan.py, Makefile]
+    checks: [tests/test_gitleaks_config.py, tests/test_secret_scan.py, tests/test_ci_workflows.py, make secret-scan]
     unchecked: >-
       That the hook is installed in each checkout, that a finding blocks the merge on GitHub, and that this text
       leaves details to the technical specification.
