@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** Making a new directory, converging, validating, restoring and rebuilding OpenLDAP on the foundation VMs (in the [example lab](../example-lab.yaml), `infra01` and `infra02`), and installing its certificates
 
@@ -91,13 +91,17 @@ To empty a server that isn't rebuilt, so that it copies the other one: `grumpyla
   1. On `infra01`: `rm /var/lib/ldap/data.mdb /var/lib/ldap/lock.mdb`, then `systemctl start slapd`
   2. Start `make identity-bring-up` again.
 - **It belongs to `openldap`:** the entries are whole, and only the note is missing.
-  1. **Make sure that it is the new, empty directory:** on `infra01`, `slapcat -n 1 | grep -c '^dn:'` says 6 or less. With more, somebody has added entries: stop here.
+  1. **Make sure that it is the new, empty directory:** on `infra01`, `slapcat -n 1 | grep -c '^dn:'` says 6 or less, or after an export at most the number that the plan showed. With more, somebody has added entries: stop here.
   2. On `infra02`: `systemctl stop slapd`
   3. On `infra01`, then on `infra02`: `grumpylab-ldap-load --empty --replace`
   4. Start `make identity-bring-up` again.
   5. When it has finished, delete `/var/lib/ldap.replaced-<time>` on both servers. It holds password hashes.
 
-The file with the first entries, `/run/grumpylab-ldap-bring-up.ldif` on `infra01`, holds password hashes too. It is in memory only. The next start of the command removes it; if you don't start it again, delete the file yourself.
+The folder with the first entries, `/run/grumpylab-ldap-bring-up` on `infra01`, holds password hashes too. It is in memory only. The next start of the command removes it; if you don't start it again, delete the folder yourself.
+
+### A bring-up with the wrong entries
+
+With `FROM`, the command says that the unfinished directory was loaded without an export, or from another one. That happens when `FROM` was forgotten and the run was stopped. The directory hasn't been used, and the export isn't in it. Go by steps 2 to 5 of "It belongs to `openldap`" [above](#a-bring-up-that-was-killed), and start the command with `FROM`. If it says so again after that, `infra02` was probably not stopped (step 2), and `infra01` copied the old entries back from it: do steps 2 to 5 again.
 
 ### Going back to a backup
 
@@ -112,7 +116,23 @@ The file with the first entries, `/run/grumpylab-ldap-bring-up.ldif` on `infra01
 
 Every change since that backup is lost. The replaced database is kept in `/var/lib/ldap.replaced-<time>` on each server; delete it once the result is confirmed. It holds password hashes.
 
-**Both servers lost.** Only the copy kept off both servers helps.
+### Both servers lost
+
+Only the copy that is kept off both servers helps: an export (`directory.ldif` of the daily backup). **Everything that was changed after it is lost,** passwords too. If one server is left, or its disk, don't do this: go by [One server lost](#one-server-lost). The command refuses as soon as a server holds entries.
+
+1. Rebuild both VMs and converge DNS on them.
+2. Put the export into the configuration's key folder, `secrets/runtime/`, for its owner alone (`chmod 600`). It holds everybody's password hashes.
+3. Look at the plan. It says how many entries and people the export has, and how old it is. Compare the numbers with what you know; the title of a backup's commit has the number of its entries.
+
+   ```bash
+   scripts/toolbox make identity-bring-up FROM=/workspace/config/secrets/runtime/directory.ldif ANSIBLE_CHECK=1
+   ```
+
+4. The same without `ANSIBLE_CHECK=1`. It asks for the word `export`, which always means that the directory comes from an export. If it asks for `directory`, it doesn't: `FROM` is missing. Don't type the word. It then does the same as for [a new directory](#a-new-directory), and at the end shows how many entries and people each server has.
+5. The three service accounts have the passwords that are stored now. People have those from the export: whoever changed theirs since needs a new one.
+6. Compare these numbers with the export's own, from step 3. Only when both servers have the same, delete the export from the key folder.
+
+**It stopped?** Start it again in the same way, with `FROM`. If the entries were loaded already, the plan says "from an export, the one that `FROM` names", and the word is `export` again.
 
 ### Undo LDAP on a server that stays a DNS server
 

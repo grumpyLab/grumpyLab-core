@@ -32,15 +32,8 @@ CORE, PRIVATE = "widget-core#1", "widget-private#2"
 import configuration  # noqa: E402  (the configuration the tests are given)
 
 # work-block and the other ticket targets are live goals: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 class GitHub:

@@ -126,7 +126,7 @@ def scrubbed(environ) -> dict[str, str]:
             if not name.startswith(SCRUBBED_PREFIXES) and not any(word in name.upper() for word in SCRUBBED_WORDS)}
 
 
-def live_copy(owner, fakes: dict[str, str] | None = None) -> Path:
+def live_copy(owner=None, fakes: dict[str, str] | None = None) -> Path:
     """The configuration for a test of a live target, which runs with fakes only.
 
     In a core alone it is a temporary copy of the test data marked `example: false`,
@@ -136,10 +136,10 @@ def live_copy(owner, fakes: dict[str, str] | None = None) -> Path:
     harmless env file, an unusable fetched set and the word that this is the toolbox; and PATH starts with a folder
     where every program in GUARDED fails, unless `fakes` gives a script for it.
 
-    `owner` is the test (its enterContext) or a module's contextlib.ExitStack
-    (setUpModule and tearDownModule), whichever undoes it all.
+    `owner` is the test, whose end undoes it all. Without one, a module's
+    setUpModule calls it, and the end of the module undoes it.
     """
-    enter = getattr(owner, "enterContext", None) or owner.enter_context
+    enter = owner.enterContext if owner else unittest.enterModuleContext
     folder = Path(enter(tempfile.TemporaryDirectory()))
     if OWN:
         config = CONFIG

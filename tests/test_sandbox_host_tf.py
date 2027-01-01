@@ -19,15 +19,8 @@ RESOURCE = re.compile(r'^resource "([^"]+)" "([^"]+)"', re.M)
 import configuration  # noqa: E402  (the configuration the tests are given)
 
 # sandbox-host-tf refuses an example configuration: its runs use a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 class RebuildTests(unittest.TestCase):

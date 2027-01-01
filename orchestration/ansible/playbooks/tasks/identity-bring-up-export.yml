@@ -1,0 +1,16 @@
+---
+# Shared by identity-bring-up.yml and identity-bring-up-load.yml, with FROM: what the export holds, and whether it can become this
+# directory (identity_bring_up_export). It is read on the controller. A sandbox guest gets a throwaway one, which may lie anywhere.
+- name: Read what the export holds
+  run_once: true
+  ansible.builtin.set_fact:
+    identity_bring_up_export: >-
+      {{ identity_bring_up_from | directory_export(ldap.base_dn, identity_bring_up_accounts, lookup('ansible.builtin.env', 'GRUMPYLAB_KEY_DIR'),
+         [] if sandbox_guest | default(false) | bool else ['the core', lookup('ansible.builtin.env', 'GRUMPYLAB_CONFIG_DIR')]) }}
+
+- name: Refuse an export that can not become this directory
+  run_once: true
+  ansible.builtin.assert:
+    that: identity_bring_up_export.problems | length == 0
+    fail_msg: "Nothing was changed. The export {{ identity_bring_up_from }}: {{ identity_bring_up_export.problems | join('; ') }}."
+    quiet: true

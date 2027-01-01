@@ -2,7 +2,6 @@
 """Render the expressions in validate-proxmox.yml with Ansible's templating,
 so the checks are exercised without a Proxmox host."""
 
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -126,17 +125,12 @@ class ValidateProxmoxTests(unittest.TestCase):
 
 
 # Some targets here reach live systems: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
+    unittest.addModuleCleanup(RECORDER.check)  # runs last, once the live copy is undone
     # ansible-playbook runs for real: it must stop before it connects, and ssh stays guarded.
-    configuration.live_copy(_LIVE, fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
+    configuration.live_copy(fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
 
 
-def tearDownModule():
-    _LIVE.close()
-    RECORDER.check()
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook") and shutil.which("make"), "needs ansible-playbook and make")

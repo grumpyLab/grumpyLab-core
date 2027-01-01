@@ -379,7 +379,7 @@ help:
 	@echo "  make dhcp-server-converge [LIMIT=host] [ANSIBLE_CHECK=1]   (Tier 3: the hosts in the group dhcp_servers)"
 	@echo "  make foundation-converge [ANSIBLE_CHECK=1]   (Tier 3: the foundational services foundation.yaml lists, in order)"
 	@echo "  make dns-serials [WAIT=30]   (Tier 1: each zone's serial on every DNS server; WAIT: seconds until they have to be equal)"
-	@echo "  make identity-bring-up [ANSIBLE_CHECK=1]   (Tier 3: a new directory on LDAP VMs that have none; the operator, in a terminal)"
+	@echo "  make identity-bring-up [FROM=<export>] [ANSIBLE_CHECK=1]   (Tier 3: a new directory on LDAP VMs that have none; the operator, in a terminal)"
 	@echo "  make identity-server-converge [LIMIT=infra01] [ANSIBLE_CHECK=1]   (Tier 3: the LDAP VMs from directory.yaml)"
 	@echo "  make watcher-converge [ANSIBLE_CHECK=1]   (Tier 3: the lab watcher, from watcher.yaml)"
 	@echo "  make site-converge SITE_HOST=<one host> [ANSIBLE_CHECK=1]   (Tier 3: every layer in order; it lists what the host gets first)"
@@ -736,9 +736,14 @@ identity-server-converge: ansible-keys-prepare
 
 # A new directory on servers that have none, or the end of such a run that was stopped: converge, certificates, the first entries,
 # backup, validation (docs/runbooks/converge-identity-server.md#a-new-directory). Tier 3, in a terminal of the operator's toolbox;
+# FROM=<export> fills it from an export instead, for the day when every server is lost.
 # ANSIBLE_CHECK=1 only shows the plan. Each step is a make of its own, so that it gets its own secrets only.
 .PHONY: identity-bring-up identity-bring-up-look identity-bring-up-load identity-bring-up-finish sandbox-identity-bring-up
 IDENTITY_PLAN ?=
+# From the environment it would outlast the one run that it is meant for.
+identity_from_given = $(if $(filter environment,$(firstword $(origin FROM))),$(error FROM counts only on the command line: make $@ FROM=<export>))@[[ -z "$${FROM-}" || \
+	"$${FROM-}" =~ ^/[A-Za-z0-9_./@+-]+$$ ]] || { echo "FROM is the full path of an export, of letters, digits and . _ @ + - only" >&2; exit 1; }
+identity_from_args = $${FROM:+-e "identity_bring_up_from=$$FROM"}
 # The row of steps, the same for the live servers and for two guests. Each target says itself what a step is, in shell functions.
 override define identity_bring_up_row
 	look; \
@@ -746,7 +751,10 @@ override define identity_bring_up_row
 	mapfile -t steps <"$$plan"; \
 	case "$${steps[0]-}" in \
 	new) word directory "Now the directory is made, as shown above"; converge; certificates; load ;; \
+	export) word export "$${steps[1]}. Everything that was changed after it is lost, passwords too"; \
+		steps=(export "$${steps[@]:2}"); converge; certificates; load ;; \
 	finish) word directory "Now the unfinished directory is finished, as shown above" ;; \
+	finish-export) word export "Now the unfinished directory, which came from an export, is finished, as shown above" ;; \
 	*) echo "$@: the first step left no plan; nothing was changed" >&2; exit 1 ;; \
 	esac; \
 	finish; validate; finished; \
@@ -754,6 +762,7 @@ override define identity_bring_up_row
 endef
 identity-bring-up:
 	$(if $(CERTIFICATES_ONLY),@echo "$@ takes no CERTIFICATES_ONLY: it is for every LDAP server" >&2; exit 1)
+	$(identity_from_given)
 	@set -euo pipefail; plan="$$(mktemp)"; trap 'rm -f "$$plan"' EXIT; \
 	step() { $(MAKE) --no-print-directory "$$@"; }; \
 	word() { ansible-playbook -i localhost, orchestration/ansible/playbooks/ask-for-a-word.yml -e "asked_word=$$1" -e "asked_for='$$2'"; }; \
@@ -775,6 +784,7 @@ $(identity_bring_up_row)
 # for Let's Encrypt, and no word is asked for.
 sandbox-identity-bring-up: export SANDBOX_ARGV := $(value SANDBOX_ARGS)
 sandbox-identity-bring-up:
+	$(identity_from_given)
 	@set -euo pipefail; \
 	[[ "$$SANDBOX_ARGV" =~ ^(sbx-[a-z0-9][a-z0-9-]*)\ (sbx-[a-z0-9][a-z0-9-]*)$$ && "$${BASH_REMATCH[1]}" != "$${BASH_REMATCH[2]}" ]] || \
 		{ echo "Usage: make $@ SANDBOX_ARGS='sbx-NAME sbx-OTHER'   (two guests; the first one gets the entries)" >&2; exit 1; }; \
@@ -788,20 +798,22 @@ sandbox-identity-bring-up:
 			SANDBOX_ARGS="$$guest $$2 --group identity_servers -e identity_server_peer=$$peer -e identity_bring_up_first=$$first $${3-}"; }; \
 	word() { echo "No word is asked for on guests: $$2"; }; \
 	look_other() { step "$$other" identity-bring-up.yml "-e identity_bring_up_only_look=true"; }; \
-	look() { look_other; step "$$first" identity-bring-up.yml "-e identity_bring_up_plan=$$plan"; }; \
+	look() { look_other; step "$$first" identity-bring-up.yml "-e identity_bring_up_plan=$$plan$${FROM:+ -e identity_bring_up_from=$$FROM}"; }; \
 	converge() { step "$$first" converge-identity-server.yml; step "$$other" converge-identity-server.yml; }; \
 	certificates() { echo "The throwaway authority's certificates came with the converge."; }; \
-	load() { look_other; step "$$first" identity-bring-up-load.yml; }; \
+	load() { look_other; step "$$first" identity-bring-up-load.yml "$${FROM:+-e identity_bring_up_from=$$FROM}"; }; \
 	finish() { step "$$first" identity-bring-up-finish.yml; step "$$other" identity-bring-up-finish.yml; }; \
 	validate() { step "$$first" validate-identity-server.yml; step "$$other" validate-identity-server.yml; }; \
 	finished() { step "$$first" identity-bring-up-finish.yml "-e identity_bring_up_done=true"; }; \
 $(identity_bring_up_row)
 
 identity-bring-up-look: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up.yml $(if $(IDENTITY_PLAN),-e "identity_bring_up_plan=$(IDENTITY_PLAN)") $(ANSIBLE_CHECK_ARGS)
+	$(identity_from_given)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up.yml $(if $(IDENTITY_PLAN),-e "identity_bring_up_plan=$(IDENTITY_PLAN)") $(identity_from_args) $(ANSIBLE_CHECK_ARGS)
 
 identity-bring-up-load: ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-load.yml $(ANSIBLE_CHECK_ARGS)
+	$(identity_from_given)
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-load.yml $(identity_from_args) $(ANSIBLE_CHECK_ARGS)
 
 identity-bring-up-finish: ansible-keys-prepare
 	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/identity-bring-up-finish.yml $(if $(IDENTITY_DONE),-e identity_bring_up_done=true) $(ANSIBLE_CHECK_ARGS)

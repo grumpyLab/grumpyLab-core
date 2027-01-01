@@ -24,7 +24,7 @@
     # The first entries' file holds password hashes. A loading that was killed leaves it in memory, until a restart of the server.
     - name: Remove what a killed loading left
       ansible.builtin.file:
-        path: /run/grumpylab-ldap-bring-up.ldif
+        path: /run/grumpylab-ldap-bring-up
         state: absent
 
     - name: End a preview here
@@ -58,6 +58,29 @@
           changed_when: false
           # The module's arguments hold the password, and -vvv would print them.
           no_log: "{{ identity_server_profile_name == 'production' }}"
+
+        # The marks alone would also be equal if the loading had taken less than the file held.
+        - name: Look at every directory again
+          ansible.builtin.include_tasks: tasks/identity-bring-up-state.yml
+
+        - name: Require everything that was loaded, on this server too
+          vars:
+            _states: "{{ identity_bring_up_states | default(groups['identity_servers'] | map('extract', hostvars, 'identity_bring_up_state') | list) }}"
+            _loaded: "{{ _states[0].note or {'entries': 'unknown', 'people': 'unknown'} }}"
+          ansible.builtin.assert:
+            that:
+              - identity_bring_up_state.why | length == 0
+              - identity_bring_up_state.entries == _loaded.entries
+              - identity_bring_up_state.people == _loaded.people
+            fail_msg: >-
+              {{ inventory_hostname }} has {{ identity_bring_up_state.entries }} entries, {{ identity_bring_up_state.people }} of them in ou=People, and {{ _loaded.entries }} and
+              {{ _loaded.people }} were loaded. {{ identity_bring_up_state.why }} The directory isn't done.
+            quiet: true
+
+        - name: Say what it holds
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }} has {{ identity_bring_up_state.entries }} entries, {{ identity_bring_up_state.people }} of them in ou=People, as many as were loaded.
 
         - name: Back up the directory for the first time
           ansible.builtin.systemd_service:

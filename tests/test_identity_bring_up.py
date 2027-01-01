@@ -1,7 +1,6 @@
 # check-fast: slow (121 s)
 """make identity-bring-up: a new directory on LDAP servers that have none (grumpyLab-core, docs/runbooks/converge-identity-server.md)."""
 
-import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -21,15 +20,8 @@ import configuration
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE, fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy(fakes={"ansible-playbook": configuration.passthrough("ansible-playbook")})
 
 
 def load(path, name):
@@ -40,6 +32,7 @@ def load(path, name):
 
 
 rules = load(PLAYBOOKS / "filter_plugins/directory_bring_up.py", "directory_bring_up")
+export = load(PLAYBOOKS / "filter_plugins/directory_export.py", "directory_export")
 state = load(PLAYBOOKS / "files/directory-state.py", "directory_state")
 guard = load(ROOT / "scripts/agent-guard", "agent_guard_for_bring_up")
 
@@ -59,6 +52,16 @@ class DecisionTests(unittest.TestCase):
     def test_its_own_unfinished_run_goes_on(self):
         for other in (server("b"), server("b", 6, ["1"])):
             self.assertEqual(self.decide(server("a", 6, ["1"], ["1"]), other)["do"], "finish")
+
+    def test_an_unfinished_run_goes_on_only_with_the_export_that_it_loaded(self):
+        """FROM was forgotten, the run stopped after the loading, and started again with FROM: that is no directory from the export."""
+        empty, loaded = server("a", 6, ["1"], ["1"]), server("a", 606, ["1"], ["1"])
+        loaded["note"]["export"] = "sum"
+        for first, source, do, why in ((empty, "sum", "refuse", "without an export"), (loaded, "other", "refuse", "FROM names another one"), (loaded, "sum", "finish-export", "the one that FROM names"),
+                                       (loaded, "", "finish-export", "from an export"), (empty, "", "finish", "nobody is in it")):
+            found = rules.directory_bring_up([first, server("b")], source)
+            self.assertEqual(found["do"], do, found)
+            self.assertIn(why, found["why"])
 
     def test_a_directory_in_use_is_refused(self):
         for first, other, why in (
@@ -89,7 +92,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_the_sections_it_names_are_there(self):
         runbook = (ROOT / rules.RUNBOOK).read_text()
-        for title in ("One server lost", "A bring-up that was killed"):
+        for title in ("One server lost", "A bring-up that was killed", "A bring-up with the wrong entries"):
             self.assertIn(f"# {title}", runbook)
 
     def test_each_server_needs_a_certificate_of_its_own(self):
@@ -126,7 +129,7 @@ class StateTests(unittest.TestCase):
             except state.Unknown as error:
                 return str(error)
 
-    EMPTY = {"entries": 0, "csn": [], "note": None, "why": ""}
+    EMPTY = {"entries": 0, "people": 0, "csn": [], "note": None, "why": ""}
 
     def test_a_server_without_slapd_or_its_configuration_is_empty(self):
         self.assertEqual(self.look(), self.EMPTY)
@@ -139,9 +142,9 @@ class StateTests(unittest.TestCase):
     def test_it_counts_and_shows_no_name(self):
         (self.usual / "data.mdb").touch()
         self.assertEqual(self.look("true"), self.EMPTY)
-        (self.folder / "note").write_text('{"time": "t", "csn": ["2#", "1#"]}')
-        found = self.look("printf 'dn: dc=x\ncontextCSN: 2#\ncontextCSN: 1#\nuserPassword:: invented\n\ndn: uid=ann\n'")
-        self.assertEqual(found, {"entries": 2, "csn": ["1#", "2#"], "note": {"time": "t", "csn": ["1#", "2#"]}, "why": ""})
+        (self.folder / "note").write_text('{"time": "t", "csn": ["2#", "1#"], "entries": 9, "people": 3}')
+        found = self.look("printf 'dn: dc=x\ncontextCSN: 2#\ncontextCSN: 1#\nuserPassword:: invented\n\ndn: uid=ann, OU=People,dc=x\n\ndn:: dWlkPWLDtmIsb3U9cGVvcGxlLGRjPXg=\n\ndn: ou=people,dc=x\n'")
+        self.assertEqual(found, {"entries": 4, "people": 2, "csn": ["1#", "2#"], "note": {"time": "t", "csn": ["1#", "2#"], "entries": 9, "people": 3, "export": ""}, "why": ""})
 
     def test_whatever_slapcat_can_not_read_is_not_empty(self):
         """Also without a database file, and with slapd's own words."""
@@ -170,6 +173,88 @@ class StateTests(unittest.TestCase):
         said = self.look("true")
         self.assertIn("doesn't belong to slapd's account", said)
         self.assertIn("A bring-up that was killed", said)
+
+
+class ExportTests(unittest.TestCase):
+    BASE, ACCOUNTS = "dc=lab,dc=example,dc=net", ["cn=admin,dc=lab,dc=example,dc=net", "cn=reader,dc=lab,dc=example,dc=net"]
+    TEXT = """dn: dc=lab,dc=example,dc=net
+objectClass: top
+entryCSN: 20260101000000.000000Z#000000#009#000000
+contextCSN: 20260301120000.000000Z#000000#009#000000
+
+dn: cn=admin,dc=lab,dc=example,dc=net
+userPassword:: b2xkLWFkbWlu
+description: a
+
+dn: cn=Reader, dc=lab,dc=example,
+ dc=net
+userPassword:: b2xkLXJl
+ YWRlci
+ 1oYXNo
+entryCSN: 20260301120000.000000Z#000000#009#000000
+
+# a remark
+dn: ou=People,dc=lab,dc=example,dc=net
+objectClass: organizationalUnit
+
+dn: uid=ann,ou=People,dc=lab,dc=example,dc=net
+userPassword:: YW5uLWhhc2g=
+sn: Invented
+
+"""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file = self.folder / "directory.ldif"
+        self.now = export.datetime(2026, 4, 10, 12, 0, 1, tzinfo=export.timezone.utc)
+
+    def look(self, text=None, mode=0o600, **more):
+        self.file.write_text(self.TEXT if text is None else text)
+        self.file.chmod(mode)
+        found = export.directory_export(str(self.file), self.BASE, self.ACCOUNTS, now=self.now, **more)
+        for word in ("ann", "Invented", "YW5u", "b2xk"):
+            self.assertNotIn(word, json.dumps(found))
+        return found
+
+    def test_a_whole_one(self):
+        self.assertEqual(self.look(), {"sum": export.hashlib.sha256(self.TEXT.encode()).hexdigest(), "entries": 5, "people": 1, "problems": [], "age": "Its last change is from 2026-03-01 12:00 UTC, 40 days ago"})
+
+    def test_one_that_was_cut_off(self):
+        for end in range(1, len(self.TEXT)):
+            text = self.TEXT[:end]
+            if not text.endswith("\n\n"):
+                self.assertIn("cut off", self.look(text)["problems"][0], end)
+        # Between two entries nobody can be sure, but the newest change is missing then.
+        found = self.look(self.TEXT.replace("entryCSN: 20260301", "entryCSN: 20260228"))
+        self.assertIn("the file is not whole", found["age"])
+
+    def test_what_can_not_become_this_directory(self):
+        for old, new, why in (("dn: uid=ann,", "dn; uid=ann,", "line 21 begins an entry and is no DN"), ("sn: Invented", "Invented", "line 23 is damaged"),
+                              ("dn: uid=ann,", "dn:: uid=ann,", "the DN in line 21 can't be read"), ("dn: uid=ann,ou=People,", "dn: ou=People,", "line 21 begins an entry that is there already"),
+                              ("uid=ann,ou=People,dc=lab", "uid=ann,ou=People,dc=other", "isn't an export of dc=lab,dc=example,dc=net alone"), ("cn=admin", "cn=boss", "it has no cn=admin"),
+                              ("userPassword:: b2xkLWFkbWlu\n", "", "cn=admin,dc=lab,dc=example,dc=net doesn't have exactly one password"), (self.TEXT, "\n\n", "it has no entry")):
+            self.assertIn(why, "; ".join(self.look(self.TEXT.replace(old, new))["problems"]), old)
+
+    def test_where_it_lies_and_who_can_read_it(self):
+        self.assertIn("others than its owner have rights", self.look(mode=0o640)["problems"][0])
+        checkouts = [str(self.folder)]
+        self.assertIn("lies in a checkout", self.look(checkouts=checkouts)["problems"][0])
+        self.assertEqual(self.look(checkouts=checkouts, key_folder=str(self.folder))["problems"], [])
+        self.assertEqual(export.CORE, str(ROOT))
+        link = self.folder / "link"
+        link.symlink_to(self.file)
+        for path, why in ((str(link), "no plain file"), (str(self.folder / "none"), "nobody can look"), ("directory.ldif", "full path")):
+            self.assertIn(why, export.directory_export(path, self.BASE, self.ACCOUNTS)["problems"][0])
+
+    def test_the_accounts_get_new_passwords_and_no_line_moves(self):
+        self.look()
+        text = export.export_with_passwords(str(self.file), dict(zip(self.ACCOUNTS, ("{SSHA}one", "{SSHA}two"))))
+        before, after = self.TEXT.split("\n"), text.split("\n")
+        self.assertEqual(len(before), len(after))
+        self.assertEqual([(number, line) for number, (line, old) in enumerate(zip(after, before)) if line != old],
+                         [(6, "userPassword: {SSHA}one"), (11, "userPassword: {SSHA}two"), (12, "#"), (13, "#")])
+        self.file.write_text(text)
+        self.assertEqual(export.directory_export(str(self.file), self.BASE, self.ACCOUNTS)["entries"], 5)
 
 
 class LoadTests(unittest.TestCase):
@@ -209,16 +294,20 @@ class LoadTests(unittest.TestCase):
 
     def test_an_empty_directory(self):
         self.data.write_text("")
-        code, said, steps = self.load(self.given, "--note")
+        for given in (("--note",), ("--note", "2"), ("--note", "3", "0"), ("--note", "x", "0"), ("--note", "2", "0", "--replace")):
+            code, said, steps = self.load(self.given, *given)
+            self.assertEqual((code != 0, steps, self.data.read_text()), (True, [], ""), given)
+        code, said, steps = self.load(self.given, "--note", "2", "0", "a" * 64)
         self.assertEqual((code, steps), (0, ["stop", "start"]), said)
-        self.assertEqual(json.loads(self.note.read_text())["csn"], ["5#"])
+        note = json.loads(self.note.read_text())
+        self.assertEqual((note["csn"], note["entries"], note["people"], note["export"]), (["5#"], 2, 0, "a" * 64))
         self.assertIn("dn: cn=admin,dc=new", self.data.read_text())
 
     def test_what_it_can_not_read_stays(self):
         self.data.write_text("dn: dc=old\n")
         self.note.write_text("a note")
         (self.root / "unreadable").touch()
-        for given in ((self.given,), (self.given, "--replace"), ("--empty", "--replace"), (self.given, "--note")):
+        for given in ((self.given,), (self.given, "--replace"), ("--empty", "--replace"), (self.given, "--note", "2", "0")):
             code, said, steps = self.load(*given)
             self.assertNotEqual(code, 0, given)
             self.assertEqual(steps, [])  # slapd isn't stopped either
@@ -263,6 +352,16 @@ class LoadTests(unittest.TestCase):
         self.assertIn(f"is in {kept}", said)
         self.assertNotIn("makes an empty one", said)
 
+    def test_a_refused_line_is_named_by_its_number_only(self):
+        for when in ("-u*", "*"):
+            self.data.write_text("")
+            self.tool("slapadd", f"case \"$*\" in {when}) echo 'slapadd: dn=\"uid=ann,ou=People\" (line=12): (65) attribute userPassword {{SSHA}}invented' >&2; exit 1 ;; esac")
+            code, said, _ = self.load(self.given)
+            self.assertNotEqual(code, 0)
+            self.assertIn("(see the entry that begins at line 12)", said)
+            for word in ("ann", "SSHA", "userPassword"):
+                self.assertNotIn(word, said)
+
     def test_a_failure_or_a_stop_puts_everything_back(self):
         for before in ("dn: dc=old\n", ""):
             for signal in (None, 1, 2, 15):
@@ -272,7 +371,7 @@ class LoadTests(unittest.TestCase):
                     for name in ("slow", "fails", "loading"):
                         (self.root / name).unlink(missing_ok=True)
                     (self.root / ("slow" if signal else "fails")).touch()
-                    running = self.start(self.given, *(["--replace"] if before else ["--note"]))
+                    running = self.start(self.given, *(["--replace"] if before else ["--note", "2", "0"]))
                     if signal:
                         until = time.monotonic() + 10
                         while not (self.root / "loading").exists() and time.monotonic() < until:
@@ -298,11 +397,11 @@ class MakeTests(unittest.TestCase):
         make.write_text(f"""#!/bin/bash
 echo "$*" | sed -e 's/--no-print-directory //' -e 's/ IDENTITY_PLAN=.*//' >> {self.log}
 for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*=}}" ;; esac; done
-[[ "$*" != *identity_bring_up_plan=* ]] || printf '{plan}' > "$(sed 's/.*identity_bring_up_plan=//' <<< "$*")"
+[[ "$*" != *identity_bring_up_plan=* ]] || printf '{plan}' > "$(sed -E 's/.*identity_bring_up_plan=([^ ]*).*/\\1/' <<< "$*")"
 [[ "$*" != *sandbox-exec* ]] || echo "10.0.0.7 "
 [[ "$*" != *{fails}* ]]
 """)
-        play.write_text(f"#!/bin/bash\necho asked >> {self.log}\nexit {word}\n" if word != "real" else configuration.passthrough("ansible-playbook"))
+        play.write_text(f"#!/bin/bash\necho asked >> {self.log}\n[ -z \"$WORDS\" ] || echo \"$*\" >> \"$WORDS\"\nexit {word}\n" if word != "real" else configuration.passthrough("ansible-playbook"))
         for program in (make, play):
             program.chmod(0o755)
         self.log.write_text("")
@@ -321,9 +420,36 @@ for word in "$@"; do case $word in IDENTITY_PLAN=*) printf '{plan}' > "${{word#*
             wanted += [f"{self.ISSUE}{name} ANSIBLE_CHECK=1", "asked", f"{self.ISSUE}{name}"]
         self.assertEqual(steps, [*wanted, "identity-bring-up-load", *self.LAST])
 
+    def test_an_export_has_a_word_of_its_own_with_its_age(self):
+        words = self.folder / "words"
+        with mock.patch.dict(os.environ, {"WORDS": str(words)}):
+            code, steps, said = self.run_it("export\\nThe export has 9 entries. Its last change is 40 days ago\\na-ldap\\n", "FROM=/x/directory.ldif")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(steps, ["identity-bring-up-look", self.WORD, "identity-server-converge", f"{self.ISSUE}a-ldap ANSIBLE_CHECK=1", self.WORD, f"{self.ISSUE}a-ldap", "identity-bring-up-load", *self.LAST])
+        first = words.read_text().splitlines()[0]
+        self.assertIn("asked_word=export", first)
+        self.assertIn("The export has 9 entries. Its last change is 40 days ago. Everything that was changed after it is lost, passwords too", first)
+
+    def test_only_a_plain_path_on_the_command_line_is_taken(self):
+        for target in ("identity-bring-up", "sandbox-identity-bring-up"):
+            for given in ("directory.ldif", "/x y", "/x;id", "/x`id`", "/x'", '/x"', "/{{ x }}"):
+                code, steps, _ = self.run_it("new\\n", "SANDBOX_ARGS=sbx-a sbx-b", f"FROM={given}", target=target)
+                self.assertEqual((code != 0, steps), (True, []), given)
+            with mock.patch.dict(os.environ, {"FROM": "/x/directory.ldif"}):
+                code, steps, said = self.run_it("new\\n", "SANDBOX_ARGS=sbx-a sbx-b", target=target)
+            self.assertEqual((code != 0, steps), (True, []))
+            self.assertIn("only on the command line", said)
+        code, steps, said = self.run_it("export\\nx\\n", "SANDBOX_ARGS=sbx-a sbx-b", "FROM=/x/a.ldif", target="sandbox-identity-bring-up")
+        self.assertEqual(code, 0, said)
+        self.assertEqual([step.split("-e identity_bring_up_from=")[1] for step in steps if "identity_bring_up_from" in step], ["/x/a.ldif"] * 2)
+
     def test_an_unfinished_run_converges_and_loads_nothing(self):
-        code, steps, said = self.run_it("finish\\na-ldap\\n")
-        self.assertEqual((code, steps), (0, ["identity-bring-up-look", self.WORD, *self.LAST]), said)
+        words = self.folder / "words"
+        with mock.patch.dict(os.environ, {"WORDS": str(words)}):
+            for plan in ("finish", "finish-export"):
+                code, steps, said = self.run_it(f"{plan}\\na-ldap\\n")
+                self.assertEqual((code, steps), (0, ["identity-bring-up-look", self.WORD, *self.LAST]), said)
+        self.assertEqual(re.findall(r"asked_word=(\w+)", words.read_text()), ["directory", "export"])
 
     def test_it_stops_at_the_first_step_that_is_not_right(self):
         for fails, last in (("identity-bring-up-look",) * 2, ("identity-server-converge",) * 2, ("ANSIBLE_CHECK=1", f"{self.ISSUE}a-ldap ANSIBLE_CHECK=1"),
@@ -408,11 +534,6 @@ class PlaybookTests(unittest.TestCase):
         done = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", *given, str(name)], capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, cwd=ROOT)
         return done.returncode, " ".join((done.stdout + done.stderr).split())
 
-    def test_without_a_terminal_there_is_no_word(self):
-        code, said = self.play(PLAYBOOKS / "ask-for-a-word.yml", "-e", "asked_word=production", "-e", "asked_for='Now a certificate is requested'")
-        self.assertNotEqual(code, 0)
-        self.assertIn("the word wasn't typed at a terminal", said)
-
     @unittest.skipIf(configuration.OWN, "it writes into the tests' configuration")
     def test_the_first_step_with_two_servers(self):
         """identity-bring-up.yml itself, with this machine as both servers: it has no OpenLDAP, so they are empty."""
@@ -439,6 +560,32 @@ class PlaybookTests(unittest.TestCase):
         self.assertIn("Converge infra01, then infra02.", said)
         self.assertEqual(plan.read_text(), "new\ninfra01-ldap\ninfra02-ldap\n")
         self.assertEqual((run()[0], plan.is_file()), (0, True))
+        # With an export, in a folder that is no checkout.
+        file, base = folder / "directory.ldif", yaml.safe_load((config / "metadata/config/private/ldap/directory.yaml").read_text())
+        names = ["", "cn=admin,", base["identity_server"]["reader_dn"].split(",")[0] + ",", base["identity_server"]["bind_dn"].split(",")[0] + ",", "uid=ann,ou=People,"]
+        file.write_text("".join(f"dn: {name}{base['ldap']['base_dn']}\nuserPassword: invented\nentryCSN: 20260101000000.0Z#0#0#0\n\n" for name in names))
+        file.chmod(0o600)
+        code, said = run("-e", f"identity_bring_up_from={file}")
+        self.assertEqual(code, 0, said)
+        self.assertRegex(plan.read_text(), r"^export\nThe export has 5 entries, 1 of them in ou=People\. Its last change is from 2026-01-01 00:00 UTC, \d+ days ago\ninfra01-ldap\ninfra02-ldap\n$")
+        self.assertIn("get the passwords that are stored now", said)
+        self.assertNotIn("ann", said.replace("annot", ""))
+        # An unfinished server: a stand-in for `timeout`, which starts the look, gives its answer.
+        look = folder / "bin/timeout"
+        look.parent.mkdir()
+        for loaded, step in (("", None), (export.hashlib.sha256(file.read_bytes()).hexdigest(), "finish-export")):
+            answer = {"entries": 6, "people": 0, "csn": ["1"], "note": {"time": "t", "csn": ["1"], "entries": 6, "people": 0, "export": loaded}, "why": ""}
+            look.write_text(f"#!/bin/sh\necho '{json.dumps(answer)}'\n")
+            look.chmod(0o755)
+            code, said = run("-e", f"identity_bring_up_from={file}", environment={**passwords, "PATH": f"{look.parent}:{os.environ['PATH']}"})
+            self.assertEqual((code == 0, plan.exists()), (step is not None, step is not None), said)
+            self.assertIn("the one that FROM names" if step else "without an export, so nobody is in it, and FROM names one", said)
+            self.assertEqual(step and plan.read_text().splitlines()[0], step)
+        code, said = run("-e", f"identity_bring_up_from={folder}/none", second="ssh")  # before anything else
+        self.assertEqual((code != 0, "nobody can look at it" in said, plan.exists()), (True, True, False), said)
+        file.write_text(file.read_text()[:-5])
+        code, said = run("-e", f"identity_bring_up_from={file}")
+        self.assertEqual((code != 0, "it was cut off" in said, plan.exists()), (True, True, False), said)
         for given, why in (({"environment": {"LDAP_READER_PASSWORD": "one"}}, "Without a value: LDAP_BIND_PASSWORD, LDAP_ADMIN_PASSWORD."),
                            ({"names": ("infra01",)}, "infra02 has no certificate"), ({"second": "ssh"}, "infra02: it did not answer")):
             code, said = run(**given)

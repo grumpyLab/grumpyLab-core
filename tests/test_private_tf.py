@@ -1,4 +1,3 @@
-import contextlib
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import importlib.machinery
 import importlib.util
@@ -38,15 +37,8 @@ _loader.exec_module(private_tf)
 
 
 # private-tf refuses an example configuration: its runs use a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
 def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
+    configuration.live_copy()
 
 
 def secret_env(node):

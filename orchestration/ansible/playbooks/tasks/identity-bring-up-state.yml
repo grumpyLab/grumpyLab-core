@@ -1,6 +1,6 @@
 ---
 # Shared by identity-bring-up.yml and identity-bring-up-load.yml: what each server's directory holds, and what the bring-up may do then
-# (identity_bring_up: {do, why}). It changes nothing of a directory.
+# (identity_bring_up: {do, why}). It changes nothing of a directory. With FROM the export is read before it (identity-bring-up-export.yml).
 #
 # A sandbox run has one guest, so each guest's answer is kept on the controller, beside the throwaway CA. The guest that gets the
 # entries is identity_bring_up_first. The other one is looked at before it (identity_bring_up_only_look).
@@ -18,7 +18,7 @@
 # The first entries' file holds password hashes. A loading that was killed leaves it in memory, until a restart of the server.
 - name: Remove what a killed loading left
   ansible.builtin.file:
-    path: /run/grumpylab-ldap-bring-up.ldif
+    path: /run/grumpylab-ldap-bring-up
     state: absent
   when: identity_bring_up_read.rc | default(1) == 0
 
@@ -31,7 +31,7 @@
   ansible.builtin.set_fact:
     identity_bring_up_state: >-
       {{ {'name': inventory_hostname}
-         | combine(identity_bring_up_read.stdout | from_json if _answered else {'entries': 0, 'csn': [], 'note': none, 'why': _why}) }}
+         | combine(identity_bring_up_read.stdout | from_json if _answered else {'entries': 0, 'people': 0, 'csn': [], 'note': none, 'why': _why}) }}
 
 - name: Compare the sandbox guest with its peer
   when: sandbox_guest | default(false) | bool
@@ -63,7 +63,7 @@
       vars:
         _peer: "{{ identity_server_peer.split(':') | first }}"
         _kept: "{{ lookup('ansible.builtin.file', identity_server_sandbox_dir ~ '/state-' ~ _peer ~ '.json', errors='ignore') | default('', true) }}"
-        _other: "{{ _kept | from_json if _kept else {'name': _peer, 'entries': 0, 'csn': [], 'note': none, 'why': 'nobody has looked at it yet'} }}"
+        _other: "{{ _kept | from_json if _kept else {'name': _peer, 'entries': 0, 'people': 0, 'csn': [], 'note': none, 'why': 'nobody has looked at it yet'} }}"
       ansible.builtin.set_fact:
         identity_bring_up_states: >-
           {{ [identity_bring_up_state, _other] if identity_bring_up_first == inventory_hostname else [_other, identity_bring_up_state] }}
@@ -74,4 +74,4 @@
     _states: >-
       {{ identity_bring_up_states | default(groups['identity_servers'] | map('extract', hostvars, 'identity_bring_up_state') | list) }}
   ansible.builtin.set_fact:
-    identity_bring_up: "{{ _states | directory_bring_up }}"
+    identity_bring_up: "{{ _states | directory_bring_up((identity_bring_up_export | default({})).sum | default('')) }}"

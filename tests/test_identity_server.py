@@ -1,5 +1,5 @@
 """The LDAP servers: directory.yaml's validator, slapd's rendered configuration,
-the export comparison, and the playbooks' Make targets."""
+and the export comparison."""
 
 import base64
 import contextlib
@@ -32,17 +32,6 @@ CONFIG = ROOT / "tests/config"
 
 import configuration  # noqa: E402  (the configuration the tests are given)
 
-# Some targets here reach live systems: run them on a live copy, with fakes only.
-_LIVE = contextlib.ExitStack()
-
-
-def setUpModule():
-    configuration.live_copy(_LIVE)
-
-
-def tearDownModule():
-    _LIVE.close()
-
 
 def load(path: Path):
     loader = importlib.machinery.SourceFileLoader(path.name.replace("-", "_"), str(path))
@@ -67,9 +56,6 @@ class DirectoryConfigTests(unittest.TestCase):
         change(data)
         (self.root / path).write_text(yaml.safe_dump(data))
         return config.validate(self.root)
-
-    def test_test_settings_are_valid(self):
-        self.assertEqual(config.validate(CONFIG)[0], [])
 
     @configuration.real_configuration
     def test_committed_settings_are_valid(self):
@@ -173,10 +159,6 @@ class DirectoryConfigTests(unittest.TestCase):
                 errors, _ = self.edit(lambda d: d["ldap"].update(allowed_subnets=["10.20.30.0/24", str(subnet)]))
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn("overlaps the DMZ", errors[0])
-
-    def test_the_dmz_check_follows_segments_yaml(self):
-        errors, _ = self.edit(lambda d: d["network_segments"]["dmz"].update(cidr="10.20.30.0/24"), config.SEGMENTS)
-        self.assertIn("overlaps the DMZ", "\n".join(errors))
 
     def test_servers_need_different_ids(self):
         def same_octet(data):

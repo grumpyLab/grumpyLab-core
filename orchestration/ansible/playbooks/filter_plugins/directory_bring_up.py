@@ -10,12 +10,13 @@ RUNBOOK = "docs/runbooks/converge-identity-server.md"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-def directory_bring_up(states: list) -> dict:
-    """What the bring-up may do with servers in this state: {do: new, finish or refuse, why}. In doubt it refuses.
+def directory_bring_up(states: list, source: str = "") -> dict:
+    """What the bring-up may do with servers in this state: {do: new, finish, finish-export or refuse, why}. In doubt it refuses.
 
     `states` is [{name, entries, csn, note, why}] (files/directory-state.py), the server that gets the entries first. A directory
     in use is told from an unfinished run by the note that the loading left, and by the mark of the last change, which every
-    change moves: so a person who was added since then is noticed.
+    change moves: so a person who was added since then is noticed. `source` is the checksum of the export that FROM names, or "".
+    The note has that of the export that was loaded: with FROM, only a run that loaded the same one goes on.
     """
     if not states:
         return {"do": "refuse", "why": "no VM has the role ldap in hosts/infra/infra-vms.yaml"}
@@ -27,7 +28,11 @@ def directory_bring_up(states: list) -> dict:
         return {"do": "new", "why": "every server is empty"}
     if first["entries"] and first["csn"] and first["note"] and first["note"]["csn"] == first["csn"] \
             and all(not one["entries"] or one["csn"] == first["csn"] for one in others):
-        return {"do": "finish", "why": f"{first['name']} was loaded by this command at {first['note']['time']}, and nothing has changed since then"}
+        loaded = first["note"].get("export", "")
+        said = f"{first['name']} was loaded by this command at {first['note']['time']}, {'from an export' if loaded else 'without an export, so nobody is in it'}"
+        if source and source != loaded:
+            return {"do": "refuse", "why": f"{said}{', and FROM names another one' if loaded else ', and FROM names one'}. To begin again with FROM, see \"A bring-up with the wrong entries\" in {RUNBOOK}"}
+        return {"do": "finish-export" if loaded else "finish", "why": f"{said}{', the one that FROM names' if source else ''}, and nothing has changed since then"}
     if len(holding) == len(states) and others:
         return {"do": "refuse", "why": f"{', '.join(holding)} hold a directory in use. This command only makes a new one"}
     lost = f"{', '.join(holding)} holds a directory, and {', '.join(one['name'] for one in others + [first] if not one['entries']) or 'no other server is there'}" \

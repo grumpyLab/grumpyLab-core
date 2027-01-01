@@ -1,5 +1,6 @@
 ---
 # A step of make identity-bring-up: the first entries of a new directory, on the first server. The others copy them.
+# With -e identity_bring_up_from=FILE they come from an export.
 # It looks again right before, and refuses unless every server is empty. Runbook: docs/runbooks/converge-identity-server.md.
 - name: Find the LDAP servers
   hosts: localhost
@@ -19,6 +20,10 @@
     - "{{ lookup('grumpylab_path', 'hosts/infra/infra-vms.yaml') }}"
     - "{{ lookup('grumpylab_path', 'orchestration/ansible/playbooks/vars/identity-bring-up.yml') }}"
   tasks:
+    - name: Read the export again
+      when: identity_bring_up_from | default('') | length > 0
+      ansible.builtin.include_tasks: tasks/identity-bring-up-export.yml
+
     - name: Look at every directory again
       ansible.builtin.import_tasks: tasks/identity-bring-up-state.yml
 
@@ -57,11 +62,21 @@
         - name: Hash the passwords on the server
           ansible.builtin.include_tasks: tasks/identity-server-hashes.yml
 
-        # In memory only: it holds the hashes.
+        # In memory only, and in a folder of its own that goes as a whole: they hold the hashes.
+        - name: Create the folder for the first entries
+          ansible.builtin.file:
+            path: /run/grumpylab-ldap-bring-up
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
         - name: Write the first entries
           secret_file:
-            path: /run/grumpylab-ldap-bring-up.ldif
-            content: "{{ lookup('ansible.builtin.template', 'identity-server-base.ldif.j2') | b64encode }}"
+            path: /run/grumpylab-ldap-bring-up/first.ldif
+            content: >-
+              {{ (identity_bring_up_from | export_with_passwords(dict(identity_bring_up_accounts | zip(identity_server_hashes.results | map(attribute='stdout'))))
+                  if identity_bring_up_from | default('') else lookup('ansible.builtin.template', 'identity-server-base.ldif.j2')) | b64encode }}
             owner: root
             group: root
             mode: "0600"
@@ -70,10 +85,12 @@
 
         # It refuses a server with entries by itself too.
         - name: Load them
-          ansible.builtin.command: grumpylab-ldap-load /run/grumpylab-ldap-bring-up.ldif --note
+          ansible.builtin.command: >-
+            grumpylab-ldap-load /run/grumpylab-ldap-bring-up/first.ldif --note
+            {{ [identity_bring_up_export.entries, identity_bring_up_export.people, identity_bring_up_export.sum] | join(' ') if identity_bring_up_from | default('') else '6 0' }}
           changed_when: true
       always:
-        - name: Remove the file
+        - name: Remove them
           ansible.builtin.file:
-            path: /run/grumpylab-ldap-bring-up.ldif
+            path: /run/grumpylab-ldap-bring-up
             state: absent
