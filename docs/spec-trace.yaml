@@ -693,7 +693,7 @@ docs/specifications/access-specification.md:
     files: []
     checks: []
     unchecked: >-
-      All of it. There is no automation yet that could change a workload, and no identity for it.
+      All of it. No test notices automation that changes a host before it was handed over.
   reads-as-agent-ro:
     files: [scripts/agent-guard, scripts/agent-ssh, scripts/pending-prompt]
     checks: [tests/test_agent_guard.py, tests/test_pending_prompt.py]

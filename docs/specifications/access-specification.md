@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents  
-**Last updated:** 2026-12-31  
+**Last updated:** 2027-01-01  
 **Status:** Canonical source  
 **Scope:** Accounts, access and secrets: who and what can log in, what each may do, who approves it, and where secrets come from  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -300,11 +300,12 @@ What a machine does decides how strictly it is protected:
 
 | Class | What it holds | Who changes it |
 |---|---|---|
-| Foundation | Hypervisors, storage, firewalls, DNS and directory servers | The operator only |
-| Workload | The machines that run services | The operator. Automation only later, with an identity of its own |
+| Foundation | Hypervisors, storage, firewalls, DNS and directory servers | Only the operator, until the operator hands this class or a kind of host in it over to automation |
+| Workload | The machines that run services | Only the operator, until the operator hands this class or a kind of host in it over to automation |
 | Sandbox | Throwaway machines | The agents |
 
-- Automation **MUST NOT** change a workload before the operator has approved that identity.
+- **Handing over** is a decision of its own, in a decision record: it names the class or the kind of host, and the identity that automation uses there. Before it, automation **MUST NOT** change such a host.
+- Agent hosts and automation hosts are in no class yet.
 - The classes change no right and no [tier](#access-tiers). A change that the operator approved as an exact command counts as the operator's, also when an agent runs it.
 
 ### Reads as `agent-ro`
