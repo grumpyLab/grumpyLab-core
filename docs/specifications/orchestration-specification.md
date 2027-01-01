@@ -40,7 +40,7 @@ Orchestration says which change runs when, where, and in which order. It changes
 
 1. **A preview first** (`ANSIBLE_CHECK=1`), on the same hosts, for every run on real hosts that can show one.
 2. **A new change goes to one host first,** the one whose failure costs least, and its check passes before the next.
-3. **Two that serve together,** such as two DNS servers, **MUST NOT** change in the same step. The second follows only when the first serves again. One exception, until core#106: `make dns-server-converge` without a limit, and with it `make foundation-converge`, takes all DNS servers in one run, which the [runbook](../runbooks/converge-dns-server.md) needs when their keys change.
+3. **Two that serve together,** such as two DNS servers, **MUST NOT** change in the same step. The second follows only when the first serves again. One exception, until core#106: `make dns-server-converge` without a limit takes all DNS servers in one run, which the [runbook](../runbooks/converge-dns-server.md) needs when their keys change. `make foundation-converge` takes all DNS servers, and then all DHCP servers, in one run too, so where a pair serves already, each service goes by its own target with `LIMIT`.
 4. **A run MUST stop at the first host that fails.** `make base-converge` goes one host at a time and does that. Not every target does yet: `make vm-converge` takes all its hosts at once, so on real hosts it goes with a limit to one.
 5. A run **MUST** be repeatable: started again after a stop, it changes nothing on a host that is done.
 

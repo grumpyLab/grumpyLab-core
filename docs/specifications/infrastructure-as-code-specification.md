@@ -74,7 +74,7 @@ Drift is a difference between the configuration, the state and the real machines
 | Storage shares and exports | `hosts/storage/nfs-server.yaml` | `make ansible-validate-nfs` | Every share that isn't for containers |
 | Firewall aliases | `firewall-policy.yaml` | The playbook `opnsense-aliases.yml` in check mode; no target runs it | Rules, NAT, VLANs, addresses |
 
-What is still by hand **MUST** have its export or its description in the configuration, so that a new device can be set up from it.
+What the table calls "still by hand" stays allowed by hand until a definition exists. It **MUST** have its export or its description in the configuration, so that a new device can be set up from it.
 
 ## Names and numbers
 
