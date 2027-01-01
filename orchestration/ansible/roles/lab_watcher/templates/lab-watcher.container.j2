@@ -23,6 +23,9 @@ AddHost={{ name }}:{{ address }}
 {% endfor %}
 
 [Service]
+# Only the converge decides what it starts with: the copy, or an empty file when there is none (tasks/database.yml). Without this a
+# start of the host would make a new database after a converge that stopped there, and the next copy would replace the good one.
+ExecCondition=/usr/bin/test -e {{ lab_watcher_folder }}/data/gatus.db
 Restart=always
 RestartSec=10
 TimeoutStartSec=300
