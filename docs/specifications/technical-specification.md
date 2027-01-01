@@ -1179,6 +1179,8 @@ The lifecycle agents work through, from design to approval, is specified in [`ai
 | `identity-check` | the [identity](./ai-pdlc-specification.md#identity) of the branch's own commits against `origin/main`, with Git alone | under 1 s |
 | `example-names-check` | the example's names against its list | 1 s |
 
+**In CI** four machines share the work: three run a part of the tests each (`make check CHECK_PARTS=test TEST_PART=1/3`), and one everything else (`make check-without-tests`). `tests/run.py --part` puts each test into exactly one part, by the seconds in the marks, and divides a module of more than 40 seconds. The check that a merge requires, `check`, **MUST** need all four.
+
 Times measured on 2026-12-17 on an agent host with four CPUs. Run one after another they took about 330 s. Side by side the whole check takes about 270 s, since the tests and `ansible-lint` share the CPUs. `tests/run.py --slowest N` lists the slowest modules.
 
 **`make check-fast`** gives a quick answer while working, in under a minute (about 25 s with a broad change). It runs the parts that take seconds, side by side: `tf-check`, `ansible-syntax`, `yaml-lint`, `secret-scan`, `identity-check`, `publication-check` and `example-names-check`. For tests it runs only the modules related to what changed since the branch left `origin/main`, committed or not (`tests/run.py --changed --skip-slow`). A module is related when it changed, or names a changed file: by its path, by its file name when that is unique, by a script's module name, or by a role's name.
