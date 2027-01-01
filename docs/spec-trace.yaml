@@ -207,17 +207,6 @@ docs/specifications/technical-specification.md:
     unchecked: >-
       That a saved Terraform plan was made at the commit that applies it. That a new script which changes a live
       system without make asks for the core's commit; the test names those of today.
-  terraform-roots-and-modules:
-    files: [scripts/checkout_paths.py, scripts/private-tf, scripts/sandbox-host-tf, Makefile]
-    checks:
-      - tests/test_terraform_core_dir.py
-      - tests/test_private_tf.py
-      - tests/test_sandbox_host_tf.py
-      - tests/test_publication_check.py
-      - make tf-check
-    unchecked: >-
-      That the state never leaves the configuration, and that a root is initialised again after the module
-      source or the checkouts' layout changes.
   the-github-organization:
     files: [scripts/github_check.py]
     checks: [make github-check, tests/test_github_check.py, tests/test_agent_host_github.py]
@@ -301,11 +290,6 @@ docs/specifications/technical-specification.md:
     checks: [tests/test_identity_bring_up.py, make validate SERVICE=agent-host]
     unchecked: >-
       That an installation keeps a copy of the backups off both servers.
-  ansible-on-the-automation-hosts:
-    files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
-    checks: [tests/test_playbook_runner.py, tests/test_pod_layout_move.py, tests/test_automation_host_key.py]
-    unchecked: >-
-      That a host has built the image whose list of versions it shows.
   lab-watcher:
     files:
       - orchestration/ansible/playbooks/filter_plugins/lab_watcher.py
@@ -359,22 +343,6 @@ docs/specifications/technical-specification.md:
     checks: [tests/test_proxmox_ldap_realm.py, tests/test_proxmox_playbooks.py]
     unchecked: >-
       That the realm run follows at once when somebody leaves the group.
-  vmid-allocation-policy:
-    files:
-      - scripts/proxmox_config.py
-      - scripts/cloud_images.py
-      - scripts/pve_templates.py
-      - iac/terraform/modules/proxmox-vm/main.tf
-    checks: [tests/test_proxmox_config.py, tests/test_pve_templates.py, tests/test_cloud_images.py]
-    unchecked: >-
-      The address-derived VMID of online VMs other than the sandbox host and documented exceptions, a free VMID
-      for a VM restored on another node, and selecting templates only by tags.
-  vm-size-classes:
-    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py, iac/terraform/modules/proxmox-vm/variables.tf]
-    checks: [tests/test_vm_size_classes.py, make config-validate]
-    unchecked: >-
-      That a class's minimum memory is enough to run the VM's workload; that a private root hands `cpu_type` on to the
-      module; and that two VMs that stand in for each other are changed one after the other.
   backup-jobs:
     files:
       - scripts/pve_backup_jobs.py
@@ -465,17 +433,6 @@ docs/specifications/technical-specification.md:
     unchecked: >-
       That the test runs every 7 days and after a reset, that its record is committed, that a broken host is not
       repaired by hand, and updates of nodes by hand.
-  proxmox-pools:
-    files: [orchestration/ansible/roles/proxmox_access, scripts/proxmox_config.py]
-    checks: [tests/test_installation_values.py, tests/test_pve_replicate.py]
-    unchecked: >-
-      That every identity gets VM write rights only on a pool (tested only for nodes with replicated templates),
-      and that VMs not built by the framework are in no such pool.
-  infrastructure-workflow:
-    files: [iac/terraform/modules/proxmox-vm/main.tf]
-    checks: [tests/test_ansible_login.py]
-    unchecked: >-
-      That the module makes a full clone. It is set in the module, but no test looks at it.
   podman-workflow:
     files:
       - orchestration/ansible/roles/ufw_firewall
@@ -1041,6 +998,90 @@ docs/specifications/repository-structure-specification.md:
     unchecked: >-
       That roles configure nodes and orchestration coordinates, that a machine is described in one place only,
       and that commands, services and facts are in their folders.
+docs/specifications/infrastructure-as-code-specification.md:
+  layout:
+    files: [scripts/checkout_paths.py, scripts/private-tf, scripts/sandbox-host-tf, Makefile]
+    checks: [tests/test_terraform_core_dir.py, tests/test_private_tf.py, tests/test_sandbox_host_tf.py, make tf-check]
+    unchecked: >-
+      That a module has no fact as a default, that the state never leaves the configuration, and that a root is
+      initialised again after a change of place.
+  where-a-value-comes-from:
+    files: [scripts/vm_size_classes.py, metadata/virtual-machines/size-classes.yaml, scripts/validate-config.py, iac/terraform/modules/proxmox-vm/variables.tf]
+    checks: [tests/test_vm_size_classes.py, make config-validate]
+    unchecked: >-
+      That a root holds no fact and a module no size (core#644); that a class's minimum memory is enough for the workload;
+      that a private root hands `cpu_type` on to the module; and that two VMs that stand in for each other are changed one
+      after the other.
+  from-a-change-to-a-real-machine:
+    files: [scripts/private-tf, scripts/vm_replace_plan.py, iac/terraform/modules/proxmox-vm/main.tf]
+    checks: [tests/test_private_tf.py]
+    unchecked: >-
+      That the plan was empty before and after an apply, and that the module makes a full clone.
+  state-and-saved-plans:
+    files: [.gitignore, scripts/agent-guard]
+    checks: [tests/test_agent_guard.py]
+  drift:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it: nothing runs a plan by itself, and a change by hand shows only in the next plan or comparison.
+  what-is-defined-without-terraform:
+    files: [scripts/pve_backup_check.py, orchestration/ansible/playbooks/opnsense-aliases.yml]
+    checks: [tests/test_pve_backup_check.py, tests/test_opnsense_aliases.py]
+    unchecked: >-
+      That what is set by hand has its export or its description in the configuration.
+  names-and-numbers:
+    files: [scripts/proxmox_config.py, scripts/cloud_images.py, orchestration/ansible/roles/proxmox_access]
+    checks: [tests/test_proxmox_config.py, tests/test_cloud_images.py, tests/test_installation_values.py]
+    unchecked: >-
+      The number of a VM that comes from its address, a free number for a VM that moves, and that a VM which the
+      framework didn't build is in none of its pools.
+  when-to-change-this-specification:
+    files: []
+    checks: []
+    unchecked: >-
+      That an exception has its reason and its ticket beside the code.
+docs/specifications/orchestration-specification.md:
+  purpose-and-borders:
+    files: [orchestration/ansible/layers.yml]
+    checks: [tests/test_ansible_layers.py]
+    unchecked: >-
+      That an orchestrating playbook has no task that configures a host.
+  layout:
+    files: [Makefile]
+    checks: []
+    unchecked: >-
+      That a job or a target holds no steps that no playbook has.
+  the-order:
+    files: [scripts/foundation_converge.py]
+    checks: [tests/test_foundation_converge.py]
+    unchecked: >-
+      That a build was done in this order.
+  a-run-over-several-hosts:
+    files: []
+    checks: []
+    unchecked: >-
+      All of it, until core#106 is built: who starts a run keeps to it.
+  reboots-and-patch-rounds:
+    files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, scripts/proxmox-patch-apply]
+    checks: [tests/test_proxmox_patch_apply.py]
+    unchecked: >-
+      The rings and the check after each reboot (core#106, core#51), and an update by hand.
+  the-scheduler-and-the-automation-hosts:
+    files: [orchestration/ansible/roles/playbook_runner, orchestration/ansible/playbooks/converge-playbook-runner.yml]
+    checks: [tests/test_playbook_runner.py, tests/test_pod_layout_move.py, tests/test_automation_host_key.py]
+    unchecked: >-
+      That a host has built the image whose list of versions it shows, and that the operator decided on each job that applies.
+  make-targets:
+    files: [Makefile]
+    checks: [tests/test_toolbox_only.py, tests/test_core_commit.py]
+    unchecked: >-
+      That a new target was needed, that it is in the help (core#644), and that its arguments have the common names.
+  when-to-change-this-specification:
+    files: []
+    checks: []
+    unchecked: >-
+      That an exception has its reason and its ticket beside the code.
 docs/specifications/work-priority-specification.md:
   levels:
     files: [scripts/work_next.py, scripts/work_ticket.py]

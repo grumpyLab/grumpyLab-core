@@ -57,7 +57,7 @@ distributions:
 
 images:
   - id: debian-13
-    # I in template VMID 9NIG (docs/specifications/technical-specification.md#vmid-allocation-policy).
+    # I in template VMID 9NIG (docs/specifications/infrastructure-as-code-specification.md#vmid-allocation-policy).
     vmid_slot: 0
     enabled: true
     description: Debian 13 (trixie) generic cloud image

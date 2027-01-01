@@ -1,5 +1,5 @@
 """Validate the VM size classes and how host data uses them
-(docs/specifications/technical-specification.md#vm-size-classes).
+(docs/specifications/infrastructure-as-code-specification.md#where-a-value-comes-from).
 
 `validate(root)`, for a checkout or a checkout_paths.Tree, returns errors for
 metadata/virtual-machines/size-classes.yaml and for every VM in VM_FILES. `resolve(vm, classes)` gives a VM's sizes: its class with

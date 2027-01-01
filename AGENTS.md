@@ -23,6 +23,8 @@ The specifications are normative, and agents **MUST** follow them. They take pre
 | [AI-PDLC](docs/specifications/ai-pdlc-specification.md) | How agent work goes from the ticket to the merge |
 | [Repository structure](docs/specifications/repository-structure-specification.md) | Where each concern lives |
 | [Toolbox structure](docs/specifications/toolbox-structure-specification.md) | Where each thing in the toolbox lives, who owns it, and what survives a recreate |
+| [Infrastructure as code](docs/specifications/infrastructure-as-code-specification.md) | What exists outside a single host: Terraform's roots and modules, plans, state and drift |
+| [Orchestration](docs/specifications/orchestration-specification.md) | What runs when and in which order over several hosts, the scheduler, and when a make target is allowed |
 | [Work priority](docs/specifications/work-priority-specification.md) | Which ticket to pull, claiming and blocking |
 | [Bootstrap order](docs/specifications/bootstrap-order-specification.md) | The order in which the platform is built |
 

@@ -47,23 +47,7 @@ The core holds the code and the rules; a configuration holds one installation's 
 - **Tests are core code; their values come from the configuration they are given.** A test **MUST NOT** hold an installation's value in its own text: it reads the value from the configuration (`tests/configuration.py`). `tests/config` holds invented data for every file a test reads. A test that checks an installation's own values is marked `real_configuration`: `make config-check` runs exactly those on the configuration it checks and fails if one skips, and they skip only where the configuration given is test data or an example. A value an installation expects that no configuration file states yet gets a file of its own, optional in `configuration-layout.tsv`, never a private test.
 - **Order of changes.** A change that needs both sides goes to the core first, then to the configurations.
 
-#### Terraform roots and modules
-
-- **A module** is a reusable unit in the core, under `iac/terraform/modules/<name>` (today `proxmox-vm`). It **MUST NOT** hold an installation's facts: no default for a name, an address, a domain or a login. The root passes every such value.
-- **A root** is one Terraform working directory in the configuration, under `iac/terraform/environments/<name>` (for example `private` and `agent-sandbox`). It holds the providers, the installation's values, read from the configuration's files, its `.terraform.lock.hcl` and its state. A root **MUST NOT** be in the core, and its state **MUST NOT** leave the configuration.
-- **`core_dir`.** Each root **MUST** declare the variable `core_dir` with `const = true`, and **MUST** reach the core only through it:
-  - its modules: `source = "${var.core_dir}/iac/terraform/modules/proxmox-vm"`;
-  - the core files it reads, such as `metadata/virtual-machines/size-classes.yaml` (`local.core`).
-
-  Terraform accepts only literals and `const` variables in a `source`, from version 1.17.2, the toolbox's.
-- **Relative, never absolute.** `core_dir` is the core checkout relative to the root, for example `../../../../../grumpyLab`. An absolute path would make Terraform copy the module into `.terraform/modules`, and a plan would use a stale copy.
-- **Who sets it.** `scripts/checkout_paths.py core-dir-from ROOT` computes it, after resolving links in both folders. `scripts/private-tf`, `scripts/sandbox-host-tf` and the `make tf-*` targets **MUST** set `TF_VAR_core_dir` on every run, replacing any value from the caller's environment.
-- **What is refused:**
-  - A root refuses a missing `core_dir`, an absolute one, and one that doesn't start with `../`. Its `validation` runs at `init`.
-  - A `core_dir` where the module isn't stops `init`.
-  - `core-dir-from` refuses a core at the root or inside it, and a root that doesn't exist.
-- **One relative position.** `.terraform/modules/modules.json` records the module folder relative to the root. `init`, `plan` and the apply of a saved plan **MUST** see the core at the same relative path. After the module source or the layout of the two checkouts changes, the root **MUST** be initialised again before its next plan.
-- **Validation.** `make tf-check` formats and validates every root without a backend, with `core_dir` set. In a core alone it validates the test data's roots (`tests/config`), and `tests/test_terraform_core_dir.py` validates roots copied outside the checkout.
+<a id="terraform-roots-and-modules"></a>How roots and modules are built and find each other is in the [infrastructure specification](./infrastructure-as-code-specification.md#layout).
 
 ### The GitHub organization
 
@@ -502,20 +486,7 @@ The lab only sends mail: alerts and reports of its hosts and containers. Each ho
 - **Root's mail** goes to `root_to`, and with it that of cron, at and the package updates.
 - **A service of ours that a timer starts** **SHOULD** tell root when it fails, once for each outage, and once when it works again (role [`service_messages`](../../orchestration/ansible/roles/service_messages/README.md)). After these two mails it stays quiet for twelve hours: it only counts further failures, and the first one after the pause sends a mail that names their number. The mail names the host and the service, and **MUST NOT** hold what the service said. The weekly rebuild of the automation hosts' image does so.
 
-#### Ansible on the automation hosts
-
-The hosts in the inventory group `automation_hosts` run playbooks with one command, `run-playbook`, which the [`playbook_runner`](../../orchestration/ansible/roles/playbook_runner/README.md) role sets up (`make playbook-runner-converge`, Tier 3) from `metadata/config/private/playbook-runner.yaml`. Who may use the key, and how it is made, is in the [access specification](./access-specification.md#ansibles-login-and-rundeck).
-
-- **The toolbox's Ansible.** The container **MUST** have the same Ansible, collections and Python packages as the toolbox. Both images install them from one list with exact versions, [`ansible-requirements.txt`](../../services/containers/bootstrap/podman-compose/ansible-requirements.txt), and nowhere else. The certificates' collection is in it too, at the full commit in the configuration's `certificates-collection.yaml`; the image **MUST NOT** be built with a branch or a tag. It has nothing more: no Terraform, no secrets manager client.
-- **Security updates.** Each host **MUST** build the image again every week, with the newest base image and Debian packages and the same Ansible. A build that fails leaves the old image in use, and the runs say so once it is 14 days old.
-- **A preview unless told otherwise.** Without `--apply` a run only shows what would change.
-- **The right core.** A run **MUST** use the core at the configuration's `core.ref`, and refuses another commit and an edited checkout.
-- **Pinned host keys only.** The [rules for host keys](./ansible-specification.md#ssh-host-keys-in-ansible-runs) hold here too, and no option of the command changes them.
-- **Read-only, and no secret.** The container sees the key and both checkouts read-only and gets no secret for playbooks. Each one that a job needs is a decision of its own.
-- **Where its files lie.** What the container gets follows the paths of the [pod layout](#the-pod-layout): the key in `/local/pods/playbook-runner/secrets/`, both checkouts in `/local/pods/playbook-runner/config/`. Nothing else of the layout holds here, because the command runs on several hosts: no entry, no note, and the runner's own role sets the folders' owners and modes. The deploy key, Git's `known_hosts`, the locks and the kept output belong to `run-playbook`, a program of the host, and stay outside.
-- **No new key by accident.** With a key in an old place and none in the new one, the converge **MUST NOT** make one, because every host would refuse it. It stops and names the command that [moves it](#moving-an-installation-into-the-layout).
-- **One run at a time** on each host. A converge of the host stops while a run is going on, and no run starts until the converge has ended well. A container left over from a power cut is removed by the next run, one that still runs never.
-- **The output is kept** on the host for 90 days, for root only, because a preview can show what a file holds. Without a terminal, as from a schedule, the command **MUST NOT** print it anywhere else. The command ends with Ansible's exit code.
+<a id="ansible-on-the-automation-hosts"></a>What the automation hosts run, and how, is in the [orchestration specification](./orchestration-specification.md#ansible-on-the-automation-hosts).
 
 #### LDAP clients
 
@@ -586,50 +557,13 @@ A standalone Proxmox VE hypervisor has no platform role yet, so [`converge-proxm
   make sandbox-destroy SANDBOX_ARGS='<vmid>'
   ```
 
-#### Foundation converge
-
-`make foundation-converge` converges the foundational services that a configuration lists in `metadata/config/private/foundation.yaml` (`foundation_services: [dns, dhcp, identity]`), in that order.
-- **Each service** runs through its own target (`dns-server-converge`, `dhcp-server-converge`, `identity-server-converge`), with its own pinned playbook, hosts from its inventory group, and secrets. `ANSIBLE_CHECK=1` previews all of them.
-- **The run MUST stop** at the first service that fails.
-- **What runs:** a service the configuration doesn't list doesn't run, and a name the core doesn't know is refused before anything runs.
-- **Tier:** Tier 3 on live hosts, as each service's own converge. The agent guard asks for it by its name.
+<a id="foundation-converge"></a>The order of the foundational services is in the [orchestration specification](./orchestration-specification.md#foundation-converge).
 
 ---
 
 ## Deployment Workflows
 
-### VMID allocation policy
-
-VMIDs are readable at a glance and paired with tags: the VMID tells an operator what a VM is, and tags are the only thing tooling selects on.
-
-| VMID | Purpose | Rule |
-|---|---|---|
-| `1` + last octet | Online or frequently used VMs on the primary segment | `1` followed by the last octet of the primary address, for example `infra01` (`192.0.2.53`) is `1053` and `testbed01` (`192.0.2.70`) is `1070` |
-| `2` + last octet | Online VMs on the private segment (Terraform-managed) | For example `app01` (`203.0.113.42`) is `2042` |
-| `6000-6999` | Agent sandbox guests, only inside the nested sandbox host ([Agent sandbox](#agent-sandbox)) | Allocated lowest free; reaped when their expiry tag passes |
-| `7000-7999` | Restore and drill copies | Allocated lowest free; tagged `src-<vmid>` and with an expiry tag; removed after use |
-| `8NIG` | Template test clones | Mirrors the template under test (`9101` is tested as `8101`); destroyed after the test |
-| `9NIG` | Cloud image templates ([Cloud template lifecycle](#cloud-template-lifecycle)) | `N` = node digit (`1`-`3` for `node01`-`03`, `0` inside the sandbox host); `I` = the image's `vmid_slot` in [`cloud-images.yaml`](../../metadata/virtual-machines/images/cloud-images.yaml); `G` = generation slot `0`-`9`, reused round-robin |
-
-Policy guardrails:
-
-1. Online VMs **MUST** use the address-derived VMID; an exception (for example a VM without a static address) **MUST** be documented with the VM.
-2. Template VMIDs **MUST** follow `9NIG` inside the target's `vmid_block` (`9N00-9N99`) in the configuration's `metadata/config/private/proxmox-templates.yaml`, with the test block mirroring it in `8xxx`; image slots are unique in the catalog.
-3. The nodes are standalone, so a VMID only has to be free on the node a VM runs on, but the NFS dump store is shared: a VM restored onto another node (migration) **MUST** get a VMID that is free there. Address-derived IDs and the node digit in template IDs keep that true by construction.
-4. Lifecycle state (`candidate`, `tested`, `current`, `retired`, `failed`, expiry) lives in tags, never in the VMID, so promotion never renumbers a template. Consumers **MUST** select templates by tags, never by VMID.
-
-Account UIDs and GIDs follow the same idea, a reserved block per purpose: see [Account UID and GID allocation](./access-specification.md#account-uid-and-gid-allocation).
-
-#### VM size classes
-
-VMs are sized by class, not one by one. The classes and their figures (vCPU, maximum and minimum RAM, root disk, guest swap) are in [`size-classes.yaml`](../../metadata/virtual-machines/size-classes.yaml), their only home; the host data fields are in the [data specification](./data-specification.md#vm-size-fields).
-
-1. Every VM of the private Terraform root **MUST** name a class in its host data. The agent sandbox host, its guests, and template build and test VMs are sized by their own configuration.
-2. A VM **MAY** depart from its class only through an override in its host data that records the reason; `make config-validate` rejects one without it.
-3. Root disks hold the operating system, packages, logs, and container images. Non-ephemeral data **SHOULD** live on NFS; for containers the [pod layout](#the-pod-layout) says which.
-4. Memory balloons between the class's minimum and maximum. A VM starts at its minimum, so the minimum **MUST** be enough to run its workload. Turning ballooning on or off restarts a running VM.
-5. A VM's sizes, its class with its overrides, **MUST** fit its node: no more vCPUs than the node has CPU threads (Proxmox refuses to start such a VM) and no more maximum memory than the node has. The node's capacity is in its host data ([fields](./data-specification.md#vm-size-fields)). `make config-validate` refuses a VM that doesn't fit unless its overrides bring it within, and lists an unknown capacity as pending, unchecked until it is read.
-6. A VM's processor type **MUST** be its node's own (`host`), the default of the module `proxmox-vm`. VMs aren't moved between running nodes, so nothing needs a common, older type. The generic one hides features of the real processor and makes Linux guard against faults that the real one may not have, which slows it down. An exception stands in the VM's host data (`cpu_type`) with its reason; a VM that is to move between running nodes would be one. `make config-validate` rejects one without a reason. **A change takes effect when the VM is stopped and started, and Terraform's provider does that by itself during the apply.** So two VMs that stand in for each other **MUST** be changed one after the other, each in an apply of its own.
+<a id="vmid-allocation-policy"></a><a id="vm-size-classes"></a>VM [numbers](./infrastructure-as-code-specification.md#vmid-allocation-policy) and [sizes](./infrastructure-as-code-specification.md#where-a-value-comes-from) are in the infrastructure specification.
 
 #### Snapshot names
 
@@ -905,32 +839,7 @@ The sandbox host gets Proxmox VE updates before the real nodes do. Updating the 
 
 **What the test can't show:** the sandbox host is a VM. Problems with real hardware, drivers, network cards and disks appear only on the real nodes, so the first node is a test too.
 
-### Proxmox pools
-
-Proxmox pools are trust and lifecycle boundaries: `templates` (cloud templates), `agent-sandbox` (the sandbox host), `production` (workload VMs of the private Terraform root), `foundation` (foundational infrastructure VMs, such as the multi-role DNS/LDAP VMs: operator-applied only, and future unattended identities get no write rights there), and `agent-hosts` (the VMs that agent sessions run on, [below](#agent-hosts-pool)), defined per endpoint in the configuration's `metadata/config/private/proxmox-access.yaml`.
-
-- framework identities **MUST** get VM write rights only through ACLs on a pool, never on `/vms` or `/`
-- VMs not built by the framework **MUST NOT** be in any pool a framework identity can write to
-- every standalone node uses the same standard pool names; a node carries a pool only when it hosts that lifecycle
-
-<a id="agent-hosts-pool"></a>**`agent-hosts`** is for the agent VMs (`workbench01` and `workbench02`). An agent that could write to its own host's pool could roll back, stop or clone that host and the credentials on it, so:
-
-- the pool is operator-applied only, like `foundation`: `terraform@pve` is its only writer
-- no agent or unattended identity **MAY** hold write, power, snapshot or console rights on it
-- agent VMs **MUST NOT** be placed in any other pool. They stay out of `foundation` so that a later repair grant on that pool never reaches the agents' own hosts
-
-The configuration defines the pool in `proxmox-access.yaml` and the VMs in `hosts/agents/agent-vms.yaml`. Creating them is Tier 3.
-
-### Infrastructure workflow
-
-1. update metadata and infrastructure definitions
-2. review Terraform formatting, initialization, validation, and plan output
-3. apply approved infrastructure changes
-4. converge hosts with Ansible
-5. deliver workloads through Podman or Argo CD
-6. validate DNS, TLS, auth, and observability outcomes
-
-**A VM from a template.** The [`proxmox-vm`](../../iac/terraform/modules/proxmox-vm/) module clones the one `current` template of the VM's `template_image` on its node, and the plan fails if there is none or more than one. It **MUST** make a full clone, never a linked one: then removing a template never affects a VM made from it. It ignores later changes of the template, so a promotion never replaces a VM. One VM is replaced with `make tf-plan-private REPLACE_VM=NAME`, which leaves a saved plan only when that replaces this VM and changes nothing else ([steps](../runbooks/vm-template-workflow.md#replace-one-vm)). `cloud_init_login_from_template = true` **MUST** be set only once every image the root uses has a `current` template with a `login-` tag ([login](#cloud-template-lifecycle)).
+<a id="proxmox-pools"></a><a id="agent-hosts-pool"></a><a id="infrastructure-workflow"></a>[Pools](./infrastructure-as-code-specification.md#proxmox-pools), and the way [from a change to a real machine](./infrastructure-as-code-specification.md#from-a-change-to-a-real-machine), are in the infrastructure specification.
 
 ### Podman workflow
 
