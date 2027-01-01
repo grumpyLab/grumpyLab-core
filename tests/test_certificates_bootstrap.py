@@ -503,9 +503,10 @@ for file, text in (("cert", pem), ("chain", ""), ("fullchain", pem), ("privkey",
         due = re.search(r"Due: ([a-z, -]+)", shown)
         left_out = re.search(r"Not requested, because a target can't be reached and no other one has the certificate yet: ([a-z, -]+)\.", shown)
         self.assertTrue(due and left_out, shown[-3000:])
-        for name, goes_on in (("web", True), ("pair-due", True), ("pair-expired", True), ("pair-temporary", False), ("pair-none", False)):
-            with self.subTest(name=name):
-                self.assertEqual((name in due[1].split(", "), name in left_out[1].split(", ")), (goes_on, not goes_on))
+        # The whole lists: dir-a-ldap isn't due, and nobody can say whether dir-b-ldap is, so neither is in one of them.
+        for what, found, wanted in (("due", due, "pair-due, pair-expired, web"), ("left out", left_out, "pair-none, pair-temporary")):
+            with self.subTest(what=what):
+                self.assertEqual(found[1], wanted)
 
         code, shown = self.run_play("--check", only="pair-temporary")  # by name it stops
         self.assertNotEqual(code, 0)
