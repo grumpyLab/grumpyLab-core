@@ -164,6 +164,19 @@ class AddressPlanTests(unittest.TestCase):
             fixed["shared_addresses"] = wrong
             self.assertTrue(any(said in error for error in self.check()[0]), said)
 
+    def test_a_machines_own_name_points_to_one_of_its_addresses(self):
+        for name, address in (("ns1", "192.0.2.61"), ("workbench01", "192.0.2.61")):  # a second name, and its own
+            self.record(name, address)
+            self.assertEqual(self.new_warnings(), [])
+        self.record("app01", "192.0.2.61")
+        [warning] = self.new_warnings()
+        self.assertIn("services/dns/zones/lab.example.net.yaml: app01 points to 192.0.2.61 (workbench01), and the machine app01 has ", warning)
+
+    def test_one_name_in_two_domains_is_two_machines(self):
+        for name, others in (("workbench01.lab.example.net", 0), ("workbench01.other.example.net", 1)):
+            self.change(str(address_plan.INVENTORY), lambda d: d["all"].setdefault("hosts", {}).update({name: {"ansible_host": "192.0.2.61"}}))
+            self.assertEqual(len([error for error in self.check()[0] if "is the fixed address of 2 machines" in error]), others, name)
+
     def test_an_address_under_a_key_of_its_own_is_seen(self):
         self.change("hosts/podman/hosts.yaml", lambda d: d.update(ingress={"address": "192.0.2.175"}))
         self.assertIn("192.0.2.175 (ingress) is a fixed address, and DHCP hands it out too: 170-189, DHCP", self.check()[0])
@@ -176,6 +189,8 @@ class AddressPlanTests(unittest.TestCase):
             self.segments["network_segments"]["private"] = wrong
             self.assertTrue(any(f"network_segments.private: {said}" in error or said in error for error in self.check()[0]), said)
         self.segments["network_segments"]["private"] = old
+        (self.root / address_plan.SEGMENTS).write_text("- primary\n")
+        self.assertEqual(address_plan.validate(self.root), (["metadata/networks/segments.yaml: expected a mapping, not a list"], []))
         self.zone.write_text("- www\n")
         self.assertIn("services/dns/zones/lab.example.net.yaml: a zone is a mapping of names to records, not a list", self.check()[0])
 

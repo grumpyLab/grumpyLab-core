@@ -147,7 +147,9 @@ address_plan:
 **One fixed address, one machine,** with or without a plan. Two machines **MUST NOT** have the same fixed address; `make config-check` refuses it and names both, with their files.
 
 - **A machine** is an entry in the inventory or a host file. In a host file its own addresses are those under `address`, `addresses`, `ansible_endpoint`, `storage_address` and `service_addresses`, at any depth, and the nearest `name` around them is the machine's. Addresses under other keys, such as an export's clients, aren't its own and aren't compared.
-- **Several names in a zone** may point to one machine.
+- **A name with a domain** is a machine of its own in each domain: `app01.lab.example.net` isn't `app01.other.example.net`. The name alone, `app01`, is either of them.
+- **An address under a further key in a list isn't seen,** such as `addresses: [{ip: 192.0.2.40}]`, because a gateway may stand beside it. Write `addresses: [192.0.2.40]` or `addresses: [{address: 192.0.2.40}]`.
+- **Several names in a zone** may point to one machine. But a machine's own name in a zone **SHOULD** point to one of its own addresses; `make config-check` warns when it points elsewhere, and names the record, its address and what the machine has.
 - **An address that two machines share on purpose,** or that one takes over from the other, stands in `shared_addresses` in `metadata/networks/segments.yaml`, with its reason: `shared_addresses: {192.0.2.13: infra02 takes it over from infra01}`. The shared gateway of a firewall pair needs no line: it belongs to the pair's own name.
 
 ### Observed gateway and host values

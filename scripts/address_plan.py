@@ -4,7 +4,7 @@
 `address_plan` in metadata/networks/segments.yaml is optional. `validate(root)` returns (errors, warnings):
 a plan that contradicts itself and a fixed address that DHCP also hands out are errors; an address in no range,
 or a machine outside the range of its kind, is a warning. With or without a plan, one fixed address on two machines
-is an error. `make config-check` runs `python3 scripts/address_plan.py`.
+is an error, and a machine's own name that points to an address which it doesn't have is a warning. `make config-check` runs `python3 scripts/address_plan.py`.
 """
 
 from __future__ import annotations
@@ -42,56 +42,83 @@ def _addresses(value) -> list[ipaddress.IPv4Address]:
     return [] if interface.network.prefixlen < 31 and interface.ip == interface.network.network_address else [interface.ip]
 
 
-def fixed_addresses(root) -> tuple[dict[ipaddress.IPv4Address, dict], list[str]]:
-    """address -> {"names": who has it, "files": the host files that say its kind, "machines": machine -> its files}, and what can't be read.
+def fixed_addresses(root) -> tuple[dict[ipaddress.IPv4Address, dict], list[str], list[str]]:
+    """address -> {"names": who has it, "files": the host files that say its kind, "machines": machine -> its files}, what can't be read,
+    and the machines' own names that point elsewhere.
 
     A name in a zone alone is no machine: many names may point to one. An entry in a host file or the inventory is one."""
     found: dict = {}
     errors: list[str] = []
+    records: list[tuple] = []  # (the zone's file, the name in it, its address)
+    own: dict[str, set] = {}  # a machine's name, as it is written -> all addresses at or below that name
 
     def add(value, name, file, machine=False, kind=False) -> None:
         for address in _addresses(value):
             entry = found.setdefault(address, {"names": set(), "files": set(), "machines": {}})
             entry["names"].add(str(name))
             if machine:
-                entry["machines"].setdefault(str(name).split(".")[0].lower(), set()).add(file)
+                entry["machines"].setdefault(str(name).lower(), set()).add(file)
             if kind:
                 entry["files"].add(file)
 
     base = (root / SEGMENTS).parents[2]  # the configuration's folder: `root` may be a checkout_paths.Tree of two
     for path in sorted(base.glob(ZONES)):
-        records = _load(path)
-        if not isinstance(records, dict):
-            errors.append(f"{path.relative_to(base).as_posix()}: a zone is a mapping of names to records, not a {type(records).__name__}")
+        zone = _load(path)
+        if not isinstance(zone, dict):
+            errors.append(f"{path.relative_to(base).as_posix()}: a zone is a mapping of names to records, not a {type(zone).__name__}")
             continue
-        for name, entry in records.items():
+        for name, entry in zone.items():
             for record in entry if isinstance(entry, list) else [entry]:
                 if isinstance(record, dict) and record.get("type") == "A":
-                    add(record.get("values") or record.get("value"), name, path.name)
+                    value = record.get("values") or record.get("value")
+                    add(value, name, path.name)
+                    records += [(path, str(name).lower(), address) for address in _addresses(value)]
 
     def inventory(node) -> None:
         for key, value in node.items() if isinstance(node, dict) else ():
             if isinstance(value, dict) and "ansible_host" in value:
                 add(value["ansible_host"], key, INVENTORY.as_posix(), machine=True)
+                own.setdefault(str(key).lower(), set()).update(_addresses(value["ansible_host"]))
             inventory(value)
 
     inventory(_load(root / INVENTORY))
 
-    def machines(node, file, owner) -> None:
+    def machines(node, file, owner, names=()) -> None:
         """`owner` is the nearest `name` around an address, or without one the key that it stands under. An address that doesn't stand
         at the name itself, such as one that a firewall pair answers for another machine, doesn't say what kind of machine it is."""
         if isinstance(node, dict):
-            own = node["name"] if isinstance(node.get("name"), str) else owner
+            named = isinstance(node.get("name"), str)
+            owner, names = (node["name"], (*names, node["name"].lower())) if named else (owner, names)
             for key, value in node.items():
                 if key in ADDRESS_FIELDS:
-                    add(value, own or file, file, machine=True, kind=isinstance(node.get("name"), str))
-                machines(value, file, own or str(key))
+                    add(value, owner or file, file, machine=True, kind=named)
+                    for name in names:
+                        own.setdefault(name, set()).update(_addresses(value))
+                machines(value, file, owner or str(key), names)
         for item in node if isinstance(node, list) else ():
-            machines(item, file, owner)
+            machines(item, file, owner, names)
 
     for path in sorted(base.glob(HOSTS)):
         machines(_load(path), path.relative_to(base).as_posix(), None)
-    return found, errors
+    elsewhere = []
+    for path, name, address in records:
+        has = own.get(name, set()) | own.get(f"{name}.{path.stem}".lower(), set())
+        if has and address not in has:
+            others = ", ".join(sorted(found[address]["machines"]))
+            elsewhere.append(f"{path.relative_to(base).as_posix()}: {name} points to {address}{f' ({others})' if others else ''}, "
+                             f"and the machine {name} has {', '.join(map(str, sorted(has)))}")
+    return found, errors, elsewhere
+
+
+def _distinct(machines: dict[str, set]) -> dict[str, set]:
+    """Who shares an address: a name without a domain is the machine with that name and a domain, if there is one."""
+    whole = {name.split(".")[0] for name in machines if "." in name}
+    found = {name: set(files) for name, files in machines.items() if name not in whole}
+    for short in whole & set(machines):
+        for name in found:
+            if name.startswith(f"{short}."):
+                found[name] |= machines[short]
+    return found
 
 
 def _shared(data: dict, fixed: dict) -> tuple[list[str], list[str]]:
@@ -105,7 +132,7 @@ def _shared(data: dict, fixed: dict) -> tuple[list[str], list[str]]:
             allowed[ipaddress.IPv4Address(str(text))] = text
         except ValueError:
             errors.append(f"{where}: {text!r} is no IPv4 address")
-    several = {address: entry["machines"] for address, entry in fixed.items() if len(entry["machines"]) > 1}
+    several = {address: machines for address, entry in fixed.items() if len(machines := _distinct(entry["machines"])) > 1}
     for address, machines in sorted(several.items()):
         if address not in allowed:
             who = "; ".join(f"{name} ({', '.join(sorted(files))})" for name, files in sorted(machines.items()))
@@ -176,9 +203,11 @@ def _claims(entry: dict, files: set) -> bool:
 
 def validate(root) -> tuple[list[str], list[str]]:
     data = _load(root / SEGMENTS)
-    fixed, unread = fixed_addresses(root)
+    if not isinstance(data, dict):
+        return [f"{SEGMENTS}: expected a mapping, not a {type(data).__name__}"], []
+    fixed, unread, elsewhere = fixed_addresses(root)
     errors, warnings = _shared(data, fixed)
-    errors = unread + errors
+    errors, warnings = unread + errors, elsewhere + warnings
     plan = data.get("address_plan")
     if plan is None:
         return errors, warnings
