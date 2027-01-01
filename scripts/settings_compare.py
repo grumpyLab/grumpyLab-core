@@ -8,7 +8,8 @@ It loads each playbook the way Ansible does and asks Ansible itself for the vari
 with the plugin and without the settings files in vars_files. It contacts no host. It prints names of settings, never a value:
 
   CHANGES     the play has another value for this host then
-  APPEARS     the play has no such setting today, but its text or a role of it uses the name
+  APPEARS     the play has no such setting today, but an expression of it or of its roles uses the name, and no role that it takes in has the
+              same value as its default
   GOES        the play has it today, and wouldn't have it then
   STILL WINS  a task loads the file with include_vars, which wins over a host's own setting as vars_files does
   NO HOST     a word of the play itself, such as hosts, uses a setting; the plugin's settings aren't there yet when it is read
@@ -37,13 +38,36 @@ IGNORED = {"vars", "hostvars", "groups", "environment", "play_hosts", "ansible_p
 # A host that no inventory names yet: some plays run on hosts that an earlier play adds.
 STAND_IN = "a host that is added during the run"
 LOADED = re.compile(r"grumpylab_path',\s*'([^']+)'")
+BARE = {"when", "that", "until", "failed_when", "changed_when", "var"}
 TASK_FILE = re.compile(r"(?:import|include)_tasks:\s*(?:\n\s*file:\s*)?['\"]?([\w./-]+\.yml)")
 ROLE_NAME = re.compile(r"(?:import|include)_role:\s*\n(?:\s+\w+:.*\n)*?\s+name:\s*([\w.]+)")
 
 
 def uses(text: str) -> set[str]:
-    """The words of a text that can be variables: not a key, not an attribute, not a part of a path or of a text in quotes."""
+    """The words of an expression that can be variables: not a key, not an attribute, not a part of a path or of a text in quotes."""
+    text = re.sub(r"'[^'\n]*'|\"[^\"\n]*\"", "''", text)
     return set(re.findall(r"(?<![\w.'\"/-])[A-Za-z_]\w*(?![\w'\"/:-])", text))
+
+
+def in_templates(text: str) -> set[str]:
+    """What the templates in a text use, without the names that they make themselves. Other words are only text."""
+    pieces = re.findall(r"\{\{.*?\}\}|\{%.*?%\}", text, re.S)
+    own = {name for piece in pieces for found in re.findall(r"\{%-?\s*(?:set|for)\s+([\w, ]+?)\s*(?:=|\bin\b)", piece) for name in found.replace(",", " ").split()}
+    return {name for piece in pieces for name in uses(piece)} - own
+
+
+def in_tasks(node: object, passed: set[str] | None = None) -> set[str]:
+    """The same for what YAML says: some words of a task take an expression without braces. `passed` gets what a role is given by name,
+    which wins over every setting."""
+    if isinstance(node, dict):
+        taken = node if "role" in node else node.get("vars") if any("_role" in str(key) for key in node) else None
+        if passed is not None and isinstance(taken, dict):
+            passed.update(taken)
+        bare = {name for key, value in node.items() if key in BARE for name in uses(" ".join(map(str, value)) if isinstance(value, list) else str(value))}
+        return bare.union(*(in_tasks(value, passed) for value in node.values()))
+    if isinstance(node, list):
+        return set().union(*(in_tasks(one, passed) for one in node))
+    return in_templates(node) if isinstance(node, str) else set()
 
 
 def digest(value: object) -> str:
@@ -99,9 +123,10 @@ def ask(playbooks: list[str], with_plugin: bool) -> list[dict]:
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def texts(play: str, source: Path, roles: list[str]) -> str:
-    """The text of a play, of the task files it takes in, and of all its roles."""
-    seen, found = set(), [play]
+def used_by(play: str, source: Path, roles: list[str]) -> tuple[set[str], set[str], dict[str, set[str]]]:
+    """What a play uses, with the task files it takes in and all its roles; what it gives a role by name; and the roles' defaults."""
+    passed: set[str] = set()
+    seen, found, defaults = set(), in_tasks(yaml.load(play, _Loose), passed), collections.defaultdict(set)
     todo = [folder / name for name in TASK_FILE.findall(play) for folder in (source.parent, PLAYBOOKS)]
     waiting = [ANSIBLE / "roles" / role for role in [*roles, *ROLE_NAME.findall(play)]]
     while todo or waiting:
@@ -110,28 +135,29 @@ def texts(play: str, source: Path, roles: list[str]) -> str:
             if role.is_dir() and role not in seen:
                 seen.add(role)
                 todo += [path for path in role.rglob("*") if path.suffix in (".yml", ".yaml", ".j2")]
+                for name, value in (yaml.load((role / "defaults/main.yml").read_text(), _Loose) or {} if (role / "defaults/main.yml").is_file() else {}).items():
+                    defaults[name].add(digest(value))
             continue
         path = todo.pop().resolve()
         if path in seen or not path.is_file():
             continue
         seen.add(path)
         text = "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
-        found.append(text)
+        found |= in_templates(text) if path.suffix == ".j2" else in_tasks(yaml.load(text, _Loose), passed)
         todo += [folder / name for name in TASK_FILE.findall(text) for folder in (path.parent, PLAYBOOKS)]
         waiting += [ANSIBLE / "roles" / name for name in ROLE_NAME.findall(text)]
-    return "\n".join(found)
+    return found, passed, defaults
 
 
 def compare(before: list[dict], after: list[dict]) -> list[str]:
     """One line for each finding, the hosts that share it together."""
     found: dict[tuple, list[str]] = collections.defaultdict(list)
     for old, new in zip(before, after, strict=True):
-        text = texts(old["text"], Path(old["source"]), old["roles"])
-        used = uses(text)
+        used, passed, defaults = used_by(old["text"], Path(old["source"]), old["roles"])
         for host, had in old["hosts"].items():
             has = new["hosts"][host]
-            for name in sorted(had.keys() | has.keys()):
-                kind = "GOES" if name not in has else "CHANGES" if name in had and had[name] != has[name] else "APPEARS" if name not in had and name in used else ""
+            for name in sorted((had.keys() | has.keys()) - passed):
+                kind = "GOES" if name not in has else "CHANGES" if name in had and had[name] != has[name] else "APPEARS" if name not in had and name in used and has[name] not in defaults[name] else ""
                 if kind:
                     found[kind, old["playbook"], f"{old['number']} ({old['play']})", name].append(host)
     return [f"{kind}: {playbook}, play {play}: {name}, on {', '.join(hosts)}" for (kind, playbook, play, name), hosts in sorted(found.items())]

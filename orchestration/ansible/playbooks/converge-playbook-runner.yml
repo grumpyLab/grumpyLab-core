@@ -38,7 +38,8 @@
         - name: OpenSSH
           rule: allow
       ufw_firewall_rules: []
-    - podman_runtime
+    - role: podman_runtime
+      podman_runtime_packages: [podman, podman-compose]  # the shared settings name more, for the container hosts
     - role: playbook_runner
       playbook_runner_local: "{{ ((lookup('file', lookup('grumpylab_path', 'metadata/config/private/podman/services.yaml'), errors='ignore') | default('{}', true) | from_yaml | default({}, true)).podman_pod_folders | default({}, true) | pod_folders).local }}"
       playbook_runner_config_repository: "{{ (playbook_runner | default({})).configuration.repository | default('') }}"
