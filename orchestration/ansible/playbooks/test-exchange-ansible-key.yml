@@ -97,7 +97,7 @@
     ansible_ssh_args: -o ControlMaster=no -o IdentitiesOnly=yes -o IdentityAgent=none
     ansible_login_keys_way_back_seconds: 20
     _kept: /var/lib/grumpylab/ansible-key-before
-    _keep: "{{ playbook_dir }}/../roles/ansible_login_keys/files/exchange-keep"
+    _keep: "{{ lookup('grumpylab_path', 'orchestration/ansible/roles/ansible_login_keys/files/exchange-keep') }}"
     file: ~exchange-trial/.ssh/authorized_keys
     _first: "{{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/first.pub') | split }}"
     _second: "{{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/second.pub') | split }}"
