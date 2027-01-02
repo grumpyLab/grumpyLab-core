@@ -189,6 +189,24 @@
       changed_when: false
       failed_when: github_test_other.rc != 1 or 'not a key of example-agent-t' not in github_test_other.stderr
 
+    - name: Give the App a right that the host's settings don't name
+      ansible.builtin.copy:
+        content: '{"metadata": "read", "contents": "write", "workflows": "write"}'
+        dest: /root/github-stand-in.pub.rights
+        mode: "0644"
+
+    - name: Try its own key; it must be refused now, with that right's name
+      ansible.builtin.command:
+        argv: [python3, /usr/local/libexec/grumpylab/grumpylab-github-token, --test, /etc/grumpylab/github-app-key/key.pem]
+      register: github_test_wide
+      changed_when: false
+      failed_when: "github_test_wide.rc != 1 or 'settings say: workflows: write.' not in github_test_wide.stderr"
+
+    - name: Take the right away again
+      ansible.builtin.file:
+        path: /root/github-stand-in.pub.rights
+        state: absent
+
     - name: Read when the timer renews next
       ansible.builtin.command:
         argv: [systemctl, show, grumpylab-github-token.timer, -p, NextElapseUSecMonotonic, --value]

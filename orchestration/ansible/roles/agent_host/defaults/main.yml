@@ -139,8 +139,6 @@ agent_host_packages:
   # Checks the signature on Claude Code's release manifest
   - gpg
   - gpgv
-  # Signs the GitHub App's request for a token (tasks/credentials.yml)
-  - python3-cryptography
 
 # An agent host must keep working while the directory and the file server are down.
 agent_host_forbidden_packages:

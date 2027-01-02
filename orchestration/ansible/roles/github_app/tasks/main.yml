@@ -11,6 +11,11 @@
     fail_msg: "{{ inventory_hostname }} needs a GitHub App in its configuration: its name, and either both ids or neither."
     quiet: true
 
+- name: Install what signs the App's request for a token
+  ansible.builtin.package:
+    name: python3-cryptography
+    state: present
+
 - name: Create the folders for the GitHub settings, the key and the tools
   ansible.builtin.file:
     path: "{{ item.path }}"

@@ -17,10 +17,11 @@
     quiet: true
 
 # Before the hold, so that runs go on when GitHub gives none. A preview needs one too, to compare.
+# When this run is broken off before it gives the token back, the host does it after ten minutes.
 - name: Make a token that reads this one repository
   when: playbook_runner_config_repository | length > 0
   ansible.builtin.command:
-    argv: [/usr/local/libexec/grumpylab/grumpylab-github-token]
+    argv: [/usr/local/libexec/grumpylab/grumpylab-github-token, --briefly]
   changed_when: false
   check_mode: false
 

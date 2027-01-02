@@ -6,13 +6,16 @@
 POST /app/installations/ID/access_tokens checks the JWT as GitHub does
 (RS256 with the App's public key, the App id as issuer, at most ten minutes)
 and answers with a made-up token valid for an hour, narrowed as asked.
-GET /app checks the JWT the same way and answers with the App's name.
+GET /app and GET /app/installations/ID check the JWT the same way and answer with
+the App's name and rights: those in the file PUBLIC_KEY_PEM.rights if it is there.
+GET /installation/repositories names the repositories that the App is installed on.
 DELETE /installation/token revokes the token. Listens on 127.0.0.1 only.
 """
 
 import base64
 import datetime as dt
 import json
+from pathlib import Path
 import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -52,12 +55,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path != "/app":
+        if self.path.startswith("/installation/repositories"):
+            return self.reply(200, {"repositories": [{"name": "lab-config"}]})
+        if self.path not in ("/app", f"/app/installations/{INSTALLATION}"):
             return self.reply(404, {"message": "Not Found"})
         error = problem(self.headers.get("Authorization", ""))
         if error:
             return self.reply(401, {"message": error})
-        self.reply(200, {"id": int(APP_ID), "slug": APP_NAME, "name": APP_NAME})
+        rights = Path(f"{KEY}.rights")
+        self.reply(200, {"id": int(APP_ID), "slug": APP_NAME, "name": APP_NAME, "repository_selection": "selected",
+                         "permissions": json.loads(rights.read_text()) if rights.exists() else {"metadata": "read", "contents": "write"}})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
