@@ -2,7 +2,7 @@
 
 **Kind:** runbook  
 **Audience:** Operator  
-**Last updated:** 2026-12-24  
+**Last updated:** 2027-01-01  
 **Status:** Active runbook  
 **Scope:** Granting, renewing, revoking, and listing `agent-rw`'s sudo on hosts that already have the account
 
@@ -23,7 +23,7 @@ The rules, and what a grant reaches: [access specification, elevated access](../
    make agent-access-sudo-grant AGENT_SUDO_HOSTS='node01 bastion01 app01' HOURS=72 DRY_RUN=1
    ```
 
-2. **Grant it:** the same without `DRY_RUN=1`. A host that holds the LDAP directory is named first, because root there reaches every account in the directory. Type `directory` to go on. Without a terminal, nothing is granted on such a host.
+2. **Grant it:** the same without `DRY_RUN=1`. A host that holds the LDAP directory is named first, because root there reaches every account in the directory. Type `directory` to go on. For a host that holds one of root's listed keys, the command names the hosts that the key opens, in the preview too. Type `root` to go on. Without a terminal, nothing is granted on either kind of host.
 3. **Record when it ends,** where your installation tracks its open work.
 
 A renewal is the same command. It starts a new period from now and removes the old grant first, so `agent-rw` has no sudo for a moment.

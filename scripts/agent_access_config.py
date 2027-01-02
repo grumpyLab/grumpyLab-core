@@ -66,6 +66,41 @@ def read_mappings(text: str) -> dict:
     return root
 
 
+ROOT_KEYS_FORM = ("can't read root_keys: write each entry as `- name: ...` with public_key, addresses, and hosts on lines of their own below it, "
+                  "without quotes, both lists as [one, two], or root_keys: [] for none")
+
+
+def root_keys(text: str) -> list[dict]:
+    """The list root_keys of sshd.yaml in the one form that is allowed, so that no entry is left out unseen; anything else is refused.
+
+    config-check holds the file to this form too, and the result to PyYAML's (scripts/sshd_config.py).
+    """
+    word = r"[A-Za-z0-9_.-]+"
+    field = re.compile(rf"( *)(- |  )(?:(name): ({word})|(public_key): ([a-z][^:]*)|(addresses|hosts): \[({word}(?:, *{word})*)\])")
+    found, indent, inside, heads = [], None, False, []
+    for raw in text.splitlines():
+        line = re.sub(r"(^| +)#.*", "", raw).rstrip()
+        if line.startswith("root_keys:"):
+            inside = True
+            heads.append(line)
+        elif re.match(r"sshd:( |$)|---$", line):
+            inside = False
+        elif line and (inside or not line.startswith(" ")):
+            match = field.fullmatch(line)
+            if match is None:
+                raise ValueError(ROOT_KEYS_FORM)
+            if match[2] == "- " and indent in (None, match[1]):
+                indent = match[1]
+                found.append({})
+            name = match[3] or match[5] or match[7]
+            if match[1] != indent or name in found[-1]:
+                raise ValueError(ROOT_KEYS_FORM)
+            found[-1][name] = match[4] or match[6] or re.split(", *", match[8])
+    if heads != ["root_keys:" if found else "root_keys: []"] or any(len(entry) != 4 for entry in found):
+        raise ValueError(ROOT_KEYS_FORM)
+    return found
+
+
 def jump_hosts(access: dict) -> list[str]:
     """The agent jump hosts, in the order to try them.
 

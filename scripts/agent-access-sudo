@@ -54,13 +54,14 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-from agent_access_config import jump_hosts, read_mappings
+from agent_access_config import jump_hosts, read_mappings, root_keys
 from checkout_paths import redirect, require_live, tree
 
 TREE = tree()
 KNOWN_HOSTS = TREE / "metadata/config/private/ssh/known_hosts"
 INVENTORY = TREE / "metadata/inventory/private/hosts.yml"
 ACCESS = TREE / "metadata/config/private/agent-access.yaml"
+SSHD = TREE / "metadata/config/private/sshd.yaml"
 INFRA_VMS = TREE / "hosts/infra/infra-vms.yaml"
 GRANT_SCRIPT = TREE / "scripts/agent-access-sudo-grant.sh"
 PLAYBOOK = TREE / "orchestration/ansible/playbooks/agent-rw-sudo.yml"
@@ -76,6 +77,7 @@ MAX_HOURS = 72
 # through Ansible as its login.
 ROOT_LOGIN, OPERATOR_SUDO, ANSIBLE = "root", "operator", "ansible"
 NODE_GROUP = "proxmox"
+AGENT_HOSTS = "agent_hosts"  # root doesn't log in there, with a listed key neither
 VM_GROUPS = ("cloud_vms", "managed_linux")
 
 # What ssh needs from the caller's environment; Make loads .env, and none of
@@ -204,6 +206,35 @@ def directory_holders(hosts: list[Host]) -> list[str]:
     return [host.name for host in hosts if host.name in holders]
 
 
+def opened_by_root(hosts: list[Host]) -> dict[str, list[str]]:
+    """The named hosts that hold one of root's listed keys, each with the hosts that root there gets into.
+
+    An entry's name is the host with the private half. A host that is opened may hold a key as well, so that one's hosts count too.
+    """
+    if not SSHD.exists():
+        return {}
+    try:
+        keys = root_keys(SSHD.read_text())
+    except ValueError as exc:
+        raise UsageError(f"{SSHD.name}: {exc}") from None
+    inventory = read_mappings(INVENTORY.read_text())["all"].get("children") or {}
+
+    def members(name: str) -> set[str]:
+        group = inventory.get(name) or {}
+        return group_hosts(group).union(*(members(child) for child in group.get("children") or {}))
+
+    found = {}
+    for host in hosts:
+        reached, before = {host.name}, set()
+        while reached != before:
+            before = reached
+            named = {name for key in keys if key["name"] in reached for name in key["hosts"]}
+            reached = reached.union(*(members(name) if name in inventory else {name} for name in named)) - members(AGENT_HOSTS)
+        if opened := sorted(reached - {host.name}):
+            found[host.name] = opened
+    return found
+
+
 def check_hours(text: str) -> int:
     if not re.fullmatch(r"[1-9][0-9]?", text) or int(text) > MAX_HOURS:
         raise UsageError(f"hours must be a whole number from 1 to {MAX_HOURS}, not {text!r}")
@@ -305,6 +336,18 @@ def confirm_directory(holders: list[str]) -> None:
         raise UsageError("not confirmed; nothing was changed on the VMs")
 
 
+def confirm_root_keys(opened: dict[str, list[str]], dry_run: bool) -> None:
+    """A grant on a host with one of root's listed keys reaches the hosts that accept it; the operator says yes each time."""
+    from typed_confirmation import ask
+
+    for name, others in opened.items():
+        listed = ", ".join([*others[:-1], f"and {others[-1]}"]) if len(others) > 2 else " and ".join(others)
+        print(f"{name} holds a key of root's: root there is also root on {listed}.", flush=True)
+    if opened and not dry_run and (ask("Type 'root' to grant sudo there anyway: ") or "").strip() != "root":
+        # In the toolbox, nodes and the jump host of the same command may have been changed before.
+        raise UsageError(f"not confirmed; nothing was changed on {', '.join(opened)}")
+
+
 def hand_to_toolbox(action: str, hosts: list[Host], args: argparse.Namespace) -> int:
     """Run the VM part in the toolbox, where Ansible and its key are."""
     argv = [str(TOOLBOX), "make", "--no-print-directory", f"agent-access-sudo-{action}",
@@ -350,6 +393,8 @@ def change(action: str, hosts: list[Host], script_args: list[str], args: argpars
             holders = directory_holders(by_ansible)
             if holders:
                 confirm_directory(holders)
+    if action == "grant":  # the toolbox asks for the VMs itself
+        confirm_root_keys(opened_by_root([*by_ssh, *(by_ansible if in_toolbox else [])]), "--dry-run" in script_args)
     script = GRANT_SCRIPT.read_text()
     terminal = sys.stdin.isatty()
     ssh_env = {name: os.environ[name] for name in SSH_ENVIRONMENT if name in os.environ}

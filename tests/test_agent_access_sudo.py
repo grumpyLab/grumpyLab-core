@@ -289,7 +289,7 @@ class WrapperTests(unittest.TestCase):
         self.key = tmp / "ansible-key"
         self.key.write_text("stand-in\n")
         for attribute, name in (("INVENTORY", "hosts.yml"), ("ACCESS", "agent-access.yaml"),
-                                ("INFRA_VMS", "infra-vms.yaml"), ("KNOWN_HOSTS", "known_hosts")):
+                                ("INFRA_VMS", "infra-vms.yaml"), ("SSHD", "sshd.yaml"), ("KNOWN_HOSTS", "known_hosts")):
             patcher = mock.patch.object(wrapper, attribute, tmp / name)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -585,6 +585,22 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual((status, len(calls)), (0, 1), output)
                 self.assertNotIn("LDAP directory", output)
         self.ask.assert_not_called()
+
+    def test_a_host_with_a_key_of_roots_names_what_it_opens_before_a_grant(self):
+        entry = "  - name: {}\n    public_key: ssh-ed25519 AAAAstandin\n    addresses: [192.0.2.1]\n    hosts: [{}]\n"
+        keys = "sshd:\n  all: {PermitRootLogin: no}\nroot_keys:\n" + entry.format("gatea", "cloud_vms") + entry.format("app01", "app02, proxmox")
+        self.assertEqual(wrapper.root_keys(keys), yaml.safe_load(keys)["root_keys"])
+        for spelling in ("-  name:", '- "name":', "- 'name':", "- name :", "- &one name:", "- !!str name:", "-\n    name:", "- {name:"):  # never left out
+            self.assertRaises(ValueError, wrapper.root_keys, keys + entry.format("app02", "dir01").replace("- name:", spelling))
+        wrapper.SSHD.write_text(keys)
+        said = "gatea holds a key of root's: root there is also root on app01, app02, node01, and node02.\n"
+        for answers, dry, status in (([None], [], 2), (["no\n"], [], 2), (["root\n"], [], 0), ([], ["--dry-run"], 0)):
+            self.answers = answers
+            got, output, calls = self.main("grant", "--hosts", "gatea node01", "--hours", "8", *dry)
+            self.assertEqual((got, len(calls), output.count(said), self.answers), (status, 0 if status else 2, 1, []), output)
+        self.answers = ["root\n"]
+        self.assertIn("root on app02, node01, and node02.\n", self.main("grant", "--hosts", "app01", "--hours", "8", toolbox=True)[1])
+        self.assertNotIn("key of root's", self.main("grant", "--hosts", "node01", "--hours", "8")[1])
 
     def test_report_lines(self):
         def state(**values):
