@@ -49,19 +49,21 @@ class FileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for path, text in ((check.CONFIG, ""), (check.inventory.__globals__["INVENTORY"], yaml.safe_dump(
-                    {"all": {"children": {"managed_linux": {"hosts": {"app01": {}, "node02": {}}}, "proxmox": {"hosts": {"node02": {}}}}}}))):
+                    {"all": {"children": {"managed_linux": {"hosts": {"app01": {}, "node02": {}, "bastion01": {}}}, "proxmox": {"hosts": {"node02": {}}}}}}))):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(text)
 
-            def errors(**change):
-                (root / check.CONFIG).write_text(yaml.safe_dump({**DATA, **change}))
+            def errors(flow=None, **change):
+                (root / check.CONFIG).write_text(yaml.safe_dump({**DATA, **change}, default_flow_style=flow, width=999))
                 return " ".join(check.validate(root))
 
             self.assertEqual(errors(), "")
+            self.assertIn("can't read root_keys", errors(flow=True))  # right, but not as the sudo grant reads it
             private = "-----BEGIN OPENSSH {0}----- c2VjcmV0".format("PRIVATE" + " KEY")  # as the scans never see it
             for change, text in (({"sshd": {"all": {"PermitRootLogin": "maybe"}}}, "PermitRootLogin"), ({"sshd": {"all": {"Banner": "x"}}}, "Banner"),
                                  ({"sshd": {"hosts": {"app09": {}}}}, "app09 is not in"), ({"root_keys": None}, "expected"),
                                  ({"root_keys": [{**ONE, "public_key": private}]}, "public_key"), ({"root_keys": [{**ONE, "name": private}]}, "plain name"),
+                                 ({"root_keys": [{**ONE, "name": "gate01"}]}, "private half"),
                                  ({"root_keys": [{**ONE, "addresses": []}]}, "addresses"), ({"root_keys": [{**ONE, "addresses": ["192.0.2.0/24"]}]}, "addresses"),
                                  ({"root_keys": [{**ONE, "hosts": ["app09"]}]}, "hosts")):
                 with self.subTest(change=text):

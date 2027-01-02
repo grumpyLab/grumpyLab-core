@@ -590,7 +590,8 @@ class WrapperTests(unittest.TestCase):
         entry = "  - name: {}\n    public_key: ssh-ed25519 AAAAstandin\n    addresses: [192.0.2.1]\n    hosts: [{}]\n"
         keys = "sshd:\n  all: {PermitRootLogin: no}\nroot_keys:\n" + entry.format("gatea", "cloud_vms") + entry.format("app01", "app02, proxmox")
         self.assertEqual(wrapper.root_keys(keys), yaml.safe_load(keys)["root_keys"])
-        self.assertRaises(ValueError, wrapper.root_keys, keys + "  - {name: app02, hosts: [dir01]}\n")
+        for spelling in ("-  name:", '- "name":', "- 'name':", "- name :", "- &one name:", "- !!str name:", "-\n    name:", "- {name:"):  # never left out
+            self.assertRaises(ValueError, wrapper.root_keys, keys + entry.format("app02", "dir01").replace("- name:", spelling))
         wrapper.SSHD.write_text(keys)
         said = "gatea holds a key of root's: root there is also root on app01, app02, node01, and node02.\n"
         for answers, dry, status in (([None], [], 2), (["no\n"], [], 2), (["root\n"], [], 0), ([], ["--dry-run"], 0)):
