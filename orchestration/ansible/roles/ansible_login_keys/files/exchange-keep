@@ -1,0 +1,23 @@
+#!/bin/sh
+# Before Ansible's key is exchanged: keeps the files that hold the old key, and lets the host put them back by itself after a while
+# (Ansible role ansible_login_keys, tasks/exchange.yml). It never writes over a copy that is there, because that one may be the way back.
+#   exchange-keep FOLDER SECONDS OLD-KEY FILE...
+set -eu
+umask 077
+kept=$1 seconds=$2 old=$3
+shift 3
+[ -n "$old" ] && [ $# -gt 0 ] || { echo "no old key, or no file that holds it" >&2; exit 2; }
+for file; do grep -qF -- "$old" "$file" || { echo "$file doesn't hold the old key" >&2; exit 2; }; done
+mkdir -p "${kept%/*}"
+mkdir "$kept"  # fails when it is there
+number=0
+echo "#!/bin/sh" > "$kept/back.new"
+for file; do
+  number=$((number + 1))
+  cp -p "$file" "$kept/$number"
+  # Beside the file first, then in one step into its place.
+  echo "cp -p '$kept/$number' '$file.grumpylab-back' && mv -f '$file.grumpylab-back' '$file'" >> "$kept/back.new"
+done
+echo "rm -rf '$kept'" >> "$kept/back.new"
+mv "$kept/back.new" "$kept/back"
+systemd-run --unit=grumpylab-ansible-key-back --on-active="$seconds" --timer-property=AccuracySec=1s --collect /bin/sh "$kept/back"

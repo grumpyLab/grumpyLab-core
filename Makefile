@@ -100,7 +100,7 @@ override CORE_FREE_TARGETS := $(OFFLINE_TARGETS) $(filter-out agent-access-sudo-
 	sandbox-host-patch-test sandbox-identity-bring-up sandbox-list sandbox-reset sandbox-ssh-config sandbox-up
 # These only preview: always, or with ANSIBLE_CHECK=1. They are warned and go on.
 override CORE_PLAN_TARGETS := ansible-check dns-plan ldap-ids-plan sandbox-host-plan template-pending template-plan tf-plan-private
-override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge base-converge certificates-bootstrap certificates-get \
+override CORE_CHECKED_TARGETS := agent-access-converge agent-host-converge ansible-key-converge base-converge certificates-bootstrap certificates-get \
 	certificates-put certificates-put-files dhcp-server-converge dns-key-rotate dns-server-converge foundation-converge identity-bring-up identity-bring-up-finish identity-bring-up-load identity-bring-up-look \
 	identity-server-converge ldap-client-converge mail-hub-converge mail-relay-converge operators-converge package-cache-converge package-cache-remove \
 	playbook-runner-converge pod-move-back pod-move-in pod-remove-old pod-run-job podman-converge podman-firewall-converge proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge \
@@ -129,7 +129,7 @@ OWN_CONFIGURATION := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIS
 LIMIT ?=
 OLD_LIMITS := $(addsuffix _LIMIT,LDAP LDAP_CLIENT DNS DHCP MAIL_RELAY NFS ANSIBLE PROXMOX PROXMOX_ACCESS VM BASE AGENT_HOST AGENT_ACCESS OPNSENSE) FIREWALL_HOST
 $(foreach old,$(OLD_LIMITS),$(if $(filter-out undefined,$(origin $(old))),$(error $(old) is called LIMIT now: make $(GOALS) LIMIT=$($(old)))))
-LIMIT_TARGETS := agent-access-bootstrap agent-host-converge agent-host-status ansible-check ansible-validate-opnsense ansible-validate-proxmox \
+LIMIT_TARGETS := agent-access-bootstrap agent-host-converge agent-host-status ansible-check ansible-key-converge ansible-validate-opnsense ansible-validate-proxmox \
 	base-converge dhcp-server-converge dns-server-converge identity-server-converge ldap-client-converge mail-relay-converge podman-converge \
 	podman-deploy podman-firewall-converge podman-logs proxmox-access-bootstrap proxmox-backup-jobs proxmox-converge proxmox-ldap-realm \
 	storage-shares validate vm-converge
@@ -330,7 +330,7 @@ proxmox-access-bootstrap node-first-login: private export GRUMPYLAB_SECRETS = $(
 podman-deploy: private export GRUMPYLAB_SECRETS = BWS_ACCESS_TOKEN
 endif
 
-.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private base-converge vm-converge podman-converge podman-deploy podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin automation-host-key automation-host-key-read pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-check foundation-converge
+.PHONY: help show-tree ansible-keys-prepare ansible-keys-check ansible-keys-clean tf-fmt tf-init-private tf-plan-private tf-apply-private ansible-ping-private ansible-key-converge base-converge vm-converge podman-converge podman-deploy podman-logs agent-access-seed agent-access-unseed agent-access-bootstrap agent-access-converge agent-access-sudo-grant agent-access-sudo-revoke agent-access-sudo-report template-refresh template-pending template-rollback template-plan template-build template-test template-promote template-prune template-list template-replicate sandbox-list sandbox-create sandbox-extend sandbox-destroy sandbox-gc sandbox-firewall sandbox-ssh-config sandbox-reset sandbox-host-key sandbox-baseline sandbox-host-init sandbox-host-plan sandbox-host-apply sandbox-host-converge sandbox-host-check sandbox-host-rebuild sandbox-host-patch-test proxmox-access-bootstrap pve-host-key host-key-repin automation-host-key automation-host-key-read pve-read ldap-ids-plan ldap-ids-apply tf-validate-sandbox bootstrap-preflight bootstrap-machine-up bootstrap-env-init bootstrap-compose-up bootstrap-quickstart bootstrap-recreate bootstrap-order tb test tf-fmt-check tf-validate-private tf-check ansible-syntax ansible-lint yaml-lint secret-scan identity-check publication-check config-check publication-list example-names example-names-check work-next github-check check check-fast test-changed bws-push bws-push-force env-set secrets-check dns-install config-validate dns-validate dns-plan dns-apply dns-force dns-migrate sandbox-converge sandbox-up sandbox-down sandbox-exec sandbox-copy proxmox-converge ansible-validate-proxmox proxmox-backup-jobs proxmox-ldap-realm ansible-check foundation-converge
 
 help:
 	@echo "Available targets:"
@@ -359,6 +359,7 @@ help:
 	@echo "  make tf-apply-private"
 	@echo "  make ansible-ping-private"
 	@echo "  make ansible-keys-check | ansible-keys-clean   (Ansible's SSH key files are there, with the right modes | deletes them, in the main checkout only)"
+	@echo "  make ansible-key-converge LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3: a host accepts the new key for Ansible's login in place of the old one; managed_linux for all)"
 	@echo "  make base-converge LIMIT=infra01 [ANSIBLE_CHECK=1]   (Tier 3: the base of every host; managed_linux for all)"
 	@echo "  make operators-converge OPERATOR_HOSTS='infra01 infra02' [ANSIBLE_CHECK=1]   (Tier 3: only the operators' accounts)"
 	@echo "  make operator-password OPERATOR=NAME OPERATOR_HOSTS='infra01 infra02'   (Tier 3, the operator's: their sudo password, at a hidden prompt)"
@@ -556,6 +557,13 @@ tf-apply-private: venv
 
 ansible-ping-private: ansible-keys-prepare
 	$(PINNED_ANSIBLE) all -m ping
+
+# After `env-set ansible-key switch` or `back`: the hosts take the key in use here in place of the one before it, one host at a time
+# (docs/specifications/access-specification.md#exchange-ansible-key). Tier 3: run with ANSIBLE_CHECK=1 first.
+ansible-key-converge: ansible-keys-prepare
+	@[[ -n "$(LIMIT)" ]] || { echo "Usage: make ansible-key-converge LIMIT=<host, group, or managed_linux for all> [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/exchange-ansible-key.yml --limit "$(LIMIT)" \
+		-e ansible_login_keys_private="$$(realpath -s "$${ANSIBLE_PRIVATE_KEY_FILE}")" $(ANSIBLE_CHECK_ARGS)
 
 # The base alone (docs/specifications/technical-specification.md#base-configuration), on one
 # host, a group, or managed_linux for all. Tier 3: run with ANSIBLE_CHECK=1 first.

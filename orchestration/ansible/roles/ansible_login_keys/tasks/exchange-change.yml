@@ -1,0 +1,93 @@
+---
+- name: Find the files that sshd reads for this login
+  ansible.builtin.shell: |
+    set -e
+    PATH="$PATH:/usr/sbin:/sbin"
+    entry="$(getent passwd "$SUDO_USER")"
+    entry="${entry%:*}"
+    echo "${entry##*:}"
+    "$(command -v sshd)" -T -C "user=$SUDO_USER,host=check.invalid,addr=192.0.2.1"
+  register: ansible_login_keys_sshd
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Look which of them hold the old key
+  ansible.builtin.command:
+    argv: "{{ ['grep', '-slF', '--', ansible_login_keys_olds | map('split') | map('last') | join('\n')] + _files }}"
+  vars:
+    _files: "{{ [ansible_login_keys_sshd.stdout] | login_keys_files(ansible_login_keys_sudo.stdout, ansible_login_keys_sshd.stdout_lines[0]) }}"
+  register: ansible_login_keys_holding
+  changed_when: false
+  failed_when: false
+  check_mode: false  # read-only
+
+- name: Refuse a host where the old key stands in none of them
+  ansible.builtin.assert:
+    that: ansible_login_keys_holding.stdout_lines | length > 0
+    fail_msg: >-
+      {{ inventory_hostname }} accepts the old key, and it stands in none of the files that sshd reads for {{ ansible_login_keys_sudo.stdout }}.
+      So it is NOT exchanged there, and nothing was changed. A person has to find out where sshd gets it from.
+    quiet: true
+
+# The copy of a run that broke off is no longer needed: the file still has the old key, or a login with the new one has worked just now.
+- name: End the way back of an earlier run  # noqa: command-instead-of-module  (the units need not exist)
+  when: not ansible_check_mode
+  ansible.builtin.shell: |
+    systemctl stop grumpylab-ansible-key-back.timer grumpylab-ansible-key-back.service 2>/dev/null
+    rm -rf {{ ansible_login_keys_kept | quote }}
+  changed_when: false
+
+- name: Keep the files, and let the host go back by itself
+  ansible.builtin.script:
+    cmd: >-
+      exchange-keep {{ ([ansible_login_keys_kept, ansible_login_keys_way_back_seconds | string, item]
+      + ansible_login_keys_holding.stdout_lines) | map('quote') | join(' ') }}
+  loop: "{{ ansible_login_keys_olds[:1] | map('split') | map('last') }}"
+  when: not ansible_check_mode
+  changed_when: true
+
+- name: Put the new key in the place of the old one
+  ansible.builtin.replace:
+    path: "{{ item.0 }}"
+    regexp: "{{ item.1 | split | map('regex_escape') | join('[ \\t]+') }}"
+    replace: "{{ ansible_login_keys_new }}"
+  loop: "{{ ansible_login_keys_holding.stdout_lines | product(ansible_login_keys_olds) | list }}"
+  loop_control:
+    label: "{{ item.0 }}"
+
+- name: See whether the new key gets in, and the old one doesn't
+  when: not ansible_check_mode
+  block:
+    - name: Log in anew with each
+      ansible.builtin.include_tasks: exchange-try.yml
+
+    - name: Require the new one
+      ansible.builtin.assert:
+        that: ansible_login_keys_private in ansible_login_keys_accepted
+        fail_msg: >-
+          {{ inventory_hostname }} doesn't accept the new key. Within {{ ansible_login_keys_way_back_seconds }} seconds the host puts its old file back
+          by itself, also without this run. Nothing was changed on the hosts after it.
+        quiet: true
+
+    - name: Go on with the new one
+      ansible.builtin.set_fact:
+        ansible_login_keys_with: "{{ ansible_login_keys_private }}"
+
+    - name: Stop the way back, because the new login worked
+      ansible.builtin.command:
+        argv: [systemctl, stop, grumpylab-ansible-key-back.timer]
+      changed_when: false
+
+    - name: Forget the old files
+      ansible.builtin.file:
+        path: "{{ ansible_login_keys_kept }}"
+        state: absent
+      changed_when: false
+
+    - name: Require that the old one is refused
+      ansible.builtin.assert:
+        that: ansible_login_keys_accepted == [ansible_login_keys_private]
+        fail_msg: >-
+          {{ inventory_hostname }} accepts the new key, and still an older one: {{ ansible_login_keys_accepted | difference([ansible_login_keys_private]) | map('basename') | join(', ') }}.
+          A person has to find out where sshd gets it from.
+        quiet: true

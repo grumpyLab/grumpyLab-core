@@ -1,0 +1,27 @@
+---
+# Which of the keys the host accepts for this login, each in a connection of its own.
+- name: Try each key
+  ansible.builtin.raw: "true"
+  become: false
+  check_mode: false  # changes nothing
+  changed_when: false
+  ignore_unreachable: true
+  vars:
+    ansible_ssh_private_key_file: "{{ item }}"
+  loop: "{{ ansible_login_keys_pairs.results | map(attribute='item') }}"
+  loop_control:
+    label: "{{ item | basename }}"
+  register: ansible_login_keys_tried
+
+- name: Require a clear answer for each
+  ansible.builtin.assert:
+    that: not (item.unreachable | default(false)) or 'Permission denied' in item.msg | default('')
+    fail_msg: "{{ inventory_hostname }} can't be asked whether it accepts {{ item.item | basename }}: {{ item.msg | default('no reason given') }}"
+    quiet: true
+  loop: "{{ ansible_login_keys_tried.results }}"
+  loop_control:
+    label: "{{ item.item | basename }}"
+
+- name: Note which ones it accepts
+  ansible.builtin.set_fact:
+    ansible_login_keys_accepted: "{{ ansible_login_keys_tried.results | rejectattr('unreachable', 'defined') | map(attribute='item') | list }}"

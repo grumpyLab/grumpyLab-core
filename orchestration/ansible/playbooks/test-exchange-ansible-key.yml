@@ -1,0 +1,158 @@
+---
+# Sandbox rehearsal of exchange-ansible-key.yml, on an account of its own, with throwaway keys. Runs only on a disposable sandbox guest:
+#   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-exchange-ansible-key.yml'
+# One after the other: a new key that sshd doesn't take, so that the host goes back by itself; the exchange; and a second run.
+- name: Make the account and the keys
+  hosts: sandbox_guests
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Refuse anything but a sandbox guest
+      ansible.builtin.assert:
+        that: sandbox_guest | default(false) | bool
+        fail_msg: Run this only through make sandbox-converge.
+
+    - name: Make a folder for the keys here
+      delegate_to: localhost
+      become: false
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: exchange-key-
+      register: rehearsal_keys
+
+    - name: Make the one in use, the one before it, and one that sshd won't take
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, "{{ item.type }}", -N, "", -f, "{{ rehearsal_keys.path }}/{{ item.name }}"]
+        creates: "{{ rehearsal_keys.path }}/{{ item.name }}"
+      loop:
+        - {name: good, type: ed25519}
+        - {name: good.old, type: ed25519}
+        - {name: bad, type: ecdsa}
+
+    - name: Give the refused one the same key before it
+      delegate_to: localhost
+      become: false
+      ansible.builtin.copy:
+        src: "{{ rehearsal_keys.path }}/good.old"
+        dest: "{{ rehearsal_keys.path }}/bad.old"
+        mode: "0600"
+
+    - name: Make the account
+      ansible.builtin.user:
+        name: exchange-trial
+
+    - name: Let it use sudo
+      ansible.builtin.copy:
+        content: "exchange-trial ALL=(ALL) NOPASSWD: ALL\n"
+        dest: /etc/sudoers.d/exchange-trial
+        mode: "0440"
+        validate: visudo -cf %s
+
+    - name: Make the folder for its keys
+      ansible.builtin.file:
+        path: ~exchange-trial/.ssh
+        state: directory
+        owner: exchange-trial
+        group: exchange-trial
+        mode: "0700"
+
+    - name: Write its keys, with a line of somebody else's and an option
+      ansible.builtin.copy:
+        content: |
+          # a note
+          from="0.0.0.0/0" {{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.old.pub') }}
+          from="192.0.2.9" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA other
+        dest: ~exchange-trial/.ssh/authorized_keys
+        owner: exchange-trial
+        group: exchange-trial
+        mode: "0600"
+      register: rehearsal_before
+
+    - name: Let sshd take no ecdsa key (the first file wins)
+      ansible.builtin.copy:
+        content: "PubkeyAcceptedAlgorithms ssh-ed25519\n"
+        dest: /etc/ssh/sshd_config.d/00-exchange-trial.conf
+        mode: "0644"
+        validate: sshd -t -f %s
+
+    - name: Let sshd read it
+      ansible.builtin.systemd_service:
+        name: "{{ 'ssh' if ansible_facts.os_family == 'Debian' else 'sshd' }}"
+        state: reloaded
+
+- name: Exchange the key
+  hosts: sandbox_guests
+  become: true
+  gather_facts: false
+  vars:
+    ansible_user: exchange-trial
+    ansible_ssh_args: -o ControlMaster=no -o IdentitiesOnly=yes -o IdentityAgent=none
+    ansible_login_keys_way_back_seconds: 20
+    file: ~exchange-trial/.ssh/authorized_keys
+  tasks:
+    - name: For a key that sshd doesn't take
+      vars:
+        ansible_login_keys_private: "{{ rehearsal_keys.path }}/bad"
+      block:
+        - name: Exchange it
+          ansible.builtin.include_role:
+            name: ansible_login_keys
+            tasks_from: exchange
+
+        - name: Never come here
+          ansible.builtin.set_fact:
+            rehearsal_went_through: true
+      rescue:
+        - name: Wait for the host
+          delegate_to: localhost
+          become: false
+          ansible.builtin.wait_for:
+            timeout: 35
+
+    - name: Look at the file, with the old key
+      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/good.old"}
+      ansible.builtin.stat:
+        path: "{{ file }}"
+        checksum_algorithm: sha1
+      register: rehearsal_back
+
+    - name: Require the old file, put back by the host
+      ansible.builtin.assert:
+        that:
+          - rehearsal_went_through is not defined
+          - rehearsal_back.stat.checksum == rehearsal_before.checksum
+          - rehearsal_back.stat.mode == '0600' and rehearsal_back.stat.pw_name == 'exchange-trial'
+
+    - name: With the good key, twice
+      ansible.builtin.include_role:
+        name: ansible_login_keys
+        tasks_from: exchange
+      vars:
+        ansible_login_keys_private: "{{ rehearsal_keys.path }}/good"
+      loop: [first, second]
+      loop_control:
+        loop_var: round
+
+    - name: Read the file, with the new key
+      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/good"}
+      ansible.builtin.slurp:
+        src: "{{ file }}"
+      register: rehearsal_after
+
+    - name: Require that only the key in its line changed
+      ansible.builtin.assert:
+        that: >-
+          rehearsal_after.content | b64decode | trim ==
+          '# a note\nfrom="0.0.0.0/0" ' ~ (lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.pub') | split | first)
+          ~ ' ' ~ (lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.pub') | split)[1]
+          ~ ' ' ~ (lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.old.pub') | split)[2]
+          ~ '\nfrom="192.0.2.9" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA other'
+
+    - name: Delete the keys here
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ rehearsal_keys.path }}"
+        state: absent

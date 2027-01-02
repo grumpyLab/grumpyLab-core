@@ -294,6 +294,19 @@ class RoleTests(unittest.TestCase):
         self.assertIn("changed=1", said)
 
 
+class ExchangeTests(unittest.TestCase):
+    def test_only_a_whole_key_goes_in_and_a_kept_copy_is_never_written_over(self):
+        cut = f"ssh-ed25519 {KEY.split()[1][:40]}"
+        self.assertEqual([login_keys.login_keys_whole(line) for line in (KEY, "", "ssh-ed25519", cut, f"{KEY}\n{OTHER}")], [True] + 4 * [False])
+        here = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (here / "systemd-run").symlink_to("/bin/true")
+        (here / "file").write_text(FIRST)
+        for first in (True, False):
+            done = subprocess.run(["sh", ROLE / "files/exchange-keep", here / "kept", "600", FIRST.split()[1], here / "file"], env={"PATH": f"{here}:{os.environ['PATH']}"}, capture_output=True, check=False)
+            self.assertEqual((done.returncode == 0, (here / "kept/1").read_text()), (first, FIRST))
+            (here / "file").write_text(f"{FIRST}\n{OTHER}")
+
+
 class BaseTests(unittest.TestCase):
     """What the base passes to the role, computed by Ansible from the playbook's own expressions."""
 

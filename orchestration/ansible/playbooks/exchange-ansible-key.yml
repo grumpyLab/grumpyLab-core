@@ -1,0 +1,34 @@
+---
+# Exchanges the first key of Ansible's login, one host at a time, and stops at the first error.
+#   make ansible-key-converge LIMIT=<hosts or groups> [ANSIBLE_CHECK=1]   (Tier 3)
+# First the new key is made and put in use here: make env-set ENV_SET_ARGS='ansible-key new', then 'ansible-key switch'.
+# It logs in with the key before it, or with the new one where that one is in place already, so it can be run again at any time,
+# also for a VM that came back from an older backup. The rules: docs/specifications/access-specification.md#exchange-ansible-key
+- name: Exchange Ansible's key
+  hosts: all:!proxmox
+  # A host that fails ends the run, as with converge-base.yml. Not any_errors_fatal: it would also end it at a key that a host refuses, which is an answer here.
+  serial: 1
+  become: true
+  gather_facts: false
+  vars:
+    # Each task in a connection of its own, with the key that the task names and no other one.
+    ansible_ssh_args: -o ControlMaster=no -o IdentitiesOnly=yes -o IdentityAgent=none
+  tasks:
+    - name: Exchange it on this host
+      ansible.builtin.include_role:
+        name: ansible_login_keys
+        tasks_from: exchange
+
+- name: Say where a person has to look
+  hosts: all:!proxmox
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Require that the old key stands nowhere else
+      delegate_to: localhost
+      ansible.builtin.assert:
+        that: _places | length == 0
+        fail_msg: "{{ inventory_hostname }}: the old key still stands in {{ _places | map('regex_replace', '^key ', '') | join(', ') }}. Remove it there."
+        quiet: true
+      vars:
+        _places: "{{ (ansible_login_keys_look | default({})).stdout_lines | default([]) | select('match', 'key ') | list }}"

@@ -4,7 +4,7 @@
 **Audience:** Operator  
 **Last updated:** 2027-01-01  
 **Status:** Active runbook  
-**Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making the Ansible key
+**Scope:** Setting up Bitwarden Secrets Manager, storing secrets there, changing the root `.env`, and making and replacing the Ansible key
 
 The rules are in the [access specification](../specifications/access-specification.md#secrets-manager-integration), and how the tools find a secret is in the [technical specification](../specifications/technical-specification.md#secrets-manager-integration). When a token is lost, or you can't get into Bitwarden: [Get back into the secrets manager](./get-back-into-the-secrets-manager.md). The commands run in the toolbox, from the host with `scripts/toolbox` in front. Those that ask for a token need a terminal.
 
@@ -82,6 +82,7 @@ scripts/toolbox make env-set ENV_SET_ARGS='--dry-run fill --all'
 | Remove keys the repository no longer uses (refuses a key that `.env.example` or the catalog still lists; does not change Secrets Manager) | `remove KEY ...` |
 | Push named keys to Secrets Manager, each to [its own project](../specifications/technical-specification.md#two-projects) (asks for the write token) | `push KEY ... [--force]` |
 | Renew the agents' SSH keys: create new ones, put them in use and push them, or go back (`switch` and `back` ask for the write token) | `agent-keys new`, `agent-keys switch`, `agent-keys back` |
+| Replace the key for Ansible's login: create a new one, put it in use, or go back (`switch` and `back` ask for the write token). Then the [hosts](#replace-the-ansible-key) | `ansible-key new`, `ansible-key switch`, `ansible-key back` |
 | Store a new operations-read token as `BWS_ACCESS_TOKEN`: typed in at a hidden prompt, stored only if it fetches every catalog key. Then revoke the old token in Bitwarden. A shell in which the old one is exported still uses it: unset it there | `read-token` |
 
 Token files are deleted only after a successful push. For a change that the tool doesn't cover, a script that follows the same rule is fine.
@@ -114,6 +115,31 @@ scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
 
 The rules for the key files are in the [access specification](../specifications/access-specification.md#ssh-key-handling).
 
+### Replace the Ansible key
+
+After a leak, or whenever you want a new one ([rules](../specifications/access-specification.md#exchange-ansible-key)). In a shell where one of the key's settings is exported, unset it first.
+
+1. Make the new key and put it in use. From here until step 3, other Ansible runs from this workstation fail on a host that has only the old key:
+
+   ```bash
+   scripts/toolbox make env-set ENV_SET_ARGS='ansible-key new'
+   scripts/toolbox make env-set ENV_SET_ARGS='ansible-key switch'
+   ```
+
+2. Exchange it on one host that you can do without, first as a preview:
+
+   ```bash
+   scripts/toolbox make ansible-key-converge LIMIT=<host> ANSIBLE_CHECK=1
+   scripts/toolbox make ansible-key-converge LIMIT=<host>
+   ```
+
+3. Then on all of them: `LIMIT=managed_linux`. It goes on with a host that has the new key already. Run it again until it passes for every host.
+4. Read what it says about each host. After a leak, end every login that you can't explain. Where it names another place with the old key, remove the key there.
+5. Another workstation or checkout with its own key folder still has the old files. Remove them there; `make ansible-keys-prepare` writes the new ones.
+6. Keep `ansible-automation.key.old` as long as you keep a backup of a VM from before the exchange: a VM that is restored from one accepts only the old key, and needs step 2 again. Then remove it.
+
+**When the new key doesn't get in,** the run stops at that host, and the host puts its old file back within ten minutes. To go back everywhere: `ansible-key back`, then step 3.
+
 ## 6. Run one command with a secret
 
 Make targets and `scripts/octodns` fetch what they need by themselves. For another command:
@@ -141,5 +167,7 @@ Both print names only and change nothing.
 | A push refuses a key because it is in the other project | Move it in Bitwarden first; `--force` doesn't help |
 | A push refuses a new agents key | `BWS_PROJECT_ID_AGENTS` is empty. Set it first |
 | `ansible-key` finds two keys that differ, and stores nothing | Find out which one the hosts accept before you change either |
+| `ansible-key switch` says that `ansible-automation.key.old` is in the way | It is the key from the last replacement. Remove it once every host refuses it |
+| `make ansible-key-converge` says that a host accepts none of the keys | The host has another key, or refuses the login. Look on its console |
 | A command says that a value which `.env` holds is not set | Its target doesn't declare the name ([how](../specifications/technical-specification.md#runtime-retrieval)). That is a change of the `Makefile` |
 | `.env` may have been seen by someone | 1. Revoke the token in Bitwarden at once. 2. Replace every secret that it could read, and every one in `.env`: whoever had the token may have copied them ([how each is replaced](../specifications/access-specification.md#classes-of-secret)). 3. Store a new token ([step 1](#1-set-up-bitwarden)) |

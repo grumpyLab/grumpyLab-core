@@ -8,3 +8,10 @@ ansible_login_keys:
 ansible_login_keys_user: "{{ ansible_user | default('') }}"
 # Logins that aren't Ansible's: a run as one of them leaves the keys alone.
 ansible_login_keys_not_for: [root, agent-ro, agent-rw]
+
+# For tasks/exchange.yml alone: the full path of the private half of the key in use here. Beside it lies the one before it, as *.old, or as *.new after
+# `env-set ansible-key back`.
+ansible_login_keys_private: ""
+# Without a login with the new key, the host puts the old file back by itself after this time.
+ansible_login_keys_way_back_seconds: 600
+ansible_login_keys_kept: /var/lib/grumpylab/ansible-key-before

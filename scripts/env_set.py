@@ -7,7 +7,7 @@
   env-set [--env-file PATH] [--dry-run] fill KEY... | --all
   env-set [--env-file PATH] push KEY... [--force]
   env-set [--env-file PATH] [--dry-run] agent-keys new | switch | back
-  env-set [--env-file PATH] [--dry-run] ansible-key
+  env-set [--env-file PATH] [--dry-run] ansible-key [new | switch | back]
   env-set [--env-file PATH] [--dry-run] read-token
 
 from-token  Copy each new Proxmox token secret, written by the proxmox_access
@@ -52,6 +52,13 @@ ansible-key Make the key pair for Ansible's login (ed25519) when none exists yet
             sees another key, the one that this run made is removed. A *.key.new
             that was there before is never removed. .env is not changed. A
             re-run after a failed push is safe.
+            With a word it replaces the key. `new` makes *.key.new beside the one
+            in use and prints its public line; nothing uses it yet. `switch` pushes
+            it over the stored one and only then puts it in use, keeping the one
+            before it as *.key.old, and corrects the names in .env that hold the
+            key. No host accepts it until make ansible-key-converge has run there.
+            `back` undoes the switch. It refuses when a third key is found
+            anywhere. All three are safe to re-run.
 read-token  Store a new operations-read token as BWS_ACCESS_TOKEN. It is typed
             in at a hidden prompt and first used to fetch every catalog key
             (names only are printed); only if that works is .env backed up and
@@ -581,7 +588,7 @@ class LoginKey:
                               "value back; nothing was made or pushed")
 
         self.found: list[tuple[str, str, str]] = []  # (which half, where, the public key behind it)
-        for name in (ANSIBLE_PRIVATE, ANSIBLE_PUBLIC, "TF_VAR_ssh_public_key"):
+        for name in (ANSIBLE_PRIVATE, ANSIBLE_PUBLIC, TF_PUBLIC):
             # The caller's environment wins over .env, as in a recipe, but both are looked at.
             for where, values in (("the environment", environ), (".env", ctx.env.values)):
                 self._add(name, f"{name} in {where}", values.get(name, ""))
@@ -606,6 +613,7 @@ class LoginKey:
         return [where for name, where, _ in self.found if (name == ANSIBLE_PRIVATE) == private]
 
 
+TF_PUBLIC = "TF_VAR_ssh_public_key"
 TWO_KEYS = "Find out which one the hosts accept before you change either; nothing was made or pushed"
 
 
@@ -650,6 +658,76 @@ def new_login_key(ctx: Context, seen: LoginKey) -> bool:
     return True
 
 
+def replace_login_key(ctx: Context, seen: LoginKey, catalog: set[str]) -> int:
+    """`new`, `switch`, and `back`. The key is stored before it is in use, and the one before it is never lost."""
+    def beside(ending: str) -> Path:
+        return seen.key.with_name(seen.key.name + ending)
+
+    if not seen.key.exists():
+        raise EnvSetError(f"{seen.key.name} isn't in the key folder, so there is nothing to replace: "
+                          "make ansible-keys-prepare writes it; nothing changed")
+    bodies = {}
+    for path in (seen.key, beside(".new"), beside(".old")):
+        if path.exists():
+            try:
+                bodies[path] = login_key.private_body(base64.b64encode(path.read_bytes()).decode())
+            except ValueError as exc:
+                raise EnvSetError(f"{path.name}: {exc}; nothing changed") from None
+    others = [where for _, where, body in seen.found if body not in bodies.values()]
+    if others:
+        raise EnvSetError(f"another key than those in the key folder is in {', '.join(others)}. {TWO_KEYS}")
+
+    if ctx.args.action == "new":
+        if seen.new.exists():
+            ctx.out(f"{seen.new.name}: exists, kept")
+        elif ctx.args.dry_run:
+            ctx.out(f"{seen.new.name}: would be created")
+            return 0
+        else:
+            make_key(seen.new)
+            bodies[seen.new] = login_key.private_body(base64.b64encode(seen.new.read_bytes()).decode())
+            ctx.out(f"{seen.new.name}: created")
+        ctx.out(f"  public: {bodies[seen.new]}")
+        ctx.out("Nothing uses it yet. Next: ansible-key switch.")
+        return 0
+
+    # `switch` takes *.new and leaves *.old; `back` does the reverse.
+    take, leave = map(beside, (".new", ".old") if ctx.args.action == "switch" else (".old", ".new"))
+    if take not in bodies and leave not in bodies:
+        raise EnvSetError(f"there is no {take.name}; nothing changed")
+    chosen = take if take in bodies else seen.key
+    # The same key under both names is a run that stopped between the two steps below.
+    if chosen == take and bodies.get(leave, bodies[seen.key]) != bodies[seen.key]:
+        raise EnvSetError(f"{leave.name} is in the way. Remove it once every host refuses that key; nothing changed")
+    if not ctx.args.dry_run:
+        require_core_commit()
+    ctx.out(f"{seen.key.name}: kept as {leave.name}, replaced by {take.name}" if chosen == take
+            else f"{take.name}: not there, so {seen.key.name} is left as it is")
+    ctx.out(f"  public: {bodies[chosen]}")
+    values = {ANSIBLE_PRIVATE: base64.b64encode(chosen.read_bytes()).decode(), ANSIBLE_PUBLIC: f"{bodies[chosen]} ansible@grumpylab"}
+    try:
+        code = ctx.push([name for name in values if name in catalog], force=True, values=values)
+    except EnvSetError as exc:
+        ctx.out(f"Not pushed: {exc}")
+        code = 1
+    if code != 0:
+        ctx.out(f"Not everything is stored, and {seen.key.name} is unchanged. Run the same command again.")
+        return 1
+    if not ctx.args.dry_run:
+        if chosen == take:
+            if not leave.exists():
+                os.link(seen.key, leave)
+            os.replace(take, seen.key)  # the name is never without a key
+        seen.public.write_text(values[ANSIBLE_PUBLIC] + "\n")
+        seen.public.chmod(0o644)
+    for name in (ANSIBLE_PRIVATE, ANSIBLE_PUBLIC, TF_PUBLIC):
+        if present(ctx.env.values.get(name, "")):
+            ctx.out(f"{name}: {ctx.env.set(name, values.get(name, values[ANSIBLE_PUBLIC]))}")
+    ctx.save()
+    ctx.out(f"Next: make ansible-key-converge for every host. Keep {leave.name} until each of them refuses it.")
+    return 0
+
+
 def cmd_ansible_key(ctx: Context) -> int:
     """First every trace of a key; then the decision; then the work. A new key gets its name once it is stored."""
     require_live()  # an example configuration has no hosts that this key could open
@@ -657,6 +735,8 @@ def cmd_ansible_key(ctx: Context) -> int:
     if ANSIBLE_PRIVATE not in catalog:
         raise EnvSetError(f"not a Secrets Manager catalog key: {ANSIBLE_PRIVATE}; nothing was made")
     seen, made_now = LoginKey(ctx), False
+    if ctx.args.action:
+        return replace_login_key(ctx, seen, catalog)
     if seen.key.exists():
         local = seen.key
         ctx.out(f"{local.name}: exists, kept")
@@ -789,7 +869,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--key-dir", type=Path, default=None, help="default: the configuration's key folder")
     p.add_argument("--agent-access", type=Path, default=AGENT_ACCESS, help="the file that lists the public keys")
 
-    p = sub.add_parser("ansible-key", help="make the key for Ansible's login when none exists, and push it")
+    p = sub.add_parser("ansible-key", help="make the key for Ansible's login when none exists, or replace it, and push it")
+    p.add_argument("action", nargs="?", choices=("new", "switch", "back"), help="replace the key; without a word: make the first one")
     p.add_argument("--key-dir", type=Path, help="default: GRUMPYLAB_KEY_DIR, or the configuration's key folder")
 
     sub.add_parser("read-token", help="store a new operations-read token in .env")
