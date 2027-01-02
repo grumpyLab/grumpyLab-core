@@ -58,22 +58,23 @@ class Playbooks(unittest.TestCase):
 
 
 class Ipv6(unittest.TestCase):
-    def test_a_firewall_that_runs_without_ipv6_is_reloaded_before_ufw_is_asked(self):
+    def test_a_running_firewall_gets_its_ipv6_setting_before_ufw_is_asked(self):
         """The task's own words, with programs in the place of iptables, ip6tables, and ufw."""
         tasks = yaml.safe_load((ANSIBLE / "roles/ufw_firewall/tasks/main.yml").read_text())
         names = [task["name"] for task in tasks]
-        at = names.index("Load the IPv6 chains into a firewall that runs without them")
+        at = names.index("Reload a running firewall whose IPv6 chains don't fit the setting")
         self.assertLess(names.index("Manage /etc/default/ufw"), at)
         self.assertLess(at, next(number for number, task in enumerate(tasks) if "community.general.ufw" in task))
         with tempfile.TemporaryDirectory() as folder:
             conf = Path(folder, "ufw.conf")
-            for enabled, ipv4, ipv6, said in (("yes", 0, 1, "loaded"), ("yes", 0, 0, ""), ("yes", 1, 1, ""), ("no", 0, 1, "")):
+            for enabled, ipv4, ipv6, wanted, said in (("yes", 0, 1, "yes", "reloaded"), ("yes", 0, 0, "yes", ""), ("yes", 1, 1, "yes", ""), ("no", 0, 1, "yes", ""),
+                                                      ("yes", 0, 0, "no", "reloaded"), ("yes", 0, 1, "no", "")):
                 conf.write_text(f"ENABLED={enabled}\n")
                 for program, code in (("iptables", ipv4), ("ip6tables", ipv6), ("ufw", 0)):
                     Path(folder, program).write_text(f"#!/bin/sh\nexit {code}\n")
                     Path(folder, program).chmod(0o755)
                 done = subprocess.run(["sh", "-c", tasks[at]["ansible.builtin.shell"]["cmd"].replace("/etc/ufw/ufw.conf", str(conf))], capture_output=True, text=True,
-                                      env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
+                                      env={**os.environ, "IPV6_WANTED": wanted, "PATH": f"{folder}:{os.environ['PATH']}"})
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, said))
 
 
