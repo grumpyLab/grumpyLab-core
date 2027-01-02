@@ -17,7 +17,7 @@ Active migration-oriented role for Linux hosts that still use UFW.
 ## What it does
 
 - installs `ufw`
-- manages `/etc/default/ufw`, and loads the IPv6 chains at once when `ufw_firewall_ipv6` is turned on while the firewall runs
+- manages `/etc/default/ufw`, and reloads a running firewall at once when its IPv6 chains don't fit `ufw_firewall_ipv6`, also after a run that broke off
 - optionally manages `/etc/ufw/sysctl.conf`
 - applies default policies
 - applies application rules and explicit port rules
