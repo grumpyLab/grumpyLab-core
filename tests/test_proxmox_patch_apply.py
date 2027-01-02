@@ -220,7 +220,7 @@ class CommandTests(unittest.TestCase):
         code, calls, _ = self.run_apply("--sandbox", "--check")
         self.assertEqual(code, 0)
         [(command, variables)] = calls
-        self.assertTrue(variables["proxmox_patch_sandbox"])
+        self.assertEqual((variables["proxmox_patch_sandbox"], variables["sandbox_connect_user"]), (True, "agent-rw"))
         self.assertNotIn("--limit", command)
 
     def test_one_node_or_the_sandbox(self):
