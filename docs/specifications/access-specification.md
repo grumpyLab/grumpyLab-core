@@ -119,7 +119,7 @@ The kinds of account an installation has, with the example lab's names. An insta
 
 | Account | Purpose | Where | UID | Admin rights | How it logs in |
 |---|---|---|---|---|---|
-| Personal LDAP accounts | People's own logins | The directory; hosts that use it | `65536-99999` by rule | An LDAP group | Password, checked by LDAP |
+| Personal LDAP accounts | People's own logins | The directory; hosts that use it | The one that the directory holds ([rule 5](#account-uid-and-gid-allocation)) | An LDAP group | Password, checked by LDAP |
 | The operator's own account | Operator work, and granting `agent-rw` sudo | The jump hosts | — | sudo | SSH |
 | `root` on the Proxmox nodes | Operator administration; granting `agent-rw` sudo | `node01`-`node03` | `0` | Full | SSH as the operator; a temporary key for agents only through [elevated access](#elevated-access) |
 | `root` on systems outside the framework | Their administration | For example the storage appliance `nas01` | `0` | Full | As each system allows |
@@ -178,11 +178,11 @@ Local accounts that grumpyLab manages on hosts (agent accounts, and any other ac
 
 Rules:
 
-1. A managed account's UID **MUST** be in `65536-99999` and match its LDAP placeholder entry; its primary GID **MUST** equal its UID. The accounts of containers have no entry there (rule 4). An [operator](#operators) is an exception too: they keep the UID and GID they already have, because their files on shared storage belong to those. `1000`, which cloud-init's login takes, and the reserved ranges are refused.
+1. A managed account's UID **MUST** be in `65536-99999` and match its LDAP placeholder entry; its primary GID **MUST** equal its UID. The accounts of containers have no entry there (rule 4). An [operator](#operators) is an exception too: they keep the UID and GID they already have (rule 5). `1000`, which cloud-init's login takes, and the reserved ranges are refused.
 2. Assignments: `agent-ro` `70002` and `agent-rw` `70004`, in the configuration's `metadata/config/shared/defaults/agent-access.yaml`, and `agent` on the agent VMs `70006`, as `agent_host_uid` in its `metadata/config/private/agent-hosts.yaml`. A UID that a removed account had stays reserved and **MUST NOT** be used again.
 3. Roles that create managed accounts **MUST** refuse to take over a UID or GID that belongs to another account or group. The roles check it on each run (`local_users`, `agent_access`).
 4. `70500-70999` is for the accounts of containers ([pod layout](./technical-specification.md#the-pod-layout)). Each number **MUST** be written in the configuration and **MUST NOT** be used twice, also not after its service is gone. A container that runs as root has none. These accounts can't log in and have no LDAP placeholder, so the directory **MUST NOT** use the range.
-5. An installation's other LDAP users may still sit outside this block; moving them is disruptive and may wait. A host ignores them until `identity_client.min_id` is as low as their number ([LDAP clients](./technical-specification.md#ldap-clients)).
+5. The directory is the system of record for the numbers of people and their groups: what it holds is right, hosts and storage follow it, and nobody gets a new number only to fit a range. A host ignores people below `65536` until `identity_client.min_id` is as low as their number ([LDAP clients](./technical-specification.md#ldap-clients)).
 
 ### Proxmox API identities
 
