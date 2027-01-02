@@ -84,10 +84,11 @@ def run(command: list[str]) -> int:
 def confirm(node: str) -> bool:
     """The node's name, typed at the terminal: a person approves this node now."""
     try:
-        with open("/dev/tty", "r+") as terminal:
-            terminal.write(f"Tier 3: install these versions on {node}? Type its name to go on: ")
-            terminal.flush()
-            return terminal.readline().strip() == node
+        # Opened twice: Python can't open a terminal for reading and writing at once ("r+" asks for a file it can seek in).
+        with open("/dev/tty", "r", encoding="utf-8") as answer, open("/dev/tty", "w", encoding="utf-8") as question:
+            question.write(f"Tier 3: install these versions on {node}? Type its name to go on: ")
+            question.flush()
+            return answer.readline().removesuffix("\n") == node
     except OSError:
         return False
 
