@@ -1,37 +1,16 @@
 """The bind9_server options template keeps recursion to the query ACL."""
 
-from pathlib import Path
+from functools import partial
 import re
 import unittest
 
 import jinja2
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-ROLE = ROOT / "orchestration/ansible/roles/bind9_server"
+from test_bind9_outside_secondaries import ROLE, ROOT, acl, render as render_template
 
-
-def render(**overrides) -> str:
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROLE / "templates")), undefined=jinja2.StrictUndefined)
-    env.filters["bool"] = bool  # Ansible's filter; the values here are real booleans.
-    values = {
-        "ansible_managed": "managed",
-        "ansible_facts": {"os_family": "Debian"},
-        "bind9_server_query_sources": ["192.0.2.0/24", "203.0.113.0/24"],
-        "bind9_server_role": "primary",
-        "bind9_server_primaries": [],
-        "bind9_server_secondaries": [],
-        "bind9_server_outside_secondaries": [],
-        "bind9_server_cache_dir": "/var/cache/bind",
-        "bind9_server_listen_on": ["any"],
-        "bind9_server_listen_on_v6": ["none"],
-        "bind9_server_recursion": True,
-        "bind9_server_forwarders": [],
-        "bind9_server_query_ipv6": False,
-        "bind9_server_max_cache_size": "512m",
-    }
-    values.update(overrides)
-    return env.get_template("named.conf.options.j2").render(**values)
+render = partial(render_template, "named.conf.options.j2", bind9_server_query_sources=["192.0.2.0/24", "203.0.113.0/24"], bind9_server_secondaries=[],
+                 bind9_server_outside_secondaries=[], bind9_server_recursion=True, bind9_server_max_cache_size="512m")
 
 
 class Bind9RecursionTests(unittest.TestCase):
@@ -40,18 +19,13 @@ class Bind9RecursionTests(unittest.TestCase):
         self.assertIn("recursion yes;", text)
         self.assertIn("allow-recursion { grumpylab-query; };", text)
         self.assertIn("allow-query-cache { grumpylab-query; };", text)
-        acl = text.split('acl "grumpylab-query" {', 1)[1].split("};", 1)[0]
-        self.assertEqual(acl.split(), ["localhost;", "192.0.2.0/24;", "203.0.113.0/24;"])
+        self.assertEqual(acl(text, "grumpylab-query"), ["localhost", "192.0.2.0/24", "203.0.113.0/24"])
         self.assertNotIn("forwarders", text)
 
     def test_a_secondary_answers_its_primaries(self):
         # A rebuilt primary reads the secondary's serial before seeding a zone.
-        def acl(text):
-            return text.split('acl "grumpylab-query" {', 1)[1].split("};", 1)[0]
-        secondary = acl(render(bind9_server_role="secondary", bind9_server_primaries=["198.51.100.1"]))
-        self.assertIn("198.51.100.1;", secondary.split())
-        primary = acl(render(bind9_server_primaries=["198.51.100.1"]))
-        self.assertNotIn("198.51.100.1;", primary.split())
+        for role, check in (("secondary", self.assertIn), ("primary", self.assertNotIn)):
+            check("198.51.100.1", acl(render(bind9_server_role=role, bind9_server_primaries=["198.51.100.1"]), "grumpylab-query"))
 
     def test_the_validation_asks_as_a_stranger_too(self):
         plays = yaml.safe_load((ROOT / "orchestration/ansible/playbooks/validate-dns-server.yml").read_text())

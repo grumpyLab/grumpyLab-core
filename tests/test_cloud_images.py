@@ -149,50 +149,27 @@ class SignatureTests(unittest.TestCase):
         content, _ = ci.gpgv_verify(self.sign(data, clear=True), None, self.keyring, [self.fpr])
         self.assertEqual(ci.parse_checksums(content.decode(), "disk.qcow2", "sha256"), D256)
 
-    def rocky(self, pages):
+    def rocky(self, checksum: bytes, signature: bytes, fingerprint=None):
         """Resolve the catalog's rocky-9 entry, signed by the test key."""
         image = dict(Config(ROOT).image("rocky-9"))
-        signature = dict(image["source"]["signature"], keyring=self.keyring.name, fingerprints=[self.fpr])
-        image["source"] = dict(image["source"], signature=signature)
-        return ci.resolve(image, fake_fetch(pages), keys_dir=self.keyring.parent)
-
-    def rocky_pages(self, checksum: bytes, signature: bytes | None):
-        base = "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/"
-        name = "Rocky-9-GenericCloud-Base-9.10-20260101.0.x86_64.qcow2"
-        pages = {base: ROCKY_INDEX, base + name + ".CHECKSUM": checksum}
-        if signature is not None:
-            pages[base + name + ".CHECKSUM.asc"] = signature
-        return name, pages
-
-    def test_resolve_verifies_detached_signature(self):
-        name, _ = self.rocky_pages(b"", None)
-        checksum = f"SHA256 ({name}) = {D256}\n".encode()
-        _, pages = self.rocky_pages(checksum, self.sign(checksum))
-        self.assertEqual(self.rocky(pages).digest, D256)
-
-    def test_resolve_refuses_tampered_checksum_file(self):
-        name, _ = self.rocky_pages(b"", None)
-        signed = f"SHA256 ({name}) = {D256}\n".encode()
-        tampered = f"SHA256 ({name}) = {'ef' * 32}\n".encode()
-        _, pages = self.rocky_pages(tampered, self.sign(signed))
-        with self.assertRaises(ci.SignatureError):
-            self.rocky(pages)
-
-    def test_resolve_refuses_tampered_or_foreign_signature(self):
-        name, _ = self.rocky_pages(b"", None)
-        checksum = f"SHA256 ({name}) = {D256}\n".encode()
-        signature = bytearray(self.sign(checksum))
-        signature[len(signature) // 2] ^= 0x01
-        _, pages = self.rocky_pages(checksum, bytes(signature))
-        with self.assertRaises(ci.SignatureError):
-            self.rocky(pages)
-        # A valid signature from a key that is not listed is refused as well.
-        image = dict(Config(ROOT).image("rocky-9"))
         image["source"] = dict(image["source"], signature=dict(
-            image["source"]["signature"], keyring=self.keyring.name, fingerprints=["0" * 40]))
-        _, pages = self.rocky_pages(checksum, self.sign(checksum))
-        with self.assertRaises(ci.SignatureError):
-            ci.resolve(image, fake_fetch(pages), keys_dir=self.keyring.parent)
+            image["source"]["signature"], keyring=self.keyring.name, fingerprints=[fingerprint or self.fpr]))
+        base = "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/"
+        return ci.resolve(image, fake_fetch({base: ROCKY_INDEX, f"{base}{self.ROCKY}.CHECKSUM": checksum,
+                                             f"{base}{self.ROCKY}.CHECKSUM.asc": signature}), keys_dir=self.keyring.parent)
+
+    ROCKY = "Rocky-9-GenericCloud-Base-9.10-20260101.0.x86_64.qcow2"
+
+    def test_resolve_takes_only_what_a_listed_key_signed(self):
+        checksum = f"SHA256 ({self.ROCKY}) = {D256}\n".encode()
+        signature = self.sign(checksum)
+        self.assertEqual(self.rocky(checksum, signature).digest, D256)
+        broken = bytearray(signature)
+        broken[len(broken) // 2] ^= 0x01
+        for what, arguments in (("another checksum", (checksum.replace(D256.encode(), b"ef" * 32), signature)),
+                                ("a broken signature", (checksum, bytes(broken))), ("a key that isn't listed", (checksum, signature, "0" * 40))):
+            with self.subTest(what), self.assertRaises(ci.SignatureError):
+                self.rocky(*arguments)
 
 
 @unittest.skipUnless(shutil.which("gpg"), "gpg is needed")

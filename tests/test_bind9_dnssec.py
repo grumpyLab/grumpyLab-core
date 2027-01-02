@@ -1,35 +1,13 @@
 """bind9_server signs zones only on a primary with a policy, and never drops signing in one step."""
 
-from pathlib import Path
+from functools import partial
 import unittest
 
-import jinja2
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-ROLE = ROOT / "orchestration/ansible/roles/bind9_server"
+from test_bind9_outside_secondaries import ROLE, render as render_template
 
-
-def render(**overrides) -> str:
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROLE / "templates")), undefined=jinja2.StrictUndefined)
-    values = {
-        "ansible_managed": "managed",
-        "bind9_server_update_key": {},
-        "bind9_server_transfer_key": {},
-        "bind9_server_key_dir": "/etc/bind/keys",
-        "bind9_server_zones": [{"name": "lab.example.net"}, {"name": "2.0.192.in-addr.arpa"}],
-        "bind9_server_role": "primary",
-        "bind9_server_primaries": [],
-        "bind9_server_secondaries": ["192.0.2.32"],
-        "bind9_server_outside_secondaries": [],
-        "bind9_server_outside_notify_source": "",
-        "bind9_server_zone_dir": "/var/lib/bind",
-        "bind9_server_cache_dir": "/var/cache/bind",
-        "bind9_server_dnssec_policy": "none",
-        "bind9_server_dnssec_key_dir": "/var/lib/bind/keys",
-    }
-    values.update(overrides)
-    return env.get_template("named.conf.local.j2").render(**values)
+render = partial(render_template, "named.conf.local.j2", bind9_server_outside_secondaries=[])
 
 
 def tasks() -> list[dict]:

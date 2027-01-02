@@ -33,6 +33,11 @@ class DnsServerConfigTests(unittest.TestCase):
         (self.tmp / dns_server_config.VMS).write_text(yaml.safe_dump(self.vms))
         return dns_server_config.validate(self.tmp)
 
+    def assert_errors(self, *texts):
+        errors = "\n".join(self.validate()[0])
+        for text in texts:
+            self.assertIn(text, errors)
+
     def place_vms(self):
         for vm, node, address in zip(self.vms["infra_vms"], ("node01", "node02"),
                                      ("192.0.2.53", "192.0.2.54")):
@@ -116,8 +121,7 @@ class DnsServerConfigTests(unittest.TestCase):
             errors, _ = self.validate()
             self.assertEqual(errors, [], policy)
         self.data["profiles"]["sandbox"]["dnssec_policy"] = "fast"
-        errors, _ = self.validate()
-        self.assertTrue(any("sandbox.dnssec_policy: use none, default, insecure" in e for e in errors))
+        self.assert_errors("sandbox.dnssec_policy: use none, default, insecure")
         self.data["profiles"]["sandbox"]["dnssec_policy"] = "default"
         # Two primaries would each sign with their own keys.
         self.vms["infra_vms"][1]["roles"] = ["dns-primary"]
@@ -131,11 +135,8 @@ class DnsServerConfigTests(unittest.TestCase):
         production = self.data["profiles"]["production"]
         production.update(address="192.0.2.53", soa_rname="no-dot", query_sources=["300.0.0.0/8"],
                           recursion=False, forwarders=["192.0.2.1"])
-        errors, _ = self.validate()
-        joined = "\n".join(errors)
-        for field in ("address: servers and peers belong in", "soa_rname", "query_sources",
-                      "forwarders: set only with recursion"):
-            self.assertIn(field, joined)
+        self.assert_errors("address: servers and peers belong in", "soa_rname", "query_sources",
+                           "forwarders: set only with recursion")
 
     def test_rejects_bad_vm_placement_and_roles(self):
         self.place_vms()
@@ -143,14 +144,10 @@ class DnsServerConfigTests(unittest.TestCase):
         first["address"] = "203.0.113.53"
         second.update(node=first["node"], vmid=first["vmid"], pool="shared",
                       roles=["dns-secondary", "dhcp"])
-        errors, _ = self.validate()
-        joined = "\n".join(errors)
-        for text in ("outside segment primary", "shares a Proxmox node", "vmid: 1053 is used",
-                     "unknown role 'dhcp'", "pool: use foundation or production"):
-            self.assertIn(text, joined)
+        self.assert_errors("outside segment primary", "shares a Proxmox node", "vmid: 1053 is used",
+                           "unknown role 'dhcp'", "pool: use foundation or production")
         first["roles"] = ["ldap"]
-        errors, _ = self.validate()
-        self.assertTrue(any("dns-primary role" in error for error in errors))
+        self.assert_errors("dns-primary role")
 
     def test_vm_file_has_the_terraform_shape(self):
         # vms.tf (private root) reads infra_vms as a list with these keys.
@@ -169,8 +166,7 @@ class DnsServerConfigTests(unittest.TestCase):
             errors, _ = self.validate()
             self.assertTrue(any("must be a list" in error for error in errors), value)
         self.vms["infra_vms"] = []
-        errors, _ = self.validate()
-        self.assertEqual(errors, [])
+        self.assertEqual(self.validate()[0], [])
 
     def test_service_names_follow_roles(self):
         self.place_vms()
@@ -198,21 +194,16 @@ class DnsServerConfigTests(unittest.TestCase):
         first, second = self.vms["infra_vms"]
         first["service_addresses"] = ["192.0.2.11", "not-an-ip", "203.0.113.5", "192.0.2.54"]
         second["service_addresses"] = ["192.0.2.11"]
-        errors, _ = self.validate()
-        joined = "\n".join(errors)
-        for text in ("invalid IPv4 address 'not-an-ip'", "203.0.113.5 is outside segment",
-                     "192.0.2.11 is used by another VM", "service address 192.0.2.54 is also a VM's own address"):
-            self.assertIn(text, joined)
+        self.assert_errors("invalid IPv4 address 'not-an-ip'", "203.0.113.5 is outside segment",
+                           "192.0.2.11 is used by another VM", "service address 192.0.2.54 is also a VM's own address")
         first["service_addresses"] = "192.0.2.11"
-        errors, _ = self.validate()
-        self.assertTrue(any("must be a list" in e for e in errors))
+        self.assert_errors("must be a list")
 
     def test_outside_secondaries(self):
         self.place_vms()
         self.data["outside_secondaries"] = [{"name": "old-ns3", "address": "192.168.4.13",
                                              "reason": "hardware; a managed server replaces it"}]
-        errors, _ = self.validate()
-        self.assertEqual(errors, [])
+        self.assertEqual(self.validate()[0], [])
         self.vms["infra_vms"][0]["service_addresses"] = ["192.0.2.11"]
         self.data["outside_secondaries"] = [
             {"name": "Bad_Name", "address": "192.0.2.53", "reason": ""},
@@ -221,13 +212,10 @@ class DnsServerConfigTests(unittest.TestCase):
             {"name": "ip", "address": "not-an-ip", "reason": "x"},
             "old-ns3",
         ]
-        errors, _ = self.validate()
-        joined = "\n".join(errors)
-        for text in ("[0].name: 'Bad_Name' must be a host name", "[0].reason: say why",
-                     "192.0.2.53 belongs to a machine", "[1]: unknown keys until",
-                     "203.0.113.5 must be inside RFC 1918", "[2].name: dup is listed twice",
-                     "192.0.2.11 belongs to a machine", "invalid IPv4 address 'not-an-ip'", "[4]: must be a mapping"):
-            self.assertIn(text, joined)
+        self.assert_errors("[0].name: 'Bad_Name' must be a host name", "[0].reason: say why",
+                           "192.0.2.53 belongs to a machine", "[1]: unknown keys until",
+                           "203.0.113.5 must be inside RFC 1918", "[2].name: dup is listed twice",
+                           "192.0.2.11 belongs to a machine", "invalid IPv4 address 'not-an-ip'", "[4]: must be a mapping")
         self.data["outside_secondaries"] = {"name": "old-ns3"}
         errors, _ = self.validate()
         self.assertIn("outside_secondaries: must be a list ([] or left out when none)", errors)
@@ -235,10 +223,7 @@ class DnsServerConfigTests(unittest.TestCase):
     def test_rejects_bad_reverse_zones(self):
         self.data["reverse_zones"] = {"from": "nope.example", "networks": ["192.0.2.0/25", "192.0.0.0/16"],
                                       "ptr_names": {"192.0.2.53": "infra01"}}
-        errors, _ = self.validate()
-        joined = "\n".join(errors)
-        for text in ("reverse_zones.from", "must be a /8, /16 or /24", "overlaps", "absolute name"):
-            self.assertIn(text, joined)
+        self.assert_errors("reverse_zones.from", "must be a /8, /16 or /24", "overlaps", "absolute name")
 
     def test_the_production_key_is_the_primarys_own_or_named_as_before(self):
         production = self.data["profiles"]["production"]
@@ -288,22 +273,14 @@ class DnsServerConfigTests(unittest.TestCase):
         records["weird"] = {"type": "NAPTR", "value": "x"}
         zone.write_text(yaml.safe_dump(records))
         self.data["validate_names"] = ["no-such-name"]
-        errors, _ = self.validate()
-        joined = "\n".join(errors)
-        self.assertIn("NAPTR", joined)
-        self.assertIn("no-such-name", joined)
+        self.assert_errors("NAPTR", "no-such-name")
 
     def test_outside_names_are_checked_with_recursion(self):
         self.data["validate_outside_names"] = ["example.com", "bad name; id", "ns1.lab.example.net"]
         self.data["validate_broken_dnssec_name"] = None
-        errors, _ = self.validate()
-        joined = "\n".join(errors)
-        self.assertIn("'bad name; id' must be a public DNS name", joined)
-        self.assertIn("ns1.lab.example.net is in a zone these servers answer themselves", joined)
-        self.assertIn("validate_broken_dnssec_name: None", joined)
+        self.assert_errors("'bad name; id' must be a public DNS name", "validate_broken_dnssec_name: None",
+                           "ns1.lab.example.net is in a zone these servers answer themselves")
         self.data["validate_outside_names"] = ["example.com"]
-        errors, _ = self.validate()
-        self.assertTrue(any("list several public names" in error for error in errors))
+        self.assert_errors("list several public names")
         self.data["profiles"]["production"]["recursion"] = False
-        errors, _ = self.validate()
-        self.assertEqual(errors, [])
+        self.assertEqual(self.validate()[0], [])

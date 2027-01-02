@@ -85,23 +85,15 @@ class RunPlaybook(unittest.TestCase):
 
     def setUp(self):
         self.module = load()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tmp = Path(folder.name)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name, value in {"STATE": self.tmp, "CORE": self.tmp / "core", "CONFIG": self.tmp / "config", "KEY": self.tmp / "key",
                             "LOGS": self.tmp / "logs", "LOCK": self.tmp / "lock"}.items():
-            patch = mock.patch.object(self.module, name, value)
-            patch.start()
-            self.addCleanup(patch.stop)
-        root = mock.patch.object(self.module.os, "geteuid", return_value=0)
-        root.start()
-        self.addCleanup(root.stop)
+            self.enterContext(mock.patch.object(self.module, name, value))
+        self.enterContext(mock.patch.object(self.module.os, "geteuid", return_value=0))
 
         core, config = self.tmp / "core", self.tmp / "config"
         (self.tmp / "logs").mkdir()
-        converging = mock.patch.multiple(self.module, CONVERGING=self.tmp / "converging", REBUILDING=self.tmp / "rebuild-lock", REBUILD_WAITS=0, LOCK_WAITS=5)
-        converging.start()
-        self.addCleanup(converging.stop)
+        self.enterContext(mock.patch.multiple(self.module, CONVERGING=self.tmp / "converging", REBUILDING=self.tmp / "rebuild-lock", REBUILD_WAITS=0, LOCK_WAITS=5))
         for relative in (self.module.CONTAINERFILE, self.module.VERSIONS, f"{self.module.PLAYBOOKS}/converge-base.yml"):
             (core / relative).parent.mkdir(parents=True, exist_ok=True)
             (core / relative).write_text("text\n")
@@ -119,16 +111,12 @@ class RunPlaybook(unittest.TestCase):
         def as_root(path):
             found = real(path)
             return os.stat_result((*found[:4], 0, *found[5:])) if path == self.tmp / "key" else found
-        owner = mock.patch.object(Path, "lstat", as_root)
-        owner.start()
-        self.addCleanup(owner.stop)
+        self.enterContext(mock.patch.object(Path, "lstat", as_root))
 
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         self.podman(bin_dir / "podman", "echo ran; exit 0")
-        path = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"})
-        path.start()
-        self.addCleanup(path.stop)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}))
 
     def podman(self, path, run, image="exit 0", container="exit 1", build="echo building"):
         """container: exit 1 is podman's word for "there is none"."""
