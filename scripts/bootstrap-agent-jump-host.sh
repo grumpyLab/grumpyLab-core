@@ -41,7 +41,8 @@ Usage: $SCRIPT_NAME --role ro|rw --pubkey FILE --source CIDR [options]
        $SCRIPT_NAME --role ro|rw --disable
 
 Setup options:
-  --role ro|rw             ro: read-only, never sudo; rw: may get --sudo-hours
+  --role ro|rw             ro: read-only, system logs included, never sudo;
+                           rw: may get --sudo-hours
   --user NAME              Account name (default: agent-ROLE)
   --uid N                  Expected UID; must match the LDAP placeholder when one
                            is visible. Required with --skip-ldap-check.
@@ -312,6 +313,18 @@ $(printf '%s\n' "${PUBKEYS[@]/#/$prefix}")"
   log "installed $(ssh-keygen -lf "$PUBKEY_FILE" | awk '{print $2}' | paste -sd ' ' -)"
 }
 
+# agent-ro reads the system logs through the host's own groups, as the agent_access
+# role sets it (docs/specifications/access-specification.md#agent-access-requirements).
+add_log_groups() {
+  local group
+  [[ "$AGENT_ROLE" == ro ]] || return 0
+  for group in systemd-journal adm; do
+    [[ -n "$(files_group "$group")" ]] || continue
+    run usermod --append --groups "$group" "$AGENT_USER"
+    log "$AGENT_USER reads logs through the group $group"
+  done
+}
+
 # The keys and their options live in a root-owned file that sshd reads for this
 # account alone, so the account can change neither (config-private#378). The key
 # file comes first and the drop-in that points sshd at it second, checked with
@@ -457,6 +470,7 @@ main() {
       check_home_base
       create_account
       setup_home_and_key
+      add_log_groups
       if ((SUDO_HOURS > 0)); then
         grant_sudo
       elif [[ -e "$SUDOERS_FILE" ]]; then
