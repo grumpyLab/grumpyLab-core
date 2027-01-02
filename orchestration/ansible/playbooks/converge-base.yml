@@ -44,7 +44,7 @@
     # The package cache, where the installation has one. A sandbox guest can't reach it, so it gets none unless a test
     # gives its own (-e with base_package_cache).
     base_package_cache: "{{ package_cache | default({}) if not (sandbox_guest | default(false) | bool) else {} }}"
-    # Proxmox nodes are patched in stages by orchestrate-package-maintenance.yml,
+    # Proxmox nodes get the versions that passed the weekly patch test, one node at a time,
     # so unattended upgrades stay off there.
     common_baseline_manage_unattended_upgrades: "{{ 'proxmox' not in group_names }}"
   pre_tasks:

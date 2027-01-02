@@ -44,13 +44,13 @@ Orchestration says which change runs when, where, and in which order. It changes
 4. **A run MUST stop at the first host that fails.** `make base-converge` goes one host at a time and does that. Not every target does yet: `make vm-converge` takes all its hosts at once, so on real hosts it goes with a limit to one.
 5. A run **MUST** be repeatable: started again after a stop, it changes nothing on a host that is done.
 
-A limit names hosts or groups of the inventory. An orchestrating playbook **MUST** take its hosts from one inventory group or a limit, never from a list of its own (with core#106; today's for packages names four groups).
+A limit names hosts or groups of the inventory. An orchestrating playbook **MUST** take its hosts from one inventory group or a limit, never from a list of its own.
 
 ## Reboots and patch rounds
 
-- **Rings.** Maintenance goes in rings and **MUST** refuse both members of a pair in one run: first a test copy with its checks, then one member of each pair, then, after a pause, the other (built for reboots, without the pause and the test copy; the rest: [core#106](https://github.com/grumpyLab/grumpyLab-core/issues/106)). Until then a person takes one host after the other, in that order.
+- **Rings.** Maintenance goes in rings and **MUST** refuse both members of a pair in one run: first a test copy with its checks, then one member of each pair, then, after a pause, the other. Not usable yet: the playbooks for reboots and packages have neither the pause nor the test copy ([core#106](https://github.com/grumpyLab/grumpyLab-core/issues/106)), and **MUST NOT** run on a real host before they have the pause. Until then a person takes one host after the other, in that order, and looks at each before the next.
 - **Hosts that serve together** are in the configuration's `maintenance.yaml` (`maintenance.pairs`, each entry two or more names). Servers with the same role for DNS or the directory **MUST** be in one entry; `make config-check` refuses the file otherwise. Without the file, no maintenance run starts.
-- **A reboot MUST have one home,** a playbook that restarts a host only when it asks for it, one at a time, and goes on only after its check passed. This is `orchestrate-reboots.yml`. It needs a limit, and refuses, before it restarts anything there: a host where a service has failed already; one whose partner doesn't answer or isn't well, also when the partner isn't in the run; a Proxmox node, whose VMs go down with it; and the host that the run comes from. Its check: every service that starts with the host and ran before runs again, and none has failed. Whether the service answers its clients is the service's own check, `make validate`, and a person's until the playbook calls it. Its job comes with [core#51](https://github.com/grumpyLab/grumpyLab-core/issues/51). A role **MUST NOT** reboot a host that is in use.
+- **A reboot MUST have one home,** tasks that restart a host only when it asks for it, one at a time, and go on only after its check passed: `tasks/maintenance-end.yml`; `orchestrate-reboots.yml` only restarts, `orchestrate-package-maintenance.yml` updates the packages first. Both need a limit, and refuse, before they change anything there: a host where a service has failed already; one whose partner doesn't answer or isn't well, also when the partner isn't in the run; a Proxmox node, whose VMs go down with it; and the host that the run comes from. The check, also without a restart: every service that starts with the host and ran before runs again, and none has failed. Whether the service answers its clients is the service's own check, `make validate`, and a person's until the playbook calls it. Its job comes with [core#51](https://github.com/grumpyLab/grumpyLab-core/issues/51). A role **MUST NOT** reboot a host that is in use.
 - **Proxmox nodes** get exactly the versions that passed the [weekly patch test](./technical-specification.md#patch-test), one node at a time.
 - **A stateless host** is built again from a newer template instead of being patched for long ([disposable hosts](./architecture-specification.md#disposable-hosts)).
 
@@ -98,7 +98,7 @@ What that means for a new service, also today: [when something new is allowed](.
 | Every target is in `make help`, or listed with the reason | `tests/test_toolbox_only.py`. Review: its arguments and its tier |
 | A new target is needed; its name and its arguments | Review: the pull request names which of the three points holds |
 | No task that configures a host in an orchestrating playbook; no host list of its own | Review of the playbook |
-| Reboots: never both of a pair, and each pair is listed | `tests/test_maintenance_pairs.py`, `make config-check` |
+| Reboots and packages: never both of a pair, and each pair is listed | `tests/test_maintenance_pairs.py`, `make config-check` |
 | The other rings, one host first | Review of the run's plan, until core#106 is built |
 
 ## When to change this specification
