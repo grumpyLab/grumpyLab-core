@@ -33,7 +33,9 @@ Installs the extra keys for Ansible's login, so that an automation host can run 
 - It reads the key in use from `ansible_login_keys_private`, and the one before it from the file beside it: `*.old`, or `*.new` after `env-set ansible-key back`.
 - It tries each key in a connection of its own, and goes on with one that the host accepts.
 - `files/exchange-keep` keeps the files that hold the old key in `ansible_login_keys_kept`, and starts the timer that puts them back after `ansible_login_keys_way_back_seconds`. It refuses when a copy is there.
-- `files/exchange-look` finds the old key in other accounts' files, and the logins that are still open.
+- **After a run that broke off,** the next one stops that timer first, tries the keys anew, and only then goes on. A preview stops with an error while the kept files are there.
+- The timer doesn't survive a restart of the host within these ten minutes, as in the role [`sshd`](../sshd/README.md).
+- `files/exchange-look` looks for the old key in `~/.ssh/authorized_keys*` of every local account and in `/etc/ssh/authorized_keys.d/`, and finds the logins that are still open.
 
 Rehearsal in the sandbox: [`test-exchange-ansible-key.yml`](../../playbooks/test-exchange-ansible-key.yml).
 

@@ -1,7 +1,8 @@
 ---
 # Sandbox rehearsal of exchange-ansible-key.yml, on an account of its own, with throwaway keys. Runs only on a disposable sandbox guest:
 #   make sandbox-converge SANDBOX_ARGS='sbx-NAME test-exchange-ansible-key.yml'
-# One after the other: a new key that sshd doesn't take, so that the host goes back by itself; the exchange; and a second run.
+# One after the other: a new key that sshd doesn't take, so that the host goes back by itself; a run that broke off after it wrote the key, and the
+# next one while the timer is pending; the exchange; and a second run.
 - name: Make the account and the keys
   hosts: sandbox_guests
   become: true
@@ -20,24 +21,29 @@
         prefix: exchange-key-
       register: rehearsal_keys
 
-    - name: Make the one in use, the one before it, and one that sshd won't take
+    - name: Make three keys, one after the other, and one that sshd won't take
       delegate_to: localhost
       become: false
       ansible.builtin.command:
         argv: [ssh-keygen, -q, -t, "{{ item.type }}", -N, "", -f, "{{ rehearsal_keys.path }}/{{ item.name }}"]
         creates: "{{ rehearsal_keys.path }}/{{ item.name }}"
       loop:
-        - {name: good, type: ed25519}
-        - {name: good.old, type: ed25519}
+        - {name: first, type: ed25519}
+        - {name: second, type: ed25519}
+        - {name: third, type: ed25519}
         - {name: bad, type: ecdsa}
 
-    - name: Give the refused one the same key before it
+    - name: Put the one before it beside each
       delegate_to: localhost
       become: false
       ansible.builtin.copy:
-        src: "{{ rehearsal_keys.path }}/good.old"
-        dest: "{{ rehearsal_keys.path }}/bad.old"
+        src: "{{ rehearsal_keys.path }}/{{ item.old }}"
+        dest: "{{ rehearsal_keys.path }}/{{ item.new }}.old"
         mode: "0600"
+      loop:
+        - {old: first, new: bad}
+        - {old: first, new: second}
+        - {old: second, new: third}
 
     - name: Make the account
       ansible.builtin.user:
@@ -62,7 +68,7 @@
       ansible.builtin.copy:
         content: |
           # a note
-          from="0.0.0.0/0" {{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.old.pub') }}
+          from="0.0.0.0/0" {{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/first.pub') }}
           from="192.0.2.9" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA other
         dest: ~exchange-trial/.ssh/authorized_keys
         owner: exchange-trial
@@ -90,7 +96,12 @@
     ansible_user: exchange-trial
     ansible_ssh_args: -o ControlMaster=no -o IdentitiesOnly=yes -o IdentityAgent=none
     ansible_login_keys_way_back_seconds: 20
+    _kept: /var/lib/grumpylab/ansible-key-before
+    _keep: "{{ playbook_dir }}/../roles/ansible_login_keys/files/exchange-keep"
     file: ~exchange-trial/.ssh/authorized_keys
+    _first: "{{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/first.pub') | split }}"
+    _second: "{{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/second.pub') | split }}"
+    _third: "{{ lookup('ansible.builtin.file', rehearsal_keys.path ~ '/third.pub') | split }}"
   tasks:
     - name: For a key that sshd doesn't take
       vars:
@@ -112,7 +123,7 @@
             timeout: 35
 
     - name: Look at the file, with the old key
-      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/good.old"}
+      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/first"}
       ansible.builtin.stat:
         path: "{{ file }}"
         checksum_algorithm: sha1
@@ -125,18 +136,43 @@
           - rehearsal_back.stat.checksum == rehearsal_before.checksum
           - rehearsal_back.stat.mode == '0600' and rehearsal_back.stat.pw_name == 'exchange-trial'
 
-    - name: With the good key, twice
+    - name: Leave the host as a run does that broke off after it wrote the new key
+      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/first"}
+      ansible.builtin.script:
+        cmd: "{{ _keep }} {{ _kept }} 30 {{ _first[1] }} {{ file }}"
+
+    - name: Write the new key, as that run did
+      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/first"}
+      ansible.builtin.replace:
+        path: "{{ file }}"
+        regexp: "{{ _first[1] | regex_escape }}"
+        replace: "{{ _second[1] }}"
+
+    - name: Run it again at once
       ansible.builtin.include_role:
         name: ansible_login_keys
         tasks_from: exchange
       vars:
-        ansible_login_keys_private: "{{ rehearsal_keys.path }}/good"
+        ansible_login_keys_private: "{{ rehearsal_keys.path }}/second"
+
+    - name: Wait until the timer would have run
+      delegate_to: localhost
+      become: false
+      ansible.builtin.wait_for:
+        timeout: 40
+
+    - name: With another key, twice; it needs the second one, so the host has not gone back
+      ansible.builtin.include_role:
+        name: ansible_login_keys
+        tasks_from: exchange
+      vars:
+        ansible_login_keys_private: "{{ rehearsal_keys.path }}/third"
       loop: [first, second]
       loop_control:
         loop_var: round
 
     - name: Read the file, with the new key
-      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/good"}
+      vars: {ansible_ssh_private_key_file: "{{ rehearsal_keys.path }}/third"}
       ansible.builtin.slurp:
         src: "{{ file }}"
       register: rehearsal_after
@@ -145,9 +181,7 @@
       ansible.builtin.assert:
         that: >-
           rehearsal_after.content | b64decode | trim ==
-          '# a note\nfrom="0.0.0.0/0" ' ~ (lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.pub') | split | first)
-          ~ ' ' ~ (lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.pub') | split)[1]
-          ~ ' ' ~ (lookup('ansible.builtin.file', rehearsal_keys.path ~ '/good.old.pub') | split)[2]
+          '# a note\nfrom="0.0.0.0/0" ' ~ (_third[:2] | join(' ')) ~ ' ' ~ _first[2]
           ~ '\nfrom="192.0.2.9" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA other'
 
     - name: Delete the keys here

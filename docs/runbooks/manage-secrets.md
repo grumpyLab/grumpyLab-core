@@ -133,12 +133,14 @@ After a leak, or whenever you want a new one ([rules](../specifications/access-s
    scripts/toolbox make ansible-key-converge LIMIT=<host>
    ```
 
-3. Then on all of them: `LIMIT=managed_linux`. It goes on with a host that has the new key already. Run it again until it passes for every host.
-4. Read what it says about each host. After a leak, end every login that you can't explain. Where it names another place with the old key, remove the key there.
+3. Then on all of them: `LIMIT=managed_linux`. It changes nothing on a host that has the new key already. Run it again until it passes for every host.
+   - **A host that is off** ends the run, and the hosts after it aren't reached. Leave it out, `LIMIT='managed_linux:!<host>'`, and take it by its name once it is up. Write down which ones are left: each accepts the old key until then.
+   - **A host outside `managed_linux`** may have this login too: an appliance, or a VM that Terraform built and nobody has converged. `scripts/toolbox make ansible-ping-private` tries the new key on every host of the inventory: look at each one that refuses it. Go through the VMs in the Terraform configuration too. Take each such host by its name, the preview first. A host that isn't in the inventory gets in there first, or the key is replaced on its console.
+4. Read what it says about each host. After a leak, end every login that you can't explain. Where it names another file with the old key, remove the key there. It looks only in `~/.ssh/authorized_keys*` of the local accounts and in `/etc/ssh/authorized_keys.d/`.
 5. Another workstation or checkout with its own key folder still has the old files. Remove them there; `make ansible-keys-prepare` writes the new ones.
 6. Keep `ansible-automation.key.old` as long as you keep a backup of a VM from before the exchange: a VM that is restored from one accepts only the old key, and needs step 2 again. Then remove it.
 
-**When the new key doesn't get in,** the run stops at that host, and the host puts its old file back within ten minutes. To go back everywhere: `ansible-key back`, then step 3.
+**When the new key doesn't get in, or the connection is lost,** the run stops at that host, and the host puts its old file back within ten minutes. Run it again, without the preview: it ends what the broken run left, and goes on. To go back everywhere: `ansible-key back`, then step 3.
 
 ## 6. Run one command with a secret
 

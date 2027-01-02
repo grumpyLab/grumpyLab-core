@@ -29,14 +29,6 @@
       So it is NOT exchanged there, and nothing was changed. A person has to find out where sshd gets it from.
     quiet: true
 
-# The copy of a run that broke off is no longer needed: the file still has the old key, or a login with the new one has worked just now.
-- name: End the way back of an earlier run  # noqa: command-instead-of-module  (the units need not exist)
-  when: not ansible_check_mode
-  ansible.builtin.shell: |
-    systemctl stop grumpylab-ansible-key-back.timer grumpylab-ansible-key-back.service 2>/dev/null
-    rm -rf {{ ansible_login_keys_kept | quote }}
-  changed_when: false
-
 - name: Keep the files, and let the host go back by itself
   ansible.builtin.script:
     cmd: >-

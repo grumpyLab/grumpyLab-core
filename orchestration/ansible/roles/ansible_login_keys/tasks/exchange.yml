@@ -32,20 +32,7 @@
     _keys: "{{ ansible_login_keys_pairs.results | map(attribute='stdout') | map('login_keys_body') | list }}"
 
 - name: See which one the host accepts
-  ansible.builtin.include_tasks: exchange-try.yml
-
-- name: Require one that it accepts
-  ansible.builtin.assert:
-    that: ansible_login_keys_accepted | length > 0
-    fail_msg: "{{ inventory_hostname }} accepts none of {{ ansible_login_keys_pairs.results | map(attribute='item') | map('basename') | join(', ') }}. Nothing was changed."
-    quiet: true
-
-- name: Go on with one that works, the new one if it does
-  ansible.builtin.set_fact:
-    ansible_login_keys_with: "{{ ansible_login_keys_accepted | first }}"
-    ansible_login_keys_new: "{{ ansible_login_keys_pairs.results[0].stdout | login_keys_body }}"
-    ansible_login_keys_olds: >-
-      {{ ansible_login_keys_pairs.results[1:] | selectattr('item', 'in', ansible_login_keys_accepted) | map(attribute='stdout') | map('login_keys_body') | list }}
+  ansible.builtin.include_tasks: exchange-choose.yml
 
 # The variable stands here and not in a fact: a fact would win over the key that exchange-try.yml names for each of its logins.
 - name: Exchange it, with the key that works
@@ -63,6 +50,16 @@
         that: ansible_login_keys_sudo.stdout not in [''] + ansible_login_keys_not_for
         fail_msg: "This run logs in to {{ inventory_hostname }} as {{ ansible_login_keys_sudo.stdout or 'root' }}, which isn't Ansible's login. Nothing was changed."
         quiet: true
+
+    # It puts the old key back later, also when the new one gets in by now. So no run goes on, or ends well, while it is there.
+    - name: Look for the way back of a run that broke off
+      ansible.builtin.stat:
+        path: "{{ ansible_login_keys_kept }}"
+      register: ansible_login_keys_armed
+
+    - name: End it first
+      when: ansible_login_keys_armed.stat.exists
+      ansible.builtin.include_tasks: exchange-settle.yml
 
     - name: Exchange it
       when: ansible_login_keys_olds | length > 0
