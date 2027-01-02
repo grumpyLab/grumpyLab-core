@@ -21,7 +21,7 @@ STORAGE = "hosts/storage/nfs-server.yaml"
 PODMAN = "metadata/config/private/podman/services.yaml"
 HOSTS = "hosts/podman/hosts.yaml"
 MODULE = CORE / "orchestration/ansible/plugins/modules/synology_shares.py"
-FILTERS = CORE / "orchestration/ansible/roles/synology/filter_plugins/nfs_exports.py"
+FILTERS = CORE / "orchestration/ansible/roles/synology/filter_plugins"
 
 
 def _module(name: str, path: Path):
@@ -31,7 +31,7 @@ def _module(name: str, path: Path):
     return module
 
 
-rules, exports = _module("synology_shares", MODULE), _module("nfs_exports", FILTERS)
+rules, service, exports = _module("synology_shares", MODULE), _module("nfs_service", FILTERS / "nfs_service.py"), _module("nfs_exports", FILTERS / "nfs_exports.py")
 
 
 def _load(root, name: str) -> dict:
@@ -58,7 +58,7 @@ def pod_share_errors(root, shares: list) -> list[str]:
 def validate(root) -> list[str]:
     data = _load(root, STORAGE)
     shares = data.get("synology_shares") or []
-    if errors := rules.share_errors(shares) + [f"synology_nfs_exports, {error}" for error in exports.nfs_rights_errors(data.get("synology_nfs_exports"))]:
+    if errors := rules.share_errors(shares) + [f"synology_nfs_exports, {error}" for error in exports.nfs_rights_errors(data.get("synology_nfs_exports"))] + service.nfs_service_errors(data.get("nfs_service")):
         return errors
     listed = {exports.one_form(entry.get("path")) for entry in data.get("synology_nfs_exports") or []}
     return [f"share {share['name']}: it is in synology_nfs_exports too; describe it once, in synology_shares"
