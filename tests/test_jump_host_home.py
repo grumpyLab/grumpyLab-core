@@ -149,6 +149,13 @@ class RootOwnedKeyTests(JumpHostTestCase):
         self.assertEqual(self.calls(), [])
 
 
+class LogGroupTests(JumpHostTestCase):
+    def test_only_agent_ro_joins_the_log_groups_that_the_host_has(self):
+        for role, calls in (("rw", []), ("ro", ["usermod --append --groups adm agent-ro"])):
+            self.run_script(f'files_group() {{ [[ "$1" != adm ]] || echo adm:x:4:; }}; AGENT_ROLE={role}; add_log_groups')
+            self.assertEqual(self.calls(), calls)
+
+
 class DisableTests(JumpHostTestCase):
     def test_disabling_locks_the_account_and_removes_its_keys(self):
         self.keys.mkdir()
