@@ -91,54 +91,59 @@ def podman_calls(log):
             if not line.startswith(("inspect ", "image inspect "))]
 
 
-class ToolboxPathMappingTests(unittest.TestCase):
+class ToolboxTestCase(unittest.TestCase):
+    """A checkout's scripts/toolbox, with a fake podman first on its path."""
+
+    PODMAN = FAKE_PODMAN
+
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.tmp = Path(directory.name)
-        self.main = self.tmp / "grumpyLab"
-        self.worktree = self.main / ".claude" / "worktrees" / "stream"
-        for checkout in (self.main, self.worktree):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.log, self.bin = self.tmp / "podman.log", self.tmp / "bin"
+        self.bin.mkdir()
+        self.program("podman", self.PODMAN)
+
+    def program(self, name, text):
+        (self.bin / name).write_text(text)
+        (self.bin / name).chmod(0o755)
+
+    def checkouts(self, *folders):
+        for checkout in folders:
             (checkout / "scripts").mkdir(parents=True)
             shutil.copy2(ROOT / "scripts" / "toolbox", checkout / "scripts" / "toolbox")
-        (self.main / ".git" / "worktrees" / "stream").mkdir(parents=True)
-        bin_dir = self.tmp / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "podman").write_text(FAKE_PODMAN)
-        (bin_dir / "podman").chmod(0o755)
-        self.log = self.tmp / "podman.log"
-        self.path = f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
 
-    def resolved_main(self):
-        return str(self.main.resolve())
-
-    def run_toolbox(self, checkout, mount_source, **environment):
+    def call_toolbox(self, checkout, mount_source, **environment):
         """Run checkout's toolbox, returning its podman calls other than inspect."""
         self.log.write_text("")
         result = subprocess.run(
-            [str(checkout / "scripts" / "toolbox"), "make", "check"],
-            cwd=checkout,
-            env={
-                "PATH": self.path,
-                "FAKE_PODMAN_LOG": str(self.log),
-                "FAKE_MOUNT_SOURCE": mount_source,
-                # No agent host here unless a test makes one.
-                "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "agent-secrets-root"),
-                # On a Mac the real uname says Darwin; the clock has its own tests.
-                "GRUMPYLAB_TOOLBOX_SKIP_CLOCK": "1",
-                **environment,
-            },
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+            [str(checkout / "scripts" / "toolbox"), "make", "check"], cwd=checkout,
+            env={"PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "FAKE_PODMAN_LOG": str(self.log),
+                 "FAKE_MOUNT_SOURCE": str(mount_source),
+                 # No agent host here unless a test makes one.
+                 "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "agent-secrets-root"), **environment},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
         return result, podman_calls(self.log)
 
-    def test_main_checkout_runs_at_mount_root(self):
-        result, calls = self.run_toolbox(self.main, str(self.main))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"exec -i -w {MOUNT_DEST} grumpylab-bootstrap-toolbox make check"])
+
+class ToolboxPathMappingTests(ToolboxTestCase):
+    def setUp(self):
+        super().setUp()
+        self.main = self.tmp / "grumpyLab"
+        self.worktree = self.main / ".claude" / "worktrees" / "stream"
+        self.checkouts(self.main, self.worktree)
+        (self.main / ".git" / "worktrees" / "stream").mkdir(parents=True)
+
+    def run_toolbox(self, checkout, mount_source, **environment):
+        # On a Mac the real uname says Darwin; the clock has its own tests.
+        return self.call_toolbox(checkout, mount_source, GRUMPYLAB_TOOLBOX_SKIP_CLOCK="1", **environment)
+
+    def test_it_runs_at_the_checkouts_place_in_the_mount_or_at_its_root(self):
+        (self.worktree / ".git").write_text("gitdir: /elsewhere/.git/worktrees/stream\n")  # another repository's: not linked
+        for checkout, mount, inside in ((self.main, self.main, ""), (self.worktree, "", ""), (self.worktree, self.main, "/.claude/worktrees/stream")):
+            with self.subTest(checkout=checkout.name, mount=mount):
+                result, calls = self.run_toolbox(checkout, mount)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("fetched secrets", result.stderr)  # no agent host, no warning
+                self.assertEqual(calls, [f"exec -i -w {MOUNT_DEST}{inside} grumpylab-bootstrap-toolbox make check"])
 
     def test_bitwarden_settings_are_forwarded_by_name_only(self):
         result, calls = self.run_toolbox(self.main, str(self.main), BWS_ACCESS_TOKEN="made-up-token",
@@ -148,30 +153,18 @@ class ToolboxPathMappingTests(unittest.TestCase):
         self.assertEqual(calls, [f"exec -i -w {MOUNT_DEST} -e BWS_ACCESS_TOKEN -e BWS_PROJECT_ID "
                                  "-e BWS_PROJECT_ID_AGENTS grumpylab-bootstrap-toolbox make check"])
 
-    def test_unknown_mount_keeps_mount_root(self):
-        result, calls = self.run_toolbox(self.worktree, "")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"exec -i -w {MOUNT_DEST} grumpylab-bootstrap-toolbox make check"])
-
     def test_worktree_runs_in_worktree_and_links_host_gitdir(self):
+        main = self.main.resolve()
         (self.worktree / ".git").write_text(
-            f"gitdir: {self.resolved_main()}/.git/worktrees/stream\n")
+            f"gitdir: {main}/.git/worktrees/stream\n")
         result, calls = self.run_toolbox(self.worktree, str(self.main))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2, calls)
         self.assertTrue(calls[0].startswith("exec grumpylab-bootstrap-toolbox sh -c "), calls[0])
-        self.assertTrue(calls[0].endswith(f" sh {self.resolved_main()} {MOUNT_DEST}"), calls[0])
+        self.assertTrue(calls[0].endswith(f" sh {main} {MOUNT_DEST}"), calls[0])
         self.assertEqual(
             calls[1],
             f"exec -i -w {MOUNT_DEST}/.claude/worktrees/stream grumpylab-bootstrap-toolbox make check")
-
-    def test_worktree_of_another_repo_is_not_linked(self):
-        (self.worktree / ".git").write_text("gitdir: /elsewhere/.git/worktrees/stream\n")
-        result, calls = self.run_toolbox(self.worktree, str(self.main))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            calls,
-            [f"exec -i -w {MOUNT_DEST}/.claude/worktrees/stream grumpylab-bootstrap-toolbox make check"])
 
     def test_checkout_outside_mount_fails(self):
         other = self.tmp / "other"
@@ -193,54 +186,27 @@ class ToolboxPathMappingTests(unittest.TestCase):
         result, _ = self.run_toolbox(self.main, str(self.main), FAKE_AGENT_MOUNT=str(root))
         self.assertNotIn("fetched secrets", result.stderr)
 
-    def test_no_agent_host_no_warning(self):
-        result, _ = self.run_toolbox(self.main, str(self.main))
-        self.assertNotIn("fetched secrets", result.stderr)
 
-
-
-class ToolboxConfigurationMountTests(unittest.TestCase):
+class ToolboxConfigurationMountTests(ToolboxTestCase):
     """The second mount: a configuration tree beside the core, at /workspace/config."""
 
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.tmp = Path(directory.name).resolve()
+        super().setUp()
+        self.tmp = self.tmp.resolve()
         self.core = self.tmp / "grumpyLab-core"
         self.core_wt = self.core / ".claude" / "worktrees" / "stream"
         self.config = self.tmp / "grumpyLab-config-private"
         self.config_wt = self.config / ".claude" / "worktrees" / "facts"
-        for checkout in (self.core, self.core_wt):
-            (checkout / "scripts").mkdir(parents=True)
-            shutil.copy2(ROOT / "scripts" / "toolbox", checkout / "scripts" / "toolbox")
-        (self.core / ".git" / "worktrees" / "stream").mkdir(parents=True)
-        (self.core_wt / ".git").write_text(f"gitdir: {self.core}/.git/worktrees/stream\n")
-        (self.config / ".git" / "worktrees" / "facts").mkdir(parents=True)
+        self.checkouts(self.core, self.core_wt)
         self.config_wt.mkdir(parents=True)
-        (self.config_wt / ".git").write_text(f"gitdir: {self.config}/.git/worktrees/facts\n")
-        bin_dir = self.tmp / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "podman").write_text(FAKE_PODMAN)
-        (bin_dir / "podman").chmod(0o755)
-        self.log = self.tmp / "podman.log"
-        self.path = f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+        for main, worktree in ((self.core, self.core_wt), (self.config, self.config_wt)):
+            (main / ".git" / "worktrees" / worktree.name).mkdir(parents=True)
+            (worktree / ".git").write_text(f"gitdir: {main}/.git/worktrees/{worktree.name}\n")
 
-    def run_toolbox(self, checkout, config=None, config_source=None, mount_source=None):
-        self.log.write_text("")
-        environment = {
-            "PATH": self.path,
-            "FAKE_PODMAN_LOG": str(self.log),
-            "FAKE_MOUNT_SOURCE": str(mount_source or self.core),
-            "FAKE_CONFIG_SOURCE": str(config_source or ""),
-            "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "agent-secrets-root"),
-            "GRUMPYLAB_TOOLBOX_SKIP_CLOCK": "1",  # as above: the real uname may say Darwin
-        }
-        if config is not None:
-            environment["GRUMPYLAB_CONFIG_DIR"] = str(config)
-        result = subprocess.run([str(checkout / "scripts" / "toolbox"), "make", "check"], cwd=checkout,
-                                env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                check=False)
-        return result, podman_calls(self.log)
+    def run_toolbox(self, checkout, config=None, config_source=None):
+        environment = {} if config is None else {"GRUMPYLAB_CONFIG_DIR": str(config)}
+        return self.call_toolbox(checkout, self.core, FAKE_CONFIG_SOURCE=str(config_source or ""),
+                                 GRUMPYLAB_TOOLBOX_SKIP_CLOCK="1", **environment)  # as above: the real uname may say Darwin
 
     def test_a_message_in_the_container_names_the_hosts_paths(self):
         """From the toolbox's call to the message of a refused change (scripts/checkout_paths.py)."""
@@ -443,34 +409,20 @@ class ToolboxImageCertbotTests(unittest.TestCase):
         self.assertIn("grep -qx '\\* dns-cloudflare'", install)
 
 
-class ToolboxClockTests(unittest.TestCase):
+class ToolboxClockTests(ToolboxTestCase):
     """On macOS the toolbox steps the Podman VM's clock before it runs (grumpyLab-core#133)."""
 
+    PODMAN = CLOCK_PODMAN
+
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.tmp = Path(directory.name)
-        self.checkout = self.tmp / "grumpyLab"
-        (self.checkout / "scripts").mkdir(parents=True)
-        shutil.copy2(ROOT / "scripts" / "toolbox", self.checkout / "scripts" / "toolbox")
-        self.bin = self.tmp / "bin"
-        self.bin.mkdir()
-        (self.bin / "podman").write_text(CLOCK_PODMAN)
-        (self.bin / "podman").chmod(0o755)
-        self.log, self.offset = self.tmp / "podman.log", self.tmp / "offset"
+        super().setUp()
+        self.checkout, self.offset = self.tmp / "grumpyLab", self.tmp / "offset"
+        self.checkouts(self.checkout)
 
     def run_toolbox(self, system="Darwin", vm_behind=0, **environment):
-        (self.bin / "uname").write_text(f"#!/bin/sh\necho {system}\n")
-        (self.bin / "uname").chmod(0o755)
+        self.program("uname", f"#!/bin/sh\necho {system}\n")
         self.offset.write_text(f"{vm_behind}\n")
-        self.log.write_text("")
-        result = subprocess.run(
-            [str(self.checkout / "scripts" / "toolbox"), "make", "check"], cwd=self.checkout,
-            env={"PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}", "FAKE_PODMAN_LOG": str(self.log),
-                 "FAKE_MOUNT_SOURCE": str(self.checkout), "FAKE_VM_OFFSET": str(self.offset),
-                 "GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.tmp / "none"), **environment},
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-        return result, podman_calls(self.log)
+        return self.call_toolbox(self.checkout, self.checkout, FAKE_VM_OFFSET=str(self.offset), **environment)
 
     def test_a_vm_clock_in_time_is_left_alone(self):
         result, calls = self.run_toolbox(vm_behind=2)
@@ -508,12 +460,9 @@ class ToolboxClockTests(unittest.TestCase):
                               result.stderr)
                 self.assertFalse(any(call.endswith("make check") for call in calls))
 
-    def test_the_check_can_be_skipped(self):
-        result, calls = self.run_toolbox(vm_behind=600, GRUMPYLAB_TOOLBOX_SKIP_CLOCK="1")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check"])
-
-    def test_linux_has_no_vm_and_no_check(self):
-        result, calls = self.run_toolbox(system="Linux", vm_behind=600)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check"])
+    def test_linux_has_no_check_and_on_a_mac_it_can_be_skipped(self):
+        for how in ({"system": "Linux"}, {"GRUMPYLAB_TOOLBOX_SKIP_CLOCK": "1"}):
+            with self.subTest(how):
+                result, calls = self.run_toolbox(vm_behind=600, **how)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["exec -i -w /workspace/grumpyLab grumpylab-bootstrap-toolbox make check"])
