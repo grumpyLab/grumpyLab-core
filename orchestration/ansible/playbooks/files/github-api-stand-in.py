@@ -70,7 +70,8 @@ class Handler(BaseHTTPRequestHandler):
         ISSUED.add(token)
         expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
         self.reply(201, {"token": token, "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                         "permissions": body.get("permissions", {}), "repository_selection": "selected" if "repositories" in body else "all"})
+                         "permissions": body.get("permissions", {}), "repository_selection": "selected" if "repositories" in body else "all",
+                         **({"repositories": [{"name": name} for name in body["repositories"]]} if "repositories" in body else {})})
 
     def do_DELETE(self):
         token = self.headers.get("Authorization", "").removeprefix("token ")

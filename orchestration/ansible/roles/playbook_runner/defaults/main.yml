@@ -2,9 +2,9 @@
 # The pod layout's base folder on this host's own disk (podman_pod_folders); the playbook passes it.
 playbook_runner_local: ""
 playbook_runner_core_repository: https://github.com/grumpyLab/grumpyLab-core.git
-# The configuration's repository, over SSH with a deploy key that can only read it. Empty, as in the
+# The configuration's repository on GitHub, as https://github.com/ORGANIZATION/NAME.git. Empty, as in the
 # sandbox: the folder config/config in the runner's place must be there already.
 playbook_runner_config_repository: ""
 playbook_runner_config_branch: main
-# The pinned SSH host keys, among them the one of the configuration's Git server: a file where Ansible runs.
-playbook_runner_known_hosts: ""
+# The GitHub App that reads it: {name: ..., app_id: ..., installation_id: ...}. Both ids stay empty until the App exists.
+playbook_runner_app: {}

@@ -257,7 +257,7 @@ class RunPlaybook(unittest.TestCase):
     def test_the_role_stops_for_the_move_after_its_folders_and_before_a_key(self):
         names = [task["name"] for task in yaml.safe_load((COMMAND.parents[1] / "tasks/main.yml").read_text())]
         order = [names.index(name) for name in ("Look whether it is the one that this host had", "Install Git", "Create the runner's folders", "Stop while its files are in the place from before the pod layout",
-                                                "Install the command", "Make the host's two keys, or keep the ones it has")]
+                                                "Install the command", "Make the host's key, or keep the one it has")]
         self.assertEqual(order, sorted(order))
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is needed")
@@ -301,10 +301,12 @@ class RunPlaybook(unittest.TestCase):
         for preview, git_new, folder, skipped, reason in (
                 (True, True, False, True, "Git is not installed yet"), (True, False, False, True, "no folder here yet"),
                 (True, False, True, False, None), (False, True, True, False, None), (False, False, True, False, None)):
-            values = {"ansible_check_mode": preview, "playbook_runner_git": {"changed": git_new}, "playbook_runner_folder": {"stat": {"exists": folder}}}
+            values = {"ansible_check_mode": preview, "playbook_runner_git": {"changed": git_new}, "playbook_runner_folder": {"stat": {"exists": folder}},
+                      "playbook_runner_config_repository": "https://github.com/example-lab/lab-config.git", "playbook_runner_app_key": {"stat": {"exists": True}}}
             with self.subTest(preview=preview, git_new=git_new, folder=folder):
                 self.assertEqual(env.compile_expression(say["when"])(**values), skipped)
                 self.assertEqual(env.compile_expression(do["when"])(**values), not skipped)
+                self.assertFalse(env.compile_expression(do["when"])(**{**values, "playbook_runner_app_key": {"stat": {"exists": False}}}))
                 if reason:
                     self.assertIn(reason, env.from_string(say["ansible.builtin.debug"]["msg"]).render(**values))
 
@@ -427,10 +429,8 @@ class RunPlaybook(unittest.TestCase):
 
     def test_the_role_holds_before_it_changes_a_checkout_and_releases_last(self):
         tasks = yaml.safe_load((COMMAND.parents[1] / "tasks/checkouts.yml").read_text())
-        argv = [(task.get("ansible.builtin.command") or {}).get("argv", []) for task in tasks]
-        holds = argv.index(["/usr/local/sbin/run-playbook", "--hold"])
-        self.assertLess(holds, next(n for n, task in enumerate(tasks) if "block" in task))
-        self.assertEqual(argv[-1], ["/usr/local/sbin/run-playbook", "--release"])
+        first = next(task["block"][0] for task in tasks if "block" in task)
+        self.assertEqual([task["ansible.builtin.command"]["argv"][1] for task in (first, tasks[-1])], ["--hold", "--release"])
 
     def test_a_rebuild_takes_the_images_place_only_when_it_is_built(self):
         name = self.module.image()

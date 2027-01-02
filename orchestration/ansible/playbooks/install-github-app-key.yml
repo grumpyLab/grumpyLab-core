@@ -1,5 +1,5 @@
 ---
-# The operator installs, replaces or removes one agent host's GitHub App key.
+# The operator installs, replaces or removes the GitHub App key of one agent host or automation host.
 # Only root on that host can read the key. Operator only: agents
 # never run it.
 #
@@ -8,11 +8,11 @@
 #
 # Through Ansible's login, as the access specification asks (C12). The key goes
 # from the controller to a root-only file without being printed or logged; the
-# new key is tried before it replaces the old one, and a key of another host's
-# App is refused. Only its SHA-256 fingerprint is shown, the form GitHub lists
+# new key is tried before it replaces the old one, and a key of another App
+# is refused. Only its SHA-256 fingerprint is shown, the form GitHub lists
 # next to each key.
-- name: Install or remove an agent host's GitHub App key
-  hosts: agent_hosts
+- name: Install or remove a host's GitHub App key
+  hosts: agent_hosts:automation_hosts
   become: true
   gather_facts: false
   vars:
@@ -44,7 +44,7 @@
         fail_msg: "No readable file at {{ github_key_file }}."
       when: github_key_action == 'install'
 
-    - name: Require the token service from the agent host converge
+    - name: Require the token program from the host's converge
       ansible.builtin.stat:
         path: "{{ _tool }}"
       register: github_key_tool
@@ -55,9 +55,12 @@
         src: "{{ agent_host_github_config_dir | default('/etc/grumpylab/github-app') }}/config.json"
       register: github_key_settings
 
-    - name: Note the name of the host's App
+    # Only an agent host keeps a token; an automation host makes one in its converge.
+    - name: Note the name of the host's App, and whether a service renews a token
       ansible.builtin.set_fact:
         github_key_app: "{{ (github_key_settings.content | b64decode | from_json).app }}"
+        github_key_token: "{{ (github_key_settings.content | b64decode | from_json).token_dir }}/token"
+        github_key_renewed: "{{ 'agent_hosts' in group_names }}"
 
     - name: Install the key
       when: github_key_action == 'install'
@@ -84,12 +87,14 @@
           changed_when: true
 
         - name: Make a token with it now
+          when: github_key_renewed | bool
           ansible.builtin.systemd_service:
             name: grumpylab-github-token.service
             state: started
 
         # Its 20 minutes count from this start: before the key, nothing ran.
         - name: Keep the timer running
+          when: github_key_renewed | bool
           ansible.builtin.systemd_service:
             name: grumpylab-github-token.timer
             state: started
@@ -112,7 +117,7 @@
             msg:
               - "{{ inventory_hostname }} uses the key {{ github_key_fingerprint.stdout }}; the copy at {{ github_key_file }} is deleted."
               - "In the settings of {{ github_key_app }} on GitHub, the same fingerprint must be listed. Delete the key this host used before, if any."
-              - Delete any other copy of the downloaded file.
+              - Delete any other copy of the downloaded file.{{ '' if github_key_renewed | bool else ' Then make playbook-runner-converge.' }}
       rescue:
         - name: Drop the candidate, if it is still there
           ansible.builtin.file:
@@ -145,6 +150,7 @@
         # Key first, then the token: otherwise the timer could make a new token in
         # between, which would live on for up to an hour.
         - name: Stop the token service and its timer for the removal
+          when: github_key_renewed | bool
           ansible.builtin.systemd_service:
             name: "{{ item }}"
             state: stopped
@@ -164,13 +170,14 @@
           failed_when: false
 
         - name: Start the timer again; without a key it starts nothing
+          when: github_key_renewed | bool
           ansible.builtin.systemd_service:
             name: grumpylab-github-token.timer
             state: started
 
         - name: Check that no token came back
           ansible.builtin.stat:
-            path: "{{ agent_host_github_token_dir | default('/run/grumpylab-agent/github') }}/token"
+            path: "{{ github_key_token }}"
           register: github_key_token_left
           failed_when: github_key_token_left.stat.exists
 

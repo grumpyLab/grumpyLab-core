@@ -3,5 +3,7 @@
 # Where the automation hosts get this configuration from (make playbook-runner-converge).
 playbook_runner:
   configuration:
-    repository: git@github.com:example-lab/lab-config.git
+    repository: https://github.com/example-lab/lab-config.git
     branch: main
+  # The GitHub App that reads it, one for all automation hosts; each has a key of its own.
+  github_app: {name: example-automation, app_id: 1000004, installation_id: 2000004}
