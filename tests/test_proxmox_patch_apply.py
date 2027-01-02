@@ -6,7 +6,9 @@ import importlib.util
 from importlib.machinery import SourceFileLoader
 import io
 import json
+import os
 from pathlib import Path
+import pty
 import random
 import shutil
 import subprocess
@@ -128,7 +130,7 @@ class CommandTests(unittest.TestCase):
     INSTALLED = ["ii  pve-manager:all 9.0.1", "ii  zfs:amd64 2.4.1-pve1"]
     MADISON = ["pve-manager | 9.0.2 | http://pve trixie/pve-no-subscription amd64 Packages"]
 
-    def run_apply(self, *argv, records=None, read_ok=True, after=None, apply_rc=0, answer=True):
+    def run_apply(self, *argv, records=None, read_ok=True, after=None, apply_rc=0, answer=True, confirm=None):
         calls, output, self.asked = [], [], []
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -155,7 +157,7 @@ class CommandTests(unittest.TestCase):
                 return answer
 
             with mock.patch.object(APPLY, "require_core_commit") as self.core_asked:  # its own tests: test_core_commit.py
-                code = APPLY.main(list(argv), runner=runner, root=root, now=lambda: NOW, out=output.append, ask=ask)
+                code = APPLY.main(list(argv), runner=runner, root=root, now=lambda: NOW, out=output.append, ask=confirm or ask)
         return code, calls, "\n".join(output)
 
     def test_only_an_installation_on_a_real_node_asks_for_the_tested_core(self):
@@ -191,6 +193,35 @@ class CommandTests(unittest.TestCase):
         self.assertIn("not confirmed at the terminal; nothing was installed", output)
         with mock.patch("builtins.open", side_effect=OSError("no terminal")):
             self.assertFalse(APPLY.confirm("node03"))
+        # At a terminal of its own: the install, here a stand-in, is the second call, and only the exact name gets there.
+        for typed, reached in (("node03", 2), ("", 1), ("node02", 1), ("node03 ", 1), ("NODE03", 1), ("y", 1)):
+            with self.subTest(typed=typed):
+                child, terminal = pty.fork()
+                if not child:
+                    try:
+                        os._exit(len(self.run_apply("node03", confirm=APPLY.confirm)[1]))
+                    finally:
+                        os._exit(99)
+                os.write(terminal, f"{typed}\n".encode())
+                said = b""
+                with contextlib.suppress(OSError):  # the end of a terminal
+                    while part := os.read(terminal, 1000):
+                        said += part
+                os.close(terminal)
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), reached)
+                self.assertIn(b"install these versions on node03? Type its name", said)
+
+    def test_only_the_sandbox_host_gets_the_sandboxs_login_and_key(self):
+        name = "AGENT_RW_SSH_PRIVATE_KEY_FILE"
+        for argv, node, login, key in ((["--sandbox"], None, "agent-rw", "/made-up/key"), (["node03"], "node03", None, None)):
+            for _, variables in self.run_apply(*argv)[1]:
+                self.assertEqual(variables.get("sandbox_connect_user"), login)
+            with mock.patch.object(APPLY, "sandbox_key", return_value={name: "/made-up/key"}), mock.patch.dict(os.environ), \
+                 mock.patch.object(APPLY.subprocess, "run") as started, contextlib.redirect_stdout(io.StringIO()):
+                os.environ.pop(name, None)
+                APPLY.run(APPLY.playbook("read-proxmox-packages.yml", node, Path("read.json"), Path("known_hosts")))
+            env = started.call_args.kwargs["env"]
+            self.assertEqual((env.get(name), env["ANSIBLE_CONFIG"]), (key, str(ROOT / "orchestration/ansible/ansible.cfg")))
 
     def test_check_and_the_sandbox_never_ask(self):
         self.run_apply("node03", "--check")
@@ -220,7 +251,7 @@ class CommandTests(unittest.TestCase):
         code, calls, _ = self.run_apply("--sandbox", "--check")
         self.assertEqual(code, 0)
         [(command, variables)] = calls
-        self.assertTrue(variables["proxmox_patch_sandbox"])
+        self.assertEqual((variables["proxmox_patch_sandbox"], variables["sandbox_connect_user"]), (True, "agent-rw"))
         self.assertNotIn("--limit", command)
 
     def test_one_node_or_the_sandbox(self):

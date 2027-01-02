@@ -37,7 +37,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from checkout_paths import require_core_commit, require_live, tree  # noqa: E402
+from checkout_paths import agent_keys_dir, require_core_commit, require_live, tree  # noqa: E402
 import patch_sets  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,21 +60,35 @@ def playbook(name: str, node: str | None, variables: Path, known_hosts: Path) ->
     return command
 
 
+def sandbox_key() -> dict[str, str]:
+    """agent-rw's key for the sandbox host, as make passes it; what is set already stays."""
+    private = Path(os.environ.get("AGENT_RW_SSH_PRIVATE_KEY_FILE") or agent_keys_dir(ROOT) / "agent-rw.key")
+    # A checkout names the public key agent-rw.key.pub, an agent host's set agent-rw.pub.
+    public = next((path for path in (Path(f"{private}.pub"), private.with_suffix(".pub")) if path.is_file()), None)
+    return {"AGENT_RW_SSH_PRIVATE_KEY_FILE": str(private),
+            "AGENT_RW_SSH_PUBLIC_KEY": os.environ.get("AGENT_RW_SSH_PUBLIC_KEY") or (public.read_text().strip() if public else "")}
+
+
 def run(command: list[str]) -> int:
     print("+ " + " ".join(command), flush=True)
     # Whatever the settings say: with the check off, Ansible puts its own StrictHostKeyChecking=no
     # ahead of the options above, and ssh takes the first one.
-    env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True"}
+    env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True",
+           # This checkout's settings and plugins, also where the toolbox names the main checkout's.
+           "ANSIBLE_CONFIG": str(ROOT / "orchestration/ansible/ansible.cfg")}
+    if "--limit" not in command:  # the sandbox host
+        env.update(sandbox_key())
     return subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, check=False).returncode
 
 
 def confirm(node: str) -> bool:
     """The node's name, typed at the terminal: a person approves this node now."""
     try:
-        with open("/dev/tty", "r+") as terminal:
-            terminal.write(f"Tier 3: install these versions on {node}? Type its name to go on: ")
-            terminal.flush()
-            return terminal.readline().strip() == node
+        # Opened twice: Python can't open a terminal for reading and writing at once ("r+" asks for a file it can seek in).
+        with open("/dev/tty", "r", encoding="utf-8") as answer, open("/dev/tty", "w", encoding="utf-8") as question:
+            question.write(f"Tier 3: install these versions on {node}? Type its name to go on: ")
+            question.flush()
+            return answer.readline().removesuffix("\n") == node
     except OSError:
         return False
 
@@ -117,7 +131,9 @@ def main(argv: list[str], *, runner: Callable[[list[str]], int] = run, root: Pat
 
     node = None if args.sandbox else args.node
     known_hosts = config / KNOWN_HOSTS
-    sandbox = {"proxmox_patch_sandbox": args.sandbox}
+    sandbox: dict = {"proxmox_patch_sandbox": args.sandbox}
+    if args.sandbox:
+        sandbox["sandbox_connect_user"] = "agent-rw"  # as the weekly patch test does
     with tempfile.TemporaryDirectory(prefix="proxmox-patch-") as directory:
         work = Path(directory)
         read_vars, read_out = work / "read.json", work / "read-out.json"
