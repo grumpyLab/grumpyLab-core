@@ -156,6 +156,8 @@ AGENT_RW_PUBLIC_KEY_ENV = AGENT_RW_SSH_PUBLIC_KEY="$${AGENT_RW_SSH_PUBLIC_KEY:-$
 # One certificate of the list by name (the collection's cert_get_put_only).
 CERTIFICATES_ONLY ?=
 CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$(CERTIFICATES_ONLY)"]}')
+# 1: certificates-get requests it even when it isn't due, which always makes a new key (the collection's cert_get_put_force).
+CERTIFICATES_NEW_KEY ?=
 # From the toolbox: the CA's environment, and the one certificate by name. Not
 # cert_get_put_only, which as an extra variable would win over the due selection.
 CERTIFICATES_ACME ?= staging
@@ -395,6 +397,7 @@ help:
 	@echo "  make ldap-client-converge [LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
 	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
+	@echo "  make certificates-get CERTIFICATES_ONLY=name CERTIFICATES_NEW_KEY=1 [ANSIBLE_CHECK=1]   (Tier 3: a new key for this one now, due or not)"
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
 	@echo "  make certificates-put-files CERTIFICATES_ONLY=name [ANSIBLE_CHECK=1]   (Tier 3: the files alone, before their service is set up)"
 	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
@@ -406,7 +409,7 @@ help:
 	@echo "  make recovery-bundles|recovery-bundles-check [BUNDLE_DIR=recovery-bundles]   (Git bundles of the configuration, the core and the collection, and their check)"
 	@echo "  make agent-host-converge [LIMIT=workbench01] [ANSIBLE_CHECK=1]   (Tier 3: the hosts Claude Code sessions run on)"
 	@echo "  make agent-host-status [LIMIT=workbench01]   (Tier 1: sessions, services, guardrail checksums, checkouts)"
-	@echo "  make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem | agent-github-key-remove AGENT_VM=NAME   (operator)"
+	@echo "  make agent-github-key AGENT_VM=NAME KEY_FILE=secrets/runtime/FILE.pem | agent-github-key-remove AGENT_VM=NAME   (operator; an agent host or an automation host)"
 	@echo "  make agent-secrets-token AGENT_VM=NAME   (operator; asks for the Bitwarden token)"
 	@echo "  make coordinator-github-check | coordinator-github-token   (the coordinator's GitHub App: its key works; a new token)"
 	@echo "  make github-fetch | github-update   (GitHub's main of the core and the configuration; update also brings both checkouts forward)"
@@ -441,7 +444,7 @@ help:
 	@echo "  make host-key-repin REPIN_HOST=app01.lab.example.net [REPIN_ARGS=--dry-run]   (after a rebuild: pin the new key and open its held PR; an agent runs it on its host)"
 	@echo "  make pve-backup-check [PVE_BACKUP_NODES='node01 node02']   (Tier 1: the backup jobs and the age of each VM's newest backup)"
 	@echo "  make pve-notes-check [PVE_NOTES_NODES='node01 node02']   (Tier 1: where a secret stands in the notes of VMs; never the value)"
-	@echo "  make automation-host-key AUTOMATION_HOST=runner01 [AUTOMATION_KEY_ARGS=--dry-run]   (after an automation host's first converge or rebuild: propose its own key, show its deploy key)"
+	@echo "  make automation-host-key AUTOMATION_HOST=runner01 [AUTOMATION_KEY_ARGS=--dry-run]   (after an automation host's first converge or rebuild: propose its own key)"
 	@echo "  make pve-read PVE_READ_ARGS='node02 /nodes/node02/qemu'   (Tier 1 read-only API GET as agent-ro)"
 	@echo "  make sandbox-converge SANDBOX_ARGS='sbx-NAME PLAYBOOK [--check] [--group G] [-e VARS]'"
 	@echo "  make sandbox-ssh-config | sandbox-host-key [SANDBOX_ARGS=--write] | sandbox-baseline [SANDBOX_ARGS=--replace] | sandbox-reset"
@@ -892,7 +895,8 @@ certificates-collection:
 
 # The get host: what is due, and its renewal timer. A real request is Tier 3.
 certificates-get: certificates-collection ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-get.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
+	@[[ -z "$(CERTIFICATES_NEW_KEY)" || ( "$(CERTIFICATES_NEW_KEY)" == 1 && -n "$(CERTIFICATES_ONLY)" ) ]] || { echo "Usage: make certificates-get CERTIFICATES_ONLY=<one name of the list> CERTIFICATES_NEW_KEY=1 [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-get.yml $(CERTIFICATES_ONLY_ARGS) $(if $(CERTIFICATES_NEW_KEY),-e '{"cert_get_put_force": true}') $(ANSIBLE_CHECK_ARGS)
 
 # From the toolbox: install on the list's targets, one at a time, and check. Tier 3.
 certificates-put: certificates-collection ansible-keys-prepare

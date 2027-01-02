@@ -7,30 +7,12 @@ import unittest
 
 import yaml
 
-try:
-    from ansible.parsing.dataloader import DataLoader
-    from ansible.template import Templar, trust_as_template
-except ImportError:  # pragma: no cover - the toolbox has ansible-core 2.19+
-    Templar = None
+from ansible_play import Templar, templar_render as render
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAYBOOKS = ROOT / "orchestration/ansible/playbooks"
 # The tests' own invented configuration (tests/config), never this installation's.
 METADATA = ROOT / "tests/config/hosts/firewalls/firewall-pair.yaml"
-
-
-def trusted(value):
-    if isinstance(value, str):
-        return trust_as_template(value)
-    if isinstance(value, dict):
-        return {k: trusted(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [trusted(v) for v in value]
-    return value
-
-
-def render(variables, expression):
-    return Templar(loader=DataLoader(), variables=trusted(variables)).template(trusted(expression))
 
 
 def vip_rows(state, extra=()):

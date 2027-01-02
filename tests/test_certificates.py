@@ -57,6 +57,7 @@ class WiringTests(unittest.TestCase):
                 self.assertIn(f"$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/{playbook}", body)
                 self.assertIn("$(CERTIFICATES_ONLY_ARGS)", body)
         self.assertIn("$(ANSIBLE_CHECK_ARGS)", recipe("certificates-get")[1])
+        self.assertIn("""$(if $(CERTIFICATES_NEW_KEY),-e '{"cert_get_put_force": true}')""", recipe("certificates-get")[1])
         self.assertIn("$(ANSIBLE_CHECK_ARGS)", recipe("certificates-put")[1])
         self.assertNotIn("ANSIBLE_CHECK", recipe("certificates-check")[1])
         # The tests syntax-check every playbook too: without this, `make test` on a

@@ -1,0 +1,8 @@
+---
+# The same in a container as on the machine that it runs on, so the toolbox counts as its host.
+reboot_own_boot_id: "{{ lookup('ansible.builtin.file', '/proc/sys/kernel/random/boot_id') }}"
+# What starts with the host and runs: it has to run again afterwards. What starts only when it is asked for is not in it.
+reboot_list_services: >-
+  comm -12
+  <(systemctl list-units --type=service --state=running --plain --no-legend | awk '{print $1}' | sort)
+  <(systemctl list-unit-files --type=service --state=enabled,generated --plain --no-legend | awk '{print $1}' | sort)

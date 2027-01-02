@@ -61,6 +61,19 @@
   when: ufw_firewall_manage_sysctl
   notify: Reload ufw
 
+# With IPv6 just turned on, every call of ufw fails until its IPv6 chains are there, so the handler at the end would come too
+# late. Asked of the running firewall and not of the file's change, so that a run after a broken-off one does it too.
+- name: Load the IPv6 chains into a firewall that runs without them
+  when: ufw_firewall_ipv6 | bool
+  ansible.builtin.shell:
+    cmd: |
+      # Nothing to do for a firewall that is off.
+      grep -q '^ENABLED=yes' /etc/ufw/ufw.conf && iptables -n -L ufw-user-input >/dev/null 2>&1 || exit 0
+      ip6tables -n -L ufw6-user-input >/dev/null 2>&1 && exit 0
+      ufw reload && echo loaded
+  register: ufw_firewall_ipv6_chains
+  changed_when: "'loaded' in ufw_firewall_ipv6_chains.stdout_lines"
+
 # UFW's own rules can't say this (filter_plugins/ufw_containers.py).
 - name: Let others reach containers only through a published port, and forward for nobody else
   when: ufw_firewall_containers_said

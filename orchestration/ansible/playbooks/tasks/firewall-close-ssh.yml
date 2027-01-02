@@ -1,5 +1,5 @@
 ---
-# For converge-podman-firewall.yml: an address has left an agent host's list while the firewall is on. The last step of the run, and the
+# For converge-podman-firewall.yml: SSH closes for somebody while the firewall is on. The last step of the run, and the
 # way back waits only during it, so a stop for another reason, before it or in the check afterwards, leaves the firewall on.
 - name: Arm the way back, and note when
   when: not ansible_check_mode
@@ -18,13 +18,17 @@
       the firewall stays on, the whole firewall goes off by itself {{ ufw_firewall_way_back_minutes | default(15) }} minutes from now. To prevent that,
       run make validate SERVICE=podman-firewall LIMIT={{ inventory_hostname }} before then: it has to pass.
 
+- name: Delete the rule that let every network log in
+  when: ssh_everyone
+  community.general.ufw: {rule: allow, name: OpenSSH, delete: true}
+
 - name: Delete the rules of who left the list
   ansible.builtin.include_role:
     name: ufw_firewall
     tasks_from: own-rules
   vars:
     ufw_firewall_rules: "{{ ssh_rules }}"
-    ufw_firewall_prune_comment: ssh (agent-hosts.yaml)
+    ufw_firewall_prune_comment: "{{ ssh_comment }}"
     ufw_firewall_own_open: ""
 
 - name: Drop the connection of this run

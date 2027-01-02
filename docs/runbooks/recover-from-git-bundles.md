@@ -63,7 +63,7 @@ What has to exist outside GitHub, and what the bundles hold, is in the [bootstra
    scripts/toolbox make certificates-collection CERTIFICATES_REQUIREMENTS=recovery-bundles/requirements.yml
    ```
 
-6. **As long as GitHub can't be reached,** give the same setting to `certificates-get`, `certificates-put`, `certificates-bootstrap` and `certificates-check` too, for example:
+6. **As long as GitHub can't be reached,** give the same setting to `certificates-get`, `certificates-put`, `certificates-bootstrap`, and `certificates-check` too, for example:
 
    ```bash
    scripts/toolbox make certificates-check CERTIFICATES_REQUIREMENTS=recovery-bundles/requirements.yml

@@ -49,7 +49,7 @@
         name: ufw_firewall
       vars:
         ufw_firewall_leave_state: true  # on or off, as it is
-        ufw_firewall_application_rules: [{name: OpenSSH, rule: allow}]
+        ufw_firewall_enabled: false  # so the role doesn't ask for SSH's rule, which stays as it is too
         ufw_firewall_rules: []
         # A sandbox guest has none of the real ones.
         ufw_firewall_container_networks: "{{ [] if sandbox_guest | default(false) | bool else podman_container_networks | default([], true) }}"

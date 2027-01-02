@@ -1,0 +1,95 @@
+---
+# The start of every maintenance run on a host (orchestrate-reboots.yml, orchestrate-package-maintenance.yml): refuse what must
+# not go together, and note how the host serves. tasks/maintenance-end.yml is the end.
+# The first tasks look at the whole run, not only at this host: so the first host already finds it, and nothing has changed by then.
+- name: Refuse a run while nobody has said which hosts serve together
+  ansible.builtin.assert:
+    that: _pairs is sequence and _pairs is not string
+    fail_msg: "Nothing was changed. metadata/config/private/maintenance.yaml is missing in the configuration, or has no maintenance.pairs: the hosts that serve together."
+    quiet: true
+  vars:
+    _pairs: "{{ (maintenance | default({}, true)).pairs | default(0) }}"
+
+- name: Refuse a name in that list that the inventory doesn't know
+  ansible.builtin.assert:
+    that: maintenance.pairs | flatten | difference(groups['all']) | length == 0
+    fail_msg: "Nothing was changed. maintenance.pairs names hosts that the inventory doesn't know: {{ maintenance.pairs | flatten | difference(groups['all']) | join(', ') }}"
+    quiet: true
+
+- name: Refuse a run without a limit
+  ansible.builtin.assert:
+    that: ansible_limit | default('') | trim | length > 0 or sandbox_guest | default(false) | bool
+    fail_msg: "Nothing was changed. This run needs a limit: the hosts to look at."
+    quiet: true
+
+- name: Refuse two that serve together
+  ansible.builtin.assert:
+    that: maintenance.pairs | map('intersect', ansible_play_hosts_all) | map('length') | select('>', 1) | length == 0
+    fail_msg: >-
+      Nothing was changed. A run takes at most one of each of these:
+      {{ maintenance.pairs | map('join', ' or ') | join('; ') }}. The other goes in a run of its own, later.
+    quiet: true
+
+- name: Refuse Proxmox nodes, whose VMs would go down with them
+  ansible.builtin.assert:
+    that: ansible_play_hosts_all | intersect(groups['proxmox'] | default([])) | length == 0
+    fail_msg: "Nothing was changed. A Proxmox node has a job of its own: {{ ansible_play_hosts_all | intersect(groups['proxmox'] | default([])) | join(', ') }}"
+    quiet: true
+
+- name: Ask the host which start of a machine this is
+  ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+  register: reboot_boot_id
+  changed_when: false
+  check_mode: false
+
+- name: Refuse the host that this run comes from
+  ansible.builtin.assert:
+    that: reboot_boot_id.stdout != reboot_own_boot_id
+    fail_msg: "{{ inventory_hostname }} is left as it is: this run comes from it and would end with it. Start the run from another host."
+    quiet: true
+
+# Asked on the partner, also when it isn't in this run. One that doesn't answer stops the run.
+- name: Ask the hosts that serve together with this one how they are
+  ansible.builtin.command: systemctl is-system-running  # noqa: command-instead-of-module
+  delegate_to: "{{ item }}"
+  loop: "{{ maintenance.pairs | select('contains', inventory_hostname) | flatten | unique | difference([inventory_hostname]) }}"
+  register: reboot_partners
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse this one while another isn't well
+  ansible.builtin.assert:
+    that: item.stdout | default('') == 'running'
+    fail_msg: >-
+      {{ inventory_hostname }} is left as it is. {{ item.item }} serves together with it and isn't well
+      ({{ item.stdout | default('', true) or 'no answer' }}; systemctl --failed there says more). Repair that one first.
+    quiet: true
+  loop: "{{ reboot_partners.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Read which services have failed
+  ansible.builtin.command: systemctl list-units --state=failed --plain --no-legend  # noqa: command-instead-of-module
+  register: reboot_failed_before
+  changed_when: false
+  check_mode: false
+
+# Also after a run that stopped here: the host is done, but what failed still shows.
+- name: Refuse a host where something has failed already
+  ansible.builtin.assert:
+    that: reboot_failed_before.stdout | length == 0
+    fail_msg: "{{ inventory_hostname }} isn't healthy, and the run stops here. Failed: {{ reboot_failed_before.stdout_lines | map('split') | map('first') | join(', ') }}"
+    quiet: true
+
+- name: Read which services run
+  ansible.builtin.shell:
+    cmd: "{{ reboot_list_services }}"
+    executable: /bin/bash
+  register: reboot_services
+  changed_when: false
+  check_mode: false
+
+- name: Read the host's family
+  ansible.builtin.setup:
+    gather_subset: [min]

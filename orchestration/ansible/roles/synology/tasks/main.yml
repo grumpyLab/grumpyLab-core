@@ -1,14 +1,28 @@
 ---
 # A run doesn't start with make config-check, and a word that isn't one would never agree with the table.
-- name: Refuse a path that is listed twice, and rights that aren't any
+- name: Refuse a path that is listed twice, and rights or settings that aren't any
   ansible.builtin.assert:
     that: _errors | length == 0
     fail_msg: "synology_nfs_exports, together with synology_shares: {{ _errors | join('; ') }}"
     quiet: true
   vars:
-    _errors: "{{ (synology_nfs_exports + synology_shares_wanted | shares_as_exports) | nfs_rights_errors }}"
+    _errors: "{{ (synology_nfs_exports + synology_shares_wanted | shares_as_exports) | nfs_rights_errors + synology_nfs_service | nfs_service_errors }}"
 
-# Only root may read the table. Nothing else here needs its rights, and this only reads.
+- name: Read the version of DSM
+  when: synology_dsm_version | string | length > 0
+  ansible.builtin.raw: cat "{{ synology_places.version | default('/etc.defaults/VERSION') }}"
+  register: synology_version_raw
+  changed_when: false
+
+# An update is normal, so this fails nothing. Before the comparisons, which end the run when they fail.
+- name: Name a version of DSM that isn't the one on record
+  when: synology_dsm_version | string | length > 0 and _there != synology_dsm_version | string
+  ansible.builtin.debug:
+    msg: "DSM is {{ _there or 'a version that its file VERSION does not say' }} there, and {{ synology_dsm_version }} on record. Look at what the update changed, then correct dsm.version in hosts/storage/nfs-server.yaml."
+  vars:
+    _there: "{{ synology_version_raw.stdout | dsm_version }}"
+
+# Only root may read the table, and ask DSM. Nothing else here needs its rights, and both only read.
 - name: Read live Synology NFS export table
   become: true
   ansible.builtin.raw: cat "{{ synology_exports_file }}"
@@ -33,6 +47,29 @@
     synology_exports_listed: "{{ synology_nfs_exports + synology_shares_wanted | shares_as_exports }}"
     synology_export_differences: "{{ synology_exports_raw.stdout | nfs_export_differences(synology_exports_listed) }}"
 
+- name: Read the settings of the NFS service
+  when: synology_nfs_service | length > 0
+  become: true
+  ansible.builtin.raw: >-
+    "{{ synology_places.webapi | default('/usr/syno/bin/synowebapi') }}" --exec api=SYNO.Core.FileServ.NFS method=get version=1 </dev/null 2>/dev/null;
+    echo; cat "{{ synology_places.proc | default('/proc') }}/fs/nfsd/versions" 2>/dev/null || true
+  register: synology_nfs_service_raw
+  changed_when: false
+
+- name: Name the settings of the NFS service that aren't compared
+  when: synology_nfs_service | nfs_service_unsaid | length > 0
+  ansible.builtin.debug:
+    msg: "nfs_service doesn't say everything, so this isn't compared: {{ synology_nfs_service | nfs_service_unsaid | join(', ') }}"
+
+- name: Compare the settings of the NFS service
+  when: synology_nfs_service | length > 0
+  ansible.builtin.assert:
+    that: _differences | length == 0
+    fail_msg: "{{ _differences }}"
+    success_msg: The NFS service is as described.
+  vars:
+    _differences: "{{ synology_nfs_service_raw.stdout | nfs_service_differences(synology_nfs_service) }}"
+
 - name: Ensure required NFS clients are still authorized
   ansible.builtin.assert:
     that:
@@ -56,3 +93,13 @@
   loop: "{{ synology_nfs_trusted_networks }}"
   loop_control:
     label: "{{ item }}"
+
+# Last, because the comparisons above hold for any version.
+- name: Require a version of DSM whose functions were tried
+  when: synology_dsm_version | string | length > 0
+  ansible.builtin.assert:
+    that: synology_dsm_versions | select('in', [_there, _there.split('.')[:2] | join('.')]) | length > 0
+    fail_msg: "DSM is {{ synology_version_raw.stdout | dsm_version or 'of an unknown version' }} there, and make storage-shares was tried with {{ synology_dsm_versions | join(', ') }} only, so it refuses too. Try its preview first, then add the version to synology_dsm_versions."
+    quiet: true
+  vars:
+    _there: "{{ (synology_version_raw.stdout | dsm_version).split('-')[0] }}"

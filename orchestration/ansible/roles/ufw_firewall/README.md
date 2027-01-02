@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents, and contributors working in this folder  
-**Last updated:** 2026-12-25
+**Last updated:** 2027-01-01
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
@@ -17,7 +17,7 @@ Active migration-oriented role for Linux hosts that still use UFW.
 ## What it does
 
 - installs `ufw`
-- manages `/etc/default/ufw`
+- manages `/etc/default/ufw`, and loads the IPv6 chains at once when `ufw_firewall_ipv6` is turned on while the firewall runs
 - optionally manages `/etc/ufw/sysctl.conf`
 - applies default policies
 - applies application rules and explicit port rules

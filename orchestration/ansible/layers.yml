@@ -7,7 +7,7 @@ layers:
     roles: [agent_access, agent_accounts, ansible_login_keys, cloud_init_base, common_baseline, firewalld_firewall, local_users, package_cache_client, qemu_guest_agent, sshd, ufw_firewall]
     playbooks: [converge-base.yml]
   platform:
-    roles: [agent_host, autofs_client, ldap_client, mail_relay, pod_layout, podman_runtime, proxmox_access, sandbox_host]
+    roles: [agent_host, autofs_client, github_app, ldap_client, mail_relay, pod_layout, podman_runtime, proxmox_access, sandbox_host]
     playbooks:
       - bootstrap-proxmox-access.yml
       - converge-agent-host.yml
@@ -89,7 +89,7 @@ outside:
     opnsense-aliases.yml: Appliance
     configure-synology.yml: Appliance
     make-storage-shares.yml: Appliance
-    install-github-app-key.yml: The operator's key for one agent host
+    install-github-app-key.yml: The operator's key for one agent host or automation host
     install-agent-secrets-token.yml: The operator's Bitwarden token for one agent host
     rotate-dns-key.yml: A new DNS update key on the primary
     set-operator-password.yml: An operator's sudo password, typed in

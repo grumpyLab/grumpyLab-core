@@ -10,7 +10,7 @@ The rules are in the [access specification](../specifications/access-specificati
 
 ## 1. Set up Bitwarden
 
-1. Check the subscription and what it still has room for. The [Free plan](https://bitwarden.com/help/secrets-manager-plans/) allows two users, three projects and three machine accounts.
+1. Check the subscription and what it still has room for. The [Free plan](https://bitwarden.com/help/secrets-manager-plans/) allows two users, three projects, and three machine accounts.
 2. Create the projects: `grumpyLab-main`, and `grumpyLab-agents` for the agents' keys ([what belongs where](../specifications/technical-specification.md#two-projects)).
 3. Create the machine accounts ([permissions](https://bitwarden.com/help/machine-accounts/)). Use at most these two and keep the third free:
 
@@ -81,7 +81,7 @@ scripts/toolbox make env-set ENV_SET_ARGS='--dry-run fill --all'
 | Fill missing or empty keys from Secrets Manager, from [either project](../specifications/technical-specification.md#two-projects) (never overwrites; read-only token is enough) | `fill KEY ...` or `fill --all` |
 | Remove keys the repository no longer uses (refuses a key that `.env.example` or the catalog still lists; does not change Secrets Manager) | `remove KEY ...` |
 | Push named keys to Secrets Manager, each to [its own project](../specifications/technical-specification.md#two-projects) (asks for the write token) | `push KEY ... [--force]` |
-| Renew the agents' SSH keys: create new ones, put them in use and push them, or go back (`switch` and `back` ask for the write token) | `agent-keys new`, `agent-keys switch`, `agent-keys back` |
+| Renew the agents' SSH keys: create new ones, put them in use, and push them, or go back (`switch` and `back` ask for the write token) | `agent-keys new`, `agent-keys switch`, `agent-keys back` |
 | Replace the key for Ansible's login: create a new one, put it in use, or go back (`switch` and `back` ask for the write token). Then the [hosts](#replace-the-ansible-key) | `ansible-key new`, `ansible-key switch`, `ansible-key back` |
 | Store a new operations-read token as `BWS_ACCESS_TOKEN`: typed in at a hidden prompt, stored only if it fetches every catalog key. Then revoke the old token in Bitwarden. A shell in which the old one is exported still uses it: unset it there | `read-token` |
 
@@ -96,7 +96,7 @@ scripts/toolbox make env-set ENV_SET_ARGS='--dry-run ansible-key'
 scripts/toolbox make env-set ENV_SET_ARGS=ansible-key
 ```
 
-1. It looks for either half of a key in the key folder, the environment, `.env` and every project that the read token can see. It never replaces one.
+1. It looks for either half of a key in the key folder, the environment, `.env`, and every project that the read token can see. It never replaces one.
 2. When it finds none, it says where it looked and asks for the word `new`.
 3. It asks for the write token, which looks as well: a project that the read token can't see may hold a key. If it does, the new key is removed again.
 4. Until the new key is stored, it waits as `ansible-automation.key.new`, which nothing uses. A file of that name that was there before is never removed.

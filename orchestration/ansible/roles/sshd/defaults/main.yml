@@ -1,6 +1,9 @@
 ---
 # This host's values of sshd's own options, for example {PasswordAuthentication: no}. Without any, sshd keeps its own.
 sshd_settings: {}
+# The only accounts that may log in, for an agent host: Ansible's own login and every one of sshd_accounts have to be among them.
+# Null: no such rule. An empty list is refused.
+sshd_allow_users:
 # Root's listed keys for this host: name, public_key, addresses.
 sshd_root_keys: []
 # Accounts whose keys sshd reads only from root's folder, authorized_keys.d, so that they can't add one themselves.
@@ -17,7 +20,7 @@ sshd_way_back_seconds: 600
 # Files whose lines are in this role's file now. They go after the new login.
 sshd_replaces: >-
   {{ [sshd_folder ~ '/sshd_config.d/20-grumpylab-penalty-exempt.conf', sshd_folder ~ '/sshd_config.d/10-grumpylab-agents.conf',
-      sshd_folder ~ '/sshd_config.d/11-grumpylab-operators.conf']
+      sshd_folder ~ '/sshd_config.d/11-grumpylab-operators.conf', sshd_folder ~ '/sshd_config.d/10-grumpylab-agent-host.conf']
      + sshd_people_records | map('regex_replace', '$', '-sshd.earlier') | list
      + sshd_accounts | map('regex_replace', '^(.+)$', sshd_folder ~ '/sshd_config.d/10-grumpylab-agent-\1.conf') | list }}
 

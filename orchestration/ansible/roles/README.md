@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents, and contributors working in this folder  
-**Last updated:** 2026-12-25
+**Last updated:** 2027-01-01
 
 > See [`README.md`](../../../README.md) for the documentation hub and [`../README.md`](../README.md) for the higher-level Ansible guidance.
 
@@ -11,6 +11,7 @@
 - `agent_access/` — one agent account, its keys, and time-limited sudo
 - `agent_accounts/` — both agent accounts, with the repository's keys; part of the base, so every converge applies it
 - `agent_host/` — a host for Claude Code sessions: account, rootless Podman, locked Claude settings
+- `github_app/` — turns a GitHub App's key into tokens of at most one hour, for the agent hosts and the automation hosts
 - `cloud_init_base/` — cloud-init completion and cleanup on cloud VMs
 - `common_baseline/`
 - `package_updates/`

@@ -1,0 +1,28 @@
+---
+# The configuration's repository is read with a GitHub App that can only read it. This puts everything there but the key, which is the
+# operator's to install. Until then the role leaves the checkouts and the image out, and the playbook says so at its end.
+- name: Check the repository's address
+  ansible.builtin.assert:
+    that: playbook_runner_config_repository is match('^https://github\\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$')
+    fail_msg: "playbook-runner.yaml must name the repository as https://github.com/ORGANIZATION/NAME.git, not {{ playbook_runner_config_repository }}."
+    quiet: true
+
+- name: Set up the App's settings, the token program and Git's helper
+  ansible.builtin.include_role:
+    name: github_app
+  vars:
+    github_app_settings:
+      app: "{{ playbook_runner_app.name | default('') }}"
+      app_id: "{{ playbook_runner_app.app_id | default('', true) }}"
+      installation_id: "{{ playbook_runner_app.installation_id | default('', true) }}"
+      org: "{{ playbook_runner_config_repository.split('/')[3] }}"
+      repositories: ["{{ playbook_runner_config_repository.split('/')[4] | regex_replace('\\.git$', '') }}"]
+      permissions: {contents: read, metadata: read}
+      token_dir: /run/grumpylab-github
+      group: root
+
+- name: Look for the App's key
+  ansible.builtin.stat:
+    path: /etc/grumpylab/github-app-key/key.pem
+    get_checksum: false
+  register: playbook_runner_app_key

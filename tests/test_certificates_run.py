@@ -245,6 +245,13 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertEqual(answers, [], shown[-3000:])
         return code, shown
 
+    def stops(self, why, *answers, **options):
+        """A run that ends with exit code 1 and says why: what it showed."""
+        code, shown = self.run_script(*answers, **options)
+        self.assertEqual(code, 1)
+        self.assertIn(why, shown)
+        return shown
+
     def requests(self):
         path = self.lab / "requests"
         return path.read_text().splitlines() if path.exists() else []
@@ -270,24 +277,15 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertEqual(self.requests(), self.ALL)
 
     def test_only_the_word_goes_on(self):
-        for answer in ("", "yes", "Request", "request now"):
-            with self.subTest(answer=answer):
-                code, shown = self.run_script(answer)
-                self.assertEqual(code, 1)
+        for answer, ahead in (("no", "request\nrequest\n"), ("", ""), ("yes", ""), ("Request", ""), ("request now", "")):
+            with self.subTest(answer=answer, typed_ahead=ahead):
+                shown = self.stops("dir-a-ldap was not requested.", answer, typed_ahead=ahead)
                 self.assertIn("Due: dir-a-ldap, on dir-a: the names changed", shown)
-                self.assertIn("dir-a-ldap was not requested.", shown)
                 self.assertEqual(self.requests(), self.ALL[:2])
-
-    def test_a_word_typed_ahead_does_not_count(self):
-        code, shown = self.run_script("no", typed_ahead="request\nrequest\n")
-        self.assertEqual(code, 1, shown[-3000:])
-        self.assertEqual(self.requests(), self.ALL[:2])
 
     def test_a_failed_install_goes_on_from_the_store_without_a_new_request(self):
         (self.lab / "install-fails").touch()
-        code, shown = self.run_script("request")
-        self.assertEqual(code, 1)
-        self.assertIn("STOPPED at: dir-a-ldap, production request", shown)
+        self.stops("STOPPED at: dir-a-ldap, production request", "request")
         self.assertEqual(self.requests(), self.ALL[:3])
         (self.lab / "install-fails").unlink()
         code, shown = self.run_script("install", "request")
@@ -295,40 +293,24 @@ class CertificatesRunTests(unittest.TestCase):
         self.assertIn("NO new request", shown)
         self.assertEqual(self.requests(), self.ALL)
 
-    def test_a_failed_challenge_stops_before_production(self):
-        (self.lab / "dns-fails").touch()
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("STOPPED at: staging, real run", shown)
-        self.assertIn("don't repeat it at once", shown)
-        self.assertFalse([request for request in self.requests() if "production" in request])
-
-    def test_a_warning_with_a_good_exit_code_stops_too(self):
-        (self.lab / "only-a-warning").touch()
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("The staging run reports a problem.", shown)
-
-    def test_a_server_without_its_service_stops_before_the_request(self):
-        (self.lab / "served/dir-b-ldap").write_text("none\n")
-        code, shown = self.run_script("request")
-        self.assertEqual(code, 1)
-        self.assertIn("converge that server first", shown)
-        self.assertEqual(self.requests(), self.ALL[:3])
+    def test_each_problem_stops_it_where_it_is_found(self):
+        for file, text, answers, why, requested in (
+                ("bad-config", "", (), "config-check fails with this core.", 0),
+                ("dns-fails", "", (), r"(?s)STOPPED at: staging, real run.*don't repeat it at once", 1),
+                ("only-a-warning", "", (), "The staging run reports a problem.", 2),  # with a good exit code
+                ("served/dir-b-ldap", "none\n", ("request",), "converge that server first", 3),
+                ("not-served", "", ("request",), "doesn't serve it as expected", 3)):
+            with self.subTest(file=file):
+                self.setUp()
+                (self.lab / file).write_text(text)
+                code, shown = self.run_script(*answers)
+                self.assertEqual((code, self.requests()), (1, self.ALL[:requested]))
+                self.assertRegex(shown, why)
 
     def test_a_problem_on_the_first_server_leaves_the_second_alone(self):
         (self.lab / "served/dir-a-ldap").write_text("unreadable\n")
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("Nothing was requested.", shown)
+        self.stops("Nothing was requested.")
         self.assertFalse([call for call in self.calls() if "dir-b-ldap" in call])
-
-    def test_an_installed_certificate_that_is_not_served_stops(self):
-        (self.lab / "not-served").touch()
-        code, shown = self.run_script("request")
-        self.assertEqual(code, 1)
-        self.assertIn("doesn't serve it as expected", shown)
-        self.assertEqual(self.requests(), self.ALL[:3])
 
     def test_no_token_stops_before_staging(self):
         (self.lab / "no-token").touch()
@@ -339,9 +321,7 @@ class CertificatesRunTests(unittest.TestCase):
 
     def test_an_old_toolbox_is_recreated_with_the_configuration_after_the_word(self):
         (self.lab / "old-image").touch()
-        code, shown = self.run_script("no")
-        self.assertEqual(code, 1)
-        self.assertIn("The toolbox was not recreated.", shown)
+        self.stops("The toolbox was not recreated.", "no")
         code, shown = self.run_script("recreate", "request", "request")
         self.assertEqual(code, 0, shown[-3000:])
         self.assertIn(f"recreate {self.config}", self.calls())
@@ -367,24 +347,14 @@ class CertificatesRunTests(unittest.TestCase):
                         self.clone(name)
                     change(folder)
                     before = state(folder)
-                    code, shown = self.run_script()
-                    self.assertEqual(code, 1)
-                    self.assertIn(text, shown)
+                    self.stops(text)
                     self.assertEqual(self.calls(), [])
                     self.assertEqual(state(folder), before)
-
-    def test_config_check_that_fails_stops(self):
-        (self.lab / "bad-config").touch()
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("config-check fails with this core.", shown)
 
     def test_a_core_at_another_commit_stops_and_says_how_to_go_on(self):
         tested = git(self.core, "rev-parse", "HEAD")
         newer = self.commit(self.core, {"note": "x\n"})
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn(f"The core is at {newer}, but the configuration was tested with {tested} (core.ref).", shown)
+        shown = self.stops(f"The core is at {newer}, but the configuration was tested with {tested} (core.ref).")
         self.assertEqual((self.calls(), git(self.core, "rev-parse", "HEAD")), ([], newer))
         self.assertEqual(git(self.core, "rev-parse", "--abbrev-ref", "HEAD"), "main")
         # The first line it names is enough, and the run doesn't move the core again.
@@ -399,9 +369,7 @@ class CertificatesRunTests(unittest.TestCase):
         tested = git(self.core, "rev-parse", "HEAD")
         newer = self.commit(self.core, {"note": "x\n"})
         for wrong in (tested, newer[:12]):
-            code, shown = self.run_script(env={"CORE_COMMIT": wrong}.items())
-            self.assertEqual(code, 1)
-            self.assertIn(f"CORE_COMMIT names {wrong}, but the core is at {newer}", shown)
+            self.stops(f"CORE_COMMIT names {wrong}, but the core is at {newer}", env={"CORE_COMMIT": wrong}.items())
         self.assertEqual(self.calls(), [])
         code, shown = self.run_script("request", "request", env={"CORE_COMMIT": newer}.items())
         self.assertEqual(code, 0, shown[-3000:])
@@ -413,28 +381,20 @@ class CertificatesRunTests(unittest.TestCase):
 
     def test_a_core_without_core_ref_stops(self):
         self.commit(self.folder / "origin/config", {"core.ref": "0" * 40 + "\n"})
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("doesn't have the configuration's core.ref", shown)
+        self.stops("doesn't have the configuration's core.ref")
         self.assertEqual(self.calls(), [])
 
     def test_an_old_copy_of_github_does_not_pass(self):
         # Without GitHub nothing says that origin/main is still right.
         shutil.move(self.folder / "origin/config", self.folder / "away")
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("The configuration could not be fetched.", shown)
+        self.stops("The configuration could not be fetched.")
         self.assertEqual(self.calls(), [])
 
     def test_another_collection_than_the_pinned_one_stops(self):
-        code, shown = self.run_script(env={"LAB_LIST": "orchestration/ansible/requirements.yml"}.items())
-        self.assertEqual(code, 1)
-        self.assertIn("isn't the configuration's pinned one", shown)
+        self.stops("isn't the configuration's pinned one", env={"LAB_LIST": "orchestration/ansible/requirements.yml"}.items())
         self.commit(self.folder / "origin/config", {
             "metadata/config/private/certificates-collection.yaml": "collections:\n  - name: x\n    version: main\n"})
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("doesn't pin the collection at a commit", shown)
+        self.stops("doesn't pin the collection at a commit")
         self.assertEqual(self.requests(), [])
 
     def test_the_second_server_that_is_still_copying_is_waited_for(self):
@@ -445,17 +405,13 @@ class CertificatesRunTests(unittest.TestCase):
 
     def test_servers_that_stay_different_are_reported(self):
         (self.lab / "directory").write_text("99\n")
-        code, shown = self.run_script("request", "request")
-        self.assertEqual(code, 1)
-        self.assertIn("final check: 2 of 2", shown)
+        shown = self.stops("final check: 2 of 2", "request", "request")
         self.assertIn("the directory servers still differ", shown)
         self.assertEqual(self.calls().count("make validate SERVICE=identity"), 6)
 
     def test_another_failed_identity_check_is_told_apart(self):
         (self.lab / "no-backup").touch()
-        code, shown = self.run_script("request", "request")
-        self.assertEqual(code, 1)
-        self.assertIn("both hold the same changes", shown)
+        shown = self.stops("both hold the same changes", "request", "request")
         self.assertIn("No backup in the last 26 hours", shown)
         self.assertIn("systemctl start grumpylab-ldap-backup", shown)
         self.assertIn("Starting this script again doesn't help before that.", shown)
@@ -506,39 +462,29 @@ class CertificatesRunTests(unittest.TestCase):
         self.commit(self.folder / "origin/core", {"note": "x\n"})
         with open(self.lab / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            code, shown = self.run_script(env={"CERTIFICATES_RUN_LOCK_SECONDS": "1"}.items())
-        self.assertEqual(code, 1)
-        self.assertIn("Another certificate step has been running in the toolbox for too long.", shown)
+            self.stops("Another certificate step has been running in the toolbox for too long.", env={"CERTIFICATES_RUN_LOCK_SECONDS": "1"}.items())
         self.assertEqual(git(self.core, "rev-parse", "HEAD"), old)
         self.assertEqual(self.requests(), [])
 
     def test_an_unknown_toolbox_stops_before_anything_changes(self):
         old = git(self.core, "rev-parse", "HEAD")
         self.commit(self.folder / "origin/core", {"note": "x\n"})
-        cases = {"no answer": "Podman doesn't answer", "paused": 'the toolbox container is "paused"',
-                 "stopping": 'the toolbox container is "stopping"'}
+        why = "Can't tell whether a certificate step is running: "
+        cases = {"no answer": f"{why}Podman doesn't answer", "paused": f'{why}the toolbox container is "paused"',
+                 "stopping": f'{why}the toolbox container is "stopping"', "running": "The toolbox is running but can't be reached"}
+        (self.lab / "unreachable").touch()  # makes a difference only while it runs
         for state, text in cases.items():
             with self.subTest(state=state):
                 (self.lab / "podman-state").write_text(state)
-                code, shown = self.run_script()
-                self.assertEqual(code, 1)
-                self.assertIn(f"Can't tell whether a certificate step is running: {text}", shown)
+                self.stops(text)
                 self.assertEqual((self.calls(), git(self.core, "rev-parse", "HEAD")), ([], old))
-        (self.lab / "podman-state").write_text("running")
-        (self.lab / "unreachable").touch()
-        code, shown = self.run_script()
-        self.assertEqual(code, 1)
-        self.assertIn("The toolbox is running but can't be reached", shown)
-        self.assertEqual((self.calls(), git(self.core, "rev-parse", "HEAD")), ([], old))
 
     def test_without_a_running_toolbox_it_goes_on_to_the_toolbox_check(self):
         for state in ("missing", "exited", "created"):
             with self.subTest(state=state):
                 (self.lab / "podman-state").write_text(state)
                 (self.lab / "old-image").touch()
-                code, shown = self.run_script("no")  # the question whether to recreate it
-                self.assertEqual(code, 1)
-                self.assertIn("The toolbox was not recreated.", shown)
+                shown = self.stops("The toolbox was not recreated.", "no")
                 self.assertIn("OK    configuration: main", shown)
 
     def test_the_log_is_private(self):
@@ -550,9 +496,7 @@ class CertificatesRunTests(unittest.TestCase):
 
     def test_an_agent_host_is_refused_first(self):
         (self.folder / "agent/secrets").mkdir(parents=True)
-        code, shown = self.run_script(env={"GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.folder / "agent")}.items())
-        self.assertEqual(code, 1)
-        self.assertIn("This is an agent host.", shown)
+        self.stops("This is an agent host.", env={"GRUMPYLAB_AGENT_SECRETS_ROOT": str(self.folder / "agent")}.items())
         self.assertEqual(self.calls(), [])
 
     def test_without_a_terminal_it_is_refused(self):

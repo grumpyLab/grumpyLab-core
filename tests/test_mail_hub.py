@@ -191,7 +191,3 @@ class ValidatorTests(unittest.TestCase):
             hosts.write_text(yaml.safe_dump(inventory))
             self.assertEqual(mail_config.validate(root), ["mail.yaml: provider.password_env: NOT_THERE is not in the secrets catalog",
                                                           "mail.yaml: the inventory needs a group mail_hub with exactly one host"])
-
-
-if __name__ == "__main__":
-    unittest.main()

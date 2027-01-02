@@ -29,7 +29,3 @@ class PamTests(unittest.TestCase):
                                       env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(tmp / "ansible.cfg"), "ANSIBLE_NOCOLOR": "1"})
                 self.assertEqual((done.returncode == 0, (tmp / "asked").exists(), "pam_sss" in (tmp / "common-account").read_text()), (right, not right, right), done.stdout + done.stderr)
                 self.assertEqual("pam_sss is turned off again" in " ".join(done.stdout.split()), not right)
-
-
-if __name__ == "__main__":
-    unittest.main()

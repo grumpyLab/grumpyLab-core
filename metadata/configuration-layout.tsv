@@ -25,7 +25,7 @@ metadata/config/private/*.mk	optional
 metadata/config/private/*.yaml	optional
 metadata/config/private/README.md	optional
 metadata/config/private/agent-access.yaml	required	settings
-metadata/config/private/agent-hosts.yaml	optional	settings
+metadata/config/private/agent-hosts.yaml	optional	settings	agent_hosts
 metadata/config/private/agent-sandbox.yaml	required	settings
 metadata/config/private/agent-secrets.yaml	optional
 metadata/config/private/certificates.yaml	optional	settings
