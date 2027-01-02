@@ -179,7 +179,7 @@ class RoleTests(unittest.TestCase):
         strict = yaml.safe_load((ANSIBLE / "playbooks/converge-base.yml").read_text())[0]["vars"]["base_agent_host_sshd"]
         old = self.lab / "ssh/sshd_config.d/10-grumpylab-agent-host.conf"
         old.write_text("AllowUsers agent deploy agent-ro gone\n")
-        for allow, missing in (((), "deploy, agent, agent-ro"), (("agent", "agent-ro"), "deploy"), (("agent", "deploy"), "agent-ro")):
+        for allow, missing in (((), "agent, agent-ro, deploy"), (("agent", "agent-ro"), "deploy"), (("agent", "deploy"), "agent-ro")):
             code, said = self.run_role(strict, (), accounts=("agent", "agent-ro"), allow=allow)
             self.assertNotEqual(code, 0)
             self.assertIn(f"(agent_host_ssh_users) lack {missing}. sshd's files are as they were.", said)

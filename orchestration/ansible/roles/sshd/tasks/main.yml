@@ -19,7 +19,7 @@
     fail_msg: "The accounts that may log in on {{ inventory_hostname }} (agent_host_ssh_users) lack {{ _missing | join(', ') }}. sshd's files are as they were."
     quiet: true
   vars:
-    _missing: "{{ ([sshd_login] + sshd_accounts) | unique | difference(sshd_allow_users) }}"
+    _missing: "{{ ([sshd_login] + sshd_accounts) | unique | difference(sshd_allow_users) | sort }}"
 
 - name: Require that sshd reads its drop-in folder
   ansible.builtin.command:

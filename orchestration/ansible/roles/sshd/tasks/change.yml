@@ -76,7 +76,7 @@
             ('permitrootlogin no' not in _lines and _lines | select('match', 'authorizedkeysfile .*/authorized_keys.d/root$') | length == 1)
           - item.item.0 not in sshd_accounts + sshd_people_asked or sshd_accounts_line | lower in _lines
           - item.item.0 not in sshd_people_asked or 'authenticationmethods publickey' in _lines
-        fail_msg: "{{ _wanted | difference(_lines) | join(', ') or 'a login by key' }} (for {{ item.item | join(' from ') }})"
+        fail_msg: "{{ _wanted | difference(_lines) | sort | join(', ') or 'a login by key' }} (for {{ item.item | join(' from ') }})"
         quiet: true
       loop: "{{ sshd_then.results }}"
       loop_control:
