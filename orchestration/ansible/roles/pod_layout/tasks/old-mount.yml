@@ -19,4 +19,3 @@
   ansible.builtin.file:
     path: "/etc/systemd/system/{{ pod_layout_was[item] | pod_layout_mount_unit }}"
     state: absent
-  notify: Reload systemd for the pod layout

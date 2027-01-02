@@ -72,6 +72,14 @@
     state: "{{ 'present' if ufw_firewall_named_networks else 'absent' }}"
   notify: Reload ufw
 
+# Its service reads them at boot; a reload leaves a note in /run.
+- name: Look whether ufw has read its files
+  unread_files:
+    unit: ufw
+    than: [/run/ufw-read]
+    files: [/etc/default/ufw, /etc/ufw/sysctl.conf, /etc/ufw/before.rules]
+  notify: Reload ufw
+
 - name: Set UFW logging
   community.general.ufw:
     logging: "{{ ufw_firewall_logging }}"

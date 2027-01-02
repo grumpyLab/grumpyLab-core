@@ -38,6 +38,14 @@
   when: nginx_webserver_manage | bool
   notify: Reload nginx
 
+- name: Look whether nginx has read its sites
+  when: nginx_webserver_manage | bool
+  unread_files:
+    unit: "{{ nginx_webserver_service_name }}"
+    reload: true
+    files: [/etc/nginx/sites-available, /etc/nginx/sites-enabled]
+  notify: Reload nginx
+
 - name: Ensure nginx service is enabled
   ansible.builtin.service:
     name: "{{ nginx_webserver_service_name }}"

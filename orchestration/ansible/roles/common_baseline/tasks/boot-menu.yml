@@ -42,6 +42,13 @@
   when: not common_baseline_os.boot_menu_dropin
   notify: Rebuild the boot menu
 
+- name: Look whether the boot menu was made since
+  unread_files:
+    than: ["{{ common_baseline_os.boot_menu_file }}"]
+    files:
+      - "{{ common_baseline_boot_menu_dropin if common_baseline_os.boot_menu_dropin else '/etc/default/grub' }}"
+  notify: Rebuild the boot menu
+
 # Rocky can hide the menu after a good start (menu_auto_hide in grubenv),
 # whatever the timeout says.
 - name: Read the boot loader's environment

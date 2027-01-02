@@ -1,4 +1,4 @@
 ---
 - name: Reload ufw
-  ansible.builtin.command: ufw reload
+  ansible.builtin.shell: ufw reload && touch /run/ufw-read  # for the look whether it has read its files
   changed_when: false

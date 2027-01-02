@@ -19,6 +19,7 @@ common_baseline_family:
     auto_update_config: {}
     boot_menu_dropin: true
     boot_menu_rebuild: [update-grub]
+    boot_menu_file: /boot/grub/grub.cfg
   RedHat:
     package_names:
       software-properties-common: null
@@ -33,6 +34,7 @@ common_baseline_family:
       apply_updates: "yes"
     boot_menu_dropin: false
     boot_menu_rebuild: [grub2-mkconfig, -o, /boot/grub2/grub.cfg]
+    boot_menu_file: /boot/grub2/grub.cfg
 # Per release (distribution-major version, for example Debian-13) package
 # renames, applied on top of the family's: Debian dropped
 # software-properties-common in 13 (trixie); Ubuntu still ships it.

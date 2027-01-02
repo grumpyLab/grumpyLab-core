@@ -73,6 +73,15 @@
             mode: "0644"
           notify: Restart the guest agent
 
+    - name: Look whether the agent has read its settings
+      unread_files:
+        unit: qemu-guest-agent
+        files:
+          - /etc/qemu/qemu-ga.conf
+          - /etc/qemu-ga/grumpylab-rpcs.env
+          - /etc/systemd/system/qemu-guest-agent.service.d/grumpylab-rpcs.conf
+      notify: Restart the guest agent
+
     - name: Enable QEMU guest agent service
       ansible.builtin.service:
         name: qemu-guest-agent

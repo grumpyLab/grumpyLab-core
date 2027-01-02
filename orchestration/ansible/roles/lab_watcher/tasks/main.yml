@@ -107,6 +107,21 @@
     state: absent
   notify: Reload nginx for the watcher
 
+- name: Look whether the watcher has read its files
+  unread_files:
+    unit: lab-watcher
+    files:
+      - "{{ lab_watcher_folder }}/config/config.yaml"
+      - /etc/containers/systemd/lab-watcher.container
+  notify: Restart the watcher
+
+- name: Look whether nginx has read the page's settings
+  unread_files:
+    unit: nginx
+    reload: true
+    files: [/etc/nginx/conf.d/lab-watcher.conf, /etc/nginx/sites-enabled]
+  notify: Reload nginx for the watcher
+
 - name: See to its database, before its first start
   ansible.builtin.include_tasks: database.yml
 
