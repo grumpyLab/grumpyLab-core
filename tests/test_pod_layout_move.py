@@ -945,6 +945,21 @@ class MissingTests(JobTests):
         self.assertFalse(self.old.exists())
         self.assertEqual(self.run_it("missing"), (0, ""))
 
+    def test_a_folder_that_was_never_there_is_passed_over_and_one_that_is_gone_is_a_loss(self):
+        for name, to in (("staging", "secrets/store/staging"), ("etc/demo.yaml", "secrets/credentials")):  # the first isn't in the old place
+            self.moves["files"].insert(0, {"from": str(self.root / "old" / name), "to": to})
+        self.settings()
+        self.moved_and_proven()
+        self.record(lambda found: found.update(proven=None, proven_by=None))
+        moved = self.root / "local/demo/secrets/credentials"
+        moved.rename(self.root / "elsewhere")
+        self.assertEqual(self.run_it("proven", "demo")[0], 1)
+        self.assertIn(f"{moved} is empty or gone, and demo had moved there", self.said)
+        (self.root / "elsewhere").rename(moved)
+        for command in ("needed", "missing", "proven", "remove"):
+            self.assertEqual(self.run_it(command, *([] if command == "missing" else ["demo"]))[0], 0, self.said)
+        self.assertFalse(self.old.exists())
+
     def test_a_key_that_is_emptied_in_place_and_a_link(self):
         self.moved_and_proven()
         (self.new / "archive/web/privkey1.pem").write_text("")
