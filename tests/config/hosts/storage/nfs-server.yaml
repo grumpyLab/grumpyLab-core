@@ -2,6 +2,9 @@
 # What the storage appliance exports, to whom, and what each may do there (role synology).
 storage_host: {name: nas01, address: 192.0.2.5}
 
+dsm: {version: 7.4.0-12345 Update 3}
+nfs_service: {enabled: true, versions: [3], read_packet_bytes: 16384, write_packet_bytes: 16384}
+
 synology_nfs_exports:
   - path: /volume1/vms
     access: rw

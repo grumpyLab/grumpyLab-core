@@ -170,7 +170,7 @@ class RightsTests(unittest.TestCase):
 class RoleTests(unittest.TestCase):
     """The role itself, against a file on this machine."""
 
-    def run_role(self, table, listed=LISTED):
+    def run_role(self, table, listed=LISTED, **more):
         with tempfile.TemporaryDirectory() as folder:
             exports, play, sudo, calls = (Path(folder) / name for name in ("exports", "play.yml", "sudo", "calls"))
             exports.write_text(table)
@@ -180,7 +180,7 @@ class RoleTests(unittest.TestCase):
             play.write_text(yaml.safe_dump([{
                 "hosts": "all", "gather_facts": False, "connection": "local", "roles": [str(ROLE)],
                 "vars": {"ansible_become_exe": str(sudo), "synology_exports_file": str(exports), "synology_nfs_exports": listed,
-                         "synology_nfs_required_clients": ["node01-fs.lab.example.net"], "synology_nfs_trusted_networks": ["198.18.2.0/24"]}}]))
+                         "synology_nfs_required_clients": ["node01-fs.lab.example.net"], "synology_nfs_trusted_networks": ["198.18.2.0/24"], **more}}]))
             run = subprocess.run(["ansible-playbook", "-i", "nas01,", str(play)], cwd=ROOT / "orchestration/ansible",
                                  capture_output=True, text=True, env={**os.environ, "ANSIBLE_BECOME_ALLOW_SAME_USER": "true"})  # the tests may run as root
             self.assertEqual(exports.read_text(), table)
@@ -209,7 +209,7 @@ class RoleTests(unittest.TestCase):
         self.assertRegex(call, r"cat .*/exports")
         for path in ("tasks/main.yml", "tasks/shares.yml"):
             tasks = yaml.safe_load((ROLE / path).read_text())
-            remote = [task for task in tasks if not {"ansible.builtin.assert", "ansible.builtin.debug"} & set(task)]
+            remote = [task for task in tasks if not {"ansible.builtin.assert", "ansible.builtin.debug"} & set(task) and "VERSION" not in str(task)]
             self.assertEqual([task.get("become") for task in tasks], [task in remote or None for task in tasks], path)
         for play in ("configure-synology.yml", "make-storage-shares.yml"):
             self.assertNotIn("become", yaml.safe_load((ROOT / "orchestration/ansible/playbooks" / play).read_text())[0])
@@ -226,6 +226,27 @@ class RoleTests(unittest.TestCase):
         code, out = self.run_role(TABLE, [{**LISTED[0], "access": "write"}, LISTED[1]])
         self.assertNotEqual(code, 0)
         self.assertIn("synology_shares: /volume1/vms: access is ro or rw", out)
+
+    def test_the_service_and_the_version_are_compared(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "fs/nfsd").mkdir(parents=True)
+            (Path(folder) / "fs/nfsd/versions").write_text("+3 +4 -4.1 -4.2\n")
+            (Path(folder) / "VERSION").write_text('majorversion="7"\nproductversion="7.4.0"\nbuildnumber="12345"\nsmallfixnumber="3"\n')
+            webapi = Path(folder) / "synowebapi"
+            webapi.write_text("""#!/bin/sh\necho '{"data": {"enable_nfs": true, "read_size": 16384, "write_size": 8192}, "success": true}'\n""")
+            webapi.chmod(0o755)
+            there = {"synology_places": {"webapi": str(webapi), "proc": folder, "version": f"{folder}/VERSION"}}
+            code, out = self.run_role(TABLE, **there, synology_nfs_service={"versions": [3, 4], "write_packet_bytes": 8192}, synology_dsm_version="7.4.0-12345 Update 4")
+            self.assertEqual(code, 0, out)
+            self.assertIn("compared: enabled, read_packet_bytes", " ".join(out.split()))
+            self.assertIn("DSM is 7.4.0-12345 Update 3 there, and 7.4.0-12345 Update 4 on record", " ".join(out.split()))
+            code, out = self.run_role(TABLE, **there, synology_nfs_service={"versions": [2, 3], "write_packet_bytes": 4096})
+            self.assertNotEqual(code, 0)
+            for difference in ("version 4 is offered, and not", "version 2 is in the configuration, and not", "writing have up to 8192 bytes, and in the configuration 4096"):
+                self.assertIn(difference, " ".join(out.split()))
+            code, out = self.run_role(TABLE, **there, synology_dsm_version="7.4.0-12345 Update 3", synology_dsm_versions=["7.3"])
+            self.assertNotEqual(code, 0)
+            self.assertIn("was tried with 7.3 only", " ".join(out.split()))
 
     def test_its_output_shows_no_option(self):
         for table in (TABLE + f"/volume1/x host{OPTIONS[:-1]}\n", TABLE.replace("\t198", ",no_root_squash 198")):
