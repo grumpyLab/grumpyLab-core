@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Operators, agents and contributors who change the toolbox or what runs in it  
-**Last updated:** 2026-12-30  
+**Last updated:** 2027-01-01  
 **Status:** Proposed. The certificate store's place is decided ([below](#first-case-the-certificate-store))  
 **Scope:** The operator's toolbox container: where each thing in it lives, who owns it, what survives a recreate, the rule for placing new things, the settings that move a location, and the checks for break-glass, repair and cleanup  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -74,7 +74,7 @@ A change that adds, moves or removes anything in the toolbox:
 2. **Files for a repository**, and files a recipe makes from one, **MUST** live in a bind, under the checkout they belong to. Generated files there **MUST** be gitignored.
 3. **A tool's own caches and state** **MUST** stay in the tool's usual place under `/root`. grumpyLab does not move or configure them, unless a setting below says otherwise.
 4. **grumpyLab's own state** in the toolbox **MUST** be at a location that has a setting in [the settings](#settings-that-move-a-location), with one default. It **MUST NOT** be created directly under `/`, `/etc`, `/var` or `/opt`, unless a decision record names that path. The certificate store is the [first case](#first-case-the-certificate-store).
-5. **Secret values** **MUST NOT** be written into the container layer or `/root`, except for the length of one run, in a private folder that the run removes also after a failure. Keys at rest go only where a decision record places them: a setting alone is not enough. The certificate store is in the key folder, where keys at rest already go, and its decision record is revised to say so ([first case](#first-case-the-certificate-store)).
+5. **Secret values** **MUST NOT** be written into the container layer or `/root`, except for the length of one run, in a private folder that the run removes also after a failure. Keys at rest go only where a decision record places them: a setting alone is not enough. In the toolbox, whose home directory is `/root`, `make ansible-keys-prepare` refuses a key folder there ([SSH key handling](./access-specification.md#ssh-key-handling)). The certificate store is in the key folder, where keys at rest already go, and its decision record is revised to say so ([first case](#first-case-the-certificate-store)).
 6. **A new mount** **MUST** be added in `compose.yaml` and to the table above in the same change, with its host side, mode, owner and what a recreate does to it.
 7. **Every location** in the table **MUST** have its checks in [break-glass, repair and cleanup](#break-glass-repair-and-cleanup).
 
@@ -106,6 +106,7 @@ A command with `scripts/toolbox` in it runs **in the toolbox**. Every other one 
 | The binds | On the host: `podman inspect --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{println}}{{end}}' grumpylab-bootstrap-toolbox`. `/workspace/config` must come from `<configuration checkout>` | On the host: `make bootstrap-recreate` (**changes**) |
 | Gitignored files in the checkouts | On the host: `git -C <checkout> status --ignored --short` | On the host, by hand (**changes**). The key folder holds keys: delete only what you can fetch again |
 | The home volume | `scripts/toolbox ls -la /root`. On the host: `podman volume ls` | All on the host, in this order (**changes**: clears every tool's cache and state): 1. `podman compose down`, in `<core checkout>/services/containers/bootstrap/podman-compose`, since a volume that a container uses, even a stopped one, can't be removed; 2. `podman volume rm podman-compose_grumpylab-bootstrap-home`; 3. `make bootstrap-compose-up` |
+| A home volume from before: an older podman-compose named it `podmancompose_grumpylab-bootstrap-home`, without the hyphen | On the host, in this order: 1. `podman volume ls`. Go on only when the name is in the list: a look at a volume that isn't there makes an empty one. 2. The names of all files in it, at every depth, and never their content: `podman run --rm -v podmancompose_grumpylab-bootstrap-home:/old:ro localhost/grumpylab-bootstrap-toolbox:latest find /old -mindepth 1 ! -type d` | On the host, only after that look. **A key in it may be the only copy. In doubt the volume stays.** `podman volume rm podmancompose_grumpylab-bootstrap-home` (**changes**: what is in it is gone for good). Podman refuses while a container uses it |
 | The certificate store (the operator only; agents never open it) | On the host: `ls -la <configuration checkout>/secrets/runtime/certificates`. In the toolbox: `GRUMPYLAB_CONFIG_DIR=<configuration checkout> scripts/toolbox make certificates-store` | On the host: delete an environment's folder (**changes**); the next run requests what is due ([first case](#first-case-the-certificate-store)) |
 | Agent host's set | `scripts/toolbox python3 scripts/agent_secrets.py status` (names and dates, never a value) | The agent host's own service; see its runbook |
 | The container layer | `scripts/toolbox ls -la /var/lib /opt` | On the host: `make bootstrap-recreate` (**changes**) |
@@ -160,10 +161,6 @@ Because the logs go with the credentials, a failed run's certbot log file is not
 
 ## Follow-ups
 
-These existing things break the rules above. Nothing moves in the change that adds this document.
+What still breaks the rules above, with its tickets:
 
-- **The home refusal for key folders:** `ansible-keys-prepare` refuses a key folder under `$HOME` or `/root`, and no document says why. Rule 5 needs its reason written down, or the refusal changed. It no longer bears on the certificate store.
-- **Settings documented in several places:** `.env.example`, Makefile comments and the specifications each describe some of the settings above. They are to link here instead of repeating the defaults.
-- **An orphaned home volume:** an older podman-compose named the volume `podmancompose_grumpylab-bootstrap-home`, without the hyphen. Where it is still there, no container uses it. Remove it after checking that it holds nothing wanted (on the host: `podman volume inspect`, then `podman volume rm`).
-- **Bootstrap steps outside the toolbox:** the [rule](./technical-specification.md#operator-toolbox-prerequisites) names the tickets of those that are left: the sandbox host's rebuild ([core#156](https://github.com/grumpyLab/grumpyLab-core/issues/156)), `kubectl` for the first Argo CD install ([core#309](https://github.com/grumpyLab/grumpyLab-core/issues/309)), and three places with the workstation's own Git ([core#475](https://github.com/grumpyLab/grumpyLab-core/issues/475)).
-- **Links:** the access specification names the toolbox's store, without a path, in its secrets table. It is to link here once its current writer is done. The specifications table in `AGENTS.md` is to list this document.
+- **Bootstrap steps outside the toolbox** ([the rule](./technical-specification.md#operator-toolbox-prerequisites)): the sandbox host's rebuild ([core#156](https://github.com/grumpyLab/grumpyLab-core/issues/156)), `kubectl` for the first Argo CD install ([core#309](https://github.com/grumpyLab/grumpyLab-core/issues/309)), and three places with the workstation's own Git ([core#475](https://github.com/grumpyLab/grumpyLab-core/issues/475)).
