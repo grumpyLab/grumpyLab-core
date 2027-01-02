@@ -108,6 +108,8 @@ For a VM that is built again from its template. **Everything on its disk is lost
    ```
 
    The first command plans twice: it looks for the VM by its name, then plans its replacement. An earlier saved plan is deleted first. The new one is there only when it replaces this VM and changes nothing else. If anything else is pending, the command names it, and there is no plan to apply.
+
+   **If the apply breaks off,** run the same two commands again. The first one says what it found: the VM is missing, and the plan only creates it, or the VM is half made and marked as tainted, and the plan deletes it and makes it again. Here too there is a plan only when it changes nothing else.
 3. Pin the new host key: `make host-key-repin REPIN_HOST=app01.lab.example.net`, and merge that change. Then converge the VM, and put the protection back.
 
 ## Phase 3: Converge with Ansible

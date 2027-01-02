@@ -104,6 +104,22 @@ class ReplaceTests(unittest.TestCase):
                 self.assertEqual((code, len(self.terraform.asked), self.saved.exists()), (1, 1, False))
                 self.assertIn(words, said)
 
+    def test_after_an_apply_that_broke_off_the_first_plan_is_kept(self):
+        missing, tainted = change(APP, "create"), {**change(APP, "delete", "create", name="app01"), "action_reason": "replace_because_tainted"}
+        missing["change"]["after"] = {"name": "app01", "note": SECRET}
+        other = change(DB, "update", name="db01")
+        for mine, words in ((missing, f"has no VM of this name, as after an apply that broke off once the old one was deleted.\nThe saved plan creates {APP} and changes nothing else"),
+                            (tainted, f"marked this VM as tainted, as after an apply that broke off while it was made.\n\nThe saved plan replaces {APP} and changes nothing else")):
+            code, said = self.run_it(first=[mine, *CALM[1:]])
+            self.assertEqual((code, self.terraform.asked, self.saved.exists()), (0, [()], True), said)
+            self.assertIn(words, said)
+            code, said = self.run_it(first=[mine, other])
+            self.assertEqual((code, self.saved.exists()), (1, False))
+            self.assertIn(f"touches more than this VM: {DB}: update", said)
+        code, said = self.run_it(first=[REPLACED[0], *CALM[1:]])  # replaced for another reason: a change that somebody has to see
+        self.assertEqual((code, self.saved.exists()), (1, False))
+        self.assertIn(f"something else is pending; apply or take it back first: {APP}: create and delete", said)
+
     def test_a_wrong_name_or_an_addition_asks_terraform_nothing(self):
         for name in ("", "app01 db01", "*", "app01;x", "-replace=x", "App01", "app01.lab.example.net", "../x"):
             code, said = self.run_it(name=name)
