@@ -67,7 +67,16 @@ scripts/toolbox make pod-run-job SERVICE=cert-get-put ANSIBLE_CHECK=1
 scripts/toolbox make pod-run-job SERVICE=cert-get-put
 ```
 
-A key that may have been read by someone is not a renewal: [replace it](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#replace-a-compromised-key).
+### A new key before the certificate is due (Tier 3)
+
+A key that may have been read by someone is replaced, not renewed. This requests the named certificate now, with a new key. The preview must say `it was forced`:
+
+```bash
+scripts/toolbox make certificates-get CERTIFICATES_ONLY=dir-a-ldap CERTIFICATES_NEW_KEY=1 ANSIBLE_CHECK=1
+scripts/toolbox make certificates-get CERTIFICATES_ONLY=dir-a-ldap CERTIFICATES_NEW_KEY=1
+```
+
+The old certificate and its key stay in the store, and the service uses them until [step 4](#4-install-or-roll-back-tier-3) has installed the new ones. Each run of the second command requests one more, which counts against the CA's rate limits. Afterwards [revoke the old certificate](https://github.com/grumpyLab/grumpyLab-ansible-cert_get_put/blob/main/docs/runbook.md#replace-a-compromised-key), step 2 there.
 
 ## 4. Install, or roll back (Tier 3)
 
