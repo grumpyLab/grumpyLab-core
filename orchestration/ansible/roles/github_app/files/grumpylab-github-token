@@ -1,14 +1,15 @@
 #!/usr/bin/python3
-"""Make the agent host's GitHub token from the GitHub App key (root only).
+"""Make a host's GitHub token from the GitHub App key (root only).
 
-Installed root-owned by the agent_host role and run by
-grumpylab-github-token.service; never the copy in a checkout, which the
-account can edit. The key stays readable by root only. The script signs a
-short JWT with it, asks GitHub for an installation token narrowed to the
-configured permissions (at most one hour), and writes only
-that token where the account can read it.
+Installed root-owned by the github_app role; never the copy in a checkout,
+which an account can edit. On an agent host grumpylab-github-token.service
+runs it, on an automation host the converge. The key stays readable by root
+only. The script signs a short JWT with it, asks GitHub for an installation
+token narrowed to the configured permissions, and to the configured
+repositories if any (at most one hour), and writes only that token, where the
+configured group can read it.
 
-  grumpylab-github-token                 make a new token (the service)
+  grumpylab-github-token                 make a new token
   grumpylab-github-token --test KEYFILE  check that KEYFILE is a key of this host's App
                                          and gets a token; write nothing
   grumpylab-github-token --revoke        revoke the current token and delete it
@@ -134,13 +135,14 @@ def check_app(config: dict, key_path: Path) -> None:
 
 
 def request_token(config: dict, key_path: Path) -> tuple[str, str]:
-    """A new installation token and its expiry, narrowed to the configured permissions.
+    """A new installation token and its expiry, narrowed to the configured permissions and repositories.
 
-    It names no repositories, so the token reaches all that the App is installed on.
+    Without `repositories` in the settings the token reaches all that the App is installed on.
     """
+    named = {"repositories": list(config["repositories"])} if "repositories" in config else {}
     url = f"{config['api_url'].rstrip('/')}/app/installations/{config['installation_id']}/access_tokens"
     status, answer = _call("POST", url, f"Bearer {jwt(config['app_id'], key_path)}",
-                           {"permissions": dict(config["permissions"])})
+                           {"permissions": dict(config["permissions"]), **named})
     token, expires = answer.get("token"), answer.get("expires_at")
     if status != 201 or not isinstance(token, str) or not token or not isinstance(expires, str):
         raise TokenError(f"GitHub's answer has no token (status {status})")
@@ -149,6 +151,8 @@ def request_token(config: dict, key_path: Path) -> tuple[str, str]:
                    if config["permissions"].get(name) not in (level, "write"))
     if wider:
         raise TokenError(f"GitHub granted permissions that were not asked for: {', '.join(wider)}")
+    if named and sorted(one.get("name", "") for one in answer.get("repositories") or []) != sorted(named["repositories"]):
+        raise TokenError("GitHub's token is for other repositories than asked for")
     return token, expires
 
 

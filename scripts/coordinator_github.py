@@ -56,7 +56,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from checkout_paths import ConfigError, path as config_path, secrets_dir  # noqa: E402
 
 SHIMS = ROOT / "scripts/coordinator-bin"
-ROLE_FILES = ROOT / "orchestration/ansible/roles/agent_host/files"
+ROLES = ROOT / "orchestration/ansible/roles"
 SETTINGS = "metadata/config/private/agent-hosts.yaml"
 KEY_FILE = "github-app-coordinator.pem"  # in the key folder, unless the setting key_file names another
 API_URL = "https://api.github.com"
@@ -82,8 +82,9 @@ class CoordinatorError(Exception):
 
 
 def role_module(name: str):
-    """One of the agent host's GitHub scripts, for the parts they share with the workstation."""
-    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(ROLE_FILES / name))
+    """One of the hosts' GitHub scripts, for the parts they share with the workstation."""
+    role = "agent_host" if name == "gh-grumpylab" else "github_app"
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(ROLES / role / "files" / name))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     sys.dont_write_bytecode, before = True, sys.dont_write_bytecode  # nothing compiled next to the role's files
     try:

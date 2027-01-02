@@ -1,5 +1,5 @@
 # check-fast: slow (65 s)
-"""An automation host's own keys: made on the host by the role playbook_runner, proposed by automation-host-key (grumpyLab-core#418).
+"""An automation host's own key: made on the host by the role playbook_runner, proposed by automation-host-key (grumpyLab-core#418).
 
 The machine and gh are faked; Git, ssh-keygen and Ansible are real, in temporary folders.
 """
@@ -36,7 +36,7 @@ def key(letter):
     return "ssh-ed25519 " + base64.b64encode(b"".join(len(field).to_bytes(4, "big") + field for field in fields)).decode()
 
 
-OLD, NEW, OTHER, DEPLOY = (key(letter) for letter in "onxd")
+OLD, NEW, OTHER = (key(letter) for letter in "onx")
 
 
 def git(*words, cwd):
@@ -97,7 +97,7 @@ class StepTests(unittest.TestCase):
         git("remote", "add", "origin", str(self.origin), cwd=self.config)
         git("push", "-qu", "origin", "main", cwd=self.config)
         self.tree = checkout_paths.Tree(ROOT, self.config)
-        self.shown = f"{NEW} runner01\n{DEPLOY} runner01\n"
+        self.shown = f"{NEW} runner01\n"
         self.asked, self.calls, self.out, self.err = [], [], [], []
 
     def put_list(self, text):
@@ -131,13 +131,11 @@ class StepTests(unittest.TestCase):
         data = self.read()
         self.assertEqual(self.asked, ["runner01.lab.example.net"])
         self.assertEqual((data["key"], data["address"], data["changed"], data["old"]), (NEW, "192.0.2.40", True, []))
-        self.assertEqual(data["repository"], "git@github.com:example-lab/lab-config.git")
 
-    def test_only_an_automation_host_with_two_good_keys(self):
+    def test_only_an_automation_host_with_one_good_key(self):
         with self.assertRaisesRegex(reader.ReadError, "not in the inventory group automation_hosts"):
             self.read("infra01")
-        for shown in ("", f"{NEW}\n", f"{NEW}\n{NEW}\n", f"{NEW}\n{DEPLOY[:40]}\n", f"{NEW}\n{DEPLOY}\n{OTHER}\n",
-                      f'from="192.0.2.1" {NEW}\n{DEPLOY}\n', "-----BEGIN OPENSSH {0}-----\nx\n".format("PRIVATE" + " KEY")):
+        for shown in ("", f"{NEW}\n{OTHER}\n", f"{NEW[:40]}\n", f'from="192.0.2.1" {NEW}\n', "-----BEGIN OPENSSH {0}-----\nx\n".format("PRIVATE" + " KEY")):
             with self.subTest(shown=shown):
                 self.shown = shown
                 with self.assertRaises(reader.ReadError) as caught:
@@ -162,31 +160,28 @@ class StepTests(unittest.TestCase):
         self.assertIn("--draft", gh)
         self.assertEqual(gh[gh.index("--label") + 1], "hold")
         body = gh[gh.index("--body") + 1]
-        for part in (fingerprint(NEW), fingerprint(OLD), "from 192.0.2.40", "https://github.com/example-lab/lab-config/settings/keys", DEPLOY,
-                     'Leave "Allow write access" off'):
+        for part in (fingerprint(NEW), fingerprint(OLD), "from 192.0.2.40"):
             self.assertIn(part, body)
-        self.assertIn(DEPLOY, self.out[-1])
         self.assertEqual(git("worktree", "list", cwd=self.config).count("\n"), 1, "the temporary worktree is gone")
 
     def test_a_dry_run_shows_the_entry_and_pushes_nothing(self):
         self.assertEqual(self.step("--dry-run"), 0, self.err)
         said = "\n".join(self.out)
-        for line in ("+  - name: runner01", f"+    public_key: {NEW}", "+    address: 192.0.2.40", DEPLOY):
+        for line in ("+  - name: runner01", f"+    public_key: {NEW}", "+    address: 192.0.2.40"):
             self.assertIn(line, said)
         self.assertFalse(any(call[0] == "gh" for call in self.calls))
         self.assertEqual(git("branch", "--list", cwd=self.origin).split(), ["*", "main"])
 
-    def test_a_listed_key_opens_nothing_and_still_shows_the_deploy_key(self):
+    def test_a_listed_key_opens_nothing(self):
         self.put_list(f"ansible_login_keys:\n  - name: runner01\n    public_key: {NEW}\n    address: 192.0.2.40\n")
         self.assertEqual(self.step(), 0, self.err)
         self.assertFalse(any(call[0] == "gh" for call in self.calls))
         self.assertIn("nothing to open", self.out[0])
-        self.assertIn(DEPLOY, self.out[-1])
 
     def test_a_host_that_shows_nothing_stops_before_a_branch(self):
         self.shown = ""
         self.assertEqual(self.step(), 1)
-        self.assertIn("doesn't show two", self.err[0])
+        self.assertIn("doesn't show one", self.err[0])
         self.assertEqual(self.out, [])
         self.assertEqual(git("branch", "--list", cwd=self.config).split(), ["*", "main"])
 
@@ -223,9 +218,7 @@ class RoleTests(unittest.TestCase):
         (self.root / "key.yml").write_text(yaml.safe_dump(tasks))
         call = next(task for task in yaml.safe_load((role / "main.yml").read_text()) if task.get("ansible.builtin.include_tasks") == "key.yml")
         call["ansible.builtin.include_tasks"] = str(self.root / "key.yml")
-        self.folders = [pair["folder"] for pair in call["loop"]]
-        for pair in call["loop"]:
-            pair["folder"] = str(self.private)
+        call["vars"]["playbook_runner_key"] = str(self.private / "key")
         (self.root / "play.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "connection": "local", "tasks": [call]}]))
 
     def converge(self, *more):
@@ -233,21 +226,19 @@ class RoleTests(unittest.TestCase):
                              capture_output=True, text=True)
         return run.returncode, " ".join((run.stdout + run.stderr).split())
 
-    def test_both_are_made_once_and_only_the_public_halves_are_shown(self):
+    def test_it_is_made_once_and_only_the_public_half_is_shown(self):
         code, said = self.converge("--check")
         self.assertEqual((code, list(self.private.iterdir())), (0, []), said)
         self.assertIn("NOT PREVIEWED", said)
         (self.private / "key.new").write_text("half a key")  # a run that broke off
         code, said = self.converge()
         self.assertEqual(code, 0, said)
-        self.assertEqual(sorted(path.name for path in self.private.iterdir()), ["deploy-key", "key"])
+        self.assertEqual(sorted(path.name for path in self.private.iterdir()), ["key"])
         first = {path.name: path.read_bytes() for path in self.private.iterdir()}
         self.assertEqual({path.stat().st_mode & 0o777 for path in self.private.iterdir()}, {0o600})
-        shown = [(self.public / name).read_text() for name in ("ansible-login.pub", "deploy-key.pub")]
-        self.assertNotEqual(*(line.split()[1] for line in shown))
-        for line in shown:
-            self.assertRegex(line, r"^ssh-ed25519 \S+ runner01\n$")
-        self.assertEqual({(self.public / name).stat().st_mode & 0o777 for name in ("ansible-login.pub", "deploy-key.pub")}, {0o644})
+        shown = self.public / Path(reader.PUBLIC).name
+        self.assertRegex(shown.read_text(), r"^ssh-ed25519 \S+ runner01\n$")
+        self.assertEqual(shown.stat().st_mode & 0o777, 0o644)
         for more in ((), ("--check",)):
             code, said = self.converge(*more, "-vvv")
             self.assertEqual(code, 0, said)
@@ -270,14 +261,6 @@ class RoleTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("without a passphrase", said)
         self.assertEqual((self.private / "key").read_bytes(), before)
-
-    def test_the_paths_are_the_same_everywhere(self):
-        pairs = next(task["loop"] for task in yaml.safe_load((ROOT / "orchestration/ansible/roles/playbook_runner/tasks/main.yml").read_text())
-                     if task.get("ansible.builtin.include_tasks") == "key.yml")
-        self.assertEqual(reader.PUBLIC, [f"/usr/local/share/playbook-runner/{pair['public']}" for pair in pairs])
-        self.assertEqual([pair["file"] for pair in pairs], ["key", "deploy-key"])
-        # Only the first one goes into the container.
-        self.assertEqual(self.folders, ["{{ playbook_runner_local }}/playbook-runner/secrets", "/etc/playbook-runner"])
 
 
 if __name__ == "__main__":

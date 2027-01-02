@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The part of scripts/automation-host-key that needs the toolbox: `make automation-host-key-read`.
 
-Reads the two public keys that an automation host made itself (role playbook_runner), as agent-ro and with the
+Reads the public key that an automation host made itself (role playbook_runner), as agent-ro and with the
 host's own key pinned, and works out what the list of extra keys on GitHub's main becomes with it. Prints that as
 one line of JSON, and changes nothing. The list is changed as text, so that comments stay, and then compared with
 what it has to mean; if a list is written in a way this can't change, it says so instead of guessing.
@@ -25,9 +25,8 @@ from operators_config import INVENTORY, inventory, key_problem  # noqa: E402
 from pve_guest import fingerprint  # noqa: E402
 
 GROUP = "automation_hosts"
-RUNNER = "metadata/config/private/playbook-runner.yaml"
 SEGMENTS = "metadata/networks/segments.yaml"
-PUBLIC = [f"/usr/local/share/playbook-runner/{name}.pub" for name in ("ansible-login", "deploy-key")]
+PUBLIC = "/usr/local/share/playbook-runner/ansible-login.pub"
 NEW_LIST = """---
 # Keys of the automation hosts for Ansible's login, each accepted from its host's own address only
 # (the core's docs/specifications/access-specification.md#extra-ansible-keys). `make automation-host-key` adds them.
@@ -113,11 +112,11 @@ def on_main(config: Path, name: str) -> str | None:
 
 
 def ask(host: str) -> str:
-    """Both public halves, read as agent-ro; the host's own key is checked against the pinned one."""
+    """The public half, read as agent-ro; the host's own key is checked against the pinned one."""
     result = subprocess.run([str(checkout_paths.CORE / "scripts/agent-ssh"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                             f"agent-ro@{host}", "cat " + " ".join(PUBLIC)], capture_output=True, text=True, check=False)
+                             f"agent-ro@{host}", f"cat {PUBLIC}"], capture_output=True, text=True, check=False)
     if result.returncode != 0:
-        raise ReadError(f"{host} doesn't show its keys. Has `make playbook-runner-converge` run there? {result.stderr.strip()[-300:]}")
+        raise ReadError(f"{host} doesn't show its key. Has `make playbook-runner-converge` run there? {result.stderr.strip()[-300:]}")
     return result.stdout
 
 
@@ -130,11 +129,9 @@ def read(root, name: str, asker=ask) -> dict:
         raise ReadError(f"{INVENTORY} gives {name} no single ansible_host")
     domain = ((yaml.safe_load((root / SEGMENTS).read_text()) or {}).get("dns") or {}).get("search_domain")
     lines = asker(name if "." in name else f"{name}.{domain}").splitlines()
-    if len(lines) != 2 or any(key_problem(line) or not line.startswith("ssh-ed25519 ") for line in lines):
-        raise ReadError(f"{name} doesn't show two ed25519 public keys")
-    login, deploy = (" ".join(line.split()[:2]) for line in lines)
-    if login == deploy:
-        raise ReadError(f"{name} shows the same key twice; each use has a key of its own")
+    if len(lines) != 1 or key_problem(lines[0]) or not lines[0].startswith("ssh-ed25519 "):
+        raise ReadError(f"{name} doesn't show one ed25519 public key")
+    login = " ".join(lines[0].split()[:2])
 
     text = on_main(root.config, str(ansible_login_keys.CONFIG))
     short = name.split(".")[0]
@@ -143,10 +140,7 @@ def read(root, name: str, asker=ask) -> dict:
     if errors:
         raise ReadError("the list would be wrong with this entry: " + "; ".join(errors))
     old = [entry for entry in ((yaml.safe_load(text) or {}).get("ansible_login_keys") or [] if text else []) if entry.get("name") == short]
-    runner = yaml.safe_load((root / RUNNER).read_text()) if (root / RUNNER).exists() else {}
-    repository = (((runner or {}).get("playbook_runner") or {}).get("configuration") or {}).get("repository") or ""
-    return {"host": name, "name": short, "address": address, "key": login, "fingerprint": fingerprint(login), "deploy_key": f"{deploy} {short}",
-            "deploy_fingerprint": fingerprint(deploy), "repository": repository, "text": after, "changed": after != text,
+    return {"host": name, "name": short, "address": address, "key": login, "fingerprint": fingerprint(login), "text": after, "changed": after != text,
             "old": [{"fingerprint": fingerprint(str(entry.get("public_key"))), "address": str(entry.get("address"))} for entry in old]}
 
 

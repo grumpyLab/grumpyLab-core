@@ -67,15 +67,20 @@
     group: root
     mode: "0755"
 
-# Each host makes its own, and they never leave it. Only the public halves are shown.
-- name: Make the host's two keys, or keep the ones it has
+# Each host makes its own, and it never leaves it. Only the public half is shown.
+- name: Make the host's key, or keep the one it has
   ansible.builtin.include_tasks: key.yml
-  loop:
-    - {folder: "{{ playbook_runner_local }}/playbook-runner/secrets", file: key, public: ansible-login.pub, use: "Ansible's login"}
-    - {folder: /etc/playbook-runner, file: deploy-key, public: deploy-key.pub, use: "reading the configuration's repository"}
-  loop_control:
-    loop_var: playbook_runner_pair
-    label: "{{ playbook_runner_pair.file }}"
+  vars: {playbook_runner_key: "{{ playbook_runner_local }}/playbook-runner/secrets/key"}
+
+- name: Remove the deploy key that an earlier version made
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/etc/playbook-runner/deploy-key, /etc/playbook-runner/known_hosts, /usr/local/share/playbook-runner/deploy-key.pub]
+
+- name: Set up the way to the configuration's repository
+  when: playbook_runner_config_repository | length > 0
+  ansible.builtin.include_tasks: app.yml
 
 # A preview only pretends to install Git and to create the folder; the lock is in there.
 - name: Look for the runner's folder
@@ -89,5 +94,7 @@
     msg: "NOT PREVIEWED: the checkouts and the image, because {{ 'Git is not installed yet' if playbook_runner_git is changed else 'the runner has no folder here yet' }}."
 
 - name: Set up the checkouts and the image
-  when: not (ansible_check_mode and (playbook_runner_git is changed or not playbook_runner_folder.stat.exists))
+  when: >-
+    not (ansible_check_mode and (playbook_runner_git is changed or not playbook_runner_folder.stat.exists))
+    and (playbook_runner_config_repository | length == 0 or playbook_runner_app_key.stat.exists)
   ansible.builtin.include_tasks: checkouts.yml
