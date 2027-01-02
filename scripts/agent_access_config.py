@@ -9,6 +9,7 @@ configuration tree, with the standard library alone.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 
@@ -64,6 +65,19 @@ def read_mappings(text: str) -> dict:
         else:
             parent[key] = value.strip("'\"")
     return root
+
+
+def root_keys(text: str) -> list[dict]:
+    """The list root_keys of sshd.yaml, each entry as read_mappings reads one; it refuses a form that it can't read."""
+    numbers = itertools.count()
+    # Each entry becomes a mapping with a name of its own.
+    named = re.sub(r"(?m)^( *)- (?=[a-z_]+:( |$))", lambda match: f"{match[1]} entry{next(numbers)}:\n{match[1]}  ", text)
+    entries = read_mappings(named).get("root_keys")
+    found = [] if entries == [] else list((entries or {}).values())
+    if not found and entries != [] or len(found) != next(numbers) or re.search(r"(?m)^ *- *\{", text) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("name"), str) and isinstance(entry.get("hosts"), list) for entry in found):
+        raise ValueError("can't read root_keys: write each entry as `- name: ...` with its fields below it, or root_keys: [] for none")
+    return found
 
 
 def jump_hosts(access: dict) -> list[str]:
