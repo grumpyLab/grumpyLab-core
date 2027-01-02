@@ -269,6 +269,22 @@ class Validation(unittest.TestCase):
 
 
 class Roles(unittest.TestCase):
+    def test_a_source_with_one_address_gets_a_second_way_past_the_cache(self):
+        name = CLIENT / "filter_plugins/package_cache_second_way.py"
+        spec = importlib.util.spec_from_file_location("package_cache_second_way", name)
+        spec.loader.exec_module(module := importlib.util.module_from_spec(spec))
+        places, node = RULES.package_cache_places(CACHE), "http://download.proxmox.com/debian/pve"
+        second = "https://download.proxmox.com:443/debian/pve"  # with the port, or apt takes both for one
+        fields, line = f"Types: deb\nURIs: {node}\nSuites: trixie\n", f"deb [arch=amd64] {node} trixie x  # mine\n"
+        for before, wanted in ((fields, f"URIs: {node} {second}\nSuites"), (line, f"{line}deb [arch=amd64] {second} trixie x #"),
+                               (fields.replace(node, f"{node} https://own.example.net/x"), f"https://own.example.net/x {second}\n")):
+            after = module.package_cache_second_way(before, places, True)
+            self.assertIn(wanted, after)
+            self.assertEqual(module.package_cache_second_way(after, places, True), after)
+            self.assertEqual(module.package_cache_second_way(after, places, False), before)
+        for other in ("http://archive.ubuntu.com/ubuntu", "http://deb.debian.org/other", "https://deb.debian.org/debian", "mirror+file:/etc/apt/mirrors/debian.list"):
+            self.assertEqual(module.package_cache_second_way(fields.replace(node, other), places, True), fields.replace(node, other))
+
     def test_https_never_takes_the_answer_that_was_for_http(self):
         task = next(task for task in yaml.safe_load((CLIENT / "tasks/debian.yml").read_text()) if task["name"] == "Have apt ask it")
         self.assertIn('Acquire::https::Proxy::{{ server }} "DIRECT";', task["ansible.builtin.copy"]["content"])

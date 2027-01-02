@@ -1,0 +1,9 @@
+---
+# What the token program reads (tasks/main.yml): app, app_id, installation_id, org, permissions, token_dir, group, and repositories.
+# No secret. Both ids stay empty until the App exists.
+github_app_settings: {}
+github_app_api_url: https://api.github.com
+# The playbook that installs the key (playbooks/install-github-app-key.yml) has the same places.
+github_app_config_dir: /etc/grumpylab/github-app
+github_app_key_dir: /etc/grumpylab/github-app-key
+github_app_libexec_dir: /usr/local/libexec/grumpylab

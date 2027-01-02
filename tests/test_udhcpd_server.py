@@ -120,7 +120,3 @@ class CheckModeTests(unittest.TestCase):
     def test_the_restart_handler_has_the_same_condition(self):
         [handler] = yaml.safe_load((ROLE / "handlers/main.yml").read_text())
         self.assertIn("not ansible_check_mode or udhcpd_server_package_name in ansible_facts.packages", handler["when"])
-
-
-if __name__ == "__main__":
-    unittest.main()

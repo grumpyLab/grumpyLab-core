@@ -113,7 +113,3 @@ class OutsideSecondaryTests(unittest.TestCase):
         self.assertEqual(role["bind9_server_outside_notify_source"], "{{ dns_server_service_addresses | first | default('') }}")
         names = [r["role"] for r in converge[-1]["roles"]]
         self.assertLess(names.index("service_addresses"), names.index("bind9_server"))  # named needs the address
-
-
-if __name__ == "__main__":
-    unittest.main()

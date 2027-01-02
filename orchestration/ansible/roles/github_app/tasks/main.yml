@@ -1,0 +1,48 @@
+---
+# What turns a GitHub App's key into tokens of at most an hour, for the roles agent_host and playbook_runner. The key is the
+# operator's to install (playbooks/install-github-app-key.yml); when a token is made, and who may read it, is the calling role's.
+- name: Validate the App
+  ansible.builtin.assert:
+    that:
+      - github_app_settings.app | default('') is match('^[a-z0-9][a-z0-9-]{0,33}$')
+      - github_app_settings.app_id | default('') | string is match('^[0-9]*$')
+      - github_app_settings.installation_id | default('') | string is match('^[0-9]*$')
+      - (github_app_settings.app_id | default('') | string | length > 0) == (github_app_settings.installation_id | default('') | string | length > 0)
+    fail_msg: "{{ inventory_hostname }} needs a GitHub App in its configuration: its name, and either both ids or neither."
+    quiet: true
+
+- name: Create the folders for the GitHub settings, the key and the tools
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ github_app_config_dir }}", mode: "0755"}
+    # The key's folder: root only. The operator's playbook puts the key here.
+    - {path: "{{ github_app_key_dir }}", mode: "0700"}
+    - {path: "{{ github_app_libexec_dir }}", mode: "0755"}
+
+- name: Write the GitHub settings (no secret)
+  ansible.builtin.copy:
+    dest: "{{ github_app_config_dir }}/config.json"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ github_app_settings | combine(_more) | to_nice_json }}\n"
+  vars:
+    _more:
+      app_id: "{{ github_app_settings.app_id | default('') | string }}"
+      installation_id: "{{ github_app_settings.installation_id | default('') | string }}"
+      api_url: "{{ github_app_api_url }}"
+      key: "{{ github_app_key_dir }}/key.pem"
+
+- name: Install the token program and Git's credential helper
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ github_app_libexec_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [grumpylab-github-token, git-credential-grumpylab]

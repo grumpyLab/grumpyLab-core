@@ -7,7 +7,7 @@
 Refuses a link that doesn't lead to another of the configuration's files, before
 anything is read through it, a YAML file that isn't valid, a required path that is
 missing, a file that matches no line of the list (unknown), firewall rules in the settings that all hosts
-share, a file that holds a password's hash, days of a certificate's renewal
+share, wrong settings for sshd (sshd_config.py), a file that holds a password's hash, days of a certificate's renewal
 that don't fit together (certificate_days.py), a page of example names that no longer
 matches its list (example_names.py), hosts that serve together and are in no pair (maintenance_pairs.py), and a node's pinned CA file with another
 certificate in it than it may hold (node_pins.py). Only the configuration's side is looked at (scripts/checkout_paths.py
@@ -30,6 +30,7 @@ import example_names
 import maintenance_pairs
 import node_pins
 import package_cache_config
+import sshd_config
 from checkout_paths import CONFIG_PATHS, CORE, CORE_EXCEPTIONS, config_dir, outside_links, yaml_problem
 
 LAYOUT = CORE / "metadata/configuration-layout.tsv"
@@ -138,7 +139,8 @@ def check(folder: Path, layout: list | None = None) -> list[str]:
                # A program that Terraform fetched holds such text too; Git ignores that folder.
                if "/.terraform/" not in f"/{file}" and (folder / file).is_file() and PASSWORD_HASH.search((folder / file).read_bytes())]
     return (errors + old_variable_names(folder) + shared_firewall_rules(folder) + package_cache_config.validate(folder)
-            + certificate_days.validate(folder) + names_page(folder) + maintenance_pairs.validate(folder) + node_pins.validate(folder))
+            + certificate_days.validate(folder) + names_page(folder) + maintenance_pairs.validate(folder) + node_pins.validate(folder)
+            + sshd_config.validate(folder))
 
 
 def main(argv: list[str]) -> int:

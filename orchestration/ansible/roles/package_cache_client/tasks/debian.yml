@@ -62,3 +62,32 @@
   loop: "{{ package_cache_client_mirrors.results }}"
   loop_control:
     label: "{{ item.item }}"
+
+# A host without those lists, a Proxmox VE node for example, names one address for each source, and apt keeps to the cache
+# for a whole run. So the same source is named a second time with https://, which goes past the cache.
+- name: Find apt's sources
+  ansible.builtin.find:
+    paths: [/etc/apt, /etc/apt/sources.list.d]
+    patterns: ["*.list", "*.sources"]
+  register: package_cache_client_sources
+
+- name: Read them
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ package_cache_client_sources.files | sort(attribute='path') }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: package_cache_client_source_files
+
+- name: Add the second way, or take it away
+  when: _now != _before
+  vars:
+    _before: "{{ item.content | b64decode }}"
+    _now: "{{ _before | package_cache_second_way(package_cache_client_places, package_cache_client_use) }}"
+  ansible.builtin.copy:
+    dest: "{{ item.source }}"
+    content: "{{ _now }}"
+    mode: "{{ item.item.mode }}"
+  loop: "{{ package_cache_client_source_files.results }}"
+  loop_control:
+    label: "{{ item.source }}"

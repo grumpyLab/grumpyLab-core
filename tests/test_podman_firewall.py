@@ -79,7 +79,7 @@ class Playbooks(unittest.TestCase):
 
     def test_the_way_back_is_armed_first_and_the_firewall_comes_on_last(self):
         play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
-        self.assertEqual([task["ansible.builtin.include_role"]["tasks_from"] for task in play["pre_tasks"][1:] if "ansible.builtin.include_role" in task], ["state", "way-back"])
+        self.assertEqual([task["ansible.builtin.include_role"]["tasks_from"] for task in play["pre_tasks"] if "ansible.builtin.include_role" in task], ["state", "way-back"])
         names = [task["name"] for task in play["tasks"][-1]["block"]]
         on = next(name for name in names if name.startswith("Turn it on"))
         self.assertLess(names.index("Refuse to cut off a service that no rule names"), names.index(on))
@@ -87,30 +87,33 @@ class Playbooks(unittest.TestCase):
         self.assertNotIn("when", play["tasks"][-1]["block"][names.index(on)])  # turn-on.yml looks again itself
 
     @unittest.skipUnless(ansible_play.AVAILABLE, "needs Ansible (run in the toolbox)")
-    def test_ssh_on_an_agent_host_is_open_only_for_its_list(self):
-        play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
-        role, listed = play["roles"][0], ansible_play.Condition(play["pre_tasks"][0]["block"][1]["ansible.builtin.assert"]["that"])
-        for group, given, everyone in (("agent_hosts", ["192.0.2.1", "192.0.2.2"], 0), ("agent_hosts", None, 0), ("podman_hosts", ["192.0.2.1"], 1)):
-            known = {**play["vars"], "inventory_hostname": "one", "group_names": [group], "agent_host_firewall_ssh_from": given}
-            wanted = given or [] if group == "agent_hosts" else []
-            rules, program, runs = ansible_play.play_render([(known, role["ufw_firewall_rules"]), (known, role["ufw_firewall_application_rules"]), (known, listed)])
-            self.assertEqual([(rule["port"], rule["from_ip"]) for rule in rules[1]], [(22, source) for source in wanted], rules)
-            self.assertEqual((len(program[1]), runs), (everyone, (True, bool(wanted))))
+    def test_ssh_is_open_only_for_the_list_and_ansible_has_to_be_on_it(self):
+        play, look = (self.play("converge-podman-firewall.yml", title) for title in ("Converge the container host's firewall", "Look who may log in"))
+        role, listed, own = play["roles"][0], look["tasks"][1], look["tasks"][3]
+        login = {"ssh_login": {"stdout": "192.0.2.1 50000 192.0.2.9 22"}}
+        for group, name, given, opened, accepted, inside in (
+                ("agent_hosts", "agent_host_firewall_ssh_from", ["192.0.2.1", "192.0.2.2"], 0, True, True), ("agent_hosts", "agent_host_firewall_ssh_from", None, 0, False, False),
+                ("podman_hosts", "podman_firewall_ssh_from", ["198.51.100.0/24", "2001:db8::/64"], 0, True, False), ("podman_hosts", "podman_firewall_ssh_from", [], 0, False, False),
+                ("podman_hosts", "podman_firewall_ssh_from", ["192.0.2.0/24"], 0, True, True), ("podman_hosts", "agent_host_firewall_ssh_from", ["192.0.2.1"], 1, True, False)):
+            known = {**play["vars"], **login, "inventory_hostname": "one", "group_names": [group], name: given}
+            rules, program, runs, login_listed = ansible_play.play_render([(known, role["ufw_firewall_rules"]), (known, role["ufw_firewall_application_rules"]),
+                *((known, ansible_play.Condition(task["ansible.builtin.assert"]["that"])) for task in (listed, own))])
+            self.assertEqual([(rule["port"], rule["from_ip"]) for rule in rules[1]], [] if opened else [(22, source) for source in given or []], rules)
+            self.assertEqual((len(program[1]), runs, login_listed), (opened, (True, accepted), (True, inside)))
 
     @unittest.skipUnless(ansible_play.AVAILABLE, "needs Ansible (run in the toolbox)")
-    def test_an_address_that_leaves_the_list_goes_last_and_a_way_back_waits_only_then(self):
+    def test_what_closes_ssh_goes_last_and_a_way_back_waits_only_then(self):
         play = self.play("converge-podman-firewall.yml", "Converge the container host's firewall")
         *_, note, arm = play["pre_tasks"]
         self.assertEqual(arm["when"], "not ansible_check_mode and (not ufw_firewall_is_on or ufw_firewall_way_back_waiting)")
         self.assertEqual(play["tasks"][-1]["block"][-1]["when"], "ssh_closes_last")
-        self.assertIn("ufw_stale_rules(ssh_rules, 'ssh (agent-hosts.yaml)')", play["vars"]["ssh_closing"])
-        now = "".join(f"### tuple ### allow tcp 22 0.0.0.0/0 any {source} in comment={b'ssh (agent-hosts.yaml)'.hex()}\n" for source in ("192.0.2.1", "192.0.2.2"))
-        cases = []
-        for sources, on, waiting, last in ((["192.0.2.1"], True, False, True), (["192.0.2.2", "192.0.2.1", "192.0.2.3"], True, False, False),
-                                            (["192.0.2.1"], True, True, False), (["192.0.2.1"], False, False, False)):
-            closing = RULES.ufw_stale_rules(now, [{"port": 22, "proto": "tcp", "from_ip": source} for source in sources], "ssh (agent-hosts.yaml)")
-            cases.append(({"ufw_firewall_is_on": on, "ufw_firewall_way_back_waiting": waiting, "ssh_closing": closing}, note["ansible.builtin.set_fact"]["ssh_closes_last"], last))
-        self.assertEqual(ansible_play.play_render([case[:2] for case in cases]), [(True, case[2]) for case in cases])
+        self.assertIn("rules_text | ufw_stale_rules(ssh_rules, ssh_comment)", play["vars"]["ssh_closing"])
+        cases = [({"ufw_firewall_is_on": on, "ufw_firewall_way_back_waiting": waiting, "ssh_closing": closing}, note["ansible.builtin.set_fact"]["ssh_closes_last"])
+                 for on, waiting, closing in ((True, False, [1]), (True, False, []), (True, True, [1]), (False, False, [1]))]
+        everyone = "### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 OpenSSH - in"
+        cases += [({**play["vars"], "inventory_hostname": "one", "group_names": ["podman_hosts"], "rules_text": rules, **listed}, play["vars"]["ssh_everyone"])
+                  for rules, listed in ((everyone, {"podman_firewall_ssh_from": ["192.0.2.1"]}), (everyone, {}), ("", {"podman_firewall_ssh_from": ["192.0.2.1"]}))]
+        self.assertEqual(ansible_play.play_render(cases), [(True, last) for last in (True, False, False, False, True, False, False)])
 
     def test_the_role_itself_never_turns_it_on_here(self):
         """What was read at the start may be long past: a way back may have turned the firewall off meanwhile."""

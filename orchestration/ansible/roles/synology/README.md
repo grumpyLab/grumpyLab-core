@@ -2,7 +2,7 @@
 
 **Kind:** README  
 **Audience:** Operators, agents, and contributors working in this folder  
-**Last updated:** 2026-12-29
+**Last updated:** 2027-01-01
 
 > See [`README.md`](../../../../README.md) for the documentation hub, [`../README.md`](../README.md) for the role collection overview, and [`../../README.md`](../../README.md) for Ansible guidance.
 
@@ -14,12 +14,13 @@ For a Synology NAS (`nas01` in the [example lab](../../../../docs/example-lab.ya
 
 `make validate SERVICE=nfs` (`tasks/main.yml`) changes nothing and needs no Python on the NAS. Its login needs `sudo` without a password, unless it is root, because DSM lets only root read the table. It
 
-- reads `/etc/exports` with `raw`, the one step with root's rights
+- reads `/etc/exports` with `raw`, as root
 - compares it with `synology_nfs_exports` and `synology_shares`, both ways: a path or client that is missing fails, and so does one too many, for example a host that is gone but still allowed. It names every difference
 - fails on a line that it can't read, instead of passing over it, and names its number and path
 - compares what each client may do, where the list says it (below), and names the share, the client, and the difference in words
 - shows paths, clients, line numbers, and those differences, never the options of an entry as they stand
 - confirms required client hosts and trusted CIDRs are still authorized somewhere
+- compares the NFS service itself with `nfs_service`, and the version of DSM with `dsm.version`, where the configuration has them (below)
 
 An entry says what its clients may do in the words of `synology_shares`, once for the whole share. A client that differs says only what differs:
 
@@ -35,6 +36,21 @@ synology_nfs_exports:
 ```
 
 A path is listed once: `make config-check` and the check refuse a second entry for it. What an entry doesn't say isn't compared, and the check names that entry, also when it fails. There is no word for an export that turns everybody into guest or admin, not only root: leave `root_is` out there, or the check names it as a difference. `make config-check` refuses a value that isn't one of these. Other options, such as `crossmnt` and `insecure`, aren't compared.
+
+**The service and the version,** both optional, in the same file:
+
+```yaml
+nfs_service:
+  enabled: true
+  versions: [3]              # of 2, 3, and 4; a 4.1 or 4.2 isn't compared
+  read_packet_bytes: 16384   # the largest packet
+  write_packet_bytes: 16384
+dsm:
+  version: 7.4.0-12345 Update 3   # as DSM shows it
+```
+
+- **A difference in `nfs_service` fails,** and is named. What it doesn't say isn't compared, and the check names that. DSM is asked as root (`SYNO.Core.FileServ.NFS`, method `get`), and the versions are in `/proc/fs/nfsd/versions`.
+- **Another version of DSM is only named,** because an update is normal: correct the record then. The check fails when the version isn't in `synology_dsm_versions`, because `make storage-shares` refuses it too.
 
 ## Making shares
 

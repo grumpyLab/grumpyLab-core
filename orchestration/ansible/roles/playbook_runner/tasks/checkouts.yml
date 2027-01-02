@@ -16,50 +16,47 @@
     fail_msg: "A playbook is running on this host (run-playbook); converge again when it is done. {{ playbook_runner_lock.stderr }}"
     quiet: true
 
-- name: Let no run start until the end, and stop while one is going on
-  when: not ansible_check_mode
-  ansible.builtin.command:
-    argv: [/usr/local/sbin/run-playbook, --hold]
-  changed_when: false
-
-- name: Check out the configuration
+# Before the hold, so that runs go on when GitHub gives none. A preview needs one too, to compare.
+- name: Make a token that reads this one repository
   when: playbook_runner_config_repository | length > 0
-  environment:
-    GIT_SSH_COMMAND: >-
-      ssh -i /etc/playbook-runner/deploy-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
-      -o UserKnownHostsFile=/etc/playbook-runner/known_hosts -o GlobalKnownHostsFile=/dev/null
+  ansible.builtin.command:
+    argv: [/usr/local/libexec/grumpylab/grumpylab-github-token]
+  changed_when: false
+  check_mode: false
+
+- name: Hold the runs and check out the configuration
   block:
-    - name: Install the pinned SSH host keys for Git
-      ansible.builtin.copy:
-        src: "{{ playbook_runner_known_hosts }}"
-        dest: /etc/playbook-runner/known_hosts
-        owner: root
-        group: root
-        mode: "0644"
-
-    # The first converge of a new host ends here: its deploy key is a minute old, and nobody has added it yet.
-    - name: Ask whether this host may read the repository
+    - name: Let no run start until the end, and stop while one is going on
+      when: not ansible_check_mode
       ansible.builtin.command:
-        argv: [git, ls-remote, --exit-code, "{{ playbook_runner_config_repository }}", "refs/heads/{{ playbook_runner_config_branch }}"]
-      register: playbook_runner_reads
+        argv: [/usr/local/sbin/run-playbook, --hold]
       changed_when: false
-      failed_when: false
-      check_mode: false  # read-only
-
-    - name: Stop until this host may read it, and say what to do
-      ansible.builtin.assert:
-        that: playbook_runner_reads.rc == 0
-        fail_msg: >-
-          {{ inventory_hostname }} can't read {{ playbook_runner_config_repository }}: {{ playbook_runner_reads.stderr | default('', true) | trim }}
-          If it is refused, its deploy key isn't there yet. `make automation-host-key AUTOMATION_HOST={{ inventory_hostname }}` shows
-          the key and where an administrator of the repository adds it. Then converge again.
-        quiet: true
 
     - name: Update the configuration
+      when: playbook_runner_config_repository | length > 0
       ansible.builtin.git:
         repo: "{{ playbook_runner_config_repository }}"
         dest: "{{ playbook_runner_local }}/playbook-runner/config/config"
         version: "{{ playbook_runner_config_branch }}"
+      # Git asks the helper, which reads the token; the token itself is in no variable, no argument, and no checkout.
+      environment:
+        GIT_TERMINAL_PROMPT: "0"
+        GIT_CONFIG_COUNT: "3"
+        GIT_CONFIG_KEY_0: credential.https://github.com.helper
+        GIT_CONFIG_VALUE_0: ""
+        GIT_CONFIG_KEY_1: credential.https://github.com.helper
+        GIT_CONFIG_VALUE_1: /usr/local/libexec/grumpylab/git-credential-grumpylab
+        GIT_CONFIG_KEY_2: credential.https://github.com.useHttpPath
+        GIT_CONFIG_VALUE_2: "true"
+  always:
+    # It deletes the token here in any case; one that GitHub didn't hear about ends within the hour.
+    - name: Give the token back
+      when: playbook_runner_config_repository | length > 0
+      ansible.builtin.command:
+        argv: [/usr/local/libexec/grumpylab/grumpylab-github-token, --revoke]
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
 - name: Look for the configuration
   ansible.builtin.stat:

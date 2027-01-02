@@ -3,6 +3,10 @@ synology_exports_file: /etc/exports
 synology_nfs_exports: []
 synology_nfs_required_clients: []
 synology_nfs_trusted_networks: []
+# What the NFS service has to be, and the version of DSM on record (nfs_service and dsm.version in hosts/storage/nfs-server.yaml);
+# the playbook gives both. Empty: not compared.
+synology_nfs_service: {}
+synology_dsm_version: ""
 # The shares that make storage-shares makes (tasks/shares.yml); the README has an entry.
 synology_shares: []
 # The pod layout's shares (podman_pod_shares), and the Podman hosts as hosts/podman/hosts.yaml describes them. Who may use these

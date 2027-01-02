@@ -203,7 +203,3 @@ class RoleTests(unittest.TestCase):
         for name in ("read-containers", "check-containers", "validate-containers"):
             read(yaml.safe_load((ROLE / f"tasks/{name}.yml").read_text()))
         self.assertLessEqual(modules, {f"ansible.builtin.{name}" for name in ("assert", "stat", "command", "slurp", "include_tasks", "set_fact", "debug")})
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -166,7 +166,3 @@ class DnsPlaybookTests(unittest.TestCase):
         self.assertIn("dns_server_ufw_rules", entry["sources"])
         self.assertEqual(self.roles["ufw_firewall"]["ufw_firewall_rules"], "{{ dns_server_ufw_rules }}")
         self.assertEqual(entry["ports"], [{"port": 53, "proto": "tcp"}, {"port": 53, "proto": "udp"}])
-
-
-if __name__ == "__main__":
-    unittest.main()

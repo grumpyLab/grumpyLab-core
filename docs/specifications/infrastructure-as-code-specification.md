@@ -48,7 +48,7 @@ For a size, the machine's own entry in `hosts/` wins over its size class, and gi
 4. A second plan **MUST** show no change. Then the host is converged.
 
 - **Before every apply the plan of the unchanged configuration MUST be known to be empty.** What shows up there is [drift](#drift), and is settled first, in a change of its own.
-- **Replacing one VM** is `make tf-plan-private REPLACE_VM=<name>` ([steps](../runbooks/vm-template-workflow.md#replace-one-vm)). It leaves a plan only when that replaces this VM and changes nothing else.
+- **Replacing one VM** is `make tf-plan-private REPLACE_VM=<name>` ([steps](../runbooks/vm-template-workflow.md#replace-one-vm)). It leaves a plan only when that replaces this VM and changes nothing else. After an apply that broke off, it also leaves one that only creates the missing VM, or that replaces the VM because Terraform marked it as tainted, and says which.
 - A VM **MUST** be a full clone of the one `current` [template](./technical-specification.md#cloud-template-lifecycle) of its image. A newer template never replaces a running VM. `cloud_init_login_from_template = true` **MUST** be set only once every image that the root uses has a `current` template with a `login-` tag ([login](./technical-specification.md#cloud-template-lifecycle)).
 - VMs in `production`, `foundation` and `agent-hosts` **MUST** be protected against removal by default. Taking the protection off is a Tier 3 step of its own.
 

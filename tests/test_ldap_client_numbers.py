@@ -48,7 +48,3 @@ class SharedNumbers(unittest.TestCase):
         code, out = self.converge("", "staff:*:70001:\n")
         self.assertNotEqual(code, 0)
         self.assertIn("GID 70001 is ada on localhost and staff in the directory.", out)
-
-
-if __name__ == "__main__":
-    unittest.main()

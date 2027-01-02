@@ -778,11 +778,15 @@ class Move:
             raise Refused(f"{self.service} hasn't moved")
         if self.record.get("proven_by"):
             raise Refused(f"that is noted already, on {self.record['proven']}")
+        if why := self.needed():  # a part that was moved and is gone
+            raise Refused(why)
         within, made = str(self.layout / self.service / self.proof["new_file_in"]), []
         for old, new, _ in self.pairs:
-            known = self.record["sums"][old] if old in self.record["moved"] else {}
+            if old not in self.record["moved"]:  # it was never there, so nothing has to be in its new place
+                continue
+            known = self.record["sums"][old]
             beside = {os.path.dirname(name) for name, what in known.items() if what.startswith("file ") and name != "."}
-            made += [str(at(new, name)) for name, info in tree(new).items() if known and stat.S_ISREG(info.st_mode) and name not in known
+            made += [str(at(new, name)) for name, info in tree(new).items() if stat.S_ISREG(info.st_mode) and name not in known
                      and os.path.dirname(name) in beside and fnmatch.fnmatch(str(at(new, name)), f"{within}/*")]
         if not made:
             raise Refused(f"not yet: {self.proof['is']}")

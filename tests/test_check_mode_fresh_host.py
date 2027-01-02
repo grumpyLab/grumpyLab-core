@@ -112,7 +112,3 @@ class FreshHostCheckModeTests(unittest.TestCase):
                     self.assertIn("NOT PREVIEWED", str(ending))
                     continue
                 self.assertIn(path.parents[1].name, ENDS_EARLY)
-
-
-if __name__ == "__main__":
-    unittest.main()
