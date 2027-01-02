@@ -615,6 +615,7 @@ docs/specifications/access-specification.md:
       - scripts/env_set.py
       - scripts/ansible_login_keys.py
       - orchestration/ansible/roles/ansible_login_keys
+      - orchestration/ansible/playbooks/exchange-ansible-key.yml
       - orchestration/ansible/roles/playbook_runner/tasks/key.yml
       - scripts/automation_host_key.py
     checks: [tests/test_env_set.py, tests/test_ansible_login_keys.py, tests/test_automation_host_key.py, make config-check]

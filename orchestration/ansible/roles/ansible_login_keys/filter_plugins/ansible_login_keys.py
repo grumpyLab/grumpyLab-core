@@ -4,6 +4,7 @@ Everything that could lose the first key, or keep a key that left the list, is d
 role changes anything: blockinfile itself takes the last BEGIN and the last END, whichever comes first.
 """
 
+import base64
 import ipaddress
 import re
 
@@ -107,7 +108,30 @@ def login_keys_files(answers: list, login: str, home: str) -> list[str]:
     return found
 
 
+def login_keys_body(line: str) -> str:
+    """A public key without its comment."""
+    return " ".join((line or "").split()[:2])
+
+
+def login_keys_whole(line: str) -> bool:
+    """Whether this is one whole public key. An empty or cut one in the place of the old key would leave the login without any."""
+    fields = (line or "").split()
+    try:
+        blob = base64.b64decode(fields[1], validate=True)
+    except (IndexError, ValueError):
+        return False
+    parts = []  # each with its length in front; a key cut short doesn't end where a part does
+    while blob:
+        length = int.from_bytes(blob[:4], "big")
+        if len(blob) < 4 + length:
+            return False
+        parts.append(blob[4:4 + length])
+        blob = blob[4 + length:]
+    return "\n" not in line.strip() and len(parts) > 1 and parts[0] == fields[0].encode()
+
+
 class FilterModule:
     def filters(self):
         return {function.__name__: function for function in (
-            login_keys_lines, login_keys_refused, login_keys_damage, login_keys_foreign, login_keys_others, login_keys_change, login_keys_twice, login_keys_files)}
+            login_keys_lines, login_keys_refused, login_keys_damage, login_keys_foreign, login_keys_others, login_keys_change, login_keys_twice, login_keys_files,
+            login_keys_body, login_keys_whole)}

@@ -1,0 +1,84 @@
+---
+# Exchanges the first key of Ansible's login on one host: the key in use here takes the place of the one before it
+# (docs/specifications/access-specification.md#exchange-ansible-key). Only the key in its line changes. A timer on the host puts
+# the old file back unless a login with the new key has worked, so a lost connection locks nobody out.
+# The play has to open a connection for each task (ansible_ssh_args), or an old one would answer for the new key.
+- name: Require the key in use here
+  ansible.builtin.assert:
+    that: ansible_login_keys_private is match('/') and ansible_login_keys_private is ansible.builtin.exists
+    fail_msg: "Start this through make ansible-key-converge: it names the key file ({{ ansible_login_keys_private or 'none given' }})."
+    quiet: true
+
+- name: Read the public half of each key here
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv: [ssh-keygen, -y, -P, "", -f, "{{ item }}"]
+  loop: "{{ [ansible_login_keys_private] + [ansible_login_keys_private ~ '.old', ansible_login_keys_private ~ '.new'] | select('ansible.builtin.exists') | list }}"
+  loop_control:
+    label: "{{ item | basename }}"
+  register: ansible_login_keys_pairs
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Refuse anything but whole keys, each another one
+  ansible.builtin.assert:
+    that:
+      - false not in (_keys | map('login_keys_whole') | list)
+      - _keys | unique | length == _keys | length
+    fail_msg: One of the keys in the key folder isn't a whole public key, or two of them are the same. Nothing was changed.
+    quiet: true
+  vars:
+    _keys: "{{ ansible_login_keys_pairs.results | map(attribute='stdout') | map('login_keys_body') | list }}"
+
+- name: See which one the host accepts
+  ansible.builtin.include_tasks: exchange-choose.yml
+
+# The variable stands here and not in a fact: a fact would win over the key that exchange-try.yml names for each of its logins.
+- name: Exchange it, with the key that works
+  vars:
+    ansible_ssh_private_key_file: "{{ ansible_login_keys_with }}"
+  block:
+    - name: Read which login this is
+      ansible.builtin.command: printenv SUDO_USER
+      register: ansible_login_keys_sudo
+      changed_when: false
+      check_mode: false  # read-only
+
+    - name: Refuse a login that isn't Ansible's
+      ansible.builtin.assert:
+        that: ansible_login_keys_sudo.stdout not in [''] + ansible_login_keys_not_for
+        fail_msg: "This run logs in to {{ inventory_hostname }} as {{ ansible_login_keys_sudo.stdout or 'root' }}, which isn't Ansible's login. Nothing was changed."
+        quiet: true
+
+    # It puts the old key back later, also when the new one gets in by now. So no run goes on, or ends well, while it is there.
+    - name: Look for the way back of a run that broke off
+      ansible.builtin.stat:
+        path: "{{ ansible_login_keys_kept }}"
+      register: ansible_login_keys_armed
+
+    - name: End it first
+      when: ansible_login_keys_armed.stat.exists
+      ansible.builtin.include_tasks: exchange-settle.yml
+
+    - name: Exchange it
+      when: ansible_login_keys_olds | length > 0
+      ansible.builtin.include_tasks: exchange-change.yml
+
+    - name: Look for the old key in other places, and for logins that are still open
+      ansible.builtin.script:
+        cmd: "exchange-look {{ ansible_login_keys_sudo.stdout | quote }} {{ ansible_login_keys_pairs.results[1:] | map(attribute='stdout') | map('login_keys_body') | map('split') | map('last') | map('quote') | join(' ') }}"
+      when: not ansible_check_mode
+      register: ansible_login_keys_look
+      changed_when: false
+
+    - name: Say what is left on this host
+      when: not ansible_check_mode
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} accepts the key in use here and no older one. The older one also stands in: {{ _places | join(', ') or 'no other place' }}.
+          Logins of {{ ansible_login_keys_sudo.stdout }} that were open before: {{ _logins | join('; ') or 'none' }}.
+          {{ 'They stay open. After a leak, one of them may not be yours: end it with kill and its number, or restart the host.' if _logins else '' }}
+      vars:
+        _places: "{{ ansible_login_keys_look.stdout_lines | select('match', 'key ') | map('regex_replace', '^key ', '') | list }}"
+        _logins: "{{ ansible_login_keys_look.stdout_lines | select('match', 'login ') | map('regex_replace', '^login ', '') | list }}"

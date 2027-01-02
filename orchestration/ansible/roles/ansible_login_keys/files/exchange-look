@@ -1,0 +1,21 @@
+#!/bin/sh
+# After the exchange: where else a local account has the old key, and which logins of Ansible's are open besides this run's own
+# (Ansible role ansible_login_keys, tasks/exchange.yml). It only reads.
+#   exchange-look LOGIN OLD-KEY...
+login=$1
+shift
+for old; do
+  cut -d: -f6 /etc/passwd | sort -u | while read -r home; do
+    grep -slF -- "$old" "$home"/.ssh/authorized_keys*
+  done
+  grep -slF -- "$old" /etc/ssh/authorized_keys.d/*
+done | sort -u | sed 's/^/key /'
+ps -eo pid=,ppid=,lstart=,args= | awk -v login="$login" -v own=$$ '
+  {parent[$1] = $2; line[$1] = $0}
+  END {
+    for (pid = own; pid > 1 && pid in parent; pid = parent[pid]) mine[pid] = 1
+    for (pid in line) if (!(pid in mine) && !(parent[pid] in mine) && line[pid] ~ ("sshd[a-z-]*: " login "(@|$)")) {
+      split(line[pid], word, " ")
+      print "login " pid " since " word[3], word[4], word[5], word[6], word[7]
+    }
+  }'

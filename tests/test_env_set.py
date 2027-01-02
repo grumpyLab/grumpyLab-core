@@ -693,6 +693,30 @@ class AnsibleKeyTests(EnvSetFixture):
         self.assertEqual(self.key.read_bytes(), made)
         self.assertEqual(base64.b64decode(self.stored(self.PRIVATE)[0]), made)
 
+    def test_replacing_the_key_stores_the_new_one_first_and_keeps_the_old(self):
+        def act(action, code=0, terminal=True):
+            self.terminal = terminal
+            self.assertEqual(self.run_env_set("ansible-key", action, "--key-dir", str(self.keys)), code, self.err)
+            self.assertNotIn(base64.b64encode(self.key.read_bytes()).decode()[:60], "\n".join(self.out) + self.err)
+            return self.key.read_bytes(), base64.b64decode(self.stored(self.PRIVATE)[0]), old.exists() and old.read_bytes(), self.new.exists() and self.new.read_bytes()
+        old = self.keys / "ansible-automation.key.old"
+        self.make()
+        self.env.write_text(self.env.read_text() + f"{self.TF}='{self.public.read_text().strip()}'\n")
+        first, *_, new = act("new")
+        self.assertEqual(act("new"), (first, first, False, new))
+        self.assertEqual(act("switch", 1, terminal=False), (first, first, False, new))  # not stored: not in use
+        os.link(self.key, old)  # as a run leaves it that stopped halfway
+        for _ in range(2):
+            self.assertEqual(act("switch"), (new, new, first, False))
+            self.assertEqual([read_env(self.env)[self.TF], *self.stored(self.PUBLIC)], 2 * [self.public.read_text().strip()])
+        self.assertEqual((act("new")[:3], act("switch", 1)[:3]), 2 * ((new, new, first),))  # the old key is never written over
+        self.new.unlink()
+        self.assertEqual(act("back"), (first, first, False, new))
+        self.bws.items.clear()
+        self.bws.add(self.PRIVATE, self.other()[0], self.MAIN)
+        self.assertEqual(act("switch", 1)[0], first)
+        self.assertIn("another key than those in the key folder", self.err)
+
     # A key that exists anywhere: nothing is made.
     def test_a_public_half_in_secrets_manager(self):
         self.bws.add(self.PUBLIC, self.other()[1], self.MAIN)

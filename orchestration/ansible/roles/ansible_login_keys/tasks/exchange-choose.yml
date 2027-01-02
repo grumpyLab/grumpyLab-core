@@ -1,0 +1,17 @@
+---
+# Logs in with each key, and goes on with one that the host accepts.
+- name: Try the keys
+  ansible.builtin.include_tasks: exchange-try.yml
+
+- name: Require one that it accepts
+  ansible.builtin.assert:
+    that: ansible_login_keys_accepted | length > 0
+    fail_msg: "{{ inventory_hostname }} accepts none of {{ ansible_login_keys_pairs.results | map(attribute='item') | map('basename') | join(', ') }}. Was a run broken off just now? Then the host puts its old file back within {{ ansible_login_keys_way_back_seconds }} seconds: run this again after that."
+    quiet: true
+
+- name: Go on with one that works, the new one if it does
+  ansible.builtin.set_fact:
+    ansible_login_keys_with: "{{ ansible_login_keys_accepted | first }}"
+    ansible_login_keys_new: "{{ ansible_login_keys_pairs.results[0].stdout | login_keys_body }}"
+    ansible_login_keys_olds: >-
+      {{ ansible_login_keys_pairs.results[1:] | selectattr('item', 'in', ansible_login_keys_accepted) | map(attribute='stdout') | map('login_keys_body') | list }}

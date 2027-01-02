@@ -101,12 +101,14 @@ outside:
     set-proxmox-backup-jobs.yml: Day-2 operations
     set-proxmox-ldap-realm.yml: Day-2 operations
     agent-rw-sudo.yml: Day-2 operations
+    exchange-ansible-key.yml: Day-2 operations
     move-pod-files.yml: Day-2 operations
     run-pod-job.yml: Day-2 operations
     remove-package-cache.yml: Day-2 operations
     test-agent-access-sudo.yml: Rehearsal in the sandbox
     test-agent-accounts.yml: Rehearsal in the sandbox
     test-ansible-login-keys.yml: Rehearsal in the sandbox
+    test-exchange-ansible-key.yml: Rehearsal in the sandbox
     test-operators.yml: Rehearsal in the sandbox
     test-operators-directory.yml: Rehearsal in the sandbox
     test-agent-host-github.yml: Rehearsal in the sandbox
@@ -153,6 +155,9 @@ exceptions:
   deploy-podman-services.yml:
     roles: [podman_runtime]
     reason: Only its task that clears the folder from before the pod layout, once each secret is in its new place
+  exchange-ansible-key.yml:
+    roles: [ansible_login_keys]
+    reason: Only its tasks that exchange the first key, which the base must not do
   bootstrap-agent-access.yml:
     roles: [agent_accounts, common_baseline, sshd]
     no_base: true

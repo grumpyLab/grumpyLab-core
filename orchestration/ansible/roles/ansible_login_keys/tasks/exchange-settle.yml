@@ -1,0 +1,23 @@
+---
+# An earlier run broke off after it had armed the way back. The timer is stopped while a login works, and then the keys are tried anew:
+# the host may have put its old file back a moment before.
+- name: Refuse a preview, which can't end it
+  ansible.builtin.assert:
+    that: not ansible_check_mode
+    fail_msg: "An earlier run broke off on {{ inventory_hostname }}, and the host may still put the old key back. Run this again without the preview."
+    quiet: true
+
+- name: Stop its timer, and let a way back that has begun come to its end  # noqa: command-instead-of-module  (the units need not exist)
+  ansible.builtin.shell: |
+    systemctl stop grumpylab-ansible-key-back.timer 2>/dev/null
+    while systemctl is-active --quiet grumpylab-ansible-key-back.service; do sleep 1; done
+  changed_when: true
+
+- name: See which key the host accepts now
+  ansible.builtin.include_tasks: exchange-choose.yml
+
+# No longer needed: a login with the key that is gone on with has worked just now, and nothing changes the file any more.
+- name: Forget the files that it kept
+  ansible.builtin.file:
+    path: "{{ ansible_login_keys_kept }}"
+    state: absent
