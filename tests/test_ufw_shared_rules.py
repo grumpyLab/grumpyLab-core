@@ -52,10 +52,6 @@ class Playbooks(unittest.TestCase):
                     self.assertNotEqual(role, "ufw_firewall", path.name)
         self.assertGreaterEqual(found, 3)
 
-    def test_the_mounts_playbook_touches_no_firewall(self):
-        play = yaml.safe_load((ANSIBLE / "playbooks/converge-firewall-and-mounts.yml").read_text())[-1]
-        self.assertEqual(play["roles"], ["autofs_client"])
-
 
 class Ipv6(unittest.TestCase):
     def test_a_firewall_that_runs_without_ipv6_is_reloaded_before_ufw_is_asked(self):

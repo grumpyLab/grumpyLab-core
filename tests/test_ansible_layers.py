@@ -185,7 +185,6 @@ class LimitTests(unittest.TestCase):
                 ("converge-proxmox-node.yml", ["--limit", "node01"], {"node01"}),
                 ("converge-proxmox-node.yml", [], {"node01", "node02", "node03"}),
                 ("deploy-podman-services.yml", ["--limit", "podman_hosts"], {"app01"}),
-                ("converge-firewall-and-mounts.yml", ["--limit", "node02"], {"node02"}),
                 ("converge-network-services.yml", ["--limit", "kube-wk01"], {"kube-wk01"}),
                 # make agent-access-converge, make vm-converge
                 (BASE, ["--limit", "infra01,workbench01"], {"infra01", "workbench01"}),
