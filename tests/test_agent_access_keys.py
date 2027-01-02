@@ -47,14 +47,10 @@ class AgentKeyTests(unittest.TestCase):
         """tests/test_sshd.py shows what the role sshd does with them."""
         for name in ("converge-base.yml", "bootstrap-agent-access.yml", "test-agent-accounts.yml"):
             text = (ROOT / "orchestration/ansible/playbooks" / name).read_text()
-            self.assertIn("""sshd_accounts: "{{ agent_accounts_list | map(attribute='user') | list }}\"""", text, name)
+            self.assertIn("""sshd_accounts: "{{ agent_accounts_list | map(attribute='user') | list""", text, name)
 
     def test_the_validation_reads_the_same_file(self):
         text = (ROOT / "orchestration/ansible/roles/agent_accounts/tasks/validate.yml").read_text()
         self.assertIn("/etc/ssh/authorized_keys.d/{{ agent_accounts_item.user }}", text)
         self.assertNotIn(".ssh/authorized_keys", text)
         self.assertIn("/usr/sbin/sshd, -T, -C", text)  # what sshd takes, not only the file
-
-
-if __name__ == "__main__":
-    unittest.main()

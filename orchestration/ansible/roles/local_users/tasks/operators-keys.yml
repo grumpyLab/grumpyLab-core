@@ -22,21 +22,4 @@
   loop_control:
     label: "{{ item.name }}"
 
-# An operator who comes back after a removal has an expired account.
-- name: Read when the operators' accounts expire
-  ansible.builtin.command:
-    argv: [getent, -s, files, shadow, "{{ item }}"]
-  loop: "{{ local_users_operators_present }}"
-  register: local_users_shadow
-  changed_when: false
-  check_mode: false  # read-only
-  failed_when: false
-  no_log: true  # the line holds the password's hash
-
-- name: Take the expiry off a returned operator
-  ansible.builtin.command:
-    argv: [usermod, --expiredate, "", "{{ item.item }}"]
-  loop: "{{ local_users_shadow.results }}"
-  when: item.rc == 0 and item.stdout.split(':')[7] | length > 0
-  changed_when: true
-  no_log: true
+# An operator who comes back after a removal has an expired account. The role sshd opens it.

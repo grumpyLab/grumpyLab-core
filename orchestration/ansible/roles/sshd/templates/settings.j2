@@ -2,6 +2,9 @@
 {% for option, value in sshd_settings | dictsort %}
 {{ option }} {{ value | ternary('yes', 'no') if value is boolean else value }}
 {% endfor %}
+{% if sshd_allow_users %}
+AllowUsers {{ sshd_allow_users | join(' ') }}
+{% endif %}
 {% if sshd_penalty_exempt and 'persourcepenaltyexemptlist ' in sshd_now.stdout %}
 PerSourcePenaltyExemptList {{ sshd_penalty_exempt | join(',') }}
 {% endif %}

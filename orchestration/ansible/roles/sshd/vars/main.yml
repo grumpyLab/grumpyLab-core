@@ -4,6 +4,9 @@ sshd_login: "{{ ansible_user | default(ansible_facts.env.SUDO_USER | default('ro
 sshd_files:
   - {name: settings, path: "{{ sshd_folder }}/sshd_config.d/00-grumpylab.conf"}
   - {name: root-keys, path: "{{ sshd_folder }}/authorized_keys.d/root"}
+sshd_old_list: "{{ sshd_folder }}/sshd_config.d/10-grumpylab-agent-host.conf"
+# What a change keeps and puts back, the old list first, so that the host is never without one.
+sshd_kept_files: "{{ [{'name': 'old-list', 'path': sshd_old_list}] + sshd_files }}"
 sshd_people_asked: "{{ sshd_people_names + (['somebody'] if sshd_people_from_directory | bool else []) }}"
 # What sshd -T says for an account of sshd_accounts, and for the people.
 sshd_accounts_line: "authorizedkeysfile {{ sshd_folder }}/authorized_keys.d/%u"

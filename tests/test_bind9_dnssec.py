@@ -73,7 +73,3 @@ class Bind9DnssecTests(unittest.TestCase):
         self.assertEqual(task["ansible.builtin.assert"]["that"], ["bind9_server_dnssec_left.matched == 0"])
         found = tasks()[look]["ansible.builtin.find"]
         self.assertEqual(found["patterns"], ["K*.private", "K*.key"])
-
-
-if __name__ == "__main__":
-    unittest.main()

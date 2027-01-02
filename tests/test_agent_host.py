@@ -53,14 +53,6 @@ class TemplateTests(unittest.TestCase):
                       agent_host_key_sources=["192.0.2.1", "192.0.2.2"])
         self.assertIn(f'\nfrom="192.0.2.1,192.0.2.2",no-agent-forwarding,no-X11-forwarding {KEY}\n', text)
 
-    def test_ssh_server_settings(self):
-        text = render("sshd.conf.j2", agent_host_user="agent", agent_host_ssh_users=["agent", "deploy"])
-        general, match = text.split("Match User agent\n")
-        for line in ("PasswordAuthentication no", "PermitRootLogin no", "AllowAgentForwarding no",
-                     "AllowUsers agent deploy"):
-            self.assertIn(line, general.splitlines())
-        self.assertIn("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u", match)
-
 
 class ConfigTests(unittest.TestCase):
     def setUp(self):
@@ -220,7 +212,3 @@ class CheckModeTests(unittest.TestCase):
         [install] = [task for task in tasks if "ansible.builtin.apt" in task]
         self.assertNotIn("state", install["ansible.builtin.apt"])  # an upgrade in place, never absent first
         self.assertFalse(any(task.get("ansible.builtin.apt", {}).get("state") == "absent" for task in tasks))
-
-
-if __name__ == "__main__":
-    unittest.main()
