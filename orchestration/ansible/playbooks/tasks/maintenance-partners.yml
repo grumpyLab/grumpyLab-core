@@ -1,0 +1,30 @@
+---
+# Refuse a host while another one that serves with it has its maintenance, or only just had it (maintenance-start.yml, twice).
+# A partner that can't be asked counts as one that refuses.
+- name: Look when the hosts that serve together with this one had their maintenance
+  ansible.builtin.stat:
+    path: "{{ maintenance_folder }}/{{ item.1 }}"
+    get_checksum: false
+  delegate_to: "{{ item.0 }}"
+  loop: "{{ maintenance_partners | product(['begun', 'done']) | list }}"  # in this order: a run writes `done` before it takes `begun` away
+  register: maintenance_seen
+  failed_when: false
+  ignore_unreachable: true
+
+- name: Take this run's own note back when another host is in the way
+  when: (maintenance_note | default({})).rc | default(1) == 0 and maintenance_in_the_way | length > 0
+  ansible.builtin.file:
+    path: "{{ maintenance_folder }}/begun"
+    state: absent
+  changed_when: false
+
+- name: Refuse a host while another one that serves with it isn't done, or only just
+  when: maintenance_in_the_way | length > 0
+  ansible.builtin.fail:
+    msg: >-
+      Nothing was changed on {{ inventory_hostname }}. {{ _other.item.0 }} serves together with it, and
+      {{ "can't be asked about its maintenance" if _other.stat is not defined else
+         "its maintenance is going on or was broken off: wait for that run, or finish it there first" if _other.item.1 == 'begun' else
+         "had its own less than " ~ maintenance.pause_days | default(3) ~ " days ago (maintenance.pause_days): wait until it has shown that it works" }}.
+  vars:
+    _other: "{{ maintenance_in_the_way | first }}"

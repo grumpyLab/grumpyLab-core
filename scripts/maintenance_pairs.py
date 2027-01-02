@@ -31,6 +31,9 @@ def validate(folder: Path) -> list[str]:
     pairs = (settings.get("maintenance") or {}).get("pairs") if isinstance(settings, dict) else None
     if not isinstance(pairs, list) or not all(isinstance(pair, list) and len({str(name) for name in pair}) > 1 for pair in pairs):
         return [f"{FILE}: maintenance.pairs must be a list, each entry a list of two or more host names"]
+    days = settings["maintenance"].get("pause_days", 3)
+    if isinstance(days, bool) or not isinstance(days, (int, float)) or days < 0:
+        return [f"{FILE}: maintenance.pause_days must be a number of days, 0 or more"]
     known = _hosts((_load(folder / INVENTORY) or {}).get("all"))
     errors = [f"{FILE}: {name} is not a host of the inventory" for name in sorted({str(name) for pair in pairs for name in pair} - known)]
     serving: dict[str, set[str]] = {}
