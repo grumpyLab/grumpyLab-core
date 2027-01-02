@@ -681,14 +681,14 @@ docs/specifications/access-specification.md:
     files: [orchestration/ansible/roles/github_app, orchestration/ansible/roles/agent_host/tasks/credentials.yml, scripts/coordinator_github.py]
     checks: [tests/test_agent_host_github.py]
     unchecked: >-
-      What each App may do on GitHub and that it equals the list; the test keeps only workflows and
-      administration out of the list.
+      That an App may do all that the list says, and what it may do after its key was installed; the test keeps
+      only workflows and administration out of the list.
   the-app-of-the-automation-hosts:
     files: [orchestration/ansible/roles/github_app, orchestration/ansible/roles/playbook_runner/tasks/app.yml, orchestration/ansible/playbooks/install-github-app-key.yml]
     checks: [tests/test_agent_host_github.py, tests/test_playbook_runner.py]
     unchecked: >-
-      What the App may do on GitHub and where it is installed, that each host has a key of its own, and that the
-      older key is deleted there after a rebuild.
+      What the App may do on GitHub and where it is installed after a key was installed, that each host has a key
+      of its own, and that the older key is deleted there after a rebuild.
   github-from-the-toolbox:
     files: [scripts/command_token.py, scripts/github_steps.py, scripts/held_change.py, scripts/coordinator_github.py]
     checks: [tests/test_command_token.py, tests/test_github_steps.py, tests/test_coordinator_github.py]

@@ -59,6 +59,7 @@ class FakeGitHub:
     def __init__(self, public_key, app_id="12345", installation="678", app="example-agent-x"):
         self.public_key, self.app_id, self.installation, self.app = public_key, app_id, installation, app
         self.requests, self.revoked, self.status, self.grant = [], [], 201, None
+        self.installed, self.more, self.where = ["lab-config"], {}, ["/app"]
         self.change = {}  # what an answer says differently from what was asked
         fake = self
 
@@ -75,12 +76,15 @@ class FakeGitHub:
                 self.wfile.write(data)
 
             def do_GET(self):
-                if self.path != "/app":
+                if self.path.startswith("/installation/repositories"):
+                    return self.reply(200, {"repositories": [{"name": name} for name in fake.installed]})
+                if self.path not in ("/app", f"/app/installations/{fake.installation}"):
                     return self.reply(404, {"message": "Not Found"})
                 problem = fake.check_jwt(self.headers.get("Authorization", ""))
                 if problem:
                     return self.reply(401, {"message": problem})
-                return self.reply(200, {"id": int(fake.app_id), "slug": fake.app})
+                return self.reply(200, {"id": int(fake.app_id), "slug": fake.app, "repository_selection": "selected",
+                                        "permissions": {**PERMISSIONS, **(fake.more if self.path in fake.where else {})}})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -182,6 +186,16 @@ class TokenServiceTests(unittest.TestCase):
         self.assertEqual((self.run_service()[0], self.github.requests[-1][2]["repositories"]), (0, ["lab-config"]))
         self.github.change = {"repositories": [{"name": "lab-config"}, {"name": "lab-core"}]}
         self.assertIn("other repositories than asked for", self.run_service("--test", str(self.key))[2])
+
+    def test_the_key_of_an_app_that_can_do_more_is_refused(self):
+        self.config_path.write_text(json.dumps({**self.config, "repositories": ["lab-config"]}))
+        self.assertEqual(self.run_service("--test", str(self.key))[0], 0)
+        self.assertEqual(len(self.github.revoked), 1)  # the token that looked where the App is installed
+        self.github.installed.append("lab-core")
+        for self.github.where, self.github.more in ((["/app"], {"workflows": "write"}), (["/app/installations/678"], {"metadata": "admin"})):
+            [(name, level)] = self.github.more.items()
+            said = ", ".join(sorted([f"{name}: {level}", "the repository lab-core"]))
+            self.assertIn(f"can do more than this host's settings say: {said}. Take", self.run_service("--test", str(self.key))[2])
 
     def test_the_jwt_allows_for_a_clock_that_is_off(self):
         header, payload, _ = self.service.jwt("12345", self.key, now=1_000_000).split(".")

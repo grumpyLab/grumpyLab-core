@@ -9,7 +9,8 @@
 # Through Ansible's login, as the access specification asks (C12). The key goes
 # from the controller to a root-only file without being printed or logged; the
 # new key is tried before it replaces the old one, and a key of another App
-# is refused. Only its SHA-256 fingerprint is shown, the form GitHub lists
+# is refused, and so is the key of an App that can do more than the host's
+# settings say. Only its SHA-256 fingerprint is shown, the form GitHub lists
 # next to each key.
 - name: Install or remove a host's GitHub App key
   hosts: agent_hosts:automation_hosts

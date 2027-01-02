@@ -10,8 +10,11 @@ repositories if any (at most one hour), and writes only that token, where the
 configured group can read it.
 
   grumpylab-github-token                 make a new token
+  grumpylab-github-token --briefly       the same for one use: a token that is still there is revoked first,
+                                         and the host revokes the new one by itself after ten minutes
   grumpylab-github-token --test KEYFILE  check that KEYFILE is a key of this host's App
-                                         and gets a token; write nothing
+                                         and gets a token, and that the App can do no more
+                                         than the settings say; write nothing
   grumpylab-github-token --revoke        revoke the current token and delete it
   grumpylab-github-token --fingerprint KEYFILE   the key's SHA-256 fingerprint, as GitHub shows it
 
@@ -29,6 +32,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -41,6 +45,9 @@ API_VERSION = "2022-11-28"
 JWT_BACKDATE = 60
 JWT_LIFETIME = 9 * 60
 TIMEOUT = 30
+# The unit that revokes a token made with --briefly when its caller no longer can.
+REVOKER = "grumpylab-github-token-revoke"
+LEVELS = {"read": 1, "write": 2}  # any other, such as admin, is more than both
 
 
 class TokenError(Exception):
@@ -134,6 +141,33 @@ def check_app(config: dict, key_path: Path) -> None:
                          "check the ids in the configuration")
 
 
+def check_rights(config: dict, key_path: Path) -> None:
+    """Refuse an App that can do more than this host's settings say: whoever is root here could make such a token with its key."""
+    url, signed = config["api_url"].rstrip("/"), f"Bearer {jwt(config['app_id'], key_path)}"
+    asked = {"metadata": "read", **config["permissions"]}
+    installation = _call("GET", f"{url}/app/installations/{config['installation_id']}", signed)[1]
+    wider = []
+    # What the App asks for, and what the organization has granted it: one can be ahead of the other.
+    for answer in (_call("GET", f"{url}/app", signed)[1], installation):
+        if not isinstance(answer.get("permissions"), dict):
+            raise TokenError("GitHub doesn't say what the App may do")
+        wider += [f"{name}: {level}" for name, level in answer["permissions"].items()
+                  if LEVELS.get(level, 3) > LEVELS.get(asked.get(name), 0)]
+    if "repositories" in config:
+        if installation.get("repository_selection") != "selected":
+            wider.append("every repository of the organization")
+        else:
+            token, _ = request_token({**{k: v for k, v in config.items() if k != "repositories"}, "permissions": {"metadata": "read"}}, key_path)
+            try:
+                seen = _call("GET", f"{url}/installation/repositories?per_page=100", f"token {token}")[1]
+            finally:
+                _call("DELETE", f"{url}/installation/token", f"token {token}")
+            wider += [f"the repository {one['name']}" for one in seen["repositories"] if one["name"] not in config["repositories"]]
+    if wider:
+        raise TokenError(f"{config['app']} can do more than this host's settings say: {', '.join(sorted(set(wider)))}. "
+                         "Take that away on GitHub, then install the key again.")
+
+
 def request_token(config: dict, key_path: Path) -> tuple[str, str]:
     """A new installation token and its expiry, narrowed to the configured permissions and repositories.
 
@@ -186,6 +220,15 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def revoke_later() -> None:
+    """Let the host revoke the token after ten minutes, also when the run that needed it was broken off."""
+    subprocess.run(["systemctl", "stop", f"{REVOKER}.timer"], capture_output=True, check=False)
+    started = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit={REVOKER}", "--on-active=10min", sys.executable,
+                              os.path.abspath(__file__), "--revoke"], capture_output=True, text=True, check=False)
+    if started.returncode:
+        raise TokenError(f"no token was made, because nothing would revoke it: {started.stderr.strip()}")
+
+
 def refresh(config: dict) -> int:
     folder, token_file, status_file = _paths(config)
     gid = grp.getgrnam(config["group"]).gr_gid
@@ -230,6 +273,7 @@ def main(argv: list[str], config_path: Path = CONFIG) -> int:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--test", type=Path, metavar="KEYFILE")
     action.add_argument("--revoke", action="store_true")
+    action.add_argument("--briefly", action="store_true")
     action.add_argument("--fingerprint", type=Path, metavar="KEYFILE")
     args = parser.parse_args(argv)
     try:
@@ -239,10 +283,14 @@ def main(argv: list[str], config_path: Path = CONFIG) -> int:
         config = load_config(config_path)
         if args.test:
             check_app(config, args.test)
+            check_rights(config, args.test)
             _, expires = request_token(config, args.test)
             print(f"grumpylab-github-token: the key works ({fingerprint(args.test)}); "
                   f"a token would be valid until {expires}")
             return 0
+        if args.briefly:
+            revoke(config)
+            revoke_later()
         return revoke(config) if args.revoke else refresh(config)
     except TokenError as exc:
         print(f"grumpylab-github-token: {exc}", file=sys.stderr)

@@ -225,6 +225,7 @@ Each agent, the coordinator included, works on GitHub through an App of its own,
 - An App **MUST** hold only read or write on repository contents, pull requests, issues and organization projects, and read on metadata, checks, statuses and actions; nothing else.
 - No App **MAY** hold administration, of a repository or of the organization, nor workflows, secrets, environments, members or webhooks: each of these would let an agent change the guardrails, read the Actions secrets or widen its own access.
 - Only the operator changes an App's permissions, and the list in the configuration in the same step.
+- <a id="app-rights"></a>**When a host's key is installed** (`make agent-github-key`), the host asks GitHub what the App may do and what the organization has granted it. It **MUST** refuse the key when either is more than the host's settings say, and name what is too much: root on the host could make a token with all of it
 - **Keys.** An App's private key exists only where it is used: root-only on an agent's host, and the coordinator's with mode `0600` in the workstation's key folder. A lost or exposed key is replaced by a new one on the App's page, never restored ([reissuable secrets](#reissuable-secrets)).
 - **The check:** `gh api apps/<app> --jq .permissions` shows what an App may do, and needs no key; it **MUST** equal the configuration's list for every agent's App. An App's own token can't list the organization's installations (HTTP 403), which is what no administration looks like from inside.
 
@@ -232,9 +233,9 @@ Each agent, the coordinator included, works on GitHub through an App of its own,
 
 All automation hosts share one App. Its name and numbers are `github_app` in the configuration's `metadata/config/private/playbook-runner.yaml`.
 
-- It **MUST** hold read on repository contents, with the read on metadata that GitHub adds to it, and nothing else. It **MUST** be installed on the configuration's repository only (unchecked).
+- It **MUST** hold read on repository contents, with the read on metadata that GitHub adds to it, and nothing else. It **MUST** be installed on the configuration's repository only. Otherwise its key is [refused](#app-rights). A right that the App gets later is not noticed until the next key (unchecked).
 - Each host **MUST** have a private key of its own, so that one host can be cut off without the others. The operator installs it (`make agent-github-key`), root-only, and a key of another App is refused. A rebuilt host gets a new one, and the older one **MUST** be deleted on the App's page (unchecked).
-- A token **MUST** be narrowed to that one repository and to reading. The host makes one only while its converge reads the repository, and revokes it at once. The key and the token are for root alone. They **MUST NOT** be printed, logged, or given to the container that runs the playbooks.
+- A token **MUST** be narrowed to that one repository and to reading. The host makes one only while its converge reads the repository, and revokes it at once. When the converge is broken off, the host **MUST** revoke it by itself after ten minutes. After a restart, or when GitHub can't be reached, the token's file is gone, and the token ends within the hour. The key and the token are for root alone. They **MUST NOT** be printed, logged, or given to the container that runs the playbooks.
 - Without its key a host gets everything but the configuration, the core, and the image, and the converge says at its end what to do.
 
 #### GitHub from the toolbox
