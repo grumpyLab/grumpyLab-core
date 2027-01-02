@@ -11,7 +11,6 @@ layers:
     playbooks:
       - bootstrap-proxmox-access.yml
       - converge-agent-host.yml
-      - converge-firewall-and-mounts.yml
       - converge-ldap-client.yml
       - converge-mail-relay.yml
       - converge-podman-firewall.yml
@@ -61,7 +60,6 @@ site:
     converge-proxmox-node.yml: {group: proxmox, reason: it logs in as the agents' own account, on one node}
     bootstrap-proxmox-access.yml: {group: proxmox, reason: it logs in before a node has the agents' accounts}
     converge-sandbox-host.yml: {reason: the sandbox host is in no inventory}
-    converge-firewall-and-mounts.yml: {reason: 'translated from the old setup, and no target runs it: it would mount network storage on hosts that have none'}
     converge-network-services.yml: {reason: 'translated from the old setup, and no target runs it'}
 
 # Not the configuration of a running managed host.
