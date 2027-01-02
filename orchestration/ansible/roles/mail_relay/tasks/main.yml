@@ -83,6 +83,24 @@
     state: absent
   notify: Rebuild the aliases
 
+- name: Look whether the relay has read its files
+  unread_files:
+    unit: "{{ mail_relay_program }}"
+    files:
+      - /etc/mailname
+      - /etc/exim4/exim4.conf.localmacros
+      - /etc/exim4/update-exim4.conf.conf
+      - /etc/postfix/main.cf
+      - /etc/postfix/master.cf
+  notify: Restart the relay
+
+- name: Look whether the aliases were made since (postfix; exim4 reads the file itself)
+  when: mail_relay_program == 'postfix'
+  unread_files:
+    than: [/etc/aliases.db, /etc/aliases.lmdb]
+    files: [/etc/aliases]
+  notify: Rebuild the aliases
+
 - name: Apply the changes now
   ansible.builtin.meta: flush_handlers
 

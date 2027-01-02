@@ -193,6 +193,15 @@
   register: openldap_server_apply
   changed_when: "'unchanged' not in openldap_server_apply.stdout"
 
+- name: Look whether slapd has read its files
+  unread_files:
+    unit: slapd
+    files:
+      - "{{ openldap_server_certificate_file }}"
+      - /etc/default/slapd
+      - /etc/systemd/system/slapd.service.d/grumpylab.conf
+  notify: Restart slapd
+
 - name: Restart slapd now if a handler asks for it
   ansible.builtin.meta: flush_handlers
 

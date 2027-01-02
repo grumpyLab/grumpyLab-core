@@ -35,7 +35,7 @@ Mount = FILES.Mount
 TEMPLATES = {  # what each quadlet of a role needs to be rendered; its folders are the settings of the tests' configuration
     "lab_watcher": {"lab_watcher_uid": 70500, "lab_watcher_folder": "/local/pods/lab-watcher"},
     "mail_hub": {"mail_hub_uid": 70501, "mail_hub_folder": "/local/pods/mail-hub"},
-    "package_cache": {"package_cache_uid": 70502, "package_cache_config_folder": "/vol/pods/package-cache/config", "package_cache_cache_folder": "/vol/scratch/package-cache/cache"},
+    "package_cache": {"package_cache_uid": 70502, "package_cache_settings_sum": "0", "package_cache_config_folder": "/vol/pods/package-cache/config", "package_cache_cache_folder": "/vol/scratch/package-cache/cache"},
 }
 STARTS = {"orchestration/ansible/roles/playbook_runner/files/run-playbook",       # core_containers asks the program itself
           "orchestration/ansible/playbooks/validate-podman-firewall.yml"}      # started_in reads it: a look from inside a container's network

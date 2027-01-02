@@ -21,20 +21,16 @@
     group: root
     mode: "0644"
 
-# Not a handler: a run that breaks off before its handlers would leave autofs without the map, and the next one would change nothing.
 - name: Look whether autofs has started since its map was written
-  ansible.builtin.shell:
-    cmd: >-
-      find /etc/auto.master.d/{{ autofs_client_map_name }}.autofs /etc/auto.{{ autofs_client_map_name }}
-      -newermt "$(systemctl show --timestamp=us+utc -P ActiveEnterTimestamp {{ autofs_client_service_name }})"
-  register: autofs_client_newer
-  changed_when: false
-  check_mode: false  # read-only
-  failed_when: false
+  unread_files:
+    unit: "{{ autofs_client_service_name }}"
+    files: ["/etc/auto.master.d/{{ autofs_client_map_name }}.autofs", "/etc/auto.{{ autofs_client_map_name }}"]
+  register: autofs_client_unread
+  changed_when: false  # the next task restarts it
 
 - name: Start autofs with its map, now and at boot
   when: not (ansible_check_mode and autofs_client_installed is changed)  # a preview has no service yet
   ansible.builtin.service:
     name: "{{ autofs_client_service_name }}"
-    state: "{{ 'started' if autofs_client_newer.rc == 0 and autofs_client_newer.stdout | length == 0 else 'restarted' }}"
+    state: "{{ 'restarted' if autofs_client_unread.unread else 'started' }}"
     enabled: true

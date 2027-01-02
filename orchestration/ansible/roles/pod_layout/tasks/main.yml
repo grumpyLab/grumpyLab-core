@@ -170,7 +170,6 @@
     group: root
     mode: "0644"
   loop: "{{ pod_layout_shares | list | sort }}"
-  notify: Reload systemd for the pod layout
 
 - name: Prepare the temporary folders
   ansible.builtin.include_tasks: tmp.yml
@@ -199,7 +198,6 @@
   loop: "{{ pod_layout_now.services | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
-  notify: Reload systemd for the pod layout
 
 - name: Define what tries again
   ansible.builtin.template:
@@ -210,10 +208,11 @@
     mode: "0644"
   loop: [try-again.service, try-again.timer, failed@.service]
   register: pod_layout_again_units
-  notify: Reload systemd for the pod layout
 
-- name: Apply the changes now
-  ansible.builtin.meta: flush_handlers
+# In every run: one that stopped before this would leave a container without its question.
+- name: Have systemd read the units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
 
 - name: Mount the shares, now and at each start of the host
   when: not ansible_check_mode

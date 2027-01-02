@@ -26,3 +26,10 @@
     mode: "0644"
     validate: /usr/sbin/sshd -t -f %s
   notify: Reload the SSH server
+
+- name: Look whether sshd has read it
+  unread_files:
+    unit: ssh
+    reload: true
+    files: [/etc/ssh/sshd_config.d/10-grumpylab-agent-host.conf]
+  notify: Reload the SSH server

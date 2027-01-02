@@ -104,6 +104,13 @@
     - not ansible_check_mode or 'sshguard' in ansible_facts.packages | default({})
   notify: Restart sshguard
 
+- name: Look whether sshguard has read its files
+  when: common_baseline_manage_sshguard
+  unread_files:
+    unit: sshguard
+    files: ["{{ common_baseline_sshguard_whitelist_path }}", "{{ common_baseline_os.sshguard_conf }}"]
+  notify: Restart sshguard
+
 - name: Ensure sshguard service is enabled
   ansible.builtin.service:
     name: sshguard

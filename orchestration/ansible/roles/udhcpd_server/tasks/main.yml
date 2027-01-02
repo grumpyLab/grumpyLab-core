@@ -71,6 +71,13 @@
   when: udhcpd_server_manage | bool
   notify: Restart udhcpd
 
+- name: Look whether udhcpd has read its files
+  when: udhcpd_server_manage | bool
+  unread_files:
+    unit: "{{ udhcpd_server_service_name }}"
+    files: [/etc/default/udhcpd, /etc/udhcpd.conf]
+  notify: Restart udhcpd
+
 # Check mode only pretends to install the package, so on a fresh host there is
 # no udhcpd service to preview yet: the service and its restart are skipped
 # there, and everything before them is still previewed.

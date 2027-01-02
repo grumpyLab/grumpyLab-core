@@ -49,6 +49,15 @@
     owner: root
     group: root
     mode: "0644"
+  vars:
+    package_cache_settings_sum: "{{ [package_cache_clients, package_cache_max_gb, package_cache_upstreams] | string | hash('sha256') }}"
+  notify: Restart the package cache
+
+# Root can't look at the two files on the share. This one changes with them.
+- name: Look whether the cache has read its files
+  unread_files:
+    unit: package-cache
+    files: [/etc/containers/systemd/package-cache.container]
   notify: Restart the package cache
 
 - name: Apply the changes now

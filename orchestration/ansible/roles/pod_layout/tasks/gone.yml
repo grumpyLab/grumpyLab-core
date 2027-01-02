@@ -26,4 +26,7 @@
     - "/etc/systemd/system/timers.target.wants/{{ pod_layout_unit }}.timer"
     - "/etc/containers/systemd/{{ pod_layout_unit }}.container"
     - "/etc/systemd/system/{{ pod_layout_unit }}.service.d"
-  notify: Reload systemd for the pod layout
+
+- name: Have systemd read what is left
+  ansible.builtin.systemd_service:
+    daemon_reload: true

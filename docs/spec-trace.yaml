@@ -175,10 +175,10 @@ docs/specifications/ansible-specification.md:
       That nobody sets ANSIBLE_HOST_KEY_CHECKING=False for a run without make, or follows ssh-keygen -R before
       the new key is confirmed.
   a-role:
-    files: []
-    checks: []
+    files: [orchestration/ansible/plugins/modules/unread_files.py]
+    checks: [tests/test_unread_files.py]
     unchecked: >-
-      All of it until the plan's fourth step: then a test asks for tasks/check.yml. That a role puts back what was
+      The rest until the plan's fourth step: then a test asks for tasks/check.yml. That a role puts back what was
       there and names its restarts, only a review sees.
   when-something-new-is-allowed:
     files: [orchestration/ansible/layers.yml]

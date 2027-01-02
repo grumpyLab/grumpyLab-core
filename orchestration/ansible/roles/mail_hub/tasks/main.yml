@@ -122,6 +122,12 @@
     mode: "0644"
   notify: Restart the mail hub
 
+- name: Look whether the mail hub has read its files
+  unread_files:
+    unit: mail-hub
+    files: ["{{ mail_hub_folder }}/config/exim.conf", /etc/containers/systemd/mail-hub.container]
+  notify: Restart the mail hub
+
 - name: Apply the changes now
   ansible.builtin.meta: flush_handlers
 

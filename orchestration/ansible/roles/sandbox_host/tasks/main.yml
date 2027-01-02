@@ -157,6 +157,12 @@
     mode: "0644"
   notify: Restart dnsmasq
 
+- name: Look whether dnsmasq has read it
+  unread_files:
+    unit: dnsmasq
+    files: [/etc/dnsmasq.d/grumpylab-sandbox.conf]
+  notify: Restart dnsmasq
+
 - name: Enable dnsmasq
   ansible.builtin.systemd_service:
     name: dnsmasq

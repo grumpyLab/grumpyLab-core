@@ -108,7 +108,7 @@ They are not the platform layers L0-L9 of the [architecture specification](./arc
 
 - One role is one program or one duty. A second program that is useful without the first gets its own.
 - A role **MUST** put back what was there when the program refuses its new settings, and **MUST** say so.
-- A change of a setting takes effect in the same run, through a handler, or in another way that also works after a run that broke off. A restart that others notice **MUST** be named in the README.
+- A change of a setting takes effect in the same run, through a handler, or in another way that also works after a run that broke off. Such a run loses what it had noted for its handlers, so in every run a task **MUST** look at the host and notify each handler that is still due: [`unread_files`](../../orchestration/ansible/plugins/modules/unread_files.py) compares the files with the service's last start. A restart that others notice **MUST** be named in the README.
 
 ## When something new is allowed
 
@@ -141,6 +141,7 @@ An exception **MUST** stand in `layers.yml` with its reason and what ends it.
 | One place for each setting | `make config-check` |
 | The order in which settings win | `tests/test_settings_order.py` asks Ansible, with the real `ansible.cfg` |
 | Pinned keys, a connection of one's own | `tests/test_makefile_host_keys.py` |
+| A handler that a broken-off run had noted runs in the next one | `tests/test_unread_files.py`; it names the roles that ask the running service instead |
 | Syntax and style of every playbook and role | `make ansible-syntax`, `make ansible-lint` |
 | No run without the loader | `tests/test_settings_order.py`: the inventory plugin and the lookup `grumpylab_path` stop it |
 | No settings file loaded by a playbook or role | `tests/test_ansible_config_lookup.py`, for the files that the layout list marks; it names the lookups that are left |
