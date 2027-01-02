@@ -143,6 +143,9 @@ images:
       package_manager: dnf
       packages: [qemu-guest-agent, cloud-utils-growpart]
       services: [qemu-guest-agent]
+      # It feeds the kernel from a random number device. The VMs have none, so it would fail at every start,
+      # and the kernel needs no help with it.
+      services_off: [rngd]
       upgrade: true
     defaults:
       cores: 2
@@ -169,6 +172,9 @@ images:
       # pve-cluster and pveproxy running on a test clone show it rebuilt its
       # cluster database and node certificates on first boot.
       services: [qemu-guest-agent, pve-cluster, pveproxy]
+      # Debian's image turns it on for systemd-networkd. Proxmox VE sets up its network with ifupdown2, so it would
+      # wait for two minutes at every start, and fail.
+      services_off: [systemd-networkd-wait-online]
       # pve_host already did a full upgrade; a second pass after its cleanup
       # could restart the removed cluster state.
       upgrade: false

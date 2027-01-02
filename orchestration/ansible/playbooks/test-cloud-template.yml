@@ -61,6 +61,19 @@
         fail_msg: "{{ item }} is not running"
       loop: "{{ template_test_services }}"
 
+    # A service that always fails hides a real failure, and package updates and restarts refuse such a host.
+    - name: Wait until everything has started
+      ansible.builtin.command: "timeout {{ template_test_cloud_init_seconds }} systemctl is-system-running --wait"
+      register: template_test_started
+      changed_when: false
+      failed_when: template_test_started.rc == 124
+
+    - name: Look for failed services
+      ansible.builtin.command: systemctl --failed --no-legend --plain  # noqa: command-instead-of-module
+      register: template_test_failed
+      changed_when: false
+      failed_when: template_test_failed.rc != 0 or template_test_failed.stdout | length > 0
+
     - name: Check the clone resolves names through its configured resolvers
       when: template_test_dns_name | length > 0
       ansible.builtin.command: getent ahosts {{ template_test_dns_name }}

@@ -92,6 +92,7 @@ class TemplateServiceTests(unittest.TestCase):
         self.assertEqual(self.provisioner.runs[0]["host_key"], "ssh-ed25519 AAAAFAKEKEY0")
         self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_package_manager"], "apt")
         self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_login_user"], "deploy")
+        self.assertEqual(self.provisioner.runs[0]["vars"]["template_provision_services_off"], [])
         # The build VM logs in as the image's user, also on a base that already has the login baked in.
         built = [c[2] for c in self.api.calls if c[1].endswith("/qemu") and c[2].get("vmid") == template.vmid]
         self.assertEqual(built[-1]["ciuser"], "debian")

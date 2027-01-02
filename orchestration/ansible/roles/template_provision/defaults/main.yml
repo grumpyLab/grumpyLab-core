@@ -4,6 +4,8 @@
 template_provision_package_manager: apt
 template_provision_packages: []
 template_provision_services: []
+# Services that the image turns on and that can only fail on a VM from this template.
+template_provision_services_off: []
 template_provision_upgrade: true
 # Default cloud user the build connected as; its authorized_keys is removed.
 template_provision_build_user: ""

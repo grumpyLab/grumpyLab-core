@@ -717,6 +717,7 @@ class TemplateService:
             "template_provision_package_manager": provision.get("package_manager"),
             "template_provision_packages": provision.get("packages") or [],
             "template_provision_services": provision.get("services") or [],
+            "template_provision_services_off": provision.get("services_off") or [],
             "template_provision_upgrade": bool(provision.get("upgrade", True)),
             "template_provision_build_user": user,
             "template_provision_login_user": self.target.login_user,

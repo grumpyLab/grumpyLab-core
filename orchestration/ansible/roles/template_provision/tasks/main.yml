@@ -93,6 +93,13 @@
     enabled: true
   loop: "{{ template_provision_services }}"
 
+# A name that the image doesn't have stops the build: the catalog's entry is out of date then.
+- name: Turn off the services that can only fail
+  ansible.builtin.service:
+    name: "{{ item }}"
+    enabled: false
+  loop: "{{ template_provision_services_off }}"
+
 - name: Clean package caches (apt)
   when: template_provision_package_manager == 'apt'
   ansible.builtin.apt:
