@@ -156,6 +156,8 @@ AGENT_RW_PUBLIC_KEY_ENV = AGENT_RW_SSH_PUBLIC_KEY="$${AGENT_RW_SSH_PUBLIC_KEY:-$
 # One certificate of the list by name (the collection's cert_get_put_only).
 CERTIFICATES_ONLY ?=
 CERTIFICATES_ONLY_ARGS = $(if $(CERTIFICATES_ONLY),-e '{"cert_get_put_only": ["$(CERTIFICATES_ONLY)"]}')
+# 1: certificates-get requests it even when it isn't due, which always makes a new key (the collection's cert_get_put_force).
+CERTIFICATES_NEW_KEY ?=
 # From the toolbox: the CA's environment, and the one certificate by name. Not
 # cert_get_put_only, which as an extra variable would win over the due selection.
 CERTIFICATES_ACME ?= staging
@@ -394,6 +396,7 @@ help:
 	@echo "  make ldap-client-converge [LIMIT=app01] [ANSIBLE_CHECK=1]   (Tier 3: directory logins on the hosts in ldap_clients)"
 	@echo "  make certificates-collection   (install the cert_get_put collection into orchestration/ansible/collections)"
 	@echo "  make certificates-get [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: request what is due on the get host, and its timer)"
+	@echo "  make certificates-get CERTIFICATES_ONLY=name CERTIFICATES_NEW_KEY=1 [ANSIBLE_CHECK=1]   (Tier 3: a new key for this one now, due or not)"
 	@echo "  make certificates-put [CERTIFICATES_ONLY=name] [ANSIBLE_CHECK=1]   (Tier 3: install on the targets, restart, check)"
 	@echo "  make certificates-put-files CERTIFICATES_ONLY=name [ANSIBLE_CHECK=1]   (Tier 3: the files alone, before their service is set up)"
 	@echo "  make certificates-check [CERTIFICATES_ONLY=name]   (check every installed and served certificate)"
@@ -884,7 +887,8 @@ certificates-collection:
 
 # The get host: what is due, and its renewal timer. A real request is Tier 3.
 certificates-get: certificates-collection ansible-keys-prepare
-	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-get.yml $(CERTIFICATES_ONLY_ARGS) $(ANSIBLE_CHECK_ARGS)
+	@[[ -z "$(CERTIFICATES_NEW_KEY)" || ( "$(CERTIFICATES_NEW_KEY)" == 1 && -n "$(CERTIFICATES_ONLY)" ) ]] || { echo "Usage: make certificates-get CERTIFICATES_ONLY=<one name of the list> CERTIFICATES_NEW_KEY=1 [ANSIBLE_CHECK=1]" >&2; exit 1; }
+	$(PINNED_PLAYBOOK) $(ANSIBLE_PLAYBOOK_DIR)/certificates-get.yml $(CERTIFICATES_ONLY_ARGS) $(if $(CERTIFICATES_NEW_KEY),-e '{"cert_get_put_force": true}') $(ANSIBLE_CHECK_ARGS)
 
 # From the toolbox: install on the list's targets, one at a time, and check. Tier 3.
 certificates-put: certificates-collection ansible-keys-prepare
