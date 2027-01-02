@@ -26,16 +26,25 @@
             if agent_accounts_is_jump_host | bool else []) }}
     base_login_keys_file: "{{ lookup('grumpylab_path', 'metadata/config/private/ansible-login-keys.yaml') }}"
     base_login_keys: "{{ lookup('ansible.builtin.file', base_login_keys_file) | from_yaml }}"
-    # sshd's settings and root's listed keys. An agent host's stricter ones are the role agent_host's, and this one's file
-    # would come before them, so it holds nothing there but the exemption above and where the agents' keys are.
+    # sshd's settings and root's listed keys. An agent host takes none from the file: its stricter ones are always these.
+    # A forwarded agent would lend the operator's own keys to every session there. Forwarding of TCP and sockets stays on,
+    # because the desktop app's connection reaches its helper through a socket.
+    base_agent_host: "{{ 'agent_hosts' in group_names }}"
+    base_agent_host_sshd:
+      PasswordAuthentication: false
+      KbdInteractiveAuthentication: false
+      PermitRootLogin: false
+      AllowAgentForwarding: false
+      X11Forwarding: false
     base_sshd_file: "{{ lookup('grumpylab_path', 'metadata/config/private/sshd.yaml') }}"
     base_sshd: >-
-      {{ (lookup('ansible.builtin.file', base_sshd_file) | from_yaml if base_sshd_file is exists and 'agent_hosts' not in group_names else {})
+      {{ {'settings': base_agent_host_sshd, 'root_keys': []} if base_agent_host | bool
+         else (lookup('ansible.builtin.file', base_sshd_file) | from_yaml if base_sshd_file is exists else {})
          | sshd_for_host(inventory_hostname, group_names) }}
     # The package cache, where the installation has one. A sandbox guest can't reach it, so it gets none unless a test
     # gives its own (-e with base_package_cache).
     base_package_cache: "{{ package_cache | default({}) if not (sandbox_guest | default(false) | bool) else {} }}"
-    # Proxmox nodes are patched in stages by orchestrate-package-maintenance.yml,
+    # Proxmox nodes get the versions that passed the weekly patch test, one node at a time,
     # so unattended upgrades stay off there.
     common_baseline_manage_unattended_upgrades: "{{ 'proxmox' not in group_names }}"
   pre_tasks:
@@ -102,7 +111,8 @@
            else base_login_keys.ansible_login_keys }}
     - role: sshd  # after the roles that make accounts, and with their tags, because sshd has to read those accounts' keys
       tags: [baseline, sshd, agent_accounts, local_users]
-      sshd_accounts: "{{ agent_accounts_list | map(attribute='user') | list }}"
+      sshd_accounts: "{{ agent_accounts_list | map(attribute='user') | list + ([agent_host_user] if base_agent_host | bool else []) }}"
+      sshd_allow_users: "{{ agent_host_ssh_users | default([], true) if base_agent_host | bool else none }}"
       sshd_people: "{{ local_users_operators_present | default(none) }}"  # so that a preview names the new ones too
       sshd_people_from_directory: "{{ 'ldap_clients' in group_names }}"
       sshd_settings: "{{ base_sshd.settings }}"

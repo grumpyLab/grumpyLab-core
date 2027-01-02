@@ -19,6 +19,7 @@
   vars:
     # A sandbox guest never gets the real repository.
     playbook_runner_from: "{{ {} if sandbox_guest | default(false) | bool else (playbook_runner | default({}, true)).configuration | default({}, true) }}"
+    playbook_runner_app: "{{ (playbook_runner | default({}, true)).github_app | default({}, true) }}"
   pre_tasks:
     - name: Stop without the configuration's repository
       when: not (sandbox_guest | default(false) | bool)
@@ -39,6 +40,13 @@
       playbook_runner_local: "{{ (podman_pod_folders | default({}, true) | pod_folders).local }}"
       playbook_runner_config_repository: "{{ playbook_runner_from.repository | default('') }}"
       playbook_runner_config_branch: "{{ playbook_runner_from.branch | default('main') }}"
-      playbook_runner_known_hosts: "{{ lookup('grumpylab_path', 'metadata/config/private/ssh/known_hosts') }}"
     - role: service_messages
       service_messages_units: [playbook-runner-image]
+  post_tasks:
+    - name: Say what is missing while the host has no key of the App
+      when: not (playbook_runner_app_key.stat.exists | default(true))
+      ansible.builtin.debug:
+        msg: >-
+          pending: {{ inventory_hostname }} can't read the configuration yet; make a key for it on the page of the GitHub App
+          {{ playbook_runner_app.name }}, install it with `make agent-github-key AGENT_VM={{ inventory_hostname }} KEY_FILE=...`,
+          and converge again.

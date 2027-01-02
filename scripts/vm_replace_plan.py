@@ -8,6 +8,9 @@ and the new one gets to that place only when it replaces this VM and changes not
 
 It plans twice (scripts/private-tf): the first plan finds the VM's address by its name, and shows whether something else
 is pending. What a plan holds is read here and never printed: only addresses and actions are.
+
+After an apply that broke off, the first plan is enough: the VM is missing and is only created, or it is marked as tainted and
+Terraform replaces it by itself. Nothing else may be in that plan either.
 """
 
 from __future__ import annotations
@@ -29,6 +32,8 @@ ROOT = "iac/terraform/environments/private"
 VM = "proxmox_virtual_environment_vm"
 NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 NOTHING = ({"no-op"}, {"read"})
+MISSING = "Terraform has no VM of this name, as after an apply that broke off once the old one was deleted"
+TAINTED = "Terraform has marked this VM as tainted, as after an apply that broke off while it was made"
 
 
 class Refused(Exception):
@@ -42,12 +47,13 @@ def actions(change: dict) -> set[str]:
 
 
 def changes(plan: dict) -> list[dict]:
-    """[{address, type, actions, before}] of everything the plan names; what it can't be read from is no plan without changes."""
+    """[{address, type, actions, before, after, why}] of everything the plan names; what it can't be read from is no plan without changes."""
     found = plan.get("resource_changes")
     if not isinstance(found, list) or plan.get("errored"):
         raise Refused("the plan can't be read")
     try:
-        return [{"address": one["address"], "type": one["type"], "before": one["change"].get("before") or {}, "actions": actions(one["change"])}
+        return [{"address": one["address"], "type": one["type"], "before": one["change"].get("before") or {}, "after": one["change"].get("after") or {},
+                 "actions": actions(one["change"]), "why": one.get("action_reason")}
                 for one in found]
     except (KeyError, TypeError) as error:
         raise Refused("the plan can't be read") from error
@@ -84,13 +90,25 @@ def address_of(plan: dict, name: str) -> str:
     return found[0]["address"]
 
 
-def check(plan: dict, address: str) -> None:
-    """Raises Refused unless the plan replaces this one address and changes nothing else."""
+def broken_off(plan: dict, name: str) -> tuple[str, str]:
+    """The VM's address, and what an apply that broke off left of it. Both are empty when it stands, and isn't marked."""
+    vms = [one for one in changes(plan) if one["type"] == VM]
+    there = [one for one in vms if one["before"].get("name") == name]
+    made = [one for one in vms if one["after"].get("name") == name and one["actions"] == {"create"}]
+    if not there and len(made) == 1:
+        return made[0]["address"], MISSING
+    if len(there) == 1 and there[0]["actions"] == {"create", "delete"} and there[0]["why"] == "replace_because_tainted":
+        return address_of(plan, name), TAINTED
+    return "", ""
+
+
+def check(plan: dict, address: str, wanted: frozenset = frozenset({"create", "delete"})) -> None:
+    """Raises Refused unless the plan does this to this one address, and changes nothing else."""
     if more := others(plan, address):
         raise Refused(f"the plan touches more than this VM: {said(more)}")
     mine = [one for one in changes(plan) if one["address"] == address]
-    if len(mine) != 1 or mine[0]["actions"] != {"create", "delete"}:
-        raise Refused(f"the plan doesn't replace {address}")
+    if len(mine) != 1 or mine[0]["actions"] != wanted:
+        raise Refused(f"the plan doesn't {'replace' if 'delete' in wanted else 'only create'} {address}")
 
 
 class Terraform:
@@ -117,8 +135,9 @@ class Terraform:
         return found
 
 
-def replace(name: str, saved: Path, terraform) -> tuple[str, list[str]]:
-    """Leaves a plan at `saved` that replaces this VM alone. Returns the VM's address, and what else the plan records.
+def replace(name: str, saved: Path, terraform) -> tuple[str, list[str], str]:
+    """Leaves a plan at `saved` that replaces this VM alone. Returns the VM's address, what else the plan records, and what an
+    apply that broke off left.
 
     Each plan is written and read under another name first, beside the place where an apply looks. So a run that is killed at any
     moment leaves nothing there that nobody has checked."""
@@ -126,15 +145,20 @@ def replace(name: str, saved: Path, terraform) -> tuple[str, list[str]]:
     try:
         terraform.plan(str(unchecked))
         found = terraform.read(str(unchecked))
-        address = address_of(found, name)
-        if pending := others(found):
-            raise Refused(f"something else is pending; apply or take it back first: {said(pending)}")
-        unchecked.unlink()
-        terraform.plan(str(unchecked), f"-replace={address}")
-        plan = terraform.read(str(unchecked))
-        check(plan, address)
+        address, left = broken_off(found, name)
+        if left:
+            plan = found
+            check(plan, address, frozenset({"create"} if left == MISSING else {"create", "delete"}))
+        else:
+            address = address_of(found, name)
+            if pending := others(found):
+                raise Refused(f"something else is pending; apply or take it back first: {said(pending)}")
+            unchecked.unlink()
+            terraform.plan(str(unchecked), f"-replace={address}")
+            plan = terraform.read(str(unchecked))
+            check(plan, address)
         os.replace(unchecked, saved)
-        return address, records(plan)
+        return address, records(plan), left
     finally:
         unchecked.unlink(missing_ok=True)
 
@@ -156,12 +180,17 @@ def main(argv: list[str], environment=os.environ, terraform=None) -> int:
         # Terraform adds them to its commands by itself, so the plan could be another one than the one that was asked for.
         if added := sorted(key for key in environment if key.startswith("TF_CLI_ARGS")):
             raise Refused(f"{', '.join(added)} is set; take it out")
-        address, noted = replace(name, saved, terraform)
+        address, noted, left = replace(name, saved, terraform)
     except (Refused, ConfigError) as error:
         print(f"vm-replace-plan: no plan to apply: {error}", file=sys.stderr)
         return 1
     if noted:
         print(f"\nOnly in Terraform's own notes, the plan also changes: {'; '.join(noted)}.")
+    if left:
+        print(f"\n{left}.")
+    if left == MISSING:
+        print(f"The saved plan creates {address} and changes nothing else, and it deletes nothing: make tf-apply-private (Tier 3).")
+        return 0
     print(f"\nThe saved plan replaces {address} and changes nothing else. The VM and everything on its disk are deleted when it is applied: make tf-apply-private (Tier 3).")
     return 0
 

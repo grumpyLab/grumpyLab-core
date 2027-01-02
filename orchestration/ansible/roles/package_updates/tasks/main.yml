@@ -17,3 +17,10 @@
   ansible.builtin.command: fstrim -av
   changed_when: false
   when: ansible_facts.os_family == 'Debian'
+
+- name: Upgrade packages on Red Hat-family hosts
+  when: ansible_facts.os_family == 'RedHat'
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest  # noqa: package-latest
+    update_cache: true

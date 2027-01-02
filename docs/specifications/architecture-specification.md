@@ -103,7 +103,7 @@ Every VM and every container is disposable: losing one costs a rebuild, never kn
 - **What a host makes itself** and nobody has to keep (an SSH host key, a TLS private key, the [DNS update key](./access-specification.md#the-dns-update-key)) is made again by the rebuild. A key that others trust for longer, as the DNSSEC signing keys, has a copy on another host, and the rebuild brings it back ([the signing keys](./technical-specification.md#dnssec-signing-keys)).
 - An approved rebuild **MUST NOT** need a hand step to trust again what the host made again: its SSH host keys in the pinned `known_hosts`, and any TLS pin. The new key is read over a trusted path and pinned through a pull request.
   - **Not yet:** pinning an SSH host key again still has a hand step. After the rebuild, `make host-key-repin REPIN_HOST=<fqdn>` reads the new key through the guest agent and opens a held pull request with it; the operator compares the fingerprint and merges. Sandbox guests and template build VMs are pinned by their tooling.
-  - **Nor for an automation host's own keys:** hosts accept the new key for Ansible's login only after a pull request with its public half is merged, and an administrator of the configuration's repository adds its new deploy key on GitHub ([its rules](./access-specification.md#ansibles-login-and-rundeck)).
+  - **Nor for an automation host's own key:** hosts accept the new key for Ansible's login only after a pull request with its public half is merged ([its rules](./access-specification.md#ansibles-login-and-rundeck)).
 
 Outside the rule, each with its handling:
 
@@ -113,7 +113,7 @@ Outside the rule, each with its handling:
 | Physical devices: the Proxmox nodes and the firewalls | Not disposable. Their `root` passwords are kept by the operator outside the repository ([classes of secret](./access-specification.md#classes-of-secret)) |
 | The secrets manager's own machine token (`BWS_ACCESS_TOKEN`) | In the operator's `.env`; it is how every other secret is read |
 | One-time steps at an outside service (creating a GitHub App, a provider token, a Proxmox token) | The operator makes it. Where the [access specification](./access-specification.md#reissuable-secrets) lets it be stored, it is in the secrets manager or `.env`, and the build uses it from there with no further hand step |
-| An agent host's own credentials (its GitHub App key, its secrets-manager token), which are [recreated, not stored](./access-specification.md#reissuable-secrets) | After a rebuild, the operator issues new ones and installs them with their targets (`make agent-github-key`, `make agent-secrets-token`) |
+| An agent host's own credentials (its GitHub App key, its secrets-manager token) and an automation host's GitHub App key, which are [recreated, not stored](./access-specification.md#reissuable-secrets) | After a rebuild, the operator issues new ones and installs them with their targets (`make agent-github-key`, `make agent-secrets-token`) |
 
 ### Architecture boundaries
 

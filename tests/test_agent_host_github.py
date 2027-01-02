@@ -26,7 +26,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 import configuration  # noqa: E402  (the configuration the tests are given)
-FILES = ROOT / "orchestration/ansible/roles/agent_host/files"
+FILES, AGENT_FILES = (ROOT / f"orchestration/ansible/roles/{role}/files" for role in ("github_app", "agent_host"))
 # No compiled copies next to the role's files: other tests read every file there.
 sys.dont_write_bytecode = True
 
@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover - the toolbox and the hosts have it
 
 
 def load(name: str):
-    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(FILES / name))
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str((AGENT_FILES if name == "gh-grumpylab" else FILES) / name))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
     return module
@@ -176,6 +176,12 @@ class TokenServiceTests(unittest.TestCase):
         self.assertEqual(body, {"permissions": PERMISSIONS})
         self.assertEqual(headers["x-github-api-version"], "2022-11-28")
         self.assertNotIn(TOKEN, out + err)
+
+    def test_a_token_for_named_repositories_reaches_no_other(self):
+        self.config_path.write_text(json.dumps({**self.config, "repositories": ["lab-config"]}))
+        self.assertEqual((self.run_service()[0], self.github.requests[-1][2]["repositories"]), (0, ["lab-config"]))
+        self.github.change = {"repositories": [{"name": "lab-config"}, {"name": "lab-core"}]}
+        self.assertIn("other repositories than asked for", self.run_service("--test", str(self.key))[2])
 
     def test_the_jwt_allows_for_a_clock_that_is_off(self):
         header, payload, _ = self.service.jwt("12345", self.key, now=1_000_000).split(".")
@@ -505,10 +511,10 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(self.load(self.ROLE / "defaults/main.yml")["agent_host_github_org"], "")
 
     def test_the_tools_are_executable_and_installed_root_owned(self):
-        for name in ("grumpylab-github-token", "git-credential-grumpylab", "gh-grumpylab"):
-            self.assertTrue(os.access(self.ROLE / "files" / name, os.X_OK), name)
-        text = (self.ROLE / "tasks/credentials.yml").read_text()
-        self.assertIn('{path: "{{ agent_host_github_key_dir }}", mode: "0700"}', text)
+        for path in (FILES / "grumpylab-github-token", FILES / "git-credential-grumpylab", AGENT_FILES / "gh-grumpylab"):
+            self.assertTrue(os.access(path, os.X_OK), path)
+        text = (FILES.parent / "tasks/main.yml").read_text() + (self.ROLE / "tasks/credentials.yml").read_text()
+        self.assertIn('{path: "{{ github_app_key_dir }}", mode: "0700"}', text)
         self.assertNotIn("key.pem\n", text)  # the role never installs a key
 
     def test_the_service_retries_every_minute_and_renews_every_twenty(self):

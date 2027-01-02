@@ -4,9 +4,9 @@
 **Audience:** Operator  
 **Last updated:** 2027-01-01  
 **Status:** Active runbook  
-**Scope:** From a cloud image to a running VM: the templates, the VM through Terraform, its converge, its DNS record and its backup job
+**Scope:** From a cloud image to a running VM: the templates, the VM through Terraform, its converge, its DNS record, and its backup job
 
-How templates are built, tested, copied and named, and which command is in which tier: [technical specification, cloud template lifecycle](../specifications/technical-specification.md#cloud-template-lifecycle). Names here are those of the [example lab](../example-lab.yaml): `node01` builds, `node02` and `node03` get copies.
+How templates are built, tested, copied, and named, and which command is in which tier: [technical specification, cloud template lifecycle](../specifications/technical-specification.md#cloud-template-lifecycle). Names here are those of the [example lab](../example-lab.yaml): `node01` builds, `node02` and `node03` get copies.
 
 ## One-time setup per target (Tier 3)
 
@@ -24,7 +24,7 @@ How templates are built, tested, copied and named, and which command is in which
 
 ## Phase 1: Build, test, and promote templates
 
-An agent can do steps 1, 2 and 4.
+An agent can do steps 1, 2, and 4.
 
 1. Refresh the templates. This builds what changed, tests it, and promotes what passes:
 
@@ -48,7 +48,7 @@ An agent can do steps 1, 2 and 4.
    make template-prune
    ```
 
-**If a new template turns out bad,** go back to the one before: `make template-rollback TEMPLATE_IMAGE=debian-13`. On a node with copies, name the node too (`TEMPLATE_TARGET=node02`): without it, the command acts on the first target. Running VMs are never touched by a refresh, a promotion or a rollback.
+**If a new template turns out bad,** go back to the one before: `make template-rollback TEMPLATE_IMAGE=debian-13`. On a node with copies, name the node too (`TEMPLATE_TARGET=node02`): without it, the command acts on the first target. Running VMs are never touched by a refresh, a promotion, or a rollback.
 
 ### Replicate templates to the other nodes
 
@@ -108,6 +108,8 @@ For a VM that is built again from its template. **Everything on its disk is lost
    ```
 
    The first command plans twice: it looks for the VM by its name, then plans its replacement. An earlier saved plan is deleted first. The new one is there only when it replaces this VM and changes nothing else. If anything else is pending, the command names it, and there is no plan to apply.
+
+   **If the apply breaks off,** run the same two commands again. The first one says what it found: the VM is missing, and the plan only creates it, or the VM is half made and marked as tainted, and the plan deletes it and makes it again. Here too there is a plan only when it changes nothing else.
 3. Pin the new host key: `make host-key-repin REPIN_HOST=app01.lab.example.net`, and merge that change. Then converge the VM, and put the protection back.
 
 ## Phase 3: Converge with Ansible
@@ -124,7 +126,7 @@ Add the VM's record to the private zone and apply it: [the onboarding runbook, s
 
 ## Phase 5: Add the VM to its node's backup job
 
-Every permanent VM needs this when it is built, moved or removed ([rule](../specifications/technical-specification.md#backup-jobs)). The example is for `node02`.
+Every permanent VM needs this when it is built, moved, or removed ([rule](../specifications/technical-specification.md#backup-jobs)). The example is for `node02`.
 
 1. Change the VM's job in the configuration's `metadata/config/private/proxmox/backup-jobs.yaml`, in a pull request, and merge it.
 2. Open an [elevated-access grant](../specifications/access-specification.md#elevated-access) for `agent-rw` on the node. The preview needs it too, because only root there can read the jobs.

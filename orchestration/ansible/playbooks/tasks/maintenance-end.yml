@@ -1,0 +1,55 @@
+---
+# The end of every maintenance run on a host: restart it if it asks for that, and go on only when it serves as before.
+# This is the one place that restarts a host in use (docs/specifications/orchestration-specification.md#reboots-and-patch-rounds).
+- name: Ask a Debian host
+  when: ansible_facts.os_family == 'Debian'
+  ansible.builtin.stat:
+    path: /run/reboot-required
+  register: reboot_debian
+
+- name: Ask a Red Hat host
+  when: ansible_facts.os_family == 'RedHat'
+  ansible.builtin.command: dnf needs-restarting --reboothint
+  register: reboot_redhat
+  changed_when: false
+  check_mode: false
+  # It ends with 1 for a restart, and for a command that isn't there.
+  failed_when: reboot_redhat.rc != 0 and 'Reboot is required' not in reboot_redhat.stdout
+
+- name: Restart the host
+  when: reboot_debian.stat.exists | default(false) or reboot_redhat.rc | default(0) == 1
+  ansible.builtin.reboot:
+    reboot_timeout: 1800
+    msg: "Restart for maintenance, started by Ansible"
+
+- name: Wait until every service runs again
+  when: not ansible_check_mode
+  ansible.builtin.shell:
+    cmd: "{{ reboot_list_services }}"
+    executable: /bin/bash
+  register: reboot_services_after
+  changed_when: false
+  failed_when: false
+  until: reboot_services.stdout_lines | difference(reboot_services_after.stdout_lines) | length == 0
+  retries: 30
+  delay: 10
+
+- name: Read which services have failed since
+  when: not ansible_check_mode
+  ansible.builtin.command: systemctl list-units --state=failed --plain --no-legend  # noqa: command-instead-of-module
+  register: reboot_failed_after
+  changed_when: false
+
+- name: Stop the run when the host doesn't serve as before
+  when: not ansible_check_mode
+  ansible.builtin.assert:
+    that:
+      - reboot_missing | length == 0
+      - reboot_failed_after.stdout | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} doesn't serve as before, and the run stops here: no other host is touched.
+      Not running: {{ reboot_missing | join(', ') or 'none' }}.
+      Failed: {{ reboot_failed_after.stdout_lines | map('split') | map('first') | join(', ') or 'none' }}
+    quiet: true
+  vars:
+    reboot_missing: "{{ reboot_services.stdout_lines | difference(reboot_services_after.stdout_lines) }}"

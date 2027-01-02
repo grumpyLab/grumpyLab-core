@@ -559,7 +559,3 @@ class CopyTests(unittest.TestCase):
                     with self.subTest(zone=zone, age=age):
                         copied = {"lab_watcher_copied": {"stdout": str(int(time.time()) - age)}}
                         self.assertIs(ansible_play.templar_condition(copied, task["when"][1]), wanted)
-
-
-if __name__ == "__main__":
-    unittest.main()

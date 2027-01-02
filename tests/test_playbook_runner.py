@@ -85,23 +85,15 @@ class RunPlaybook(unittest.TestCase):
 
     def setUp(self):
         self.module = load()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tmp = Path(folder.name)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name, value in {"STATE": self.tmp, "CORE": self.tmp / "core", "CONFIG": self.tmp / "config", "KEY": self.tmp / "key",
                             "LOGS": self.tmp / "logs", "LOCK": self.tmp / "lock"}.items():
-            patch = mock.patch.object(self.module, name, value)
-            patch.start()
-            self.addCleanup(patch.stop)
-        root = mock.patch.object(self.module.os, "geteuid", return_value=0)
-        root.start()
-        self.addCleanup(root.stop)
+            self.enterContext(mock.patch.object(self.module, name, value))
+        self.enterContext(mock.patch.object(self.module.os, "geteuid", return_value=0))
 
         core, config = self.tmp / "core", self.tmp / "config"
         (self.tmp / "logs").mkdir()
-        converging = mock.patch.multiple(self.module, CONVERGING=self.tmp / "converging", REBUILDING=self.tmp / "rebuild-lock", REBUILD_WAITS=0, LOCK_WAITS=5)
-        converging.start()
-        self.addCleanup(converging.stop)
+        self.enterContext(mock.patch.multiple(self.module, CONVERGING=self.tmp / "converging", REBUILDING=self.tmp / "rebuild-lock", REBUILD_WAITS=0, LOCK_WAITS=5))
         for relative in (self.module.CONTAINERFILE, self.module.VERSIONS, f"{self.module.PLAYBOOKS}/converge-base.yml"):
             (core / relative).parent.mkdir(parents=True, exist_ok=True)
             (core / relative).write_text("text\n")
@@ -119,16 +111,12 @@ class RunPlaybook(unittest.TestCase):
         def as_root(path):
             found = real(path)
             return os.stat_result((*found[:4], 0, *found[5:])) if path == self.tmp / "key" else found
-        owner = mock.patch.object(Path, "lstat", as_root)
-        owner.start()
-        self.addCleanup(owner.stop)
+        self.enterContext(mock.patch.object(Path, "lstat", as_root))
 
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         self.podman(bin_dir / "podman", "echo ran; exit 0")
-        path = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"})
-        path.start()
-        self.addCleanup(path.stop)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}))
 
     def podman(self, path, run, image="exit 0", container="exit 1", build="echo building"):
         """container: exit 1 is podman's word for "there is none"."""
@@ -257,7 +245,7 @@ class RunPlaybook(unittest.TestCase):
     def test_the_role_stops_for_the_move_after_its_folders_and_before_a_key(self):
         names = [task["name"] for task in yaml.safe_load((COMMAND.parents[1] / "tasks/main.yml").read_text())]
         order = [names.index(name) for name in ("Look whether it is the one that this host had", "Install Git", "Create the runner's folders", "Stop while its files are in the place from before the pod layout",
-                                                "Install the command", "Make the host's two keys, or keep the ones it has")]
+                                                "Install the command", "Make the host's key, or keep the one it has")]
         self.assertEqual(order, sorted(order))
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is needed")
@@ -301,10 +289,12 @@ class RunPlaybook(unittest.TestCase):
         for preview, git_new, folder, skipped, reason in (
                 (True, True, False, True, "Git is not installed yet"), (True, False, False, True, "no folder here yet"),
                 (True, False, True, False, None), (False, True, True, False, None), (False, False, True, False, None)):
-            values = {"ansible_check_mode": preview, "playbook_runner_git": {"changed": git_new}, "playbook_runner_folder": {"stat": {"exists": folder}}}
+            values = {"ansible_check_mode": preview, "playbook_runner_git": {"changed": git_new}, "playbook_runner_folder": {"stat": {"exists": folder}},
+                      "playbook_runner_config_repository": "https://github.com/example-lab/lab-config.git", "playbook_runner_app_key": {"stat": {"exists": True}}}
             with self.subTest(preview=preview, git_new=git_new, folder=folder):
                 self.assertEqual(env.compile_expression(say["when"])(**values), skipped)
                 self.assertEqual(env.compile_expression(do["when"])(**values), not skipped)
+                self.assertFalse(env.compile_expression(do["when"])(**{**values, "playbook_runner_app_key": {"stat": {"exists": False}}}))
                 if reason:
                     self.assertIn(reason, env.from_string(say["ansible.builtin.debug"]["msg"]).render(**values))
 
@@ -427,10 +417,8 @@ class RunPlaybook(unittest.TestCase):
 
     def test_the_role_holds_before_it_changes_a_checkout_and_releases_last(self):
         tasks = yaml.safe_load((COMMAND.parents[1] / "tasks/checkouts.yml").read_text())
-        argv = [(task.get("ansible.builtin.command") or {}).get("argv", []) for task in tasks]
-        holds = argv.index(["/usr/local/sbin/run-playbook", "--hold"])
-        self.assertLess(holds, next(n for n, task in enumerate(tasks) if "block" in task))
-        self.assertEqual(argv[-1], ["/usr/local/sbin/run-playbook", "--release"])
+        first = next(task["block"][0] for task in tasks if "block" in task)
+        self.assertEqual([task["ansible.builtin.command"]["argv"][1] for task in (first, tasks[-1])], ["--hold", "--release"])
 
     def test_a_rebuild_takes_the_images_place_only_when_it_is_built(self):
         name = self.module.image()

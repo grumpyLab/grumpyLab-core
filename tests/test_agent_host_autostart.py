@@ -53,10 +53,6 @@ class AutostartTests(unittest.TestCase):
                       agent_host_config_dir="/srv/50%off")
         self.assertIn("\nEnvironment=GRUMPYLAB_CONFIG_DIR=/srv/50%%off\n", unit)
 
-    def test_the_path_is_checked_before_the_unit_is_written(self):
-        tasks = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
-        self.assertLess(tasks.index("config-dir.yml"), tasks.index("autostart.yml"))
-
     def test_both_are_off_by_default_and_enabled_not_started(self):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
         self.assertIs(defaults["agent_host_autostart_toolbox"], False)
@@ -68,35 +64,27 @@ class AutostartTests(unittest.TestCase):
         self.assertNotIn("systemd_service", tasks)
         self.assertNotIn("state: started", tasks)
 
-    def test_it_comes_after_claude_and_before_the_credentials(self):
-        names = [t.get("ansible.builtin.import_tasks") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
-        self.assertLess(names.index("claude.yml"), names.index("autostart.yml"))
+    def test_it_has_its_place_in_the_role(self):
+        tasks = {t.get("ansible.builtin.import_tasks"): t for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())}
+        names = list(tasks)
+        for first in ("claude.yml", "config-dir.yml", "workspace.yml"):  # the path is checked and the folder prepared before the unit is written
+            self.assertLess(names.index(first), names.index("autostart.yml"))
         self.assertLess(names.index("autostart.yml"), names.index("credentials.yml"))
+        self.assertEqual(tasks["workspace.yml"]["when"], "agent_host_autostart_remote_control | bool")
 
 
-class AutostartPlayTests(unittest.TestCase):
-    """The tasks in a real play against a home folder of the test's own (grumpyLab-config-private#362)."""
-
+class RoleCase(unittest.TestCase):
     def setUp(self):
         if not shutil.which("ansible-playbook"):
             self.skipTest("needs ansible-playbook")
-        self.user = getpass.getuser()
-        try:
-            grp.getgrnam(self.user)
-        except KeyError:
-            self.skipTest(f"the tasks set the group {self.user!r}, which this machine lacks")
-        self.folder = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.folder)
-        self.home = self.folder / "home"
-        self.home.mkdir()
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def run_tasks(self, *options):
+    def run_role(self, tasks_from, variables, *options):
+        """One file of the role's tasks in a real play, which has to succeed: what it showed."""
         play = [{"hosts": "localhost", "gather_facts": False, "tasks": [{
-            "ansible.builtin.include_role": {"name": "agent_host", "tasks_from": "autostart"}}]}]
+            "ansible.builtin.include_role": {"name": "agent_host", "tasks_from": tasks_from}}]}]
         (self.folder / "play.yml").write_text(json.dumps(play))
-        (self.folder / "vars.json").write_text(json.dumps({
-            "agent_host_home": str(self.home), "agent_host_user": self.user,
-            "agent_host_autostart_toolbox": True, "agent_host_autostart_remote_control": False}))
+        (self.folder / "vars.json").write_text(json.dumps(variables))
         (self.folder / "ansible.cfg").write_text(f"[defaults]\nroles_path = {ROLE.parent}\n")
         # A systemctl that records its arguments: the play reaches no real systemd.
         fake = self.folder / "bin"
@@ -107,7 +95,28 @@ class AutostartPlayTests(unittest.TestCase):
                               "play.yml"], cwd=self.folder, capture_output=True, text=True,
                              env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"),
                                   "ANSIBLE_NOCOLOR": "1", "PATH": f"{fake}:{os.environ['PATH']}"})
-        return run.returncode, " ".join((run.stdout + run.stderr).split())
+        shown = " ".join((run.stdout + run.stderr).split())
+        self.assertEqual(run.returncode, 0, shown)
+        return shown
+
+
+class AutostartPlayTests(RoleCase):
+    """The tasks in a real play against a home folder of the test's own (grumpyLab-config-private#362)."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = getpass.getuser()
+        try:
+            grp.getgrnam(self.user)
+        except KeyError:
+            self.skipTest(f"the tasks set the group {self.user!r}, which this machine lacks")
+        self.home = self.folder / "home"
+        self.home.mkdir()
+
+    def run_tasks(self, *options):
+        return self.run_role("autostart", {
+            "agent_host_home": str(self.home), "agent_host_user": self.user,
+            "agent_host_autostart_toolbox": True, "agent_host_autostart_remote_control": False}, *options)
 
     def systemctl_calls(self):
         log = self.folder / "systemctl.log"
@@ -118,16 +127,14 @@ class AutostartPlayTests(unittest.TestCase):
 
     def test_check_mode_on_a_new_host_runs_to_the_end(self):
         # The unit files don't exist yet: the link is reported, not refused.
-        code, shown = self.run_tasks("--check")
-        self.assertEqual(code, 0, shown)
+        shown = self.run_tasks("--check")
         self.assertIn("Enable the ones that are on", shown)
         self.assertRegex(shown, r"changed=[1-9]")
         self.assertFalse((self.home / ".config").exists())
 
     def test_the_folders_stay_private(self):
         (self.home / ".config").mkdir(mode=0o700)
-        code, shown = self.run_tasks()
-        self.assertEqual(code, 0, shown)
+        self.run_tasks()
         for relative in (".config", ".config/systemd", ".config/systemd/user",
                          ".config/systemd/user/default.target.wants"):
             self.assertEqual(self.mode(relative), 0o700, relative)
@@ -135,62 +142,40 @@ class AutostartPlayTests(unittest.TestCase):
         self.assertTrue(link.is_symlink() and link.resolve().is_file())
         self.assertFalse((self.home / ".config/systemd/user/default.target.wants/"
                           "grumpylab-remote-control.service").exists())
-        code, shown = self.run_tasks()
-        self.assertEqual(code, 0, shown)
-        self.assertIn("changed=0", shown)
+        self.assertIn("changed=0", self.run_tasks())
 
     def test_a_changed_unit_is_reloaded_never_restarted(self):
         """grumpyLab-core#189: without a reload, a restart would run the old command line."""
-        code, shown = self.run_tasks("--check")
-        self.assertEqual(code, 0, shown)
+        self.run_tasks("--check")
         self.assertEqual(self.systemctl_calls(), [])  # a preview reloads nothing
-        code, shown = self.run_tasks()
-        self.assertEqual(code, 0, shown)
+        self.run_tasks()
         self.assertEqual(self.systemctl_calls(), [f"--user --machine={self.user}@.host daemon-reload"])
-        code, shown = self.run_tasks()  # nothing changed: no reload
-        self.assertEqual(code, 0, shown)
+        self.run_tasks()  # nothing changed: no reload
         self.assertEqual(len(self.systemctl_calls()), 1)
         unit = self.home / ".config/systemd/user/grumpylab-remote-control.service"
         unit.write_text(unit.read_text().replace(" --permission-mode auto", ""))
-        code, shown = self.run_tasks()  # the unit is written again, then reloaded
-        self.assertEqual(code, 0, shown)
+        self.run_tasks()  # the unit is written again, then reloaded
         self.assertIn("--permission-mode auto", unit.read_text())
         self.assertEqual(len(self.systemctl_calls()), 2)
         for call in self.systemctl_calls():
             self.assertNotRegex(call, r"\b(start|restart|stop|enable)\b")
 
 
-class FirstUseWarningTests(unittest.TestCase):
+class FirstUseWarningTests(RoleCase):
     """The converge names a host whose Remote Control waits for its first-use question (grumpyLab-core#168)."""
 
     QUESTION = "Enable Remote Control? (y/n)"
 
-    def setUp(self):
-        if not shutil.which("ansible-playbook"):
-            self.skipTest("needs ansible-playbook")
-        self.folder = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.folder)
-
     def run_check(self, state, journal, *options):
         # What the host would answer is given as the registered result: extra vars win over it.
-        play = [{"hosts": "localhost", "gather_facts": False, "tasks": [{
-            "ansible.builtin.include_role": {"name": "agent_host", "tasks_from": "remote-control-check"}}]}]
-        (self.folder / "play.yml").write_text(json.dumps(play))
-        (self.folder / "vars.json").write_text(json.dumps({
+        return self.run_role("remote-control-check", {
             "agent_host_user": "nobody-here", "agent_host_remote_control_dir": "src/osprey",
-            "agent_host_remote_control_read": {"results": [{"stdout": state}, {"stdout": journal}]}}))
-        (self.folder / "ansible.cfg").write_text(f"[defaults]\nroles_path = {ROLE.parent}\n")
-        run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", "@vars.json", *options,
-                              "play.yml"], cwd=self.folder, capture_output=True, text=True,
-                             env={**os.environ, "ANSIBLE_CONFIG": str(self.folder / "ansible.cfg"),
-                                  "ANSIBLE_NOCOLOR": "1"})
-        return run.returncode, " ".join((run.stdout + run.stderr).split())
+            "agent_host_remote_control_read": {"results": [{"stdout": state}, {"stdout": journal}]}}, *options)
 
     def test_a_service_failing_on_the_question_is_named_with_the_step(self):
         for state in ("ActiveState=activating", "ActiveState=failed"):
             with self.subTest(state=state):
-                code, shown = self.run_check(state, f"Starting...\n{self.QUESTION}\n")
-                self.assertEqual(code, 0, shown)
+                shown = self.run_check(state, f"Starting...\n{self.QUESTION}\n")
                 self.assertIn("warning: localhost: grumpylab-remote-control.service is failing", shown)
                 self.assertIn("cd ~/src/osprey && ~/.local/bin/claude remote-control, answer y", shown)
 
@@ -198,13 +183,10 @@ class FirstUseWarningTests(unittest.TestCase):
         for state, journal in (("ActiveState=active", self.QUESTION), ("ActiveState=failed", "network error"),
                                ("", "")):
             with self.subTest(state=state, journal=journal):
-                code, shown = self.run_check(state, journal)
-                self.assertEqual(code, 0, shown)
-                self.assertNotIn("warning: localhost", shown)
+                self.assertNotIn("warning: localhost", self.run_check(state, journal))
 
     def test_it_runs_in_check_mode_and_changes_nothing(self):
-        code, shown = self.run_check("ActiveState=activating", self.QUESTION, "--check")
-        self.assertEqual(code, 0, shown)
+        shown = self.run_check("ActiveState=activating", self.QUESTION, "--check")
         self.assertIn("warning: localhost", shown)
         self.assertIn("changed=0", shown)
 
@@ -227,13 +209,6 @@ if __name__ == "__main__":
 
 class WorkspaceTests(unittest.TestCase):
     """Sessions open in the folder that holds the checkouts (grumpyLab-core#166, tasks/workspace.yml)."""
-
-    def test_the_folder_is_prepared_before_the_service_is_installed(self):
-        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
-        names = [t.get("ansible.builtin.import_tasks") for t in tasks]
-        self.assertLess(names.index("workspace.yml"), names.index("autostart.yml"))
-        workspace = next(t for t in tasks if t.get("ansible.builtin.import_tasks") == "workspace.yml")
-        self.assertEqual(workspace["when"], "agent_host_autostart_remote_control | bool")
 
     def test_claude_md_only_imports_the_checkouts_in_the_folder(self):
         environment = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
@@ -363,12 +338,10 @@ class WorkspacePathTests(unittest.TestCase):
         literal = condition.split("is match(", 1)[1].rsplit(")", 1)[0]
         return jinja2.Environment().from_string("{{ " + literal + " }}").render()
 
-    def test_a_folder_under_the_home_passes(self):
+    def test_only_a_plain_folder_under_the_home_passes(self):
         for folder in ("src/grumpyLab", "src", "work/osprey-org"):
             with self.subTest(folder=folder):
                 self.assertIsNotNone(re.match(self.pattern(), folder))
-
-    def test_absolute_or_unsafe_folders_fail(self):
         for folder in ("/home/agent/src", "src/a b", "src/$HOME", "src/`x`", "src/'x'", ""):
             with self.subTest(folder=folder):
                 self.assertIsNone(re.match(self.pattern(), folder))

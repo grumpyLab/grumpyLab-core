@@ -621,8 +621,7 @@ docs/specifications/access-specification.md:
     unchecked: >-
       Who uses Ansible's login, Rundeck's logins, scoped service tokens, that nobody copies an automation host's
       key away, and that the way from it isn't behind address translation. That the reviewer compared the
-      fingerprint, that a deploy key is read-only and the older one deleted, and that every host was converged
-      after a key was revoked.
+      fingerprint, and that every host was converged after a key was revoked.
   first-login-on-a-node:
     files: [scripts/node-first-login]
     checks: [tests/test_node_first_login.py]
@@ -679,11 +678,17 @@ docs/specifications/access-specification.md:
       That api_public_ca has a decision record, and that Terraform itself uses no other CA: the tests only see
       what its environment says.
   github-apps:
-    files: [orchestration/ansible/roles/agent_host/tasks/credentials.yml, scripts/coordinator_github.py]
+    files: [orchestration/ansible/roles/github_app, orchestration/ansible/roles/agent_host/tasks/credentials.yml, scripts/coordinator_github.py]
     checks: [tests/test_agent_host_github.py]
     unchecked: >-
       What each App may do on GitHub and that it equals the list; the test keeps only workflows and
       administration out of the list.
+  the-app-of-the-automation-hosts:
+    files: [orchestration/ansible/roles/github_app, orchestration/ansible/roles/playbook_runner/tasks/app.yml, orchestration/ansible/playbooks/install-github-app-key.yml]
+    checks: [tests/test_agent_host_github.py, tests/test_playbook_runner.py]
+    unchecked: >-
+      What the App may do on GitHub and where it is installed, that each host has a key of its own, and that the
+      older key is deleted there after a rebuild.
   github-from-the-toolbox:
     files: [scripts/command_token.py, scripts/github_steps.py, scripts/held_change.py, scripts/coordinator_github.py]
     checks: [tests/test_command_token.py, tests/test_github_steps.py, tests/test_coordinator_github.py]
@@ -1075,7 +1080,7 @@ docs/specifications/orchestration-specification.md:
     unchecked: >-
       All of it, until core#106 is built: who starts a run keeps to it.
   reboots-and-patch-rounds:
-    files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, scripts/maintenance_pairs.py, scripts/proxmox-patch-apply]
+    files: [orchestration/ansible/playbooks/orchestrate-reboots.yml, orchestration/ansible/playbooks/orchestrate-package-maintenance.yml, scripts/maintenance_pairs.py, scripts/proxmox-patch-apply]
     checks: [tests/test_maintenance_pairs.py, tests/test_proxmox_patch_apply.py]
     unchecked: >-
       The pause between the two of a pair and the test copy (core#106), a real restart (core#51), and an update by hand.

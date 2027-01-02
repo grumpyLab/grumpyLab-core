@@ -185,10 +185,9 @@ class RoleTests(unittest.TestCase):
         self.assertNotIn("state", user)  # the account and its UID stay
 
     def test_nothing_that_holds_a_hash_is_shown(self):
-        for name in ("operators-keys.yml", "operators-removed.yml", "main.yml"):
-            for task in self.tasks(name):
-                if "shadow" in str(task.get("ansible.builtin.command", "")) or "local_users_shadow" in str(task.get("loop", "")):
-                    self.assertTrue(task["no_log"], task["name"])
+        for task in yaml.safe_load((ANSIBLE / "roles/sshd/tasks/main.yml").read_text()):
+            if "shadow" in str(task.get("ansible.builtin.command", "")) or "sshd_shadow" in str(task.get("loop", "")):
+                self.assertTrue(task["no_log"], task["name"])
 
     def test_the_password_is_typed_hashed_and_hidden(self):
         first, play = yaml.safe_load((ANSIBLE / "playbooks/set-operator-password.yml").read_text())
