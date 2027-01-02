@@ -37,9 +37,35 @@ class PairTests(unittest.TestCase):
         os.utime(tree / "notes/done", (time.time() - 4 * 86400,) * 2)
         self.refused(tree, options, "Failed: broken.service")  # no longer the pause
         (tree / "notes/begun").touch()
-        self.refused(tree, options, "its maintenance was broken off")
+        self.refused(tree, options, "its maintenance is going on or was broken off")
         for name in ("reboots", "package-maintenance"):  # the last word has the check
             self.assertIn("maintenance-end.yml", str(yaml.safe_load((ROOT / f"orchestration/ansible/playbooks/orchestrate-{name}.yml").read_text())[0]["tasks"][-1]))
+
+    def test_of_two_runs_at_the_same_moment_at_most_one_goes_on(self):
+        """Two real runs of the start, each held until the other one has looked at its partner too. Each host keeps its notes in a folder of its own."""
+        tree = configuration.live_copy(self, {"systemctl": """#!/bin/sh
+[ "$1" = is-system-running ] && echo running
+[ "$2" = --state=failed ] || exit 0
+touch "$NOTES/met"
+for _ in $(seq 600); do [ -e "$NOTES/../infra01/met" ] && [ -e "$NOTES/../infra02/met" ] && exit 0; sleep 0.1; done
+exit 1
+"""})
+        for host in ("infra01", "infra02"):
+            (tree / host).mkdir()
+            (tree / host / "python").write_text(f'#!/bin/sh\nNOTES={tree}/{host} exec {sys.executable} "$@"\n')
+            (tree / host / "python").chmod(0o755)
+        (tree / "hosts.yml").write_text(yaml.safe_dump({"all": {"hosts": {host: {"ansible_python_interpreter": f"{tree}/{host}/python"} for host in ("infra01", "infra02")}}}))
+        books = ROOT / "orchestration/ansible/playbooks"
+        (tree / "start.yml").write_text(yaml.safe_dump([{"hosts": "all", "gather_facts": False, "vars_files": [f"{books}/vars/maintenance.yml"],
+                                                         "tasks": [{"import_tasks": f"{books}/tasks/maintenance-start.yml"}]}]))
+        runs = {host: subprocess.Popen([ANSIBLE, "-i", tree / "hosts.yml", "-c", "local", "--limit", host, "-e", "reboot_own_boot_id=another-machine", "-e", "maintenance_folder=$NOTES",
+                                        "-e", '{"maintenance": {"pairs": [["infra01", "infra02"]]}}', tree / "start.yml"], cwd=ROOT / "orchestration/ansible",
+                                       env={**os.environ, "ANSIBLE_CONFIG": "ansible.cfg"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for host in ("infra01", "infra02")}
+        said = {host: run.communicate()[0] for host, run in runs.items()}
+        self.assertLessEqual([run.returncode for run in runs.values()].count(0), 1, said)
+        for host, run in runs.items():
+            self.assertEqual((tree / host / "begun").exists(), run.returncode == 0, said[host])
+            self.assertTrue(run.returncode == 0 or "its maintenance is going on" in " ".join(said[host].split()), said[host])
 
     def test_what_must_not_go_together_stops_the_run_before_a_change(self):
         """The real playbooks as a preview on this machine; systemctl is a stand-in that reports one failed service."""

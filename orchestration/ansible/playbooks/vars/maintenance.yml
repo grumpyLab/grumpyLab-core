@@ -5,6 +5,12 @@ reboot_own_boot_id: "{{ lookup('ansible.builtin.file', '/proc/sys/kernel/random/
 # `done`, whose date says when maintenance last changed something here.
 maintenance_folder: /var/lib/grumpylab/maintenance
 maintenance_partners: "{{ maintenance.pairs | select('contains', inventory_hostname) | flatten | unique | difference([inventory_hostname]) }}"
+# Of what maintenance-partners.yml found: who didn't answer, who isn't done, and whose pause isn't over.
+maintenance_in_the_way: >-
+  {{ maintenance_seen.results | rejectattr('stat', 'defined') | list
+     + maintenance_seen.results | selectattr('stat', 'defined') | selectattr('stat.exists') | selectattr('item.1', 'equalto', 'begun') | list
+     + maintenance_seen.results | selectattr('stat', 'defined') | selectattr('stat.exists') | selectattr('item.1', 'equalto', 'done')
+       | selectattr('stat.mtime', '>=', now(utc=true).timestamp() - maintenance.pause_days | default(3) * 86400) | list }}
 # What starts with the host and runs: it has to run again afterwards. What starts only when it is asked for is not in it.
 reboot_list_services: >-
   comm -12

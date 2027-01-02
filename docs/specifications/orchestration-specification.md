@@ -2,7 +2,7 @@
 
 **Kind:** specification  
 **Audience:** Agents, and people who start or schedule changes  
-**Last updated:** 2027-01-01  
+**Last updated:** 2027-01-02  
 **Status:** Proposed  
 **Scope:** When, where and in which order changes run over several systems: the order, runs over several hosts, reboots, patch rounds, the scheduler, and make targets as the operator's entry  
 **Normative:** Yes: the RFC 2119 and RFC 8174 keywords, in capitals, state what is required
@@ -52,6 +52,7 @@ A limit names hosts or groups of the inventory. An orchestrating playbook **MUST
 - **Hosts that serve together** are in the configuration's `maintenance.yaml` (`maintenance.pairs`, each entry two or more names). Servers with the same role for DNS or the directory **MUST** be in one entry; `make config-check` refuses the file otherwise. Without the file, no maintenance run starts.
 - **The pause:** after a restart or an update that changed something, and passed the check, a host **MUST** keep the date (`/var/lib/grumpylab/maintenance/done`), and a run on a host that serves with it is refused for `maintenance.pause_days`, 3 when it isn't said. It is asked on the partner itself, so a partner that can't be reached stops the run too.
 - **A run that was broken off,** or stopped at its check, leaves the list of the services that ran before (`begun`, beside it). Until a later run on that host has passed with that list, its partners are refused.
+- **Two runs at the same moment,** one for each partner: at most one **MUST** go on. So a run writes its own `begun` first, and then looks at its partners again. One that is refused there has changed nothing, and takes its note back.
 - **A reboot MUST have one home,** tasks that restart a host only when it asks for it, one at a time, and go on only after its check passed: `tasks/maintenance-end.yml`; `orchestrate-reboots.yml` only restarts, `orchestrate-package-maintenance.yml` updates the packages first. Both need a limit, and refuse, before they change anything there: a host where a service has failed already; one whose partner doesn't answer or isn't well, also when the partner isn't in the run; a Proxmox node, whose VMs go down with it; and the host that the run comes from. The check, also without a restart: every service that starts with the host and ran before runs again, and none has failed. Whether the service answers its clients is the service's own check, `make validate`, and a person's until the playbook calls it. Its job comes with [core#51](https://github.com/grumpyLab/grumpyLab-core/issues/51). A role **MUST NOT** reboot a host that is in use.
 - **Proxmox nodes** get exactly the versions that passed the [weekly patch test](./technical-specification.md#patch-test), one node at a time.
 - **A stateless host** is built again from a newer template instead of being patched for long ([disposable hosts](./architecture-specification.md#disposable-hosts)).

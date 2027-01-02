@@ -69,27 +69,8 @@
   loop_control:
     label: "{{ item.item }}"
 
-- name: Look when the hosts that serve together with this one had their maintenance
-  ansible.builtin.stat:
-    path: "{{ maintenance_folder }}/{{ item.1 }}"
-    get_checksum: false
-  delegate_to: "{{ item.0 }}"
-  loop: "{{ maintenance_partners | product(['begun', 'done']) | list }}"
-  register: maintenance_seen
-
-- name: Refuse a host while another one that serves with it isn't done, or only just
-  ansible.builtin.assert:
-    that: >-
-      not item.stat.exists or (item.item.1 == 'done'
-      and now(utc=true).timestamp() - item.stat.mtime > maintenance.pause_days | default(3) * 86400)
-    fail_msg: >-
-      Nothing was changed on {{ inventory_hostname }}. {{ item.item.0 }} serves together with it, and
-      {{ "its maintenance was broken off: finish it there first" if item.item.1 == 'begun' else
-         "had its own less than " ~ maintenance.pause_days | default(3) ~ " days ago (maintenance.pause_days): wait until it has shown that it works" }}.
-    quiet: true
-  loop: "{{ maintenance_seen.results }}"
-  loop_control:
-    label: "{{ item.item | join(': ') }}"
+- name: Refuse it early while another one isn't done
+  ansible.builtin.import_tasks: maintenance-partners.yml
 
 - name: Read which services have failed
   ansible.builtin.command: systemctl list-units --state=failed --plain --no-legend  # noqa: command-instead-of-module
@@ -130,14 +111,23 @@
     group: root
     mode: "0755"
 
+# In one step, which fails when another run has just made the note: so a run takes back only its own.
 - name: Keep it on the host until the run has passed its check
-  ansible.builtin.copy:
-    content: "{{ maintenance_services | join('\n') }}\n"
-    dest: "{{ maintenance_folder }}/begun"
-    owner: root
-    group: root
-    mode: "0644"
+  when: maintenance_begun.content is not defined
+  ansible.builtin.shell:
+    cmd: |
+      umask 022
+      note="{{ maintenance_folder }}/begun"
+      cat > "$note.$$" && ln "$note.$$" "$note"; code=$?
+      rm -f "$note.$$"; exit $code
+    stdin: "{{ maintenance_services | join('\n') }}"
+  register: maintenance_note
   changed_when: false  # it is gone at the end
+
+# Two runs that start at the same moment, one for each partner, both found nothing before. Each has written its note by now and
+# looks after that, so at least one of them finds the other's.
+- name: Look again, now that the others can see this run
+  ansible.builtin.import_tasks: maintenance-partners.yml
 
 - name: Read the host's family
   ansible.builtin.setup:
